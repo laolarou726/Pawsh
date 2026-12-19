@@ -244,7 +244,8 @@ pub fn render_workspace_titlebar(
             .min_w(px(32.0))
             .h_full()
             .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            .on_mouse_down(MouseButton::Left, |ev, window, cx| {
+                cx.stop_propagation();
                 handle_titlebar_drag_mouse_down(ev, window);
             }),
     );
@@ -270,7 +271,8 @@ fn render_left_platform_inset(theme: &ResolvedTheme) -> AnyElement {
             .h_full()
             .flex_shrink_0()
             .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            .on_mouse_down(MouseButton::Left, |ev, window, cx| {
+                cx.stop_propagation();
                 handle_titlebar_drag_mouse_down(ev, window);
             })
             .into_any_element()
@@ -289,7 +291,8 @@ fn render_left_platform_inset(theme: &ResolvedTheme) -> AnyElement {
             .items_center()
             .justify_center()
             .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            .on_mouse_down(MouseButton::Left, |ev, window, cx| {
+                cx.stop_propagation();
                 handle_titlebar_drag_mouse_down(ev, window);
             })
             .child(render_icon(IconName::Terminal, ICON_TOOLBAR, theme.accent))
