@@ -235,8 +235,16 @@ impl TerminalEngine {
         if delta == 0 {
             return;
         }
+        let grid = self.term.grid();
+        let history = grid.history_size().min(i32::MAX as usize) as i32;
+        let current = grid.display_offset().min(i32::MAX as usize) as i32;
+        let target = current.saturating_add(delta).clamp(0, history);
+        let clamped_delta = target - current;
+        if clamped_delta == 0 {
+            return;
+        }
         let before = self.term.grid().display_offset();
-        self.term.scroll_display(Scroll::Delta(delta));
+        self.term.scroll_display(Scroll::Delta(clamped_delta));
         self.flush_events();
         if self.term.grid().display_offset() != before {
             self.bump_generation();
@@ -508,8 +516,8 @@ impl TerminalEngine {
         let grid = self.term.grid();
         let cols = grid.columns();
         let rows = grid.screen_lines();
-        let display_offset = grid.display_offset();
         let history_size = grid.history_size();
+        let display_offset = grid.display_offset().min(history_size);
 
         let mut cells = Vec::with_capacity(cols * rows);
         for row_idx in 0..rows {
@@ -522,15 +530,15 @@ impl TerminalEngine {
 
         let renderable = self.term.renderable_content();
         let mode = convert_mode(renderable.mode);
+        let in_vi_mode = renderable.mode.contains(TermMode::VI);
 
         let raw_cursor = renderable.cursor;
         let shape = convert_cursor_shape(raw_cursor.shape);
         let (cursor_col, cursor_row, cursor_visible) =
             match point_to_viewport(display_offset, raw_cursor.point) {
-                Some(vp) if vp.line < rows => {
+                Some(vp) if vp.line < rows && (display_offset == 0 || in_vi_mode) => {
                     let visible = shape != CursorShape::Hidden
-                        && (renderable.mode.contains(TermMode::SHOW_CURSOR)
-                            || renderable.mode.contains(TermMode::VI));
+                        && (renderable.mode.contains(TermMode::SHOW_CURSOR) || in_vi_mode);
                     (vp.column.0.min(cols.saturating_sub(1)), vp.line, visible)
                 }
                 _ => (
@@ -552,8 +560,15 @@ impl TerminalEngine {
             block: range.is_block,
         });
 
+        let snapshot_size = TerminalSize::with_cell_px(
+            cols.min(u16::MAX as usize) as u16,
+            rows.min(u16::MAX as usize) as u16,
+            self.size.cell_width_px,
+            self.size.cell_height_px,
+        );
+
         TerminalSnapshot {
-            size: self.size,
+            size: snapshot_size,
             cells,
             cursor: CursorState {
                 col: cursor_col,
@@ -1746,5 +1761,228 @@ mod tests {
             }),
             vec![0x1b, b'[', b'M', 35, 33, 33]
         );
+    }
+
+    #[test]
+    fn scrollback_150_lines_incremental_scroll_exact_contents_and_cursor_hidden() {
+        let rows = 10;
+        let mut engine = TerminalEngine::new(TerminalSize::new(40, rows as u16), 1_000);
+        // Write 150 numbered lines (each terminated with \r\n except last so cursor sits on row 9)
+        for i in 1..=150 {
+            if i < 150 {
+                engine.process_bytes(format!("Line {i:03}\r\n").as_bytes());
+            } else {
+                engine.process_bytes(format!("Line {i:03}").as_bytes());
+            }
+        }
+
+        // Total lines = 150, screen rows = 10 => history_len = 140
+        assert_eq!(engine.history_len(), 140);
+        assert_eq!(engine.display_offset(), 0);
+
+        // Live bottom snapshot: rows 0..10 contain Line 141..=150, cursor visible on row 9
+        let live_snap = engine.snapshot();
+        assert_eq!(live_snap.display_offset, 0);
+        assert_eq!(live_snap.history_size, 140);
+        assert_eq!(row_text(&live_snap, 0), "Line 141");
+        assert_eq!(row_text(&live_snap, 9), "Line 150");
+        assert!(live_snap.cursor.visible);
+        assert_eq!(live_snap.cursor.row, 9);
+
+        // Scrolling down at live bottom is a clean no-op (including extreme i32::MIN)
+        engine.scroll_lines(-5);
+        engine.scroll_lines(i32::MIN);
+        assert_eq!(engine.display_offset(), 0);
+
+        // Incremental scroll up into mid-history (offset = 1, then +9 => 10, then +60 => 70)
+        engine.scroll_lines(1);
+        let snap1 = engine.snapshot();
+        assert_eq!(snap1.display_offset, 1);
+        assert_eq!(row_text(&snap1, 0), "Line 140");
+        assert_eq!(row_text(&snap1, 9), "Line 149");
+        assert!(!snap1.cursor.visible);
+
+        engine.scroll_lines(9);
+        let snap10 = engine.snapshot();
+        assert_eq!(snap10.display_offset, 10);
+        assert_eq!(row_text(&snap10, 0), "Line 131");
+        assert_eq!(row_text(&snap10, 9), "Line 140");
+        assert!(!snap10.cursor.visible);
+
+        engine.scroll_lines(60);
+        let mid_snap = engine.snapshot();
+        assert_eq!(mid_snap.display_offset, 70);
+        assert_eq!(row_text(&mid_snap, 0), "Line 071");
+        assert_eq!(row_text(&mid_snap, 9), "Line 080");
+        assert!(!mid_snap.cursor.visible);
+
+        // Scroll to max history (offset = 140) and verify over-scroll clamps safely (even i32::MAX)
+        engine.scroll_lines(i32::MAX);
+        assert_eq!(engine.display_offset(), 140);
+        let top_snap = engine.snapshot();
+        assert_eq!(top_snap.display_offset, 140);
+        assert_eq!(row_text(&top_snap, 0), "Line 001");
+        assert_eq!(row_text(&top_snap, 9), "Line 010");
+        assert!(!top_snap.cursor.visible);
+
+        // Incremental scroll down toward live bottom
+        engine.scroll_lines(-40);
+        assert_eq!(engine.display_offset(), 100);
+        let down_snap = engine.snapshot();
+        assert_eq!(row_text(&down_snap, 0), "Line 041");
+        assert_eq!(row_text(&down_snap, 9), "Line 050");
+        assert!(!down_snap.cursor.visible);
+
+        // Return to live bottom
+        engine.scroll_to_bottom();
+        let bottom_again = engine.snapshot();
+        assert_eq!(bottom_again.display_offset, 0);
+        assert_eq!(row_text(&bottom_again, 0), "Line 141");
+        assert_eq!(row_text(&bottom_again, 9), "Line 150");
+        assert!(bottom_again.cursor.visible);
+
+        // Subtle case: CSI 2J + CSI H moves cursor to row 0 while scrollback history still exists.
+        // Scrolling up by 2 keeps raw cursor inside [0..rows), yet cursor MUST stay hidden!
+        engine.process_bytes(b"\x1b[2J\x1b[HPrompt>");
+        assert!(engine.history_len() > 0);
+        assert_eq!(engine.snapshot().cursor.row, 0);
+        assert!(engine.snapshot().cursor.visible);
+
+        engine.scroll_lines(2);
+        let post_clear_scrolled = engine.snapshot();
+        assert_eq!(post_clear_scrolled.display_offset, 2);
+        assert!(
+            !post_clear_scrolled.cursor.visible,
+            "cursor must remain hidden whenever display_offset > 0"
+        );
+    }
+
+    #[test]
+    fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 500);
+        engine.process_bytes(b"normal shell output\r\n");
+
+        // Primary screen with default modes (ALTERNATE_SCROLL is set by default, mouse tracking off)
+        assert!(!engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+        assert!(
+            !engine.mode_flags().intersects(
+                TerminalModeFlags::MOUSE_REPORT_CLICK
+                    | TerminalModeFlags::MOUSE_DRAG
+                    | TerminalModeFlags::MOUSE_MOTION
+            )
+        );
+
+        for button in [MouseButton::WheelUp, MouseButton::WheelDown] {
+            for kind in [MouseEventKind::Press, MouseEventKind::Release] {
+                for mods in [
+                    Modifiers::empty(),
+                    Modifiers::SHIFT,
+                    Modifiers::CTRL,
+                    Modifiers::ALT,
+                ] {
+                    let encoded = engine.encode_input(&TerminalInputEvent::Mouse {
+                        kind,
+                        button: Some(button),
+                        col: 10,
+                        row: 5,
+                        modifiers: mods,
+                    });
+                    assert!(
+                        encoded.is_empty(),
+                        "primary screen wheel ({button:?}, {kind:?}, {mods:?}) must not emit bytes, got {encoded:?}"
+                    );
+                }
+            }
+        }
+
+        // Entering alt screen allows alternate scroll; disabling ?1007l stops it; leaving alt screen stops it.
+        engine.process_bytes(b"\x1b[?1049h");
+        assert_eq!(
+            engine.encode_input(&TerminalInputEvent::Mouse {
+                kind: MouseEventKind::Press,
+                button: Some(MouseButton::WheelDown),
+                col: 0,
+                row: 0,
+                modifiers: Modifiers::empty(),
+            }),
+            b"\x1b[B"
+        );
+        engine.process_bytes(b"\x1b[?1007l");
+        assert!(
+            engine
+                .encode_input(&TerminalInputEvent::Mouse {
+                    kind: MouseEventKind::Press,
+                    button: Some(MouseButton::WheelDown),
+                    col: 0,
+                    row: 0,
+                    modifiers: Modifiers::empty(),
+                })
+                .is_empty()
+        );
+        engine.process_bytes(b"\x1b[?1007h\x1b[?1049l");
+        assert!(
+            engine
+                .encode_input(&TerminalInputEvent::Mouse {
+                    kind: MouseEventKind::Press,
+                    button: Some(MouseButton::WheelUp),
+                    col: 0,
+                    row: 0,
+                    modifiers: Modifiers::empty(),
+                })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn repeated_shrink_and_grow_resize_preserves_snapshot_invariants() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(120, 30), 2_000);
+        for i in 0..80 {
+            let line = format!(
+                "row-{i:03} alpha beta gamma delta epsilon 你好世界 [marker-{i:03}]\r\n"
+            );
+            engine.process_bytes(line.as_bytes());
+        }
+
+        // Scroll partway into history before shrinking and growing repeatedly
+        engine.scroll_lines(15);
+        assert_eq!(engine.display_offset(), 15);
+
+        let sequence = [
+            (100, 30),
+            (80, 24),
+            (40, 12),
+            (20, 8),
+            (60, 16),
+            (110, 28),
+            (150, 40),
+            (75, 20),
+            (120, 30),
+        ];
+
+        for (cols, rows) in sequence {
+            let target = TerminalSize::with_cell_px(cols, rows, 8, 18);
+            engine.resize(target);
+            let snap = engine.snapshot();
+
+            assert_eq!(snap.size, target);
+            assert_eq!(snap.cells.len(), cols as usize * rows as usize);
+            assert!(snap.display_offset <= snap.history_size);
+            assert!(snap.cursor.col < cols as usize);
+            assert!(snap.cursor.row < rows as usize);
+            if snap.display_offset > 0 {
+                assert!(!snap.cursor.visible);
+            }
+            for r in 0..rows as usize {
+                assert_eq!(snap.row_slice(r).len(), cols as usize);
+            }
+        }
+
+        // Scroll back to bottom and confirm live content remains intact and searchable
+        engine.scroll_to_bottom();
+        let final_snap = engine.snapshot();
+        assert_eq!(final_snap.display_offset, 0);
+        assert!(final_snap.cursor.visible);
+        assert!(!engine.search_text("marker-079").is_empty());
+        assert!(!engine.search_text("你好世界").is_empty());
     }
 }
