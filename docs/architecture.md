@@ -43,7 +43,7 @@ All workspace dependencies are pinned in [`Cargo.toml`](../Cargo.toml) and verif
 | Layer | Crate | Pinned Spec | Locked Version | Cross-Platform Rationale |
 | :--- | :--- | :--- | :--- | :--- |
 | **UI Core** | `gpui` | `"0.3.0"` | `0.3.0` | Zed's GPU-accelerated Rust UI framework (Metal on macOS, DirectX/Blade on Windows, Vulkan/wgpu on Linux). |
-| **UI Platform** | `gpui_platform` | `"0.3.0"` (`runtime_shaders`, `wayland`, `x11`) | `0.3.0` | Required in GPUI 0.3 split architecture; automatically selects `gpui_platform_macos`, `gpui_platform_windows`, or `gpui_platform_linux`. |
+| **UI Platform** | `gpui_platform` | `"0.3.0"` (`font-kit`, `runtime_shaders`, `wayland`, `x11`) | `0.3.0` | Required in GPUI 0.3 split architecture; `font-kit` enables macOS CoreText text rendering, `runtime_shaders` compiles Metal shaders at runtime, and `wayland`/`x11` cover Linux. |
 | **VT / ANSI Emulation** | `alacritty_terminal` | `"0.26.0"` | `0.26.0` | Battle-tested xterm-256color, truecolor, alt-screen, scrollback, wide-char, selection, and DEC mode state machine (pure Rust). |
 | **VT Parser** | `vte` | `"0.15.0"` | `0.15.0` | Zero-allocation ANSI escape sequence parser paired with `alacritty_terminal`. |
 | **Local PTY** | `portable-pty` | `"0.9.0"` | `0.9.0` | Unified PTY spawning & resizing across macOS (`openpty`), Linux (`openpty`), and Windows (`ConPTY`). |

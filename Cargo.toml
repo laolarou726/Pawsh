@@ -21,9 +21,10 @@ pawsh-config = { path = "crates/pawsh-config" }
 pawsh-term = { path = "crates/pawsh-term" }
 pawsh-ssh = { path = "crates/pawsh-ssh" }
 
-# UI framework (GPUI 0.3 + cross-platform backend; runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)
+# UI framework (GPUI 0.3 + cross-platform backend; font-kit enables macOS CoreText text rendering,
+# runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)
 gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "wayland", "x11"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 
 # Terminal emulation & cross-platform local PTY
 alacritty_terminal = "0.26.0"
@@ -51,7 +52,6 @@ ssh-key = { version = "0.7.0", features = ["alloc", "std", "ed25519", "rsa", "ec
 
 # Async runtime & concurrency
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
-futures = "0.3"
 async-trait = "0.1"
 parking_lot = "0.12"
 

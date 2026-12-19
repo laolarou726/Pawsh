@@ -130,6 +130,7 @@ impl SshProfile {
 /// Target endpoint for a terminal session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ConnectionTarget {
     LocalShell(LocalShellConfig),
     Ssh(SshProfile),

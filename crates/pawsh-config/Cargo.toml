@@ -7,7 +7,6 @@ authors.workspace = true
 description = "Configuration persistence, curated theme registry, acrylic settings, and SSH host catalog for Pawsh"
 
 [dependencies]
-anyhow.workspace = true
 dirs.workspace = true
 pawsh-core.workspace = true
 serde.workspace = true

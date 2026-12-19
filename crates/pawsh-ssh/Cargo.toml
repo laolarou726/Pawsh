@@ -7,7 +7,6 @@ authors.workspace = true
 description = "Pure-Rust cross-platform async SSH transport (russh), ~/.ssh/config parser, and known_hosts verification for Pawsh"
 
 [dependencies]
-anyhow.workspace = true
 async-trait.workspace = true
 dirs.workspace = true
 parking_lot.workspace = true

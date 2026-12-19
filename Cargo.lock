@@ -4209,7 +4209,6 @@ dependencies = [
 name = "pawsh-config"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "dirs 7.0.0",
  "pawsh-core",
  "serde",
@@ -4237,7 +4236,6 @@ dependencies = [
 name = "pawsh-ssh"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "dirs 7.0.0",
  "parking_lot",
