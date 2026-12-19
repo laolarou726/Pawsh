@@ -38,7 +38,7 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, QuitMode, Render, ScrollDelta,
-    ScrollEvent, Styled, Task, Window, actions, canvas, div, point, px, size,
+    ScrollEvent, Styled, Task, TouchPhase, Window, actions, canvas, div, point, px, size,
 };
 use pawsh_config::{BackdropMode, SshHostConfig};
 use pawsh_core::{
@@ -49,9 +49,71 @@ use pawsh_core::{
 };
 use pawsh_ssh::SshConfigLoader;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// Debounce delay before forwarding interactive window/pane resizes to PTY (`SIGWINCH`),
+/// eliminating multi-frame prompt-staircase storms during drags and sidebar transitions.
+const RESIZE_DEBOUNCE: Duration = Duration::from_millis(85);
+
+/// Per-pane fractional trackpad scroll accumulator converting smooth `ScrollDelta::Pixels`
+/// events into crisp whole-line scrollback steps without dropping slow swipes or jumping.
+#[derive(Clone, Debug, Default)]
+struct ScrollAccumulator {
+    remainder_px: f32,
+    last_event: Option<Instant>,
+}
+
+impl ScrollAccumulator {
+    fn consume(
+        &mut self,
+        delta: ScrollDelta,
+        phase: TouchPhase,
+        line_height: f32,
+        now: Instant,
+    ) -> i32 {
+        let idle_reset = self
+            .last_event
+            .is_some_and(|prev| now.saturating_duration_since(prev) > Duration::from_millis(250));
+        if matches!(phase, TouchPhase::Started) || idle_reset {
+            self.remainder_px = 0.0;
+        }
+        self.last_event = Some(now);
+
+        match delta {
+            ScrollDelta::Lines(p) => {
+                self.remainder_px = 0.0;
+                if p.y.abs() < f32::EPSILON {
+                    return 0;
+                }
+                let scaled = (p.y * 3.0).round() as i32;
+                if scaled == 0 {
+                    p.y.signum() as i32
+                } else {
+                    scaled
+                }
+            }
+            ScrollDelta::Pixels(p) => {
+                let py: f32 = p.y.into();
+                if py.abs() < f32::EPSILON {
+                    return 0;
+                }
+                // Clear stale remainder immediately on direction reversal so scroll feels crisp.
+                if (py > 0.0 && self.remainder_px < 0.0) || (py < 0.0 && self.remainder_px > 0.0) {
+                    self.remainder_px = 0.0;
+                }
+                self.remainder_px += py;
+                let step = line_height.max(12.0);
+                let lines = (self.remainder_px / step).trunc() as i32;
+                if lines != 0 {
+                    self.remainder_px -= lines as f32 * step;
+                }
+                lines
+            }
+        }
+    }
+}
 
 actions!(
     pawsh,
@@ -99,6 +161,9 @@ pub struct PawshApp {
     pub sessions: SessionManager,
     pub focus_handle: FocusHandle,
     pane_bounds: HashMap<PaneId, Rc<Cell<Bounds<Pixels>>>>,
+    scroll_accumulators: HashMap<PaneId, ScrollAccumulator>,
+    initial_layout_done: HashSet<SessionId>,
+    pending_resize_tasks: HashMap<SessionId, (TerminalSize, Task<()>)>,
     dragging_selection: Option<PaneId>,
     cursor_phase_start: Instant,
     sidebar_motion: AnimatedPresence,
@@ -151,6 +216,9 @@ impl PawshApp {
             sessions,
             focus_handle,
             pane_bounds: HashMap::new(),
+            scroll_accumulators: HashMap::new(),
+            initial_layout_done: HashSet::new(),
+            pending_resize_tasks: HashMap::new(),
             dragging_selection: None,
             cursor_phase_start: Instant::now(),
             sidebar_motion,
@@ -182,6 +250,94 @@ impl PawshApp {
         }
 
         app
+    }
+
+    /// Schedules a PTY/engine resize safely:
+    /// - Never fires intermediate resizes while the sidebar glide animation is running.
+    /// - Applies the very first layout for a freshly spawned session immediately (0ms).
+    /// - Debounces subsequent live resizes (~85ms) so dragging window edges, toggling the
+    ///   sidebar, or rapid font zooming emits ONE clean `SIGWINCH` instead of a prompt storm.
+    fn schedule_session_resize(
+        &mut self,
+        session_id: SessionId,
+        measured: TerminalSize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_motion.is_animating() {
+            self.pending_resize_tasks.remove(&session_id);
+            return;
+        }
+
+        let Some(current_size) = self.state.sessions.get(&session_id).map(|s| s.snapshot.size)
+        else {
+            self.pending_resize_tasks.remove(&session_id);
+            return;
+        };
+
+        if measured == current_size {
+            self.pending_resize_tasks.remove(&session_id);
+            return;
+        }
+
+        if !self.initial_layout_done.contains(&session_id) {
+            self.initial_layout_done.insert(session_id);
+            self.pending_resize_tasks.remove(&session_id);
+            self.apply_session_resize_now(session_id, measured, cx);
+            return;
+        }
+
+        // Preserve an in-flight debounce timer targeting this exact size so the 33ms
+        // cursor ticker never starves the resize.
+        if self
+            .pending_resize_tasks
+            .get(&session_id)
+            .is_some_and(|(target, _)| *target == measured)
+        {
+            return;
+        }
+
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESIZE_DEBOUNCE).await;
+            let _ = this.update(cx, |app, cx| {
+                app.commit_pending_resize(session_id, measured, cx);
+            });
+        });
+        self.pending_resize_tasks
+            .insert(session_id, (measured, task));
+    }
+
+    fn commit_pending_resize(
+        &mut self,
+        session_id: SessionId,
+        measured: TerminalSize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_motion.is_animating() {
+            return;
+        }
+        let matches_pending = self
+            .pending_resize_tasks
+            .get(&session_id)
+            .is_some_and(|(target, _)| *target == measured);
+        if !matches_pending {
+            return;
+        }
+        self.pending_resize_tasks.remove(&session_id);
+        self.apply_session_resize_now(session_id, measured, cx);
+    }
+
+    fn apply_session_resize_now(
+        &mut self,
+        session_id: SessionId,
+        measured: TerminalSize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(snap) = self.sessions.resize_session(session_id, measured)
+            && let Some(view) = self.state.sessions.get_mut(&session_id)
+        {
+            view.snapshot = snap;
+            cx.notify();
+        }
     }
 
     fn resolved_theme(&self) -> ResolvedTheme {
@@ -466,8 +622,11 @@ impl PawshApp {
             if let Some(sid) = removed.layout.session_for_pane(pane_id) {
                 self.sessions.close_session(sid);
                 self.state.sessions.remove(&sid);
+                self.initial_layout_done.remove(&sid);
+                self.pending_resize_tasks.remove(&sid);
             }
             self.pane_bounds.remove(&pane_id);
+            self.scroll_accumulators.remove(&pane_id);
         }
         if self.state.zoomed_pane.is_some_and(|zp| removed.layout.contains_pane(zp)) {
             self.state.zoomed_pane = None;
@@ -499,8 +658,11 @@ impl PawshApp {
         if let Some(sid) = self.state.tabs[tab_idx].layout.session_for_pane(pane_id) {
             self.sessions.close_session(sid);
             self.state.sessions.remove(&sid);
+            self.initial_layout_done.remove(&sid);
+            self.pending_resize_tasks.remove(&sid);
         }
         self.pane_bounds.remove(&pane_id);
+        self.scroll_accumulators.remove(&pane_id);
         if self.state.zoomed_pane == Some(pane_id) {
             self.state.zoomed_pane = None;
         }
@@ -536,6 +698,7 @@ impl PawshApp {
         view.connection_state = ConnectionState::Connecting;
 
         self.sessions.close_session(session_id);
+        self.pending_resize_tasks.remove(&session_id);
         self.start_session_transport(session_id, target, size, cx);
         cx.notify();
     }
@@ -1403,14 +1566,21 @@ impl PawshApp {
         event: &ScrollEvent,
         cx: &mut Context<Self>,
     ) {
+        // Belt-and-suspenders guard alongside `.occlude()` on overlays: ignore terminal scroll
+        // when a blocking modal (Quick Connect, Host Editor, Host Key, Auth) is active.
+        if !matches!(
+            self.state.active_modal,
+            ActiveModal::None | ActiveModal::Settings
+        ) {
+            return;
+        }
+
         let metrics = self.current_cell_metrics(session_id);
-        let delta_lines: i32 = match event.delta {
-            ScrollDelta::Lines(p) => (p.y * 3.0).round() as i32,
-            ScrollDelta::Pixels(p) => {
-                let py: f32 = p.y.into();
-                (py / metrics.line_height.max(1.0)).round() as i32
-            }
-        };
+        let delta_lines = self
+            .scroll_accumulators
+            .entry(pane_id)
+            .or_default()
+            .consume(event.delta, event.touch_phase, metrics.line_height, Instant::now());
         if delta_lines == 0 {
             return;
         }
@@ -1420,11 +1590,16 @@ impl PawshApp {
         };
         let mode = live.engine.lock().mode_flags();
 
+        // Forward wheel events to the PTY ONLY when the running app explicitly enables mouse
+        // reporting or is in the alternate screen buffer (e.g. vim/htop/less). On the primary
+        // shell buffer, scroll strictly adjusts Pawsh's scrollback viewport and never writes
+        // escape bytes into the live shell.
         if mode.intersects(
             TerminalModeFlags::MOUSE_REPORT_CLICK
                 | TerminalModeFlags::MOUSE_DRAG
                 | TerminalModeFlags::MOUSE_MOTION,
-        ) {
+        ) || mode.contains(TerminalModeFlags::ALT_SCREEN)
+        {
             let (col, row) = self.pane_local_cell(pane_id, session_id, event.position);
             let button = if delta_lines > 0 {
                 TermMouseButton::WheelUp
@@ -1753,6 +1928,10 @@ impl Render for PawshApp {
         let reduce_motion = cx.reduce_motion();
         self.sidebar_motion.set_open(self.state.sidebar_open);
         let sidebar_progress = self.sidebar_motion.tick(window, reduce_motion);
+        let sidebar_animating = self.sidebar_motion.is_animating();
+        if sidebar_animating {
+            self.pending_resize_tasks.clear();
+        }
         self.settings_motion
             .set_open(matches!(self.state.active_modal, ActiveModal::Settings));
         let settings_progress = self.settings_motion.tick(window, reduce_motion);
@@ -1776,6 +1955,8 @@ impl Render for PawshApp {
                     .overflow_hidden()
                     .opacity(sidebar_progress.clamp(0.0, 1.0))
                     .flex_shrink_0()
+                    .occlude()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(render_ssh_sidebar(&sidebar_props, &resolved, &on_ssh))
                     .into_any_element(),
             )
@@ -1861,21 +2042,16 @@ impl Render for PawshApp {
                             bounds.size.height.into(),
                             padding,
                         );
-                        if measured.cols != current_size.cols
-                            || measured.rows != current_size.rows
-                            || measured.cell_width_px != current_size.cell_width_px
-                            || measured.cell_height_px != current_size.cell_height_px
+                        if !sidebar_animating
+                            && (measured.cols != current_size.cols
+                                || measured.rows != current_size.rows
+                                || measured.cell_width_px != current_size.cell_width_px
+                                || measured.cell_height_px != current_size.cell_height_px)
                         {
                             let target_entity = resize_handle.clone();
                             cx.spawn(async move |cx| {
                                 target_entity.update(cx, |app, cx| {
-                                    if let Some(snap) =
-                                        app.sessions.resize_session(session_id, measured)
-                                        && let Some(view) = app.state.sessions.get_mut(&session_id)
-                                    {
-                                        view.snapshot = snap;
-                                        cx.notify();
-                                    }
+                                    app.schedule_session_resize(session_id, measured, cx);
                                 });
                             })
                             .detach();
@@ -1912,6 +2088,7 @@ impl Render for PawshApp {
                         });
                     })
                     .on_scroll(move |ev, _window, cx| {
+                        cx.stop_propagation();
                         wheel_entity.update(cx, |app, cx| {
                             app.on_pane_scroll_wheel(pane_id, session_id, ev, cx);
                         });
@@ -2003,7 +2180,7 @@ impl Render for PawshApp {
             root = root.child(sb);
         }
 
-        // 6. Status-bar quick popovers (Z4 anchored above bottom right status bar; animated internally)
+        // 6. Status-bar quick popovers (Z4 anchored above bottom right status bar; occluded & animated)
         match self.state.settings_ui.active_popover {
             StatusPopover::ThemeSwitcher => {
                 root = root.child(
@@ -2011,6 +2188,8 @@ impl Render for PawshApp {
                         .absolute()
                         .right(px(96.0))
                         .bottom(px(window_effects::STATUSBAR_HEIGHT + 6.0))
+                        .occlude()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .child(render_theme_popover(
                             &self.state.themes,
                             &self.state.config.active_theme,
@@ -2025,6 +2204,8 @@ impl Render for PawshApp {
                         .absolute()
                         .right(px(12.0))
                         .bottom(px(window_effects::STATUSBAR_HEIGHT + 6.0))
+                        .occlude()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .child(render_acrylic_popover(
                             &self.state.config.acrylic,
                             &resolved,
@@ -2035,7 +2216,7 @@ impl Render for PawshApp {
             StatusPopover::None => {}
         }
 
-        // 7. Right-docked 420px Live Settings Slide-Over (smoothly animated open/close glide)
+        // 7. Right-docked 420px Live Settings Slide-Over (occluded so scroll/clicks never leak to terminal)
         let bottom_inset = if self.state.config.acrylic.show_status_bar {
             px(window_effects::STATUSBAR_HEIGHT)
         } else {
@@ -2053,6 +2234,8 @@ impl Render for PawshApp {
                     .bottom(bottom_inset)
                     .w(px(panel_w))
                     .opacity(settings_progress.clamp(0.0, 1.0))
+                    .occlude()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(render_settings_panel(
                         &self.state.settings_ui,
                         &self.state.config,
@@ -2063,54 +2246,74 @@ impl Render for PawshApp {
             );
         }
 
-        // 8. Z4/Z5 SSH Modals (full-window scrim fade-in; inner dialog cards use `animate_modal_enter`)
+        // 8. Z4/Z5 SSH Modals (occluded full-window scrim fade-in; inner dialog cards use `animate_modal_enter`)
         match &self.state.active_modal {
             ActiveModal::QuickConnect => {
                 root = root.child(animate_fade_in(
                     "quick-connect-modal-enter",
                     DURATION_MODAL,
-                    div().absolute().inset_0().child(render_quick_connect_modal(
-                        &self.state.ssh_ui,
-                        &saved_profiles,
-                        &self.state.imported_ssh_profiles,
-                        &resolved,
-                        &on_ssh,
-                    )),
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(render_quick_connect_modal(
+                            &self.state.ssh_ui,
+                            &saved_profiles,
+                            &self.state.imported_ssh_profiles,
+                            &resolved,
+                            &on_ssh,
+                        )),
                 ));
             }
             ActiveModal::HostEditor { .. } => {
                 root = root.child(animate_fade_in(
                     "host-editor-modal-enter",
                     DURATION_MODAL,
-                    div().absolute().inset_0().child(render_host_editor_modal(
-                        &self.state.ssh_ui,
-                        &resolved,
-                        &on_ssh,
-                    )),
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(render_host_editor_modal(
+                            &self.state.ssh_ui,
+                            &resolved,
+                            &on_ssh,
+                        )),
                 ));
             }
             ActiveModal::HostKeyPrompt(prompt) => {
                 root = root.child(animate_fade_in(
                     "host-key-modal-enter",
                     DURATION_MODAL,
-                    div().absolute().inset_0().child(render_host_key_modal(
-                        prompt,
-                        &self.state.ssh_ui,
-                        &resolved,
-                        &on_ssh,
-                    )),
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(render_host_key_modal(
+                            prompt,
+                            &self.state.ssh_ui,
+                            &resolved,
+                            &on_ssh,
+                        )),
                 ));
             }
             ActiveModal::AuthPrompt(prompt) => {
                 root = root.child(animate_fade_in(
                     "auth-modal-enter",
                     DURATION_MODAL,
-                    div().absolute().inset_0().child(render_auth_modal(
-                        prompt,
-                        &self.state.ssh_ui,
-                        &resolved,
-                        &on_ssh,
-                    )),
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(render_auth_modal(
+                            prompt,
+                            &self.state.ssh_ui,
+                            &resolved,
+                            &on_ssh,
+                        )),
                 ));
             }
             ActiveModal::None | ActiveModal::Settings => {}
@@ -2415,5 +2618,120 @@ mod tests {
         assert_eq!(p3.username, "deploy");
         assert_eq!(p3.host, "edge.internal");
         assert_eq!(p3.port, 2200);
+    }
+
+    #[test]
+    fn scroll_accumulator_smoothly_accumulates_subline_trackpad_pixels() {
+        let mut acc = ScrollAccumulator::default();
+        let t0 = Instant::now();
+        let lh = 18.0;
+
+        // Three small 5px trackpad ticks stay sub-line (no premature jump)
+        assert_eq!(
+            acc.consume(ScrollDelta::Pixels(point(px(0.0), px(5.0))), TouchPhase::Moved, lh, t0),
+            0
+        );
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(5.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(16),
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(5.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(32),
+            ),
+            0
+        );
+        // Fourth 5px tick crosses 18px -> scrolls exactly 1 line up (+1), retaining 2px remainder
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(5.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(48),
+            ),
+            1
+        );
+        // Next 36px flick scrolls exactly 2 lines (38px / 18px = 2, remainder 2px)
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(36.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(64),
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn scroll_accumulator_resets_on_direction_flip_and_touch_start() {
+        let mut acc = ScrollAccumulator::default();
+        let t0 = Instant::now();
+        let lh = 18.0;
+
+        // Build +14px upward remainder
+        assert_eq!(
+            acc.consume(ScrollDelta::Pixels(point(px(0.0), px(14.0))), TouchPhase::Moved, lh, t0),
+            0
+        );
+        // Flipping downward resets old +14px remainder instead of cancelling out
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(-18.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(16),
+            ),
+            -1
+        );
+        // New touch gesture resets stale remainder
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(12.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(32),
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume(
+                ScrollDelta::Pixels(point(px(0.0), px(10.0))),
+                TouchPhase::Started,
+                lh,
+                t0 + Duration::from_millis(48),
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn scroll_accumulator_handles_discrete_line_notches() {
+        let mut acc = ScrollAccumulator::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            acc.consume(ScrollDelta::Lines(point(0.0, 1.0)), TouchPhase::Moved, 18.0, t0),
+            3
+        );
+        assert_eq!(
+            acc.consume(ScrollDelta::Lines(point(0.0, -1.0)), TouchPhase::Moved, 18.0, t0),
+            -3
+        );
+        assert_eq!(
+            acc.consume(ScrollDelta::Lines(point(0.0, 0.1)), TouchPhase::Moved, 18.0, t0),
+            1
+        );
+        assert_eq!(
+            acc.consume(ScrollDelta::Lines(point(0.0, 0.0)), TouchPhase::Moved, 18.0, t0),
+            0
+        );
     }
 }
