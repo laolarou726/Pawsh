@@ -4192,7 +4192,7 @@ name = "pawsh-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "futures",
+ "dirs 7.0.0",
  "gpui",
  "gpui_platform",
  "parking_lot",

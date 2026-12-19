@@ -3,5 +3,5 @@
 pub mod engine;
 pub mod pty;
 
-pub use engine::TerminalEngine;
+pub use engine::{DEFAULT_SCROLLBACK_LINES, TerminalEngine};
 pub use pty::LocalPtyTransport;

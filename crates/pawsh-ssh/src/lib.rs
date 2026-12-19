@@ -6,7 +6,7 @@ pub mod prompts;
 pub mod ssh_config;
 pub mod transport;
 
-pub use known_hosts::{KnownHostMatch, KnownHostsError, KnownHostsStore};
+pub use known_hosts::{HostKeyVerification, KnownHostMatch, KnownHostsError, KnownHostsStore};
 pub use prompts::SshPromptBroker;
 pub use ssh_config::{SshConfigError, SshConfigLoader};
-pub use transport::SshTransport;
+pub use transport::{DEFAULT_CONNECT_TIMEOUT, SshTransport};

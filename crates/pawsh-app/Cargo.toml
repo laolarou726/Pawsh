@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-futures.workspace = true
+dirs.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 parking_lot.workspace = true
