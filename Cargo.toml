@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pawsh-core",
+    "crates/pawsh-config",
+    "crates/pawsh-term",
+    "crates/pawsh-ssh",
+    "crates/pawsh-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Pawsh Contributors"]
+
+[workspace.dependencies]
+# Workspace crates
+pawsh-core = { path = "crates/pawsh-core" }
+pawsh-config = { path = "crates/pawsh-config" }
+pawsh-term = { path = "crates/pawsh-term" }
+pawsh-ssh = { path = "crates/pawsh-ssh" }
+
+# UI framework (GPUI 0.3 + cross-platform backend; runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "wayland", "x11"] }
+
+# Terminal emulation & cross-platform local PTY
+alacritty_terminal = "0.26.0"
+vte = "0.15.0"
+portable-pty = "0.9.0"
+
+# Pure-Rust / ring-backed cross-platform async SSH (no OpenSSL / libssh2 / CMake dependency)
+russh = { version = "0.66.2", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-cbc",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "kex-mlkem-nistp",
+    "key-ecdsa",
+    "key-mldsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+ssh-key = { version = "0.7.0", features = ["alloc", "std", "ed25519", "rsa", "ecdsa", "encryption", "sha2"] }
+
+# Async runtime & concurrency
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
+futures = "0.3"
+async-trait = "0.1"
+parking_lot = "0.12"
+
+# Config, serialization, errors, logging & utilities
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+dirs = "7.0"
+anyhow = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+bitflags = { version = "2.6", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }

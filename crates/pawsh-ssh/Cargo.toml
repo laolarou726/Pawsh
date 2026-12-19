@@ -1,0 +1,19 @@
+[package]
+name = "pawsh-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Pure-Rust cross-platform async SSH transport (russh), ~/.ssh/config parser, and known_hosts verification for Pawsh"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+dirs.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+russh.workspace = true
+ssh-key.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "pawsh-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "VT/ANSI terminal emulation engine (alacritty_terminal) and cross-platform local PTY transport (portable-pty)"
+
+[dependencies]
+alacritty_terminal.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+portable-pty.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+vte.workspace = true
