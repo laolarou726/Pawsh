@@ -37,9 +37,9 @@ Pawsh is structured as a modular Cargo workspace:
 | `crates/pawsh-config` | `AppConfig`, all 8 curated built-in themes, `ThemeRegistry` (duplicate/reset/TOML & JSON import/export), WCAG contrast math, and atomic `ConfigStore`. |
 | `crates/pawsh-term` | `TerminalEngine` (`alacritty_terminal` + `vte`) and cross-platform `LocalPtyTransport` (`portable-pty`). |
 | `crates/pawsh-ssh` | `SshTransport` (`russh` + `tokio`), `SshConfigLoader` (`~/.ssh/config`), `KnownHostsStore`, and non-blocking `SshPromptBroker`. |
-| `crates/pawsh-app` | GPUI 0.3 desktop binary (`pawsh`): `SessionManager`, `TerminalCanvas`, `window_effects`, `theme_runtime`, `chrome/`, `ssh_ui/`, and `settings/`. |
+| `crates/pawsh-app` | GPUI 0.3 desktop binary (`pawsh`): `SessionManager`, `TerminalCanvas`, `window_effects`, `theme_runtime`, `assets`/`icons`, `motion`, `chrome/`, `ssh_ui/`, and `settings/`. |
 
-See [`docs/architecture.md`](docs/architecture.md) and [`docs/design-spec.md`](docs/design-spec.md) for deep technical and visual specifications.
+Workspace metadata: `v0.1.0`, Rust edition `2024` ([`Cargo.toml`](Cargo.toml)). See [`docs/architecture.md`](docs/architecture.md) and [`docs/design-spec.md`](docs/design-spec.md) for deep technical and visual specifications.
 
 ---
 
@@ -70,12 +70,24 @@ cargo run -p pawsh-app --bin pawsh
 
 ### Startup CLI Flags
 
+| Flag | Description |
+| :--- | :--- |
+| `--theme <id>` | Override active theme (`pawsh-obsidian`, `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `dracula`, `nord`, `rose-pine`, `gruvbox-dark`). |
+| `--backdrop <mode>` | Override backdrop mode (`acrylic` / `blur` / `blurred`, `transparent` / `glass`, `opaque` / `solid`). |
+| `--opacity <0.45..1.0>` | Override window opacity. |
+| `--open-settings` | Open the Live Theme & Color Settings panel on launch. |
+| `--settings-tab <tab>` | Open Settings directly to a tab (`themes`, `colors`, `acrylic` / `appearance`, `terminal` / `typography`). |
+| `--open-sidebar` / `--no-sidebar` | Force the SSH & Sessions sidebar visible or hidden on launch. |
+| `--open-quick-connect` | Open Quick Connect & Command Palette on launch. |
+| `--cmd <command>` | Run an initial command in the startup local shell. |
+| `-h`, `--help` | Print CLI usage and exit. |
+
 ```bash
 pawsh --help
 pawsh --theme catppuccin-latte --open-settings
 pawsh --theme tokyo-night --settings-tab colors --open-sidebar
 pawsh --backdrop acrylic --opacity 0.80 --cmd "ls -la"
-pawsh --open-quick-connect
+pawsh --open-quick-connect --no-sidebar
 ```
 
 ---
@@ -88,21 +100,22 @@ On **macOS**, shortcuts use `Cmd` so `Ctrl+A..Z` pass uninterrupted to the shell
 | :--- | :--- | :--- |
 | New Local Shell Tab | `Cmd+T` | `Ctrl+Shift+T` |
 | Close Active Pane / Tab | `Cmd+W` / `Cmd+Shift+W` | `Ctrl+Shift+W` / `Ctrl+Alt+W` |
-| Next / Previous Tab | `Cmd+]` / `Cmd+[` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Next / Previous Tab | `Cmd+]` / `Cmd+[` (`Ctrl+Tab` / `Ctrl+Shift+Tab`) | `Ctrl+Tab` / `Ctrl+Shift+Tab` (`Ctrl+PgDn` / `Ctrl+PgUp`) |
 | Jump to Tab 1–9 | `Cmd+1`..`Cmd+9` | `Alt+1`..`Alt+9` |
 | Split Right / Split Down | `Cmd+D` / `Cmd+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
 | Zoom / Restore Pane | `Cmd+Shift+Enter` | `Ctrl+Shift+Enter` |
-| Quick Connect & Command Palette | `Cmd+K` | `Ctrl+Shift+K` |
+| Quick Connect & Command Palette | `Cmd+K` / `Cmd+Shift+P` | `Ctrl+Shift+K` / `Ctrl+Shift+P` |
 | Toggle SSH & Sessions Sidebar | `Cmd+B` | `Ctrl+Shift+B` |
 | New SSH Host Modal | `Cmd+Shift+H` | `Ctrl+Shift+H` |
 | Reconnect Active SSH Session | `Cmd+Shift+R` | `Ctrl+Shift+R` |
 | Live Theme & Color Settings | `Cmd+,` | `Ctrl+,` |
 | Quick Theme Switcher Popover | `Cmd+Alt+T` | `Ctrl+Alt+T` |
 | Cycle Backdrop (`Acrylic`/`Transparent`/`Opaque`) | `Cmd+Alt+U` | `Ctrl+Alt+U` |
-| Font Zoom In / Out / Reset | `Cmd+=` / `Cmd+-` / `Cmd+0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Font Zoom In / Out / Reset | `Cmd+=` (`Cmd++`) / `Cmd+-` / `Cmd+0` | `Ctrl+=` (`Ctrl+Shift+=`) / `Ctrl+-` (`Ctrl+Shift+-`) / `Ctrl+0` |
 | Copy / Paste | `Cmd+C` / `Cmd+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
 | Clear Scrollback | `Cmd+Shift+L` | `Ctrl+Shift+L` |
 | Scroll Page Up / Down / Bottom | `Shift+PgUp` / `Shift+PgDn` / `Shift+End` | `Shift+PgUp` / `Shift+PgDn` / `Shift+End` |
+| Quit | `Cmd+Q` | `Ctrl+Shift+Q` |
 
 ---
 
@@ -115,3 +128,9 @@ Pawsh stores human-readable TOML settings and custom themes in your OS configura
 - **Windows:** `%APPDATA%\pawsh\`
 
 Files: `config.toml` and `themes/<theme-id>.toml`.
+
+---
+
+## License
+
+Dual-licensed under `MIT OR Apache-2.0` (see [`Cargo.toml`](Cargo.toml)).
