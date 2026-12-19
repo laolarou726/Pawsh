@@ -1,23 +1,249 @@
 //! GPU-accelerated custom GPUI [`Element`] terminal grid canvas (`TerminalCanvas`),
+//! ordered multi-font fallback chain resolution (Icon → English → CJK → Emoji),
 //! dynamic monospace font metrics, batched background quad & text-run painting,
-//! cursor rendering, thin overlay scrollbar, coordinate mapping, and keystroke translation.
+//! smooth breathing cursor rendering, thin overlay scrollbar, and input translation.
 
 use crate::theme_runtime::ResolvedTheme;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Element, ElementId, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement,
     Keystroke, LayoutId, PaintQuad, ParentElement, Pixels, Point, ShapedLine, SharedString,
-    StrikethroughStyle, Style, Styled, TextAlign, TextRun, UnderlineStyle, Window, div, fill,
-    outline, point, px, relative, size, transparent_black,
+    StrikethroughStyle, Style, Styled, TextAlign, TextRun, UnderlineStyle, Window,
+    WindowTextSystem, div, fill, outline, point, px, relative, size, transparent_black,
 };
 use pawsh_config::TerminalSettings;
 use pawsh_core::{
     CellFlags, ColorSpec, CursorShape, KeyCode, Modifiers, SelectionPoint, TerminalCell,
     TerminalInputEvent, TerminalSelection, TerminalSize, TerminalSnapshot,
 };
+use std::collections::{HashMap, HashSet};
 use std::panic::Location;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// Safety net monospace, CJK, and emoji families appended after the user's ordered font chain.
+const SAFETY_FALLBACK_FONTS: &[&str] = &[
+    "JetBrains Mono",
+    "SF Mono",
+    "Menlo",
+    "Cascadia Code",
+    "Cascadia Mono",
+    "Consolas",
+    "DejaVu Sans Mono",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "Noto Sans Mono CJK SC",
+    "Apple Color Emoji",
+    "Segoe UI Emoji",
+    "Noto Color Emoji",
+    "Monospace",
+];
+
+/// Resolved primary Latin monospace anchor + ordered fallback cascade list for GPUI shaping.
+///
+/// On macOS CoreText (`gpui_platform_apple`), `load_family` requires the primary `Font.family`
+/// to contain a Latin `'m'` glyph (icon-only fonts such as `Symbols Nerd Font Mono` lack `'m'`,
+/// so setting them directly as `Font.family` causes GPUI to fall back to `.AppleSystemUIFont`).
+/// [`ResolvedFontPlan`] solves this cleanly for ANY user priority order (including placing an
+/// icon font at index `0` ahead of English and Chinese fonts):
+/// - Picks the first installed font capable of rendering `'m'` as `primary_family` (guaranteeing
+///   accurate monospace `cell_width` and never silently falling back to the proportional UI font).
+/// - Places all higher-priority icon/symbol fonts (before `primary_family`) **first** in
+///   `fallback_families`, followed by all remaining fonts in exact user priority order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedFontPlan {
+    pub primary_family: String,
+    pub fallback_families: Vec<String>,
+}
+
+/// Pure, testable multi-font chain planner that filters uninstalled families, preserves exact
+/// user priority order, and selects a Latin-`'m'`-capable anchor while keeping higher-priority
+/// icon-only fonts at the front of `fallback_families`.
+pub fn build_effective_font_plan<FInstalled, FHasLatinM>(
+    user_chain: &[String],
+    safety_fallbacks: &[&str],
+    mut resolve_installed: FInstalled,
+    mut has_latin_m: FHasLatinM,
+) -> ResolvedFontPlan
+where
+    FInstalled: FnMut(&str) -> Option<String>,
+    FHasLatinM: FnMut(&str) -> bool,
+{
+    let mut ordered_installed: Vec<String> = Vec::new();
+    let mut seen_lower: HashSet<String> = HashSet::new();
+
+    for candidate in user_chain
+        .iter()
+        .map(String::as_str)
+        .chain(safety_fallbacks.iter().copied())
+    {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(exact_name) = resolve_installed(trimmed) else {
+            continue;
+        };
+        let key = exact_name.to_ascii_lowercase();
+        if seen_lower.insert(key) {
+            ordered_installed.push(exact_name);
+        }
+    }
+
+    if ordered_installed.is_empty() {
+        let fallback_primary = user_chain
+            .iter()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
+            .unwrap_or("Menlo")
+            .to_string();
+        return ResolvedFontPlan {
+            primary_family: fallback_primary,
+            fallback_families: Vec::new(),
+        };
+    }
+
+    // Find the highest-priority font that actually supports Latin `'m'` metrics.
+    let anchor_idx = ordered_installed
+        .iter()
+        .position(|name| has_latin_m(name))
+        .unwrap_or(0);
+
+    let primary_family = ordered_installed[anchor_idx].clone();
+    // Preserve exact user priority for every other font (icon-only fonts placed ahead of
+    // `anchor_idx` sit at the very front of the CoreText/DirectWrite/Fontconfig cascade list!).
+    let fallback_families = ordered_installed
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| (i != anchor_idx).then_some(name))
+        .collect();
+
+    ResolvedFontPlan {
+        primary_family,
+        fallback_families,
+    }
+}
+
+/// Cached lowercase → canonical system font name map (enumerated once per process).
+fn cached_system_font_map(text_system: &WindowTextSystem) -> &'static HashMap<String, String> {
+    static FONT_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    FONT_MAP.get_or_init(|| {
+        let mut map = HashMap::new();
+        for name in text_system.all_font_names() {
+            map.entry(name.to_ascii_lowercase()).or_insert(name);
+        }
+        map
+    })
+}
+
+/// GPUI's built-in UI fallback stack names (`gpui/src/text_system.rs`).
+/// If resolving a candidate font returns one of these when not explicitly requested,
+/// the platform text system rejected the font (e.g. icon-only font missing `'m'` on CoreText).
+const GPUI_FALLBACK_SENTINELS: &[&str] = &[
+    ".ZedMono",
+    ".ZedSans",
+    ".SystemUIFont",
+    "Helvetica",
+    "Segoe UI",
+    "Ubuntu",
+    "Adwaita Sans",
+    "Cantarell",
+    "Noto Sans",
+    "DejaVu Sans",
+    "Arial",
+];
+
+/// Resolves an ordered user font chain against the live GPUI `WindowTextSystem`.
+pub fn resolve_window_font_plan(
+    user_chain: &[String],
+    text_system: &WindowTextSystem,
+) -> ResolvedFontPlan {
+    let sys_map = cached_system_font_map(text_system);
+
+    build_effective_font_plan(
+        user_chain,
+        SAFETY_FALLBACK_FONTS,
+        |candidate| {
+            if sys_map.is_empty() {
+                Some(candidate.to_string())
+            } else {
+                sys_map.get(&candidate.to_ascii_lowercase()).cloned()
+            }
+        },
+        |family| {
+            let probe = gpui::font(family.to_string());
+            let id = text_system.resolve_font(&probe);
+            // If `load_family` failed (e.g. icon-only font missing Latin `'m'` on macOS CoreText),
+            // GPUI falls back to its proportional UI fallback stack (Helvetica / Segoe UI / etc.).
+            // Reject such silent fallbacks so the icon font moves to index 0 of `fallback_families`
+            // while the next Latin-capable monospace font serves as `primary_family`.
+            if let Some(resolved) = text_system.get_font_for_id(id)
+                && !resolved.family.eq_ignore_ascii_case(family)
+                && GPUI_FALLBACK_SENTINELS
+                    .iter()
+                    .any(|sentinel| resolved.family.eq_ignore_ascii_case(sentinel))
+            {
+                return false;
+            }
+            text_system
+                .advance(id, px(14.0), 'm')
+                .map(|adv| f32::from(adv.width) > 1.0)
+                .unwrap_or(false)
+        },
+    )
+}
+
+/// Builds a GPUI [`Font`] from a [`ResolvedFontPlan`] with the requested bold/italic styling.
+pub fn font_from_plan(plan: &ResolvedFontPlan, bold: bool, italic: bool) -> Font {
+    Font {
+        family: SharedString::from(plan.primary_family.clone()),
+        features: FontFeatures::default(),
+        fallbacks: (!plan.fallback_families.is_empty())
+            .then(|| FontFallbacks::from_fonts(plan.fallback_families.clone())),
+        weight: if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        },
+        style: if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+    }
+}
+
+/// Measures exact monospace [`CellMetrics`] for an ordered font chain via `WindowTextSystem`.
+pub fn measure_chain_cell_metrics(
+    user_chain: &[String],
+    font_size: f32,
+    line_height_mult: f32,
+    window: &Window,
+) -> (ResolvedFontPlan, CellMetrics) {
+    let clamped_size = font_size.clamp(9.0, 32.0);
+    let line_height = (clamped_size * line_height_mult.clamp(1.0, 1.8)).ceil();
+    let text_system = window.text_system();
+    let plan = resolve_window_font_plan(user_chain, text_system);
+    let base_font = font_from_plan(&plan, false, false);
+    let font_id = text_system.resolve_font(&base_font);
+    let cell_width = text_system
+        .advance(font_id, px(clamped_size), 'm')
+        .map(|adv| {
+            let w: f32 = adv.width.into();
+            if w > 1.0 { w } else { clamped_size * 0.6 }
+        })
+        .unwrap_or(clamped_size * 0.6);
+
+    (
+        plan,
+        CellMetrics {
+            cell_width,
+            line_height,
+            font_size: clamped_size,
+        },
+    )
+}
 
 /// Measured monospace glyph cell dimensions in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,9 +294,6 @@ pub fn pixel_to_cell(
 
 /// Translates a GPUI [`Keystroke`] into a [`TerminalInputEvent`] suitable for
 /// `pawsh_term::TerminalEngine::encode_input`.
-///
-/// Returns `None` for OS command shortcuts (`platform` / Cmd / Super) so application
-/// hotkeys are not forwarded to the shell.
 pub fn keystroke_to_terminal_input(keystroke: &Keystroke) -> Option<TerminalInputEvent> {
     let m = &keystroke.modifiers;
 
@@ -174,16 +397,29 @@ pub fn keystroke_to_terminal_input(keystroke: &Keystroke) -> Option<TerminalInpu
     None
 }
 
+/// Returns `true` if `ch` sits in Private Use Area / Nerd Font / Powerline icon ranges
+/// so segment shaping positions icons precisely on their cell column without drift.
+#[inline]
+fn is_pua_or_icon_glyph(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
+    )
+}
+
 /// High-performance custom GPUI [`Element`] that renders a [`TerminalSnapshot`] directly
-/// using batched background quads, shaped monospace text runs, crisp cursors, and a thin
-/// overlay scrollback indicator.
+/// using ordered multi-font fallback shaping, batched background quads, smooth cursors,
+/// and a thin overlay scrollback indicator.
 pub struct TerminalCanvas {
     id: ElementId,
     snapshot: Arc<TerminalSnapshot>,
     theme: ResolvedTheme,
     settings: TerminalSettings,
+    font_chain_override: Option<Vec<String>>,
     focused: bool,
     cursor_blink_visible: bool,
+    cursor_opacity: f32,
     bold_as_bright: bool,
     on_resize: Option<Rc<dyn Fn(TerminalSize)>>,
 }
@@ -200,11 +436,28 @@ impl TerminalCanvas {
             snapshot: snapshot.into(),
             theme,
             settings,
+            font_chain_override: None,
             focused: true,
             cursor_blink_visible: true,
+            cursor_opacity: 1.0,
             bold_as_bright: true,
             on_resize: None,
         }
+    }
+
+    /// Overrides the ordered font fallback chain (defaults to `self.settings.font_chain()`).
+    pub fn with_font_chain(mut self, chain: Vec<String>) -> Self {
+        self.font_chain_override = Some(chain);
+        self
+    }
+
+    /// Appends explicit fallback font families after `settings.font_family`.
+    pub fn with_font_fallbacks(mut self, fallbacks: Vec<String>) -> Self {
+        let mut chain = Vec::with_capacity(fallbacks.len() + 1);
+        chain.push(self.settings.font_family.clone());
+        chain.extend(fallbacks);
+        self.font_chain_override = Some(chain);
+        self
     }
 
     pub fn focused(mut self, focused: bool) -> Self {
@@ -214,6 +467,12 @@ impl TerminalCanvas {
 
     pub fn cursor_blink_visible(mut self, visible: bool) -> Self {
         self.cursor_blink_visible = visible;
+        self
+    }
+
+    /// Smooth cursor opacity (`0.0..=1.0`), driven by `motion::cursor_opacity` for breathing blink.
+    pub fn cursor_opacity(mut self, opacity: f32) -> Self {
+        self.cursor_opacity = opacity.clamp(0.0, 1.0);
         self
     }
 
@@ -229,58 +488,15 @@ impl TerminalCanvas {
         self
     }
 
-    fn build_font(&self, bold: bool, italic: bool) -> Font {
-        let mut fallback_families = vec![
-            "JetBrains Mono".to_string(),
-            "SF Mono".to_string(),
-            "Cascadia Mono".to_string(),
-            "Menlo".to_string(),
-            "Consolas".to_string(),
-            "Monospace".to_string(),
-        ];
-        fallback_families.retain(|f| f != &self.settings.font_family);
-
-        Font {
-            family: SharedString::from(self.settings.font_family.clone()),
-            features: FontFeatures::default(),
-            fallbacks: Some(FontFallbacks::from_fonts(fallback_families)),
-            weight: if bold {
-                FontWeight::BOLD
-            } else {
-                FontWeight::NORMAL
-            },
-            style: if italic {
-                FontStyle::Italic
-            } else {
-                FontStyle::Normal
-            },
-        }
-    }
-
-    fn measure_cell_metrics(&self, window: &Window) -> CellMetrics {
-        let font_size = self.settings.font_size.clamp(9.0, 32.0);
-        let line_height = (font_size * self.settings.line_height.clamp(1.0, 1.8)).ceil();
-        let base_font = self.build_font(false, false);
-        let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&base_font);
-        let cell_width = text_system
-            .advance(font_id, px(font_size), 'm')
-            .map(|adv| {
-                let w: f32 = adv.width.into();
-                if w > 1.0 { w } else { font_size * 0.6 }
-            })
-            .unwrap_or(font_size * 0.6);
-
-        CellMetrics {
-            cell_width,
-            line_height,
-            font_size,
-        }
+    fn effective_font_chain(&self) -> Vec<String> {
+        self.font_chain_override
+            .clone()
+            .unwrap_or_else(|| self.settings.font_chain())
     }
 }
 
 /// Pre-shaped segment anchored at a specific grid origin so both fast full-row runs
-/// and wide-character / cursor-override glyphs stay locked to exact columns.
+/// and wide-character / icon / cursor-override glyphs stay locked to exact columns.
 struct PaintedTextSegment {
     origin: Point<Pixels>,
     line: ShapedLine,
@@ -334,7 +550,13 @@ impl Element for TerminalCanvas {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
-        let metrics = self.measure_cell_metrics(window);
+        let user_chain = self.effective_font_chain();
+        let (font_plan, metrics) = measure_chain_cell_metrics(
+            &user_chain,
+            self.settings.font_size,
+            self.settings.line_height,
+            window,
+        );
         let padding = self.theme.acrylic.terminal_padding;
         let bounds_w: f32 = bounds.size.width.into();
         let bounds_h: f32 = bounds.size.height.into();
@@ -360,10 +582,10 @@ impl Element for TerminalCanvas {
         let selection = self.snapshot.selection;
         let display_offset = self.snapshot.display_offset;
 
-        let font_regular = self.build_font(false, false);
-        let font_bold = self.build_font(true, false);
-        let font_italic = self.build_font(false, true);
-        let font_bold_italic = self.build_font(true, true);
+        let font_regular = font_from_plan(&font_plan, false, false);
+        let font_bold = font_from_plan(&font_plan, true, false);
+        let font_italic = font_from_plan(&font_plan, false, true);
+        let font_bold_italic = font_from_plan(&font_plan, true, true);
 
         let mut bg_quads = Vec::with_capacity(rows * 2);
         let mut text_segments = Vec::with_capacity(rows);
@@ -396,17 +618,17 @@ impl Element for TerminalCanvas {
                 ));
             }
 
-            // 2) Shape visible text runs for this row.
-            let has_wide_or_combining = row_cells.iter().any(|c| {
+            // 2) Shape visible text runs for this row (fast path vs wide/CJK/icon column-anchored path).
+            let needs_segmented_shaping = row_cells.iter().any(|c| {
                 c.flags.intersects(
                     CellFlags::WIDE_CHAR
                         | CellFlags::WIDE_CHAR_SPACER
                         | CellFlags::LEADING_WIDE_CHAR_SPACER,
                 ) || c.zerowidth.is_some()
+                    || is_pua_or_icon_glyph(c.ch)
             });
 
-            if !has_wide_or_combining {
-                // Fast path: single shaped line for the entire row, locked to `cell_width`.
+            if !needs_segmented_shaping {
                 if let Some((text, runs)) = build_narrow_row_runs(
                     row_cells,
                     row,
@@ -431,7 +653,6 @@ impl Element for TerminalCanvas {
                     });
                 }
             } else {
-                // Wide-char / combining-mark path: segment around wide cells so every column aligns.
                 let segments = build_mixed_width_segments(
                     row_cells,
                     row,
@@ -445,7 +666,7 @@ impl Element for TerminalCanvas {
                     &font_bold_italic,
                 );
                 for seg in segments {
-                    let force_w = if seg.is_wide {
+                    let force_w = if seg.is_wide_or_icon {
                         None
                     } else {
                         Some(px(metrics.cell_width))
@@ -466,6 +687,11 @@ impl Element for TerminalCanvas {
         }
 
         // 3) Build cursor quad (+ inverse glyph overlay for solid Block cursor).
+        let effective_cursor_alpha = if !self.cursor_blink_visible {
+            0.0
+        } else {
+            self.cursor_opacity
+        };
         let (cursor_quad, cursor_glyph) = build_cursor_visual(
             &self.snapshot,
             &self.theme,
@@ -476,7 +702,7 @@ impl Element for TerminalCanvas {
             cols,
             rows,
             self.focused,
-            self.cursor_blink_visible,
+            effective_cursor_alpha,
             &font_regular,
             &font_bold,
             &font_italic,
@@ -516,15 +742,12 @@ impl Element for TerminalCanvas {
         };
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            // Base Z1 translucent terminal wash
             window.paint_quad(fill(bounds, term_bg));
 
-            // Batched cell background quads (non-default / inverse / selection fills)
             for quad in prepaint.bg_quads.drain(..) {
                 window.paint_quad(quad);
             }
 
-            // Shaped monospace text lines
             for seg in &prepaint.text_segments {
                 let _ = seg.line.paint(
                     seg.origin,
@@ -536,7 +759,6 @@ impl Element for TerminalCanvas {
                 );
             }
 
-            // Cursor quad + solid block cursor glyph legibility pass
             if let Some(quad) = prepaint.cursor_quad.take() {
                 window.paint_quad(quad);
             }
@@ -551,12 +773,10 @@ impl Element for TerminalCanvas {
                 );
             }
 
-            // Thin overlay scrollbar thumb
             if let Some(scrollbar) = prepaint.scrollbar_quad.take() {
                 window.paint_quad(scrollbar);
             }
 
-            // Subtle dimming veil on unfocused split panes
             if let Some(veil) = unfocused_veil {
                 window.paint_quad(fill(bounds, veil));
             }
@@ -593,7 +813,6 @@ struct BgSpan {
     color: Hsla,
 }
 
-/// Resolves effective `(fg, bg, paint_bg)` for a single cell.
 #[inline]
 fn resolve_cell_colors(
     cell: &TerminalCell,
@@ -623,7 +842,6 @@ fn resolve_cell_colors(
     };
 
     let (fg, bg) = if is_inverse {
-        // Inverse swaps fg/bg and always paints an explicit opaque cell background.
         let inv_fg = if has_explicit_bg {
             raw_bg
         } else {
@@ -727,11 +945,23 @@ fn make_text_run(
     };
 
     let (underline_kind, underline_color) = if cell.flags.contains(CellFlags::UNDERCURL) {
-        (3u8, cell.underline_color.map(|u| theme.resolve_cell_color(&u, true, false, false)))
+        (
+            3u8,
+            cell.underline_color
+                .map(|u| theme.resolve_cell_color(&u, true, false, false)),
+        )
     } else if cell.flags.contains(CellFlags::DOUBLE_UNDERLINE) {
-        (2u8, cell.underline_color.map(|u| theme.resolve_cell_color(&u, true, false, false)))
+        (
+            2u8,
+            cell.underline_color
+                .map(|u| theme.resolve_cell_color(&u, true, false, false)),
+        )
     } else if cell.flags.contains(CellFlags::UNDERLINE) {
-        (1u8, cell.underline_color.map(|u| theme.resolve_cell_color(&u, true, false, false)))
+        (
+            1u8,
+            cell.underline_color
+                .map(|u| theme.resolve_cell_color(&u, true, false, false)),
+        )
     } else {
         (0u8, None)
     };
@@ -795,7 +1025,6 @@ fn build_narrow_row_runs(
     font_italic: &Font,
     font_bold_italic: &Font,
 ) -> Option<(String, Vec<TextRun>)> {
-    // Trim trailing default unstyled spaces to avoid unnecessary shaping work.
     let last_visible = row_cells.iter().rposition(|c| {
         c.ch != ' '
             || c.flags.intersects(
@@ -852,7 +1081,7 @@ fn build_narrow_row_runs(
 
 struct MixedWidthSegment {
     start_col: usize,
-    is_wide: bool,
+    is_wide_or_icon: bool,
     text: String,
     runs: Vec<TextRun>,
 }
@@ -881,7 +1110,9 @@ fn build_mixed_width_segments(
             continue;
         }
 
-        let is_wide = cell.flags.contains(CellFlags::WIDE_CHAR) || cell.zerowidth.is_some();
+        let is_wide_or_icon = cell.flags.contains(CellFlags::WIDE_CHAR)
+            || cell.zerowidth.is_some()
+            || is_pua_or_icon_glyph(cell.ch);
         let ch = if cell.ch == '\0' || cell.ch == '\n' || cell.ch == '\r' {
             ' '
         } else {
@@ -897,7 +1128,7 @@ fn build_mixed_width_segments(
                     | CellFlags::STRIKEOUT,
             );
 
-        if is_wide {
+        if is_wide_or_icon {
             if let Some((seg, _)) = current.take() {
                 segments.push(seg);
             }
@@ -920,7 +1151,7 @@ fn build_mixed_width_segments(
             );
             segments.push(MixedWidthSegment {
                 start_col: col,
-                is_wide: true,
+                is_wide_or_icon: true,
                 text,
                 runs: vec![run],
             });
@@ -961,7 +1192,7 @@ fn build_mixed_width_segments(
                 current = Some((
                     MixedWidthSegment {
                         start_col: col,
-                        is_wide: false,
+                        is_wide_or_icon: false,
                         text: ch.to_string(),
                         runs: vec![run],
                     },
@@ -989,7 +1220,7 @@ fn build_cursor_visual(
     cols: usize,
     rows: usize,
     focused: bool,
-    blink_visible: bool,
+    cursor_alpha: f32,
     font_regular: &Font,
     font_bold: &Font,
     font_italic: &Font,
@@ -1019,9 +1250,11 @@ fn build_cursor_visual(
     };
     let x = grid_left + cursor.col as f32 * metrics.cell_width;
     let y = grid_top + cursor.row as f32 * metrics.line_height;
-    let cell_rect = Bounds::new(point(px(x), px(y)), size(px(cell_w), px(metrics.line_height)));
+    let cell_rect = Bounds::new(
+        point(px(x), px(y)),
+        size(px(cell_w), px(metrics.line_height)),
+    );
 
-    // Unfocused pane always renders a crisp hollow 1px cursor outline (`design-spec.md` §2.4).
     if !focused || matches!(shape, CursorShape::HollowBlock) {
         return (
             Some(outline(cell_rect, theme.cursor, BorderStyle::Solid)),
@@ -1029,14 +1262,22 @@ fn build_cursor_visual(
         );
     }
 
-    if settings.cursor_blink && !blink_visible {
+    let effective_alpha = if settings.cursor_blink {
+        cursor_alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if effective_alpha <= 0.01 {
         return (None, None);
     }
 
+    let mut cursor_color = theme.cursor;
+    cursor_color.a *= effective_alpha;
+
     match shape {
         CursorShape::Block => {
-            let quad = fill(cell_rect, theme.cursor);
-            let glyph = cell.and_then(|c| {
+            let quad = fill(cell_rect, cursor_color);
+            let glyph = (effective_alpha > 0.55).then_some(cell).flatten().and_then(|c| {
                 if c.ch == ' ' || c.ch == '\0' || c.flags.contains(CellFlags::HIDDEN) {
                     return None;
                 }
@@ -1072,17 +1313,17 @@ fn build_cursor_visual(
                 point(px(x), px(y + 1.0)),
                 size(px(2.0), px((metrics.line_height - 2.0).max(2.0))),
             );
-            (Some(fill(beam_rect, theme.cursor)), None)
+            (Some(fill(beam_rect, cursor_color)), None)
         }
         CursorShape::Underline => {
             let bar_rect = Bounds::new(
                 point(px(x), px(y + metrics.line_height - 2.0)),
                 size(px(cell_w), px(2.0)),
             );
-            (Some(fill(bar_rect, theme.cursor)), None)
+            (Some(fill(bar_rect, cursor_color)), None)
         }
         CursorShape::HollowBlock => (
-            Some(outline(cell_rect, theme.cursor, BorderStyle::Solid)),
+            Some(outline(cell_rect, cursor_color, BorderStyle::Solid)),
             None,
         ),
         CursorShape::Hidden => (None, None),
@@ -1106,12 +1347,13 @@ fn build_scrollbar_quad(
 
     let thumb_h = ((visible_rows / total_lines) * track_h).clamp(24.0, track_h);
     let max_offset = snapshot.history_size.max(1) as f32;
-    // display_offset == 0 is bottom (fraction = 1.0); display_offset == history_size is top (0.0).
     let scroll_fraction = 1.0 - (snapshot.display_offset as f32 / max_offset).clamp(0.0, 1.0);
-    let thumb_y = Into::<f32>::into(bounds.origin.y) + track_pad + scroll_fraction * (track_h - thumb_h);
+    let thumb_y =
+        Into::<f32>::into(bounds.origin.y) + track_pad + scroll_fraction * (track_h - thumb_h);
 
     let thumb_w = if snapshot.display_offset > 0 { 6.0 } else { 4.0 };
-    let thumb_x = Into::<f32>::into(bounds.origin.x) + Into::<f32>::into(bounds.size.width) - thumb_w - 3.0;
+    let thumb_x =
+        Into::<f32>::into(bounds.origin.x) + Into::<f32>::into(bounds.size.width) - thumb_w - 3.0;
     let thumb_color = if snapshot.display_offset > 0 {
         theme.scrollbar_thumb_hover
     } else {
@@ -1119,15 +1361,17 @@ fn build_scrollbar_quad(
     };
 
     let mut quad = fill(
-        Bounds::new(point(px(thumb_x), px(thumb_y)), size(px(thumb_w), px(thumb_h))),
+        Bounds::new(
+            point(px(thumb_x), px(thumb_y)),
+            size(px(thumb_w), px(thumb_h)),
+        ),
         thumb_color,
     );
     quad.corner_radii = Corners::all(px(thumb_w * 0.5));
     Some(quad)
 }
 
-/// Renders a placeholder terminal viewport surface (preserved for Phase 2 compatibility
-/// with `main.rs` until Phase 3 wires live [`TerminalCanvas`] instances into every pane).
+/// Renders a placeholder terminal viewport surface (kept for backward compatibility).
 pub fn render_terminal_placeholder(
     snapshot: &TerminalSnapshot,
     theme: &ResolvedTheme,
@@ -1185,16 +1429,83 @@ mod tests {
     }
 
     #[test]
+    fn multi_font_plan_handles_icon_first_english_cjk_and_missing_fonts() {
+        let chain = vec![
+            "Symbols Nerd Font Mono".to_string(),
+            "NotInstalledFont".to_string(),
+            "JetBrains Mono".to_string(),
+            "PingFang SC".to_string(),
+            "Apple Color Emoji".to_string(),
+        ];
+
+        let plan = build_effective_font_plan(
+            &chain,
+            &["Menlo"],
+            |name| match name {
+                "Symbols Nerd Font Mono"
+                | "JetBrains Mono"
+                | "PingFang SC"
+                | "Apple Color Emoji"
+                | "Menlo" => Some(name.to_string()),
+                _ => None,
+            },
+            // Symbols Nerd Font Mono is icon-only (lacks Latin 'm'); JetBrains Mono has 'm'.
+            |name| name != "Symbols Nerd Font Mono" && name != "Apple Color Emoji",
+        );
+
+        // Anchor must be the first Latin-'m'-capable font so CoreText never falls back to .AppleSystemUIFont
+        assert_eq!(plan.primary_family, "JetBrains Mono");
+        // Icon font at index 0 MUST sit first in fallbacks, ahead of CJK, Emoji, and safety fallbacks!
+        assert_eq!(
+            plan.fallback_families,
+            vec![
+                "Symbols Nerd Font Mono",
+                "PingFang SC",
+                "Apple Color Emoji",
+                "Menlo"
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_font_plan_uses_patched_nerd_font_directly_as_primary_when_m_exists() {
+        let chain = vec![
+            "JetBrainsMono Nerd Font".to_string(),
+            "PingFang SC".to_string(),
+        ];
+        let plan = build_effective_font_plan(
+            &chain,
+            &["Menlo"],
+            |name| Some(name.to_string()),
+            |_| true,
+        );
+        assert_eq!(plan.primary_family, "JetBrainsMono Nerd Font");
+        assert_eq!(plan.fallback_families, vec!["PingFang SC", "Menlo"]);
+    }
+
+    #[test]
     fn pixel_to_cell_accounts_for_padding_and_clamps() {
         let metrics = CellMetrics {
             cell_width: 8.0,
             line_height: 18.0,
             font_size: 13.5,
         };
-        assert_eq!(pixel_to_cell(point(px(0.0), px(0.0)), metrics, 12.0, 80, 24), (0, 0));
-        assert_eq!(pixel_to_cell(point(px(12.0), px(12.0)), metrics, 12.0, 80, 24), (0, 0));
-        assert_eq!(pixel_to_cell(point(px(28.0), px(48.0)), metrics, 12.0, 80, 24), (2, 2));
-        assert_eq!(pixel_to_cell(point(px(5000.0), px(5000.0)), metrics, 12.0, 80, 24), (79, 23));
+        assert_eq!(
+            pixel_to_cell(point(px(0.0), px(0.0)), metrics, 12.0, 80, 24),
+            (0, 0)
+        );
+        assert_eq!(
+            pixel_to_cell(point(px(12.0), px(12.0)), metrics, 12.0, 80, 24),
+            (0, 0)
+        );
+        assert_eq!(
+            pixel_to_cell(point(px(28.0), px(48.0)), metrics, 12.0, 80, 24),
+            (2, 2)
+        );
+        assert_eq!(
+            pixel_to_cell(point(px(5000.0), px(5000.0)), metrics, 12.0, 80, 24),
+            (79, 23)
+        );
     }
 
     #[test]
@@ -1204,7 +1515,6 @@ mod tests {
             line_height: 18.0,
             font_size: 13.5,
         };
-        // 12px padding on each side => 24px total; (824 - 24) / 8 = 100 cols; (564 - 24) / 18 = 30 rows
         let sz = metrics.grid_size_for_bounds(824.0, 564.0, 12.0);
         assert_eq!(sz.cols, 100);
         assert_eq!(sz.rows, 30);
@@ -1214,12 +1524,17 @@ mod tests {
 
     #[test]
     fn keystroke_translation_handles_text_special_ctrl_alt_and_ignores_platform() {
-        // Printable char
         assert_eq!(
-            keystroke_to_terminal_input(&gpui_keystroke("a", Some("a"), false, false, false, false)),
+            keystroke_to_terminal_input(&gpui_keystroke(
+                "a",
+                Some("a"),
+                false,
+                false,
+                false,
+                false
+            )),
             Some(TerminalInputEvent::Text("a".into()))
         );
-        // Shift+Tab
         assert_eq!(
             keystroke_to_terminal_input(&gpui_keystroke("tab", None, false, false, true, false)),
             Some(TerminalInputEvent::Key {
@@ -1227,7 +1542,6 @@ mod tests {
                 modifiers: Modifiers::SHIFT,
             })
         );
-        // Ctrl+C
         assert_eq!(
             keystroke_to_terminal_input(&gpui_keystroke("c", None, true, false, false, false)),
             Some(TerminalInputEvent::Key {
@@ -1235,7 +1549,6 @@ mod tests {
                 modifiers: Modifiers::CTRL,
             })
         );
-        // Alt+b
         assert_eq!(
             keystroke_to_terminal_input(&gpui_keystroke("b", None, false, true, false, false)),
             Some(TerminalInputEvent::Key {
@@ -1243,7 +1556,6 @@ mod tests {
                 modifiers: Modifiers::ALT,
             })
         );
-        // Function key F5
         assert_eq!(
             keystroke_to_terminal_input(&gpui_keystroke("f5", None, false, false, false, false)),
             Some(TerminalInputEvent::Key {
@@ -1251,7 +1563,6 @@ mod tests {
                 modifiers: Modifiers::empty(),
             })
         );
-        // Cmd+K (platform modifier) ignored so app shortcut owns it
         assert_eq!(
             keystroke_to_terminal_input(&gpui_keystroke("k", None, false, false, false, true)),
             None

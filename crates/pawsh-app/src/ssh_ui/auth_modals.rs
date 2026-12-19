@@ -1,12 +1,15 @@
-//! Z5 blocking security & authentication modals (`docs/design-spec.md` §2.6):
+//! Z5 blocking security & authentication sheets:
 //!
 //! 1. [`render_host_key_modal`]: Unknown SSH Host Fingerprint confirmation & Host Key
-//!    Mismatch security alert (displays host, key type, SHA-256 fingerprint in monospace,
-//!    prominent red warning banner on Mismatch, and `Reject` / `Accept Once` / `Trust & Save`).
+//!    Mismatch security alert (`18px` `IconName::ShieldAlert`, monospace SHA-256 block,
+//!    `14px` `IconName::Copy`, `Reject` / `Accept Once` / `Trust & Save`).
 //! 2. [`render_auth_modal`]: Interactive SSH Password, Private Key Passphrase, and
-//!    Keyboard-Interactive / 2FA challenge prompt with masked input + visibility toggle.
+//!    Keyboard-Interactive / 2FA challenge sheet (`18px` `IconName::Key`/`Lock`,
+//!    recessed secret input with `15px` `IconName::Eye`/`EyeOff` toggle).
 
 use crate::chrome::GlassTokens;
+use crate::icons::{ICON_INLINE, ICON_SECTION, ICON_SM, IconName, render_icon};
+use crate::motion::animate_modal_enter;
 use crate::ssh_ui::{SshInputFocus, SshUiAction, SshUiActionHandler, SshUiState};
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use gpui::{
@@ -50,21 +53,27 @@ pub fn render_host_key_modal(
 
     let card_width = if is_mismatch { px(490.0) } else { px(460.0) };
     let rim_color = if is_mismatch {
-        rgb_to_hsla(theme.theme.colors.danger, 0.85)
+        glass.danger_border
     } else {
-        glass.warning_border
+        glass.subtle_border
     };
 
     let mut shadows = glass.z5_shadow();
     if is_mismatch {
         shadows.push(BoxShadow {
-            color: rgb_to_hsla(theme.theme.colors.danger, 0.24),
+            color: rgb_to_hsla(theme.theme.colors.danger, 0.18),
             offset: point(px(0.0), px(0.0)),
             blur_radius: px(24.0),
             spread_radius: px(0.0),
             inset: false,
         });
     }
+
+    let badge_fg = if is_mismatch {
+        theme.danger
+    } else {
+        theme.warning
+    };
 
     // Header badge + title
     let header = div()
@@ -77,8 +86,8 @@ pub fn render_host_key_modal(
         .gap(px(12.0))
         .child(
             div()
-                .w(px(34.0))
-                .h(px(34.0))
+                .w(px(36.0))
+                .h(px(36.0))
                 .flex_shrink_0()
                 .rounded_full()
                 .bg(if is_mismatch {
@@ -86,23 +95,10 @@ pub fn render_host_key_modal(
                 } else {
                     glass.warning_tint
                 })
-                .border_1()
-                .border_color(if is_mismatch {
-                    glass.danger_border
-                } else {
-                    glass.warning_border
-                })
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(if is_mismatch {
-                    theme.danger
-                } else {
-                    theme.warning
-                })
-                .child(if is_mismatch { "!" } else { "?" }),
+                .child(render_icon(IconName::ShieldAlert, ICON_SECTION, badge_fg)),
         )
         .child(
             div()
@@ -121,7 +117,7 @@ pub fn render_host_key_modal(
                             theme.text
                         })
                         .child(if is_mismatch {
-                            "WARNING: Host Key Has Changed"
+                            "Host Key Has Changed"
                         } else {
                             "Verify Unknown SSH Host"
                         }),
@@ -132,7 +128,7 @@ pub fn render_host_key_modal(
                         .text_color(theme.text_muted)
                         .child(if is_mismatch {
                             format!(
-                                "The server key presented by '{host_addr}' does not match the trusted fingerprint in known_hosts."
+                                "The server key presented by '{host_addr}' does not match known_hosts."
                             )
                         } else {
                             format!(
@@ -173,9 +169,9 @@ pub fn render_host_key_modal(
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(11.5))
                         .text_color(theme.text)
-                        .child("Someone could be intercepting your connection, or the remote host's SSH key was regenerated. Verify the fingerprint out-of-band before trusting."),
+                        .child("Verify the fingerprint out-of-band before trusting a changed host key."),
                 ),
         );
 
@@ -204,7 +200,7 @@ pub fn render_host_key_modal(
     let reject_act = on_action.clone();
     let once_act = on_action.clone();
     let save_act = on_action.clone();
-    let hover_bg = glass.z3_hover;
+    let hover_bg = glass.control_hover_bg;
 
     let white_fg: gpui::Hsla = rgba(0xFFFFFFFF).into();
     let accent_fg = if theme.theme.colors.accent.is_light() {
@@ -218,7 +214,7 @@ pub fn render_host_key_modal(
             .id("hostkey-reject")
             .h(px(32.0))
             .px(px(14.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .cursor_pointer()
             .bg(theme.danger)
             .flex()
@@ -242,11 +238,11 @@ pub fn render_host_key_modal(
             .id("hostkey-reject")
             .h(px(32.0))
             .px(px(12.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .cursor_pointer()
-            .bg(glass.z3_elevated)
+            .bg(glass.control_bg)
             .border_1()
-            .border_color(glass.elevated_border)
+            .border_color(glass.subtle_border)
             .flex()
             .items_center()
             .text_size(px(12.0))
@@ -270,11 +266,11 @@ pub fn render_host_key_modal(
         .id("hostkey-accept-once")
         .h(px(32.0))
         .px(px(12.0))
-        .rounded(px(6.0))
+        .rounded(px(7.0))
         .cursor_pointer()
-        .bg(glass.z3_elevated)
+        .bg(glass.control_bg)
         .border_1()
-        .border_color(glass.elevated_border)
+        .border_color(glass.subtle_border)
         .flex()
         .items_center()
         .text_size(px(12.0))
@@ -299,7 +295,7 @@ pub fn render_host_key_modal(
             .id("hostkey-trust-save")
             .h(px(32.0))
             .px(px(12.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .cursor_pointer()
             .bg(rgba(0x00000000))
             .border_1()
@@ -326,7 +322,7 @@ pub fn render_host_key_modal(
             .id("hostkey-trust-save")
             .h(px(32.0))
             .px(px(14.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .cursor_pointer()
             .bg(theme.accent)
             .flex()
@@ -351,7 +347,7 @@ pub fn render_host_key_modal(
         .px(px(18.0))
         .py(px(12.0))
         .border_t_1()
-        .border_color(glass.hairline)
+        .border_color(glass.divider)
         .flex()
         .flex_row()
         .items_center()
@@ -385,8 +381,8 @@ pub fn render_host_key_modal(
             div()
                 .absolute()
                 .top_0()
-                .left(px(12.0))
-                .right(px(12.0))
+                .left(px(14.0))
+                .right(px(14.0))
                 .h(px(1.0))
                 .bg(glass.specular_top),
         )
@@ -402,7 +398,7 @@ pub fn render_host_key_modal(
         .flex()
         .items_center()
         .justify_center()
-        .child(card)
+        .child(animate_modal_enter("hostkey-card-enter", card))
 }
 
 fn render_fingerprint_card(
@@ -416,15 +412,14 @@ fn render_fingerprint_card(
 ) -> AnyElement {
     let copy_act = on_action.clone();
     let fp_copy = received_fp.to_string();
-    let hover_bg = glass.z3_hover;
-    let hover_fg = theme.text;
+    let hover_bg = glass.control_hover_bg;
 
     let mut card = div()
         .p(px(12.0))
         .rounded(px(8.0))
-        .bg(glass.z3_elevated)
+        .bg(glass.control_bg)
         .border_1()
-        .border_color(glass.hairline)
+        .border_color(glass.subtle_border)
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -439,12 +434,12 @@ fn render_fingerprint_card(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
                         .child(
                             div()
                                 .text_size(px(11.0))
                                 .text_color(theme.text_muted)
-                                .child("Host:"),
+                                .child("Host"),
                         )
                         .child(
                             div()
@@ -457,12 +452,10 @@ fn render_fingerprint_card(
                 .child(
                     div()
                         .px(px(6.0))
-                        .py(px(1.0))
+                        .py(px(2.0))
                         .rounded(px(4.0))
-                        .bg(glass.z2_chrome)
-                        .border_1()
-                        .border_color(glass.hairline)
-                        .text_size(px(10.0))
+                        .bg(glass.pill_bg)
+                        .text_size(px(10.5))
                         .text_color(theme.accent)
                         .child(key_type.to_string()),
                 ),
@@ -473,19 +466,19 @@ fn render_fingerprint_card(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(3.0))
                 .child(
                     div()
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_muted)
-                        .child("EXPECTED (known_hosts)"),
+                        .child("Expected (known_hosts)"),
                 )
                 .child(
                     div()
-                        .p(px(6.0))
-                        .rounded(px(4.0))
-                        .bg(glass.z2_chrome)
+                        .p(px(7.0))
+                        .rounded(px(5.0))
+                        .bg(glass.pill_bg)
                         .font_family(platform_mono_font())
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
@@ -498,7 +491,7 @@ fn render_fingerprint_card(
         div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(3.0))
             .child(
                 div()
                     .flex()
@@ -507,29 +500,33 @@ fn render_fingerprint_card(
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(if expected_fp.is_some() {
                                 theme.danger
                             } else {
                                 theme.text_muted
                             })
                             .child(if expected_fp.is_some() {
-                                "RECEIVED SHA-256 FINGERPRINT"
+                                "Received SHA-256 Fingerprint"
                             } else {
-                                "SHA-256 FINGERPRINT"
+                                "SHA-256 Fingerprint"
                             }),
                     )
                     .child(
                         div()
                             .id("hostkey-copy-fp")
+                            .h(px(22.0))
                             .px(px(6.0))
-                            .py(px(1.0))
                             .rounded(px(4.0))
                             .cursor_pointer()
-                            .text_size(px(10.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .text_size(px(10.5))
                             .text_color(theme.text_muted)
-                            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                            .hover(move |s| s.bg(hover_bg))
                             .on_click(move |_ev, window, cx| {
                                 copy_act(
                                     SshUiAction::CopyFingerprint(fp_copy.clone()),
@@ -537,19 +534,20 @@ fn render_fingerprint_card(
                                     cx,
                                 );
                             })
+                            .child(render_icon(IconName::Copy, ICON_SM, theme.text_muted))
                             .child("Copy"),
                     ),
             )
             .child(
                 div()
-                    .p(px(6.0))
-                    .rounded(px(4.0))
-                    .bg(glass.z2_chrome)
+                    .p(px(7.0))
+                    .rounded(px(5.0))
+                    .bg(glass.pill_bg)
                     .border_1()
                     .border_color(if expected_fp.is_some() {
                         glass.danger_border
                     } else {
-                        glass.hairline
+                        rgba(0x00000000).into()
                     })
                     .font_family(platform_mono_font())
                     .text_size(px(11.0))
@@ -572,8 +570,10 @@ pub fn render_auth_modal(
     let prompt_id = prompt.request_id;
     let target_pill = format!("{}@{}", prompt.username, prompt.host);
 
-    let (title, subtitle, server_callout, force_echo, placeholder) = match &prompt.kind {
+    let (header_icon, title, subtitle, server_callout, force_echo, placeholder) = match &prompt.kind
+    {
         AuthPromptKind::Password => (
+            IconName::Lock,
             "SSH Password",
             format!("Enter password for {target_pill}"),
             None,
@@ -581,6 +581,7 @@ pub fn render_auth_modal(
             "Enter password…",
         ),
         AuthPromptKind::KeyPassphrase { key_path } => (
+            IconName::Key,
             "Unlock Private Key",
             format!("Passphrase for {}", key_path.display()),
             None,
@@ -602,6 +603,7 @@ pub fn render_auth_modal(
                 None
             };
             (
+                IconName::Lock,
                 "SSH Verification",
                 format!("Challenge from {target_pill}"),
                 callout,
@@ -625,8 +627,7 @@ pub fn render_auth_modal(
     let submit_act = on_action.clone();
     let secret_to_submit = ui_state.auth_input.clone();
 
-    let hover_bg = glass.z3_hover;
-    let hover_fg = theme.text;
+    let hover_bg = glass.control_hover_bg;
     let accent_fg = if theme.theme.colors.accent.is_light() {
         rgb_to_hsla(theme.theme.colors.bg, 1.0)
     } else {
@@ -644,19 +645,15 @@ pub fn render_auth_modal(
         .gap(px(12.0))
         .child(
             div()
-                .w(px(34.0))
-                .h(px(34.0))
+                .w(px(36.0))
+                .h(px(36.0))
                 .flex_shrink_0()
                 .rounded_full()
                 .bg(glass.accent_tint)
-                .border_1()
-                .border_color(glass.accent_border)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_sm()
-                .text_color(theme.accent)
-                .child("⌘"),
+                .child(render_icon(header_icon, ICON_SECTION, theme.accent)),
         )
         .child(
             div()
@@ -693,10 +690,10 @@ pub fn render_auth_modal(
         body = body.child(
             div()
                 .p(px(10.0))
-                .rounded(px(6.0))
-                .bg(glass.z3_elevated)
+                .rounded(px(7.0))
+                .bg(glass.control_bg)
                 .border_1()
-                .border_color(glass.hairline)
+                .border_color(glass.subtle_border)
                 .font_family(platform_mono_font())
                 .text_size(px(11.0))
                 .text_color(theme.text)
@@ -704,7 +701,7 @@ pub fn render_auth_modal(
         );
     }
 
-    // Secret input row + visibility toggle
+    // Recessed secret input + Eye / EyeOff icon toggle
     let input_content = if display_value.is_empty() {
         div()
             .flex_1()
@@ -762,14 +759,14 @@ pub fn render_auth_modal(
             .id("auth-secret-input")
             .h(px(36.0))
             .px(px(10.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .cursor_text()
-            .bg(glass.z3_elevated)
+            .bg(glass.control_bg)
             .border_1()
             .border_color(if input_focused {
                 theme.accent
             } else {
-                glass.elevated_border
+                glass.subtle_border
             })
             .flex()
             .flex_row()
@@ -786,20 +783,29 @@ pub fn render_auth_modal(
             .child(
                 div()
                     .id("auth-toggle-visibility")
-                    .px(px(6.0))
-                    .py(px(2.0))
+                    .w(px(24.0))
+                    .h(px(24.0))
                     .flex_shrink_0()
-                    .rounded(px(4.0))
+                    .rounded(px(5.0))
                     .cursor_pointer()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
                         cx.stop_propagation();
                         toggle_vis(SshUiAction::ToggleAuthVisibility, window, cx);
                     })
-                    .child(if show_plain { "Hide" } else { "Show" }),
+                    .child(render_icon(
+                        if show_plain {
+                            IconName::EyeOff
+                        } else {
+                            IconName::Eye
+                        },
+                        ICON_INLINE,
+                        theme.text_muted,
+                    )),
             ),
     );
 
@@ -808,11 +814,11 @@ pub fn render_auth_modal(
             div()
                 .px(px(10.0))
                 .py(px(7.0))
-                .rounded(px(6.0))
+                .rounded(px(7.0))
                 .bg(glass.danger_tint)
                 .border_1()
                 .border_color(glass.danger_border)
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(theme.danger)
                 .child(err.clone()),
         );
@@ -823,7 +829,7 @@ pub fn render_auth_modal(
         .px(px(18.0))
         .py(px(12.0))
         .border_t_1()
-        .border_color(glass.hairline)
+        .border_color(glass.divider)
         .flex()
         .flex_row()
         .items_center()
@@ -834,11 +840,11 @@ pub fn render_auth_modal(
                 .id("auth-modal-cancel")
                 .h(px(30.0))
                 .px(px(12.0))
-                .rounded(px(6.0))
+                .rounded(px(7.0))
                 .cursor_pointer()
-                .bg(glass.z3_elevated)
+                .bg(glass.control_bg)
                 .border_1()
-                .border_color(glass.elevated_border)
+                .border_color(glass.subtle_border)
                 .flex()
                 .items_center()
                 .text_size(px(12.0))
@@ -855,7 +861,7 @@ pub fn render_auth_modal(
                 .id("auth-modal-submit")
                 .h(px(30.0))
                 .px(px(14.0))
-                .rounded(px(6.0))
+                .rounded(px(7.0))
                 .cursor_pointer()
                 .bg(theme.accent)
                 .flex()
@@ -883,7 +889,7 @@ pub fn render_auth_modal(
         .overflow_hidden()
         .bg(glass.z5_modal)
         .border_1()
-        .border_color(glass.bright_rim)
+        .border_color(glass.subtle_border)
         .shadow(glass.z5_shadow())
         .relative()
         .flex()
@@ -893,8 +899,8 @@ pub fn render_auth_modal(
             div()
                 .absolute()
                 .top_0()
-                .left(px(12.0))
-                .right(px(12.0))
+                .left(px(14.0))
+                .right(px(14.0))
                 .h(px(1.0))
                 .bg(glass.specular_top),
         )
@@ -910,5 +916,5 @@ pub fn render_auth_modal(
         .flex()
         .items_center()
         .justify_center()
-        .child(card)
+        .child(animate_modal_enter("auth-card-enter", card))
 }

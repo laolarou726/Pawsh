@@ -474,4 +474,50 @@ scrollback_lines = 10
             Err(ConfigError::InvalidThemeId(_))
         ));
     }
+
+    #[test]
+    fn config_store_loads_legacy_config_and_persists_font_fallback_chain() {
+        let dir = TempDir::new().unwrap();
+        let store = ConfigStore::at_dir(dir.path());
+
+        // Legacy config.toml omitting `font_fallbacks`.
+        std::fs::write(
+            store.config_path(),
+            r#"
+active_theme = "pawsh-obsidian"
+
+[terminal]
+font_family = "SF Mono"
+font_size = 13.5
+"#,
+        )
+        .unwrap();
+
+        let mut loaded = store.load_config().unwrap();
+        assert_eq!(loaded.terminal.font_family, "SF Mono");
+        assert!(!loaded.terminal.font_fallbacks.is_empty());
+
+        // Reorder into an Icon -> English -> CJK chain and round-trip through disk.
+        loaded.terminal.set_font_chain(vec![
+            "Symbols Nerd Font Mono".to_string(),
+            "JetBrains Mono".to_string(),
+            "PingFang SC".to_string(),
+        ]);
+        store.save_config(&loaded).unwrap();
+
+        let reloaded = store.load_config().unwrap();
+        assert_eq!(reloaded.terminal.font_family, "Symbols Nerd Font Mono");
+        assert_eq!(
+            reloaded.terminal.font_fallbacks,
+            vec!["JetBrains Mono".to_string(), "PingFang SC".to_string()]
+        );
+        assert_eq!(
+            reloaded.terminal.font_chain(),
+            vec![
+                "Symbols Nerd Font Mono".to_string(),
+                "JetBrains Mono".to_string(),
+                "PingFang SC".to_string(),
+            ]
+        );
+    }
 }

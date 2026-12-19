@@ -1,22 +1,25 @@
-//! Unified 38px custom frameless titlebar and frosted glass tab bar.
+//! Unified 38px native frameless titlebar and seamless frosted glass tab strip.
 //!
-//! Enforces exact cross-platform chrome geometry (`docs/design-spec.md` §1.4 &
-//! `docs/architecture.md` §5):
-//! - **macOS:** `78px` left spacer for native traffic lights (`WindowControlArea::Drag`),
-//!   no right window buttons.
-//! - **Windows:** `36px` left brand badge + `138px` right Fluent Min/Max/Close controls.
-//! - **Linux:** `36px` left brand badge + `100px` right CSD window controls.
+//! - Uses GPUI 0.3's verified drag/move contract: every non-interactive titlebar region
+//!   combines `.window_control_area(WindowControlArea::Drag)` with
+//!   `window_effects::handle_titlebar_drag_mouse_down`, while interactive tabs and buttons
+//!   call `cx.stop_propagation()` on left mouse-down so dragging never hijacks clicks.
+//! - Uses embedded Lucide-style vector SVGs (`crate::icons`) throughout (`16px` toolbar icons,
+//!   `15px` tab icons, `14px` close icons) with quiet native hover fills and zero loud borders.
 
-use crate::chrome::{
-    ChromeAction, ChromeActionHandler, GlassTokens, TITLEBAR_HEIGHT, resolve_color_tag,
-    status_dot_color,
-};
 #[cfg(target_os = "macos")]
 use crate::chrome::MACOS_TRAFFIC_LIGHT_SPACER;
 #[cfg(not(target_os = "macos"))]
 use crate::chrome::NON_MACOS_BRAND_SPACER;
+use crate::chrome::{
+    ChromeAction, ChromeActionHandler, GlassTokens, TITLEBAR_HEIGHT, resolve_color_tag,
+    status_dot_color,
+};
+use crate::icons::{ICON_INLINE, ICON_SM, ICON_TOOLBAR, IconName, render_icon};
+use crate::motion::animate_tab_enter;
 use crate::state::{ActiveModal, PawshState};
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
+use crate::window_effects::handle_titlebar_drag_mouse_down;
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, WindowControlArea, div, px, rgba,
@@ -42,7 +45,7 @@ pub struct TitlebarProps {
     pub sidebar_open: bool,
     pub settings_open: bool,
     pub window_focused: bool,
-    /// When `true` (e.g. viewport width < 960px), the Quick Connect pill collapses to an icon button.
+    /// Preserved for caller compatibility; toolbar now uses compact uniform icon buttons.
     pub compact_mode: bool,
     pub is_maximized: bool,
 }
@@ -109,8 +112,8 @@ impl TitlebarProps {
     }
 }
 
-/// Renders the full 38px unified custom frameless titlebar with glass tab pills,
-/// drag regions, and right-aligned utility toolbar.
+/// Renders the unified 38px native frameless titlebar with seamless glass tab pills,
+/// full cross-platform window drag/double-click regions, and quiet uniform SVG toolbar controls.
 pub fn render_workspace_titlebar(
     props: &TitlebarProps,
     theme: &ResolvedTheme,
@@ -125,34 +128,37 @@ pub fn render_workspace_titlebar(
         .flex()
         .flex_row()
         .items_center()
-        .bg(glass.z2_chrome)
+        .bg(glass.titlebar_bg)
         .border_b_1()
-        .border_color(glass.hairline)
-        .relative();
+        .border_color(glass.divider)
+        .relative()
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            handle_titlebar_drag_mouse_down(ev, window);
+        });
 
-    // 1. Platform-specific left spacer (macOS traffic lights vs Win/Linux brand mark)
-    bar = bar.child(render_left_platform_inset(theme, &glass));
+    // 1. Platform-specific left spacer (macOS 78px traffic lights vs Win/Linux 36px brand mark)
+    bar = bar.child(render_left_platform_inset(theme));
 
-    // 2. Sidebar toggle button + vertical hairline divider
+    // 2. Quiet Sidebar toggle button + subtle 1px hairline divider
     let sidebar_action = on_action.clone();
-    let sidebar_btn_bg = if props.sidebar_open {
-        glass.z3_elevated
+    let sidebar_bg = if props.sidebar_open {
+        glass.control_active_bg
     } else {
         rgba(0x00000000).into()
     };
-    let sidebar_btn_fg = if props.sidebar_open {
-        theme.accent
+    let sidebar_fg = if props.sidebar_open {
+        theme.text
     } else {
-        theme.text_muted
+        glass.tab_inactive_text
     };
-    let sidebar_hover_bg = glass.z3_hover;
-    let sidebar_text_hover = theme.text;
+    let hover_bg = glass.control_hover_bg;
 
     bar = bar
         .child(
             div()
                 .id("titlebar-toggle-sidebar")
-                .w(px(26.0))
+                .w(px(28.0))
                 .h(px(26.0))
                 .flex_shrink_0()
                 .flex()
@@ -160,37 +166,32 @@ pub fn render_workspace_titlebar(
                 .justify_center()
                 .rounded(px(6.0))
                 .cursor_pointer()
-                .bg(sidebar_btn_bg)
-                .border_1()
-                .border_color(if props.sidebar_open {
-                    glass.elevated_border
-                } else {
-                    rgba(0x00000000).into()
+                .bg(sidebar_bg)
+                .hover(move |s| s.bg(hover_bg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
                 })
-                .text_xs()
-                .text_color(sidebar_btn_fg)
-                .hover(move |s| s.bg(sidebar_hover_bg).text_color(sidebar_text_hover))
                 .on_click(move |_ev, window, cx| {
                     sidebar_action(ChromeAction::ToggleSidebar, window, cx);
                 })
-                .child("◧"),
+                .child(render_icon(IconName::Sidebar, ICON_TOOLBAR, sidebar_fg)),
         )
         .child(
             div()
                 .w(px(1.0))
-                .h(px(16.0))
+                .h(px(14.0))
                 .mx(px(6.0))
                 .flex_shrink_0()
-                .bg(glass.hairline),
+                .bg(glass.divider),
         );
 
-    // 3. Glass Tab Strip + New Tab `+` button
+    // 3. Seamless Glass Tab Strip + New Tab `+` button
     let mut tab_strip = div()
         .id("pawsh-tab-strip")
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(3.0))
         .h_full()
         .py(px(5.0))
         .overflow_x_scroll();
@@ -205,14 +206,13 @@ pub fn render_workspace_titlebar(
         ));
     }
 
-    // New Local Tab `+` button immediately after tabs
+    // Quiet `+` New Tab icon button
     let new_tab_action = on_action.clone();
-    let plus_hover_bg = glass.z3_hover;
-    let plus_hover_fg = theme.text;
+    let plus_hover_bg = glass.control_hover_bg;
     tab_strip = tab_strip.child(
         div()
             .id("titlebar-new-tab")
-            .w(px(26.0))
+            .w(px(28.0))
             .h(px(26.0))
             .flex_shrink_0()
             .flex()
@@ -220,20 +220,23 @@ pub fn render_workspace_titlebar(
             .justify_center()
             .rounded(px(6.0))
             .cursor_pointer()
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text_muted)
-            .hover(move |s| s.bg(plus_hover_bg).text_color(plus_hover_fg))
+            .hover(move |s| s.bg(plus_hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .on_click(move |_ev, window, cx| {
                 new_tab_action(ChromeAction::NewLocalTab, window, cx);
             })
-            .child("+"),
+            .child(render_icon(
+                IconName::Plus,
+                ICON_TOOLBAR,
+                glass.tab_inactive_text,
+            )),
     );
 
     bar = bar.child(tab_strip);
 
-    // 4. Flexible Window Drag Spacer (`min-width: 32px`, double-click maximizes/zooms)
-    let drag_max_action = on_action.clone();
+    // 4. Flexible Window Drag Spacer (`min-width: 32px`, drag + double-click zoom/maximize)
     bar = bar.child(
         div()
             .id("titlebar-drag-spacer")
@@ -241,37 +244,42 @@ pub fn render_workspace_titlebar(
             .min_w(px(32.0))
             .h_full()
             .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                if ev.click_count >= 2 {
-                    drag_max_action(ChromeAction::WindowMaximize, window, cx);
-                }
+            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                handle_titlebar_drag_mouse_down(ev, window);
             }),
     );
 
-    // 5. Right Utility Toolbar (Quick Connect, Split Right, Split Down, Settings)
+    // 5. Clean Right Utility Toolbar (uniform 16px SVG icon buttons, zero loud borders)
     bar = bar.child(render_right_toolbar(props, theme, &glass, on_action));
 
     // 6. Platform-specific right window controls (Windows Fluent / Linux CSD)
-    bar = bar.child(render_right_platform_controls(props, theme, &glass, on_action));
+    bar = bar.child(render_right_platform_controls(
+        props, theme, &glass, on_action,
+    ));
 
     bar
 }
 
-fn render_left_platform_inset(theme: &ResolvedTheme, glass: &GlassTokens) -> AnyElement {
+fn render_left_platform_inset(theme: &ResolvedTheme) -> AnyElement {
     #[cfg(target_os = "macos")]
     {
-        let _ = (theme, glass);
+        let _ = theme;
         div()
+            .id("titlebar-macos-spacer")
             .w(px(MACOS_TRAFFIC_LIGHT_SPACER))
             .h_full()
             .flex_shrink_0()
             .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                handle_titlebar_drag_mouse_down(ev, window);
+            })
             .into_any_element()
     }
 
     #[cfg(not(target_os = "macos"))]
     {
         div()
+            .id("titlebar-brand-spacer")
             .w(px(NON_MACOS_BRAND_SPACER))
             .h_full()
             .flex_shrink_0()
@@ -281,22 +289,10 @@ fn render_left_platform_inset(theme: &ResolvedTheme, glass: &GlassTokens) -> Any
             .items_center()
             .justify_center()
             .window_control_area(WindowControlArea::Drag)
-            .child(
-                div()
-                    .w(px(18.0))
-                    .h(px(18.0))
-                    .rounded(px(5.0))
-                    .bg(glass.accent_tint)
-                    .border_1()
-                    .border_color(glass.accent_border)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.accent)
-                    .child(">_"),
-            )
+            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                handle_titlebar_drag_mouse_down(ev, window);
+            })
+            .child(render_icon(IconName::Terminal, ICON_TOOLBAR, theme.accent))
             .into_any_element()
     }
 }
@@ -309,41 +305,41 @@ fn render_tab_pill(
     on_action: &ChromeActionHandler,
 ) -> AnyElement {
     let tab_id = tab.id;
-    let group_name = SharedString::from(format!("tab-group-{}", tab_id));
-    let el_id = SharedString::from(format!("tab-pill-{}", tab_id));
-    let close_id = SharedString::from(format!("tab-close-{}", tab_id));
+    let group_name = SharedString::from(format!("tab-group-{tab_id}"));
+    let el_id = SharedString::from(format!("tab-pill-{tab_id}"));
+    let enter_id = SharedString::from(format!("tab-enter-{tab_id}"));
+    let close_id = SharedString::from(format!("tab-close-{tab_id}"));
 
     let dot_color = status_dot_color(&tab.connection_state, theme);
-    let badge_color = if tab.is_ssh {
+    let icon_color = if tab.is_ssh {
         resolve_color_tag(tab.color_tag.as_deref(), theme).unwrap_or(theme.accent)
     } else if tab.is_active {
         theme.text_muted
     } else {
-        rgb_to_hsla(theme.theme.colors.text_muted, 0.72)
+        glass.tab_inactive_text
     };
 
     let bg = if tab.is_active {
-        glass.z3_elevated
+        glass.tab_active_bg
     } else {
         rgba(0x00000000).into()
     };
     let border = if tab.is_active {
-        glass.elevated_border
+        glass.subtle_border
     } else {
         rgba(0x00000000).into()
     };
     let label_color = if !window_focused {
-        theme.text_muted
+        glass.tab_inactive_text
     } else if tab.is_active {
         theme.text
     } else {
-        theme.text_muted
+        glass.tab_inactive_text
     };
 
-    let inactive_hover_bg = glass.z3_hover;
+    let inactive_hover_bg = glass.control_hover_bg;
     let hover_text = theme.text;
-    let close_hover_bg = glass.danger_tint;
-    let close_hover_fg = theme.danger;
+    let close_hover_bg = glass.control_active_bg;
 
     let select_action = on_action.clone();
     let mid_close_action = on_action.clone();
@@ -354,10 +350,10 @@ fn render_tab_pill(
         .group(group_name.clone())
         .relative()
         .h(px(28.0))
-        .min_w(px(112.0))
+        .min_w(px(116.0))
         .max_w(px(210.0))
-        .px(px(8.0))
-        .rounded(px(6.0))
+        .px(px(9.0))
+        .rounded(px(7.0))
         .flex()
         .flex_row()
         .items_center()
@@ -367,6 +363,9 @@ fn render_tab_pill(
         .bg(bg)
         .border_1()
         .border_color(border)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_click(move |_ev, window, cx| {
             select_action(ChromeAction::SelectTab(tab_id), window, cx);
         })
@@ -376,43 +375,46 @@ fn render_tab_pill(
         });
 
     if tab.is_active {
-        pill = pill.shadow(glass.z3_shadow());
+        pill = pill.shadow(glass.tab_shadow());
     } else {
         pill = pill.hover(move |s| s.bg(inactive_hover_bg).text_color(hover_text));
     }
 
-    // Subtle specular top edge sheen on active tab
+    // Subtle specular top highlight on active tab
     if tab.is_active {
         pill = pill.child(
             div()
                 .absolute()
                 .top_0()
-                .left(px(6.0))
-                .right(px(6.0))
+                .left(px(8.0))
+                .right(px(8.0))
                 .h(px(1.0))
                 .bg(glass.specular_top),
         );
     }
 
-    // Protocol badge (`>_` local vs `◈` SSH)
-    pill = pill.child(
-        div()
-            .flex_shrink_0()
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(badge_color)
-            .child(if tab.is_ssh { "◈" } else { ">_" }),
-    );
+    // Crisp 15px vector SVG protocol icon (`Terminal` vs `Server`)
+    pill = pill.child(render_icon(
+        if tab.is_ssh {
+            IconName::Server
+        } else {
+            IconName::Terminal
+        },
+        ICON_INLINE,
+        icon_color,
+    ));
 
-    // Live 6px status indicator dot
-    pill = pill.child(
-        div()
-            .w(px(6.0))
-            .h(px(6.0))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(dot_color),
-    );
+    // Compact 5.5px live status dot (shown for SSH or non-connected local states)
+    if tab.is_ssh || !matches!(tab.connection_state, ConnectionState::Connected) {
+        pill = pill.child(
+            div()
+                .w(px(5.5))
+                .h(px(5.5))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(dot_color),
+        );
+    }
 
     // Tab title with single-line ellipsis truncation
     pill = pill.child(
@@ -430,17 +432,15 @@ fn render_tab_pill(
             .child(tab.title.clone()),
     );
 
-    // Optional split pane count pill (>1 pane)
+    // Quiet split count indicator (>1 pane)
     if tab.pane_count > 1 {
         pill = pill.child(
             div()
                 .flex_shrink_0()
-                .px(px(4.0))
+                .px(px(5.0))
                 .py(px(1.0))
                 .rounded(px(4.0))
-                .bg(glass.z2_chrome)
-                .border_1()
-                .border_color(glass.hairline)
+                .bg(glass.pill_bg)
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
@@ -448,19 +448,17 @@ fn render_tab_pill(
         );
     }
 
-    // Close `×` micro-button (always crisp on active tab, fades in on group hover for inactive tabs)
+    // Clean 14px SVG Close micro-button
     let mut close_btn = div()
         .id(close_id)
-        .w(px(16.0))
-        .h(px(16.0))
+        .w(px(18.0))
+        .h(px(18.0))
         .flex_shrink_0()
         .rounded(px(4.0))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(11.0))
-        .text_color(theme.text_muted)
-        .hover(move |s| s.bg(close_hover_bg).text_color(close_hover_fg))
+        .hover(move |s| s.bg(close_hover_bg))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -468,7 +466,7 @@ fn render_tab_pill(
             cx.stop_propagation();
             close_action(ChromeAction::CloseTab(tab_id), window, cx);
         })
-        .child("×");
+        .child(render_icon(IconName::Close, ICON_SM, theme.text_muted));
 
     if !tab.is_active {
         close_btn = close_btn
@@ -478,26 +476,26 @@ fn render_tab_pill(
 
     pill = pill.child(close_btn);
 
-    // Crisp 2px bottom accent indicator bar on active tab
+    // Refined 1.5px bottom accent indicator on active tab
     if tab.is_active {
         let accent_bar_color = if window_focused {
             theme.accent
         } else {
-            rgb_to_hsla(theme.theme.colors.accent, 0.45)
+            rgb_to_hsla(theme.theme.colors.accent, 0.40)
         };
         pill = pill.child(
             div()
                 .absolute()
                 .bottom_0()
-                .left(px(8.0))
-                .right(px(8.0))
-                .h(px(2.0))
+                .left(px(10.0))
+                .right(px(10.0))
+                .h(px(1.5))
                 .rounded_full()
                 .bg(accent_bar_color),
         );
     }
 
-    pill.into_any_element()
+    animate_tab_enter(enter_id, pill).into_any_element()
 }
 
 fn render_right_toolbar(
@@ -506,122 +504,53 @@ fn render_right_toolbar(
     glass: &GlassTokens,
     on_action: &ChromeActionHandler,
 ) -> AnyElement {
-    let hover_bg = glass.z3_hover;
-    let hover_text = theme.text;
-
-    #[cfg(target_os = "macos")]
-    let quick_keycap = "⌘K";
-    #[cfg(not(target_os = "macos"))]
-    let quick_keycap = "^⇧K";
+    let hover_bg = glass.control_hover_bg;
+    let icon_fg = glass.tab_inactive_text;
 
     let qc_action = on_action.clone();
-    let quick_connect_btn = if props.compact_mode {
-        div()
-            .id("titlebar-quick-connect")
-            .w(px(26.0))
-            .h(px(26.0))
-            .rounded(px(6.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(glass.z3_elevated)
-            .border_1()
-            .border_color(glass.elevated_border)
-            .text_xs()
-            .text_color(theme.accent)
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(move |_ev, window, cx| {
-                qc_action(ChromeAction::OpenQuickConnect, window, cx);
-            })
-            .child("⚡")
-            .into_any_element()
-    } else {
-        let qc_hover_border = glass.accent_border;
-        div()
-            .id("titlebar-quick-connect")
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(px(6.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .bg(glass.z3_elevated)
-            .border_1()
-            .border_color(glass.elevated_border)
-            .hover(move |s| s.border_color(qc_hover_border).bg(hover_bg))
-            .on_click(move |_ev, window, cx| {
-                qc_action(ChromeAction::OpenQuickConnect, window, cx);
-            })
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.accent)
-                    .child("⚡"),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .child("Quick Connect"),
-            )
-            .child(
-                div()
-                    .px(px(4.0))
-                    .py(px(1.0))
-                    .rounded(px(4.0))
-                    .bg(glass.z2_chrome)
-                    .border_1()
-                    .border_color(glass.hairline)
-                    .text_size(px(10.0))
-                    .text_color(theme.text_muted)
-                    .child(quick_keycap),
-            )
-            .into_any_element()
-    };
-
     let split_right_action = on_action.clone();
     let split_down_action = on_action.clone();
     let settings_action = on_action.clone();
 
     let settings_bg = if props.settings_open {
-        glass.z3_elevated
+        glass.control_active_bg
     } else {
         rgba(0x00000000).into()
     };
     let settings_fg = if props.settings_open {
         theme.accent
     } else {
-        theme.text_muted
-    };
-    let settings_border = if props.settings_open {
-        glass.accent_border
-    } else {
-        rgba(0x00000000).into()
+        icon_fg
     };
 
     #[cfg(target_os = "macos")]
     let trailing_pad = px(10.0);
     #[cfg(not(target_os = "macos"))]
-    let trailing_pad = px(4.0);
+    let trailing_pad = px(6.0);
 
     div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(px(2.0))
         .pr(trailing_pad)
         .flex_shrink_0()
-        .child(quick_connect_btn)
-        .child(toolbar_icon_button(
-            "titlebar-split-right",
-            "◫",
-            theme.text_muted,
+        .child(toolbar_svg_button(
+            "titlebar-quick-connect",
+            IconName::Search,
+            icon_fg,
+            rgba(0x00000000).into(),
             hover_bg,
-            hover_text,
+            move |window, cx| {
+                qc_action(ChromeAction::OpenQuickConnect, window, cx);
+            },
+        ))
+        .child(toolbar_svg_button(
+            "titlebar-split-right",
+            IconName::SplitHorizontal,
+            icon_fg,
+            rgba(0x00000000).into(),
+            hover_bg,
             move |window, cx| {
                 split_right_action(
                     ChromeAction::SplitActive(SplitDirection::Horizontal),
@@ -630,12 +559,12 @@ fn render_right_toolbar(
                 );
             },
         ))
-        .child(toolbar_icon_button(
+        .child(toolbar_svg_button(
             "titlebar-split-down",
-            "⬓",
-            theme.text_muted,
+            IconName::SplitVertical,
+            icon_fg,
+            rgba(0x00000000).into(),
             hover_bg,
-            hover_text,
             move |window, cx| {
                 split_down_action(
                     ChromeAction::SplitActive(SplitDirection::Vertical),
@@ -644,52 +573,43 @@ fn render_right_toolbar(
                 );
             },
         ))
-        .child(
-            div()
-                .id("titlebar-settings")
-                .w(px(26.0))
-                .h(px(26.0))
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .bg(settings_bg)
-                .border_1()
-                .border_color(settings_border)
-                .text_size(px(13.0))
-                .text_color(settings_fg)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_text))
-                .on_click(move |_ev, window, cx| {
-                    settings_action(ChromeAction::ToggleSettings, window, cx);
-                })
-                .child("⚙"),
-        )
+        .child(toolbar_svg_button(
+            "titlebar-settings",
+            IconName::Settings,
+            settings_fg,
+            settings_bg,
+            hover_bg,
+            move |window, cx| {
+                settings_action(ChromeAction::ToggleSettings, window, cx);
+            },
+        ))
         .into_any_element()
 }
 
-fn toolbar_icon_button(
+fn toolbar_svg_button(
     id: &'static str,
-    glyph: &'static str,
+    icon: IconName,
     fg: gpui::Hsla,
+    bg: gpui::Hsla,
     hover_bg: gpui::Hsla,
-    hover_fg: gpui::Hsla,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     div()
         .id(id)
-        .w(px(26.0))
+        .w(px(28.0))
         .h(px(26.0))
         .rounded(px(6.0))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(px(13.0))
-        .text_color(fg)
-        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .bg(bg)
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_click(move |_ev, window, cx| on_click(window, cx))
-        .child(glyph)
+        .child(render_icon(icon, ICON_TOOLBAR, fg))
         .into_any_element()
 }
 
@@ -707,13 +627,13 @@ fn render_right_platform_controls(
 
     #[cfg(target_os = "windows")]
     {
+        let _ = props;
         let min_action = on_action.clone();
         let max_action = on_action.clone();
         let close_action = on_action.clone();
-        let hover_bg = glass.z3_elevated;
-        let text_color = theme.text;
+        let hover_bg = glass.control_hover_bg;
         let close_hover_bg: gpui::Hsla = rgba(0xE81123FF).into();
-        let white: gpui::Hsla = rgba(0xFFFFFFFF).into();
+        let icon_fg = theme.text_muted;
 
         div()
             .flex()
@@ -724,9 +644,9 @@ fn render_right_platform_controls(
             .child(
                 div()
                     .w(px(1.0))
-                    .h(px(16.0))
+                    .h(px(14.0))
                     .mx(px(4.0))
-                    .bg(glass.hairline),
+                    .bg(glass.divider),
             )
             .child(
                 div()
@@ -738,13 +658,12 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Min)
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
                         min_action(ChromeAction::WindowMinimize, window, cx);
                     })
-                    .child("─"),
+                    .child(render_icon(IconName::Minimize, ICON_SM, icon_fg)),
             )
             .child(
                 div()
@@ -756,13 +675,12 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Max)
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
                         max_action(ChromeAction::WindowMaximize, window, cx);
                     })
-                    .child(if props.is_maximized { "❐" } else { "□" }),
+                    .child(render_icon(IconName::Maximize, ICON_SM, icon_fg)),
             )
             .child(
                 div()
@@ -774,26 +692,25 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Close)
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .hover(move |s| s.bg(close_hover_bg).text_color(white))
+                    .hover(move |s| s.bg(close_hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
                         close_action(ChromeAction::WindowClose, window, cx);
                     })
-                    .child("✕"),
+                    .child(render_icon(IconName::Close, ICON_SM, icon_fg)),
             )
             .into_any_element()
     }
 
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
+        let _ = props;
         let min_action = on_action.clone();
         let max_action = on_action.clone();
         let close_action = on_action.clone();
-        let hover_bg = glass.z3_elevated;
-        let text_color = theme.text;
-        let close_hover_bg = rgb_to_hsla(theme.theme.colors.danger, 0.90);
-        let white: gpui::Hsla = rgba(0xFFFFFFFF).into();
+        let hover_bg = glass.control_hover_bg;
+        let close_hover_bg = rgb_to_hsla(theme.theme.colors.danger, 0.88);
+        let icon_fg = theme.text_muted;
 
         div()
             .flex()
@@ -806,9 +723,9 @@ fn render_right_platform_controls(
             .child(
                 div()
                     .w(px(1.0))
-                    .h(px(16.0))
+                    .h(px(14.0))
                     .mx(px(4.0))
-                    .bg(glass.hairline),
+                    .bg(glass.divider),
             )
             .child(
                 div()
@@ -821,13 +738,12 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Min)
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
                         min_action(ChromeAction::WindowMinimize, window, cx);
                     })
-                    .child("─"),
+                    .child(render_icon(IconName::Minimize, ICON_SM, icon_fg)),
             )
             .child(
                 div()
@@ -840,13 +756,12 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Max)
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
                         max_action(ChromeAction::WindowMaximize, window, cx);
                     })
-                    .child(if props.is_maximized { "❐" } else { "□" }),
+                    .child(render_icon(IconName::Maximize, ICON_SM, icon_fg)),
             )
             .child(
                 div()
@@ -859,13 +774,12 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Close)
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .hover(move |s| s.bg(close_hover_bg).text_color(white))
+                    .hover(move |s| s.bg(close_hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
                         close_action(ChromeAction::WindowClose, window, cx);
                     })
-                    .child("✕"),
+                    .child(render_icon(IconName::Close, ICON_SM, icon_fg)),
             )
             .into_any_element()
     }

@@ -177,7 +177,11 @@ impl AcrylicSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
+    /// Primary font family (index `0` of [`Self::font_chain`]).
     pub font_family: String,
+    /// Ordered secondary fallback fonts checked after [`Self::font_family`].
+    #[serde(default = "default_font_fallbacks")]
+    pub font_fallbacks: Vec<String>,
     pub font_size: f32,
     pub line_height: f32,
     pub cursor_style: CursorStyle,
@@ -192,7 +196,8 @@ pub struct TerminalSettings {
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
-            font_family: default_mono_font().to_string(),
+            font_family: default_font_family(),
+            font_fallbacks: default_font_fallbacks(),
             font_size: Self::DEFAULT_FONT_SIZE,
             line_height: Self::DEFAULT_LINE_HEIGHT,
             cursor_style: CursorStyle::Block,
@@ -219,6 +224,37 @@ impl TerminalSettings {
     pub const MAX_SCROLLBACK_LINES: usize = 250_000;
     pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 
+    /// Curated icon / Nerd Font presets for glyph-rich terminal prompts.
+    pub const ICON_FONT_PRESETS: &'static [&'static str] = &[
+        "Symbols Nerd Font Mono",
+        "JetBrainsMono Nerd Font",
+        "MesloLGS NF",
+        "FiraCode Nerd Font",
+        "Hack Nerd Font",
+    ];
+
+    /// Curated English / Latin monospace font presets.
+    pub const ENGLISH_MONO_PRESETS: &'static [&'static str] = &[
+        "JetBrains Mono",
+        "SF Mono",
+        "Menlo",
+        "Fira Code",
+        "Cascadia Code",
+        "Geist Mono",
+        "IBM Plex Mono",
+        "Consolas",
+    ];
+
+    /// Curated Chinese / CJK fallback font presets.
+    pub const CJK_FONT_PRESETS: &'static [&'static str] = &[
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Sarasa Mono SC",
+        "Noto Sans Mono CJK SC",
+        "Microsoft YaHei",
+        "LXGW WenKai Mono",
+    ];
+
     /// Curated monospace font choices presented in the Terminal settings tab.
     pub const RECOMMENDED_FONTS: &'static [&'static str] = &[
         "JetBrains Mono",
@@ -229,13 +265,120 @@ impl TerminalSettings {
         "Consolas",
     ];
 
-    /// Returns a clamped copy keeping font size, line height, scrollback, and font family safe.
-    pub fn clamped(&self) -> Self {
-        let font_family = if self.font_family.trim().is_empty() {
-            default_mono_font().to_string()
+    /// Returns the OS-appropriate default primary font family.
+    pub fn default_font_family() -> String {
+        default_font_family()
+    }
+
+    /// Returns the OS-appropriate ordered secondary fallback font chain.
+    pub fn default_font_fallbacks() -> Vec<String> {
+        default_font_fallbacks()
+    }
+
+    /// Returns the ordered, trimmed, case-insensitively deduplicated font priority chain
+    /// `[font_family, ...font_fallbacks]`. Always contains at least one font.
+    pub fn font_chain(&self) -> Vec<String> {
+        let mut raw = Vec::with_capacity(1 + self.font_fallbacks.len());
+        raw.push(self.font_family.clone());
+        raw.extend(self.font_fallbacks.iter().cloned());
+        let cleaned = normalize_font_list(raw);
+        if cleaned.is_empty() {
+            vec![default_font_family()]
         } else {
-            self.font_family.trim().to_string()
-        };
+            cleaned
+        }
+    }
+
+    /// Replaces the entire ordered font priority chain (`index 0` becomes `font_family`
+    /// and remaining entries become `font_fallbacks`). Empty/duplicate entries are dropped.
+    pub fn set_font_chain(&mut self, chain: Vec<String>) {
+        let cleaned = normalize_font_list(chain);
+        let mut iter = cleaned.into_iter();
+        if let Some(primary) = iter.next() {
+            self.font_family = primary;
+            self.font_fallbacks = iter.collect();
+        } else {
+            self.font_family = default_font_family();
+            self.font_fallbacks.clear();
+        }
+    }
+
+    /// Appends `family` to the end of the fallback chain if non-empty and not already present.
+    /// Returns `true` if added.
+    pub fn add_font_fallback(&mut self, family: impl Into<String>) -> bool {
+        let trimmed = family.into().trim().to_string();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut chain = self.font_chain();
+        if chain
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
+        {
+            return false;
+        }
+        chain.push(trimmed);
+        self.set_font_chain(chain);
+        true
+    }
+
+    /// Inserts `family` at `index` (clamped to `0..=len`) if non-empty and not already present.
+    /// Placing an icon font at index `0` makes it highest priority ahead of English/CJK fonts.
+    pub fn insert_font_at(&mut self, index: usize, family: impl Into<String>) -> bool {
+        let trimmed = family.into().trim().to_string();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut chain = self.font_chain();
+        if chain
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
+        {
+            return false;
+        }
+        let pos = index.min(chain.len());
+        chain.insert(pos, trimmed);
+        self.set_font_chain(chain);
+        true
+    }
+
+    /// Removes the font at `index` in [`Self::font_chain`]. Never removes the last remaining font.
+    /// Returns `true` if an entry was removed.
+    pub fn remove_font_at(&mut self, index: usize) -> bool {
+        let mut chain = self.font_chain();
+        if chain.len() <= 1 || index >= chain.len() {
+            return false;
+        }
+        chain.remove(index);
+        self.set_font_chain(chain);
+        true
+    }
+
+    /// Moves a font from `from` to `to` within [`Self::font_chain`] to adjust fallback priority.
+    /// Returns `true` if the chain order changed.
+    pub fn move_font(&mut self, from: usize, to: usize) -> bool {
+        let mut chain = self.font_chain();
+        if from >= chain.len() || to >= chain.len() || from == to {
+            return false;
+        }
+        let item = chain.remove(from);
+        chain.insert(to, item);
+        self.set_font_chain(chain);
+        true
+    }
+
+    /// Restores `font_family` and `font_fallbacks` to platform defaults.
+    pub fn reset_font_chain(&mut self) {
+        self.font_family = default_font_family();
+        self.font_fallbacks = default_font_fallbacks();
+    }
+
+    /// Returns a clamped copy keeping font size, line height, scrollback, and font chain safe.
+    pub fn clamped(&self) -> Self {
+        let chain = self.font_chain();
+        let mut chain_iter = chain.into_iter();
+        let font_family = chain_iter.next().unwrap_or_else(default_font_family);
+        let font_fallbacks: Vec<String> = chain_iter.collect();
         let default_shell = self
             .default_shell
             .as_deref()
@@ -245,6 +388,7 @@ impl TerminalSettings {
 
         Self {
             font_family,
+            font_fallbacks,
             font_size: clamp_finite(
                 self.font_size,
                 Self::DEFAULT_FONT_SIZE,
@@ -270,19 +414,66 @@ impl TerminalSettings {
     }
 }
 
-fn default_mono_font() -> &'static str {
+/// Platform-appropriate primary monospace font family.
+pub fn default_font_family() -> String {
     #[cfg(target_os = "macos")]
     {
-        "Menlo"
+        "JetBrains Mono".to_string()
     }
     #[cfg(target_os = "windows")]
     {
-        "Cascadia Mono"
+        "Cascadia Code".to_string()
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        "Monospace"
+        "JetBrains Mono".to_string()
     }
+}
+
+/// Platform-appropriate ordered secondary fallback font chain covering Nerd/Icon,
+/// system monospace, CJK, and color emoji glyphs.
+pub fn default_font_fallbacks() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    let defaults: &[&str] = &[
+        "Symbols Nerd Font Mono",
+        "SF Mono",
+        "Menlo",
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "Apple Color Emoji",
+    ];
+    #[cfg(target_os = "windows")]
+    let defaults: &[&str] = &[
+        "Symbols Nerd Font Mono",
+        "Consolas",
+        "Microsoft YaHei",
+        "Segoe UI Emoji",
+    ];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let defaults: &[&str] = &[
+        "Symbols Nerd Font Mono",
+        "DejaVu Sans Mono",
+        "Noto Sans Mono CJK SC",
+        "Noto Color Emoji",
+    ];
+    defaults.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn normalize_font_list(entries: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
 }
 
 /// Full 16-color ANSI palette (indices 0..=15).
@@ -1429,6 +1620,7 @@ mod tests {
     fn terminal_settings_clamping_and_cursor_style() {
         let mut settings = TerminalSettings {
             font_family: "   ".to_string(),
+            font_fallbacks: Vec::new(),
             font_size: 2.0,
             line_height: 5.0,
             cursor_style: CursorStyle::Beam,
@@ -1440,7 +1632,8 @@ mod tests {
             bold_as_bright: false,
         };
         let clamped = settings.clamped();
-        assert!(!clamped.font_family.is_empty());
+        assert_eq!(clamped.font_family, default_font_family());
+        assert!(clamped.font_fallbacks.is_empty());
         assert_eq!(clamped.font_size, TerminalSettings::MIN_FONT_SIZE);
         assert_eq!(clamped.line_height, TerminalSettings::MAX_LINE_HEIGHT);
         assert_eq!(
@@ -1456,6 +1649,130 @@ mod tests {
             settings.clamped().scrollback_lines,
             TerminalSettings::MAX_SCROLLBACK_LINES
         );
+    }
+
+    #[test]
+    fn font_fallback_chain_operations_and_icon_first_ordering() {
+        // Platform defaults are non-empty, deduplicated, and preserve clamped identity.
+        let defaults = TerminalSettings::default();
+        assert_eq!(defaults.clamped(), defaults);
+        assert!(!defaults.font_fallbacks.is_empty());
+        assert_eq!(
+            defaults.font_chain().len(),
+            1 + defaults.font_fallbacks.len()
+        );
+        assert!(TerminalSettings::ICON_FONT_PRESETS.contains(&"Symbols Nerd Font Mono"));
+        assert!(TerminalSettings::ENGLISH_MONO_PRESETS.contains(&"JetBrains Mono"));
+        assert!(TerminalSettings::CJK_FONT_PRESETS.contains(&"PingFang SC"));
+
+        // Set a chain with Icon font FIRST, then English mono, then Chinese CJK.
+        let mut settings = TerminalSettings::default();
+        settings.set_font_chain(vec![
+            "  Symbols Nerd Font Mono ".to_string(),
+            "JetBrains Mono".to_string(),
+            "PingFang SC".to_string(),
+            "jetbrains mono".to_string(), // case-insensitive duplicate ignored
+            "   ".to_string(),            // blank entry ignored
+        ]);
+        assert_eq!(settings.font_family, "Symbols Nerd Font Mono");
+        assert_eq!(
+            settings.font_fallbacks,
+            vec!["JetBrains Mono".to_string(), "PingFang SC".to_string()]
+        );
+        assert_eq!(
+            settings.font_chain(),
+            vec![
+                "Symbols Nerd Font Mono".to_string(),
+                "JetBrains Mono".to_string(),
+                "PingFang SC".to_string(),
+            ]
+        );
+
+        // Add fallback (rejects blanks & duplicates).
+        assert!(!settings.add_font_fallback("   "));
+        assert!(!settings.add_font_fallback("PINGFANG SC"));
+        assert!(settings.add_font_fallback("Apple Color Emoji"));
+        assert_eq!(
+            settings.font_chain(),
+            vec![
+                "Symbols Nerd Font Mono",
+                "JetBrains Mono",
+                "PingFang SC",
+                "Apple Color Emoji",
+            ]
+        );
+
+        // Move priority Up/Down including swapping across index 0 (font_family).
+        assert!(!settings.move_font(0, 0));
+        assert!(!settings.move_font(99, 0));
+        assert!(settings.move_font(1, 0));
+        assert_eq!(settings.font_family, "JetBrains Mono");
+        assert_eq!(settings.font_fallbacks[0], "Symbols Nerd Font Mono");
+
+        // Move Icon font back to index 0 ahead of English and CJK.
+        assert!(settings.move_font(1, 0));
+        assert_eq!(settings.font_family, "Symbols Nerd Font Mono");
+        assert_eq!(settings.font_fallbacks[0], "JetBrains Mono");
+        assert_eq!(settings.font_fallbacks[1], "PingFang SC");
+
+        // Remove entries down to 1, then verify the last remaining font cannot be removed.
+        assert!(settings.remove_font_at(0)); // removes Icon -> promotes JetBrains Mono
+        assert_eq!(settings.font_family, "JetBrains Mono");
+        assert!(settings.remove_font_at(2)); // removes Apple Color Emoji
+        assert!(settings.remove_font_at(1)); // removes PingFang SC
+        assert_eq!(settings.font_chain(), vec!["JetBrains Mono"]);
+        assert!(!settings.remove_font_at(0)); // never removes the last font
+        assert_eq!(settings.font_chain(), vec!["JetBrains Mono"]);
+
+        // Insert Icon font directly back at index 0.
+        assert!(settings.insert_font_at(0, "Symbols Nerd Font Mono"));
+        assert_eq!(
+            settings.font_chain(),
+            vec!["Symbols Nerd Font Mono", "JetBrains Mono"]
+        );
+    }
+
+    #[test]
+    fn legacy_toml_without_font_fallbacks_deserializes_with_defaults() {
+        let legacy_toml = r#"
+active_theme = "tokyo-night"
+
+[terminal]
+font_family = "Menlo"
+font_size = 14.0
+line_height = 1.30
+cursor_style = "beam"
+cursor_blink = false
+scrollback_lines = 20000
+"#;
+        let parsed: AppConfig = toml::from_str(legacy_toml).unwrap();
+        assert_eq!(parsed.terminal.font_family, "Menlo");
+        assert_eq!(parsed.terminal.font_fallbacks, default_font_fallbacks());
+        assert_eq!(parsed.terminal.cursor_style, CursorStyle::Beam);
+
+        // Clamping preserves "Menlo" at index 0 and removes any duplicate "Menlo" from fallbacks.
+        let clamped = parsed.clamped();
+        assert_eq!(clamped.terminal.font_family, "Menlo");
+        assert!(
+            !clamped
+                .terminal
+                .font_fallbacks
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Menlo"))
+        );
+        assert!(!clamped.terminal.font_fallbacks.is_empty());
+
+        // Round-trip with custom icon-first chain persists font_fallbacks cleanly.
+        let mut custom = clamped;
+        custom.terminal.set_font_chain(vec![
+            "Symbols Nerd Font Mono".to_string(),
+            "SF Mono".to_string(),
+            "PingFang SC".to_string(),
+        ]);
+        let serialized = toml::to_string_pretty(&custom).unwrap();
+        let reloaded: AppConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(reloaded.terminal.font_chain(), custom.terminal.font_chain());
+        assert_eq!(reloaded.terminal.font_family, "Symbols Nerd Font Mono");
     }
 
     #[test]
@@ -1499,7 +1816,8 @@ mod tests {
                 blur_radius: 18.0,
             },
             terminal: TerminalSettings {
-                font_family: "JetBrains Mono".to_string(),
+                font_family: "Symbols Nerd Font Mono".to_string(),
+                font_fallbacks: vec!["JetBrains Mono".to_string(), "PingFang SC".to_string()],
                 font_size: 14.5,
                 line_height: 1.32,
                 cursor_style: CursorStyle::Underline,

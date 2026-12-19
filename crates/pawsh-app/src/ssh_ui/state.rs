@@ -123,6 +123,19 @@ impl QuickCommand {
             Self::AddNewSshHost => "+",
         }
     }
+
+    pub fn icon(self) -> crate::icons::IconName {
+        use crate::icons::IconName;
+        match self {
+            Self::NewLocalTab => IconName::Terminal,
+            Self::SplitRight => IconName::SplitHorizontal,
+            Self::SplitDown => IconName::SplitVertical,
+            Self::ToggleSidebar => IconName::Sidebar,
+            Self::ToggleAcrylicBlur => IconName::Layers,
+            Self::OpenThemeSettings => IconName::Settings,
+            Self::AddNewSshHost => IconName::Plus,
+        }
+    }
 }
 
 /// Unified action enum emitted by all SSH sidebar and modal controls.

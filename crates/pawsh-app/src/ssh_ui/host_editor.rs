@@ -1,10 +1,12 @@
-//! Centered 440px frosted glass Add / Edit SSH Host modal (`docs/design-spec.md` §2.3).
+//! Centered 440px macOS-style frosted Add / Edit SSH Host sheet.
 //!
-//! Supports editing Name, Hostname, Port, Username, Group, Authentication Method
-//! (`SSH Agent`, `Private Key`, `Password`), Identity File path, Jump Host, Startup
-//! Command, Color Tag, and Favorite toggle, with inline validation and Save / Cancel / Delete.
+//! Uses `motion::animate_modal_enter` on the dialog sheet, `18px` `IconName::Server` header,
+//! `16px` `IconName::Close`, quiet recessed fields (`control_bg` + `subtle_border`),
+//! segmented auth selector with crisp SVG icons, and clean hairline footer controls.
 
 use crate::chrome::GlassTokens;
+use crate::icons::{ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName, render_icon};
+use crate::motion::animate_modal_enter;
 use crate::ssh_ui::{
     HostAuthChoice, HostDraftField, SshInputFocus, SshUiAction, SshUiActionHandler, SshUiState,
 };
@@ -14,7 +16,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, px, rgba,
 };
 
-/// Renders the centered Z5 Add / Edit SSH Host modal.
+/// Renders the centered Z5 Add / Edit SSH Host modal sheet.
 pub fn render_host_editor_modal(
     ui_state: &SshUiState,
     theme: &ResolvedTheme,
@@ -30,16 +32,15 @@ pub fn render_host_editor_modal(
     let save_btn = on_action.clone();
     let draft_for_save = draft.clone();
 
-    let hover_bg = glass.z3_hover;
-    let hover_fg = theme.text;
+    let hover_bg = glass.control_hover_bg;
 
-    // Header (48px)
+    // Header (50px)
     let header = div()
-        .h(px(48.0))
+        .h(px(50.0))
         .w_full()
-        .px(px(16.0))
+        .px(px(18.0))
         .border_b_1()
-        .border_color(glass.hairline)
+        .border_color(glass.divider)
         .flex()
         .flex_row()
         .items_center()
@@ -49,22 +50,8 @@ pub fn render_host_editor_modal(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .rounded(px(6.0))
-                        .bg(glass.accent_tint)
-                        .border_1()
-                        .border_color(glass.accent_border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(theme.accent)
-                        .child("◈"),
-                )
+                .gap(px(9.0))
+                .child(render_icon(IconName::Server, ICON_SECTION, theme.accent))
                 .child(
                     div()
                         .text_size(px(15.0))
@@ -80,20 +67,18 @@ pub fn render_host_editor_modal(
         .child(
             div()
                 .id("host-editor-close")
-                .w(px(24.0))
-                .h(px(24.0))
+                .w(px(26.0))
+                .h(px(26.0))
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_sm()
-                .text_color(theme.text_muted)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .hover(move |s| s.bg(hover_bg))
                 .on_click(move |_ev, window, cx| {
                     close_x(SshUiAction::CancelModal, window, cx);
                 })
-                .child("×"),
+                .child(render_icon(IconName::Close, ICON_TOOLBAR, theme.text_muted)),
         );
 
     // Auth method segmented selector
@@ -113,25 +98,21 @@ pub fn render_host_editor_modal(
         ),
         HostAuthChoice::Agent => div()
             .px(px(10.0))
-            .py(px(7.0))
-            .rounded(px(6.0))
-            .bg(glass.z3_elevated)
-            .border_1()
-            .border_color(glass.hairline)
-            .text_size(px(11.0))
+            .py(px(8.0))
+            .rounded(px(7.0))
+            .bg(glass.control_bg)
+            .text_size(px(11.5))
             .text_color(theme.text_muted)
             .child("Uses your system SSH agent (SSH_AUTH_SOCK / OpenSSH Agent / Pageant).")
             .into_any_element(),
         HostAuthChoice::Password => div()
             .px(px(10.0))
-            .py(px(7.0))
-            .rounded(px(6.0))
-            .bg(glass.z3_elevated)
-            .border_1()
-            .border_color(glass.hairline)
-            .text_size(px(11.0))
+            .py(px(8.0))
+            .rounded(px(7.0))
+            .bg(glass.control_bg)
+            .text_size(px(11.5))
             .text_color(theme.text_muted)
-            .child("Password is requested securely on connect and never persisted to disk.")
+            .child("Password is requested securely on connect and never saved to disk.")
             .into_any_element(),
     };
 
@@ -154,18 +135,18 @@ pub fn render_host_editor_modal(
                 .id("host-editor-favorite")
                 .h(px(28.0))
                 .px(px(10.0))
-                .rounded(px(6.0))
+                .rounded(px(7.0))
                 .cursor_pointer()
                 .bg(if draft.favorite {
                     glass.warning_tint
                 } else {
-                    glass.z3_elevated
+                    glass.control_bg
                 })
                 .border_1()
                 .border_color(if draft.favorite {
                     glass.warning_border
                 } else {
-                    glass.elevated_border
+                    glass.subtle_border
                 })
                 .flex()
                 .flex_row()
@@ -178,17 +159,26 @@ pub fn render_host_editor_modal(
                 } else {
                     theme.text_muted
                 })
+                .hover(move |s| s.bg(hover_bg))
                 .on_click(move |_ev, window, cx| {
                     fav_action(SshUiAction::ToggleHostDraftFavorite, window, cx);
                 })
-                .child(if draft.favorite { "★" } else { "☆" })
+                .child(render_icon(
+                    IconName::Star,
+                    ICON_SM,
+                    if draft.favorite {
+                        theme.warning
+                    } else {
+                        theme.text_muted
+                    },
+                ))
                 .child("Favorite"),
         );
 
     // Form body
     let mut body = div()
         .id("host-editor-body")
-        .p(px(16.0))
+        .p(px(18.0))
         .max_h(px(470.0))
         .overflow_y_scroll()
         .flex()
@@ -271,7 +261,7 @@ pub fn render_host_editor_modal(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_muted)
-                        .child("Authentication Method"),
+                        .child("Authentication"),
                 )
                 .child(auth_selector)
                 .child(auth_detail),
@@ -309,7 +299,7 @@ pub fn render_host_editor_modal(
             div()
                 .px(px(10.0))
                 .py(px(8.0))
-                .rounded(px(6.0))
+                .rounded(px(7.0))
                 .bg(glass.danger_tint)
                 .border_1()
                 .border_color(glass.danger_border)
@@ -323,31 +313,31 @@ pub fn render_host_editor_modal(
     let left_footer: AnyElement = if let Some(edit_id) = draft.editing_profile_id.clone() {
         let del_action = on_action.clone();
         let d_bg = glass.danger_tint;
-        let d_border = glass.danger_border;
         div()
             .id("host-editor-delete")
             .h(px(30.0))
             .px(px(10.0))
-            .rounded(px(6.0))
+            .rounded(px(7.0))
             .cursor_pointer()
             .flex()
+            .flex_row()
             .items_center()
+            .gap(px(5.0))
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.danger)
-            .border_1()
-            .border_color(rgba(0x00000000))
-            .hover(move |s| s.bg(d_bg).border_color(d_border))
+            .hover(move |s| s.bg(d_bg))
             .on_click(move |_ev, window, cx| {
                 del_action(SshUiAction::DeleteProfile(edit_id.clone()), window, cx);
             })
+            .child(render_icon(IconName::Trash, ICON_SM, theme.danger))
             .child("Delete")
             .into_any_element()
     } else {
         div()
-            .text_size(px(10.0))
+            .text_size(px(11.0))
             .text_color(theme.text_muted)
-            .child("Tab switches fields · Enter saves")
+            .child("Tab next field · ↵ Save")
             .into_any_element()
     };
 
@@ -361,9 +351,9 @@ pub fn render_host_editor_modal(
     let footer = div()
         .h(px(52.0))
         .w_full()
-        .px(px(16.0))
+        .px(px(18.0))
         .border_t_1()
-        .border_color(glass.hairline)
+        .border_color(glass.divider)
         .flex()
         .flex_row()
         .items_center()
@@ -380,11 +370,11 @@ pub fn render_host_editor_modal(
                         .id("host-editor-cancel")
                         .h(px(30.0))
                         .px(px(12.0))
-                        .rounded(px(6.0))
+                        .rounded(px(7.0))
                         .cursor_pointer()
-                        .bg(glass.z3_elevated)
+                        .bg(glass.control_bg)
                         .border_1()
-                        .border_color(glass.elevated_border)
+                        .border_color(glass.subtle_border)
                         .flex()
                         .items_center()
                         .text_size(px(12.0))
@@ -401,7 +391,7 @@ pub fn render_host_editor_modal(
                         .id("host-editor-save")
                         .h(px(30.0))
                         .px(px(14.0))
-                        .rounded(px(6.0))
+                        .rounded(px(7.0))
                         .cursor_pointer()
                         .bg(accent_btn_bg)
                         .flex()
@@ -432,7 +422,7 @@ pub fn render_host_editor_modal(
         .overflow_hidden()
         .bg(glass.z5_modal)
         .border_1()
-        .border_color(glass.bright_rim)
+        .border_color(glass.subtle_border)
         .shadow(glass.z5_shadow())
         .relative()
         .flex()
@@ -442,8 +432,8 @@ pub fn render_host_editor_modal(
             div()
                 .absolute()
                 .top_0()
-                .left(px(12.0))
-                .right(px(12.0))
+                .left(px(14.0))
+                .right(px(14.0))
                 .h(px(1.0))
                 .bg(glass.specular_top),
         )
@@ -462,7 +452,7 @@ pub fn render_host_editor_modal(
         .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
             dismiss_scrim(SshUiAction::CancelModal, window, cx);
         })
-        .child(card)
+        .child(animate_modal_enter("host-editor-card-enter", card))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -499,7 +489,7 @@ fn render_text_field(
             })
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(theme.text_muted)
                     .truncate()
                     .child(placeholder),
@@ -514,7 +504,7 @@ fn render_text_field(
             .overflow_hidden()
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(theme.text)
                     .truncate()
                     .child(value.to_string()),
@@ -552,14 +542,14 @@ fn render_text_field(
                 .id(id)
                 .h(px(32.0))
                 .px(px(10.0))
-                .rounded(px(6.0))
+                .rounded(px(7.0))
                 .cursor_text()
-                .bg(glass.z3_elevated)
+                .bg(glass.control_bg)
                 .border_1()
                 .border_color(if is_focused {
                     theme.accent
                 } else {
-                    glass.elevated_border
+                    glass.subtle_border
                 })
                 .flex()
                 .flex_row()
@@ -583,62 +573,64 @@ fn render_auth_segmented(
     on_action: &SshUiActionHandler,
 ) -> AnyElement {
     let options = [
-        (HostAuthChoice::PrivateKey, "Private Key"),
-        (HostAuthChoice::Agent, "SSH Agent"),
-        (HostAuthChoice::Password, "Password"),
+        (HostAuthChoice::PrivateKey, "Private Key", IconName::Key),
+        (HostAuthChoice::Agent, "SSH Agent", IconName::Terminal),
+        (HostAuthChoice::Password, "Password", IconName::Lock),
     ];
 
     let mut row = div()
         .p(px(3.0))
         .rounded(px(8.0))
-        .bg(glass.z2_chrome)
+        .bg(glass.control_bg)
         .border_1()
-        .border_color(glass.hairline)
+        .border_color(glass.subtle_border)
         .flex()
         .flex_row()
-        .gap(px(4.0));
+        .gap(px(3.0));
 
-    for (choice, label) in options {
+    for (choice, label, icon) in options {
         let active = current == choice;
         let act = on_action.clone();
-        let hover_bg = glass.z3_hover;
+        let hover_bg = glass.control_hover_bg;
         let id = SharedString::from(format!("host-auth-{choice:?}"));
+        let fg = if active {
+            theme.text
+        } else {
+            theme.text_muted
+        };
         row = row.child(
             div()
                 .id(id)
                 .flex_1()
-                .h(px(26.0))
+                .h(px(27.0))
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .bg(if active {
-                    glass.accent_tint
-                } else {
-                    rgba(0x00000000).into()
-                })
-                .border_1()
-                .border_color(if active {
-                    glass.accent_border
+                    glass.control_active_bg
                 } else {
                     rgba(0x00000000).into()
                 })
                 .flex()
+                .flex_row()
                 .items_center()
                 .justify_center()
+                .gap(px(5.0))
                 .text_size(px(12.0))
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
                     FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    theme.accent
                 } else {
-                    theme.text_muted
+                    FontWeight::NORMAL
                 })
+                .text_color(fg)
                 .hover(move |s| if active { s } else { s.bg(hover_bg) })
                 .on_click(move |_ev, window, cx| {
                     act(SshUiAction::SetHostDraftAuth(choice), window, cx);
                 })
+                .child(render_icon(
+                    icon,
+                    ICON_SM,
+                    if active { theme.accent } else { theme.text_muted },
+                ))
                 .child(label),
         );
     }
@@ -696,7 +688,7 @@ fn render_color_tag_picker(
                 .border_color(if selected {
                     theme.text
                 } else {
-                    glass.hairline
+                    glass.subtle_border
                 })
                 .on_click(move |_ev, window, cx| {
                     act(

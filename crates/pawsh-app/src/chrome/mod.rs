@@ -1,5 +1,5 @@
-//! Workspace window chrome: unified custom 38px titlebar + frosted tab bar,
-//! recursive binary split-pane layout container, and compact 26px bottom status bar.
+//! Workspace window chrome: unified custom 38px titlebar + seamless glass tab bar,
+//! recursive binary split-pane layout container, and quiet 26px bottom status bar.
 //!
 //! All user interactions are emitted through a single [`ChromeAction`] enum and
 //! [`ChromeActionHandler`] callback so the root `PawshApp` view wires chrome with
@@ -11,7 +11,7 @@ pub mod titlebar;
 
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use crate::window_effects;
-use gpui::{App, BoxShadow, Hsla, IntoElement, ParentElement, Styled, Window, div, point, px, rgba};
+use gpui::{App, BoxShadow, Hsla, IntoElement, ParentElement, Styled, Window, div, point, px};
 use pawsh_core::{ConnectionState, PaneId, RgbColor, SplitDirection, TabId};
 use std::rc::Rc;
 
@@ -69,26 +69,30 @@ pub fn chrome_handler(
     Rc::new(f)
 }
 
-/// Pre-computed Z2–Z5 acrylic surface tokens derived directly from `ResolvedTheme`
-/// per `docs/design-spec.md` §1.1–1.3.
+/// Pre-computed quiet flagship glass tokens derived from [`ResolvedTheme`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GlassTokens {
-    pub z2_chrome: Hsla,
-    pub z3_elevated: Hsla,
-    pub z3_hover: Hsla,
-    pub z4_overlay: Hsla,
+    pub titlebar_bg: Hsla,
+    pub sidebar_bg: Hsla,
+    pub status_bar_bg: Hsla,
+    pub pane_header_bg: Hsla,
+    pub tab_active_bg: Hsla,
+    pub control_bg: Hsla,
+    pub control_hover_bg: Hsla,
+    pub control_active_bg: Hsla,
+    pub pill_bg: Hsla,
+    pub tab_inactive_text: Hsla,
     pub z5_modal: Hsla,
     pub z5_scrim: Hsla,
-    pub hairline: Hsla,
-    pub elevated_border: Hsla,
-    pub bright_rim: Hsla,
+    pub divider: Hsla,
+    pub subtle_border: Hsla,
     pub specular_top: Hsla,
     pub accent_tint: Hsla,
-    pub accent_border: Hsla,
     pub danger_tint: Hsla,
     pub danger_border: Hsla,
     pub warning_tint: Hsla,
     pub warning_border: Hsla,
+    pub shadow_alpha: f32,
     pub is_light: bool,
 }
 
@@ -97,35 +101,44 @@ impl GlassTokens {
         let is_light = theme.theme.is_light;
         let c = &theme.theme.colors;
         Self {
-            z2_chrome: theme.titlebar_bg,
-            z3_elevated: theme.tab_active_bg,
-            z3_hover: theme.tab_hover_bg,
-            z4_overlay: theme.popover_bg,
+            titlebar_bg: theme.titlebar_bg,
+            sidebar_bg: theme.sidebar_bg,
+            status_bar_bg: theme.status_bar_bg,
+            pane_header_bg: theme.pane_header_bg,
+            tab_active_bg: theme.tab_active_bg,
+            control_bg: theme.control_bg,
+            control_hover_bg: theme.control_hover_bg,
+            control_active_bg: theme.control_active_bg,
+            pill_bg: theme.pill_bg,
+            tab_inactive_text: theme.tab_inactive_text,
             z5_modal: theme.modal_bg,
             z5_scrim: theme.modal_scrim,
-            hairline: theme.hairline_border,
-            elevated_border: theme.elevated_border,
-            bright_rim: theme.overlay_border,
+            divider: theme.divider_hairline,
+            subtle_border: theme.subtle_border,
             specular_top: theme.specular_rim,
-            accent_tint: rgb_to_hsla(c.accent, if is_light { 0.14 } else { 0.18 }),
-            accent_border: rgb_to_hsla(c.accent, if is_light { 0.42 } else { 0.40 }),
-            danger_tint: rgb_to_hsla(c.danger, if is_light { 0.14 } else { 0.18 }),
-            danger_border: rgb_to_hsla(c.danger, if is_light { 0.50 } else { 0.55 }),
-            warning_tint: rgb_to_hsla(c.warning, if is_light { 0.16 } else { 0.18 }),
-            warning_border: rgb_to_hsla(c.warning, if is_light { 0.55 } else { 0.60 }),
+            accent_tint: theme.accent_subtle_bg,
+            danger_tint: rgb_to_hsla(c.danger, if is_light { 0.12 } else { 0.15 }),
+            danger_border: rgb_to_hsla(c.danger, if is_light { 0.44 } else { 0.46 }),
+            warning_tint: rgb_to_hsla(c.warning, if is_light { 0.13 } else { 0.15 }),
+            warning_border: rgb_to_hsla(c.warning, if is_light { 0.48 } else { 0.50 }),
+            shadow_alpha: theme.elevation_shadow_alpha,
             is_light,
         }
     }
 
-    /// Subtle Z3 card/tab elevation shadow.
-    pub(crate) fn z3_shadow(&self) -> Vec<BoxShadow> {
-        let color: Hsla = if self.is_light {
-            rgba(0x1E243810).into()
+    fn shadow_ink(&self, alpha: f32) -> Hsla {
+        let rgb = if self.is_light {
+            RgbColor::new(24, 28, 42)
         } else {
-            rgba(0x00000033).into()
+            RgbColor::BLACK
         };
+        rgb_to_hsla(rgb, alpha.clamp(0.0, 0.85))
+    }
+
+    /// Subtle tab/pill lift shadow.
+    pub(crate) fn tab_shadow(&self) -> Vec<BoxShadow> {
         vec![BoxShadow {
-            color,
+            color: self.shadow_ink(self.shadow_alpha * 0.32),
             offset: point(px(0.0), px(1.0)),
             blur_radius: px(2.0),
             spread_radius: px(0.0),
@@ -133,59 +146,44 @@ impl GlassTokens {
         }]
     }
 
-    /// Deep Z4 floating overlay shadow (Quick Connect, popovers).
+    /// Calibrated Z4 floating overlay shadow (Quick Connect command palette).
     pub(crate) fn z4_shadow(&self) -> Vec<BoxShadow> {
-        if self.is_light {
-            vec![
-                BoxShadow {
-                    color: rgba(0x1E243829).into(),
-                    offset: point(px(0.0), px(16.0)),
-                    blur_radius: px(40.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: rgba(0x1E243814).into(),
-                    offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(8.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-            ]
-        } else {
-            vec![
-                BoxShadow {
-                    color: rgba(0x00000073).into(),
-                    offset: point(px(0.0), px(16.0)),
-                    blur_radius: px(40.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: rgba(0x00000047).into(),
-                    offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(8.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-            ]
-        }
+        vec![
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 1.15),
+                offset: point(px(0.0), px(18.0)),
+                blur_radius: px(44.0),
+                spread_radius: px(-4.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.45),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(8.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
     }
 
-    /// Deep Z5 blocking modal elevation shadow.
+    /// Deep calibrated Z5 modal sheet elevation shadow.
     pub(crate) fn z5_shadow(&self) -> Vec<BoxShadow> {
-        let color: Hsla = if self.is_light {
-            rgba(0x1E243838).into()
-        } else {
-            rgba(0x00000094).into()
-        };
-        vec![BoxShadow {
-            color,
-            offset: point(px(0.0), px(24.0)),
-            blur_radius: px(60.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
+        vec![
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 1.35),
+                offset: point(px(0.0), px(24.0)),
+                blur_radius: px(56.0),
+                spread_radius: px(-6.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.50),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(12.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
     }
 }
 
@@ -239,7 +237,7 @@ pub(crate) fn resolve_color_tag(tag: Option<&str>, theme: &ResolvedTheme) -> Opt
     }
 }
 
-/// Phase 1/2 compatibility stub for the top titlebar (kept intact for `main.rs`).
+/// Phase 1/2 compatibility stub for the top titlebar.
 pub fn render_titlebar(title: &str, theme: &ResolvedTheme) -> impl IntoElement {
     let glass = GlassTokens::from_theme(theme);
     #[cfg(target_os = "macos")]
@@ -255,9 +253,9 @@ pub fn render_titlebar(title: &str, theme: &ResolvedTheme) -> impl IntoElement {
         .justify_between()
         .pl(left_pad)
         .pr(px(14.0))
-        .bg(glass.z2_chrome)
+        .bg(glass.titlebar_bg)
         .border_b_1()
-        .border_color(glass.hairline)
+        .border_color(glass.divider)
         .child(
             div()
                 .text_xs()
@@ -268,11 +266,11 @@ pub fn render_titlebar(title: &str, theme: &ResolvedTheme) -> impl IntoElement {
             div()
                 .text_xs()
                 .text_color(theme.text_muted)
-                .child("GPUI 0.3 · Acrylic"),
+                .child("Pawsh"),
         )
 }
 
-/// Phase 1/2 compatibility stub for the bottom status bar (kept intact for `main.rs`).
+/// Phase 1/2 compatibility stub for the bottom status bar.
 pub fn render_status_bar(theme_name: &str, opacity: f32, theme: &ResolvedTheme) -> impl IntoElement {
     let glass = GlassTokens::from_theme(theme);
     div()
@@ -282,14 +280,14 @@ pub fn render_status_bar(theme_name: &str, opacity: f32, theme: &ResolvedTheme) 
         .items_center()
         .justify_between()
         .px(px(12.0))
-        .bg(glass.z2_chrome)
+        .bg(glass.status_bar_bg)
         .border_t_1()
-        .border_color(glass.hairline)
+        .border_color(glass.divider)
         .text_xs()
         .text_color(theme.text_muted)
         .child("Local Shell · Connected")
         .child(format!(
-            "{theme_name} · {:.0}% opacity",
+            "{theme_name} · {:.0}%",
             opacity * 100.0
         ))
 }

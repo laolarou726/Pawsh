@@ -168,15 +168,15 @@ impl ColorSlotId {
     pub fn label(self) -> &'static str {
         match self {
             Self::Bg => "Window Base",
-            Self::Surface => "Frosted Chrome",
-            Self::Elevated => "Elevated Card",
-            Self::Border => "Hairline Border",
+            Self::Surface => "Chrome Glass",
+            Self::Elevated => "Elevated Surface",
+            Self::Border => "Border",
             Self::Text => "Primary Text",
             Self::TextMuted => "Muted Text",
-            Self::Accent => "Accent & Focus",
-            Self::Success => "Success / Online",
-            Self::Warning => "Warning / Pending",
-            Self::Danger => "Danger / Error",
+            Self::Accent => "Accent",
+            Self::Success => "Success",
+            Self::Warning => "Warning",
+            Self::Danger => "Danger",
             Self::TermBg => "Terminal Bg",
             Self::TermFg => "Terminal Fg",
             Self::Cursor => "Cursor",
@@ -279,9 +279,12 @@ impl ColorSlotId {
     /// Returns a paired background color for displaying a WCAG contrast badge when relevant.
     pub fn contrast_background(self, theme: &Theme) -> Option<RgbColor> {
         match self {
-            Self::Text | Self::TextMuted | Self::Accent | Self::Success | Self::Warning | Self::Danger => {
-                Some(theme.colors.surface)
-            }
+            Self::Text
+            | Self::TextMuted
+            | Self::Accent
+            | Self::Success
+            | Self::Warning
+            | Self::Danger => Some(theme.colors.surface),
             Self::TermFg | Self::Ansi(_) => Some(theme.colors.term_bg),
             Self::SelectionFg => Some(theme.colors.selection_bg),
             Self::CursorText => Some(theme.colors.cursor),
@@ -292,10 +295,11 @@ impl ColorSlotId {
 
 /// Complete action set emitted by the Live Settings Panel and Status Bar Popovers.
 ///
-/// Phase 3 Integrator can first call `settings_ui.handle_local_action(&action, &active_theme)`
+/// Phase 3 Integrator first calls `settings_ui.apply_local_action(&action, &active_theme)`
 /// to update local UI view state (active tab, selected slot, slider mode, input focus), then
-/// match the remaining config-mutating variants to update `PawshState` + `ResolvedTheme` live.
+/// matches the remaining config-mutating variants to update `PawshState` + `ResolvedTheme` live.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
 pub enum SettingsAction {
     /// Close the Settings slide-over panel.
     Close,
@@ -336,8 +340,19 @@ pub enum SettingsAction {
     SetDimUnfocusedPanes(bool),
     SetShowStatusBar(bool),
 
-    // --- Typography & Terminal ---
+    // --- Typography, Multi-Font Fallback Chain & Terminal ---
     SetFontFamily(String),
+    /// Appends a font family to the ordered fallback chain (no-op if empty or duplicate).
+    AddFontFallback(String),
+    /// Removes the font family at `index` in `TerminalSettings::font_chain()` (protects last entry).
+    RemoveFontAt(usize),
+    /// Moves a font family from `from` to `to` in `TerminalSettings::font_chain()`.
+    MoveFont {
+        from: usize,
+        to: usize,
+    },
+    /// Resets `font_family` + `font_fallbacks` to OS-appropriate multi-script defaults.
+    ResetFontChain,
     SetFontSize(f32),
     SetLineHeight(f32),
     SetCursorStyle(CursorShape),
@@ -362,7 +377,7 @@ pub struct SettingsUiState {
     pub original_slot_color: Option<RgbColor>,
     /// Cached HSL coordinates so hue doesn't jump to 0 when saturation/lightness hits 0% or 100%.
     pub cached_hsl: HslColor,
-    /// Editable custom font family text buffer in the Terminal tab.
+    /// Editable custom font family text buffer in the Terminal tab (for adding to font fallback chain).
     pub font_input: String,
     /// Local toggle mirror for `bold_as_bright` (applied via `SettingsAction::SetBoldAsBright`).
     pub bold_as_bright: bool,
@@ -395,10 +410,9 @@ impl Default for SettingsUiState {
 
 impl SettingsUiState {
     /// Creates a new [`SettingsUiState`] synchronized with the active theme and font family.
-    pub fn synced_with(theme: &Theme, font_family: &str) -> Self {
+    pub fn synced_with(theme: &Theme, _font_family: &str) -> Self {
         let mut state = Self::default();
         state.sync_selected_slot(theme, true);
-        state.font_input = font_family.to_string();
         state
     }
 
@@ -481,8 +495,10 @@ impl SettingsUiState {
                 self.active_popover = StatusPopover::None;
                 false
             }
-            SettingsAction::SetFontFamily(family) => {
-                self.font_input = family.clone();
+            SettingsAction::SetFontFamily(_) => false,
+            SettingsAction::AddFontFallback(_) => {
+                self.font_input.clear();
+                self.input_focus = SettingsInputFocus::None;
                 false
             }
             SettingsAction::SetBoldAsBright(val) => {
@@ -498,6 +514,7 @@ impl SettingsUiState {
     }
 
     /// Updates a single HSL channel while keeping hue stable when saturation/lightness hits extremes.
+    #[allow(dead_code)]
     pub fn preview_hsl_update(&mut self, h: Option<f32>, s: Option<f32>, l: Option<f32>) -> RgbColor {
         if let Some(nh) = h {
             self.cached_hsl.h = nh.rem_euclid(360.0);
@@ -585,7 +602,8 @@ impl SettingsUiState {
                 color,
             });
         }
-        self.hex_invalid = self.hex_input.len() > 1 && parse_hex_lenient(&self.hex_input).is_none();
+        self.hex_invalid =
+            self.hex_input.len() > 1 && parse_hex_lenient(&self.hex_input).is_none();
         None
     }
 
@@ -598,9 +616,10 @@ impl SettingsUiState {
             }
             "enter" => {
                 self.input_focus = SettingsInputFocus::None;
-                let trimmed = self.font_input.trim();
+                let trimmed = self.font_input.trim().to_string();
                 if !trimmed.is_empty() {
-                    Some(SettingsAction::SetFontFamily(trimmed.to_string()))
+                    self.font_input.clear();
+                    Some(SettingsAction::AddFontFallback(trimmed))
                 } else {
                     None
                 }
@@ -675,5 +694,29 @@ mod tests {
             })
         );
         assert!(!state.hex_invalid);
+    }
+
+    #[test]
+    fn custom_font_enter_emits_add_font_fallback_and_clears_buffer() {
+        let mut state = SettingsUiState {
+            input_focus: SettingsInputFocus::CustomFontFamily,
+            font_input: "Sarasa Mono SC".to_string(),
+            ..Default::default()
+        };
+
+        let enter = Keystroke {
+            modifiers: Modifiers::default(),
+            key: "enter".to_string(),
+            key_char: None,
+        };
+        let action = state.handle_key_down(&enter);
+        assert_eq!(
+            action,
+            Some(SettingsAction::AddFontFallback(
+                "Sarasa Mono SC".to_string()
+            ))
+        );
+        assert!(state.font_input.is_empty());
+        assert_eq!(state.input_focus, SettingsInputFocus::None);
     }
 }

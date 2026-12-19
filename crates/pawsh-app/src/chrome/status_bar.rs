@@ -1,17 +1,18 @@
-//! Compact 26px bottom workspace status bar (`docs/design-spec.md` §2.7).
+//! Quiet Zed / Ghostty-style 26px bottom workspace status bar.
 //!
 //! Displays:
-//! - **Left:** protocol pill (`LOCAL` / `SSH`), active session host or shell label,
-//!   live connection status dot + detail, inline `Reconnect` action when disconnected,
-//!   and terminal grid dimensions (`cols × rows`).
-//! - **Right:** optional font zoom reset pill, interactive Acrylic opacity badge
-//!   (`Blur 82%` / `Transparent 82%` / `Opaque`), interactive Active Theme pill
-//!   (3 swatch dots + theme name), and Settings quick-button.
+//! - **Left:** subtle `6px` status dot, `14px` SVG protocol icon (`Terminal` / `Server`),
+//!   concise session label + terminal dimensions (`zsh · 149×38` or `user@host · 149×38`),
+//!   connection detail when connecting/errored, and understated `Reconnect` action when dropped.
+//! - **Right:** optional font zoom reset indicator, quiet hoverable Acrylic control
+//!   (`14px` `IconName::Layers` + `82%`), quiet Theme switcher (accent dot + theme name),
+//!   and `14px` `IconName::Settings` button.
 
 use crate::chrome::{
     ChromeAction, ChromeActionHandler, GlassTokens, STATUSBAR_HEIGHT, status_dot_color,
     status_label,
 };
+use crate::icons::{ICON_SM, IconName, render_icon};
 use crate::state::{ActiveModal, PawshState};
 use crate::theme_runtime::ResolvedTheme;
 use gpui::{
@@ -94,17 +95,17 @@ impl StatusBarProps {
     }
 }
 
-/// Formats the compact backdrop + opacity readout (`Blur 82%`, `Transparent 82%`, `Opaque`).
+/// Formats the concise backdrop + opacity readout (`82%`, `Glass 82%`, `Opaque`).
 pub fn format_backdrop_badge(mode: BackdropMode, window_opacity: f32) -> String {
     let pct = (window_opacity.clamp(0.0, 1.0) * 100.0).round() as u16;
     match mode {
-        BackdropMode::Acrylic => format!("Blur {pct}%"),
-        BackdropMode::Transparent => format!("Transparent {pct}%"),
+        BackdropMode::Acrylic => format!("{pct}%"),
+        BackdropMode::Transparent => format!("Glass {pct}%"),
         BackdropMode::Opaque => "Opaque".to_string(),
     }
 }
 
-/// Renders the compact 26px frosted bottom status bar.
+/// Renders the quiet 26px native bottom status bar.
 pub fn render_workspace_status_bar(
     props: &StatusBarProps,
     theme: &ResolvedTheme,
@@ -112,7 +113,7 @@ pub fn render_workspace_status_bar(
 ) -> impl IntoElement {
     let glass = GlassTokens::from_theme(theme);
     let dot_color = status_dot_color(&props.connection_state, theme);
-    let state_text = status_label(&props.connection_state);
+    let is_connected = matches!(props.connection_state, ConnectionState::Connected);
 
     let show_reconnect = props.is_ssh
         && matches!(
@@ -131,130 +132,124 @@ pub fn render_workspace_status_bar(
         ConnectionState::Disconnected { reason: None } => theme.text_muted,
     };
 
-    // Left cluster: protocol pill + session host/shell + status + optional reconnect + dims
+    // Left cluster: quiet dot + 14px SVG icon + concise label + cols×rows
     let mut left = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(7.0))
         .min_w(px(0.0))
         .child(
             div()
-                .h(px(18.0))
-                .px(px(6.0))
-                .rounded(px(4.0))
-                .bg(glass.z3_elevated)
-                .border_1()
-                .border_color(glass.hairline)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
+                .w(px(6.0))
+                .h(px(6.0))
                 .flex_shrink_0()
-                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot_color))
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if props.is_ssh {
-                            theme.accent
-                        } else {
-                            theme.success
-                        })
-                        .child(if props.is_ssh { "SSH" } else { "LOCAL" }),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(props.session_label.clone()),
-                ),
+                .rounded_full()
+                .bg(dot_color),
+        )
+        .child(render_icon(
+            if props.is_ssh {
+                IconName::Server
+            } else {
+                IconName::Terminal
+            },
+            ICON_SM,
+            if props.is_ssh {
+                theme.accent
+            } else {
+                theme.text_muted
+            },
+        ))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .truncate()
+                .child(props.session_label.clone()),
         )
         .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(format!(
+                    "·  {}×{}",
+                    props.dimensions.cols, props.dimensions.rows
+                )),
+        );
+
+    // Show status state explicitly when not cleanly connected, or optional detail (cwd / host alias)
+    if !is_connected {
+        left = left.child(
             div()
                 .text_size(px(11.0))
                 .text_color(status_text_color)
                 .truncate()
-                .child(state_text),
+                .child(format!("·  {}", status_label(&props.connection_state))),
         );
-
-    if let Some(detail) = &props.detail_text {
+    } else if let Some(detail) = &props.detail_text {
         left = left.child(
             div()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
                 .truncate()
-                .child(format!("· {detail}")),
+                .child(format!("·  {detail}")),
         );
     }
 
     if show_reconnect {
         let reconnect_action = on_action.clone();
-        let rc_hover = glass.accent_border;
+        let hover_bg = glass.control_hover_bg;
         left = left.child(
             div()
                 .id("statusbar-reconnect")
-                .h(px(18.0))
+                .h(px(20.0))
                 .px(px(6.0))
                 .rounded(px(4.0))
                 .cursor_pointer()
-                .bg(glass.accent_tint)
-                .border_1()
-                .border_color(glass.accent_border)
                 .flex()
+                .flex_row()
                 .items_center()
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .gap(px(4.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.accent)
-                .hover(move |s| s.border_color(rc_hover))
+                .hover(move |s| s.bg(hover_bg))
                 .on_click(move |_ev, window, cx| {
                     reconnect_action(ChromeAction::ReconnectActive, window, cx);
                 })
-                .child("↻ Reconnect"),
+                .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent))
+                .child("Reconnect"),
         );
     }
 
-    left = left.child(
-        div()
-            .flex_shrink_0()
-            .text_size(px(11.0))
-            .text_color(theme.text_muted)
-            .child(format!(
-                "{} × {}",
-                props.dimensions.cols, props.dimensions.rows
-            )),
-    );
-
-    // Right cluster: optional zoom badge + acrylic badge + theme pill + settings button
+    // Right cluster: quiet hoverable controls (no heavy box borders)
     let mut right = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .flex_shrink_0();
 
-    let pill_hover_bg = glass.z3_hover;
-    let pill_hover_border = glass.accent_border;
+    let hover_bg = glass.control_hover_bg;
+    let hover_fg = theme.text;
 
     if let Some(zoom_pct) = props.font_zoom_percent {
         let zoom_action = on_action.clone();
         right = right.child(
             div()
                 .id("statusbar-font-zoom")
-                .h(px(18.0))
+                .h(px(20.0))
                 .px(px(6.0))
                 .rounded(px(4.0))
                 .cursor_pointer()
-                .bg(glass.z3_elevated)
-                .border_1()
-                .border_color(glass.hairline)
                 .flex()
                 .items_center()
-                .text_size(px(10.0))
+                .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.accent)
-                .hover(move |s| s.border_color(pill_hover_border))
+                .hover(move |s| s.bg(hover_bg))
                 .on_click(move |_ev, window, cx| {
                     zoom_action(ChromeAction::ResetFontZoom, window, cx);
                 })
@@ -262,129 +257,99 @@ pub fn render_workspace_status_bar(
         );
     }
 
-    // Interactive Acrylic opacity badge (`Blur 82%` / `Transparent` / `Opaque`)
+    // Quiet Acrylic opacity control (`14px` Layers SVG + `82%`)
     let acrylic_action = on_action.clone();
-    let acrylic_badge_label = format_backdrop_badge(props.backdrop_mode, props.window_opacity);
+    let acrylic_label = format_backdrop_badge(props.backdrop_mode, props.window_opacity);
+    let acrylic_fg = if props.acrylic_popover_open {
+        theme.accent
+    } else {
+        theme.text_muted
+    };
     right = right.child(
         div()
             .id("statusbar-acrylic-popover")
-            .h(px(18.0))
+            .h(px(20.0))
             .px(px(6.0))
             .rounded(px(4.0))
             .cursor_pointer()
             .bg(if props.acrylic_popover_open {
-                glass.accent_tint
+                glass.control_active_bg
             } else {
-                glass.z3_elevated
-            })
-            .border_1()
-            .border_color(if props.acrylic_popover_open {
-                glass.accent_border
-            } else {
-                glass.hairline
+                rgba(0x00000000).into()
             })
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.0))
             .text_size(px(11.0))
-            .text_color(if props.acrylic_popover_open {
-                theme.accent
-            } else {
-                theme.text_muted
-            })
-            .hover(move |s| s.bg(pill_hover_bg).border_color(pill_hover_border))
+            .text_color(acrylic_fg)
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
             .on_click(move |_ev, window, cx| {
                 acrylic_action(ChromeAction::ToggleAcrylicPopover, window, cx);
             })
-            .child(div().text_size(px(10.0)).text_color(theme.accent).child("◐"))
-            .child(acrylic_badge_label),
+            .child(render_icon(IconName::Layers, ICON_SM, acrylic_fg))
+            .child(acrylic_label),
     );
 
-    // Interactive Active Theme pill (3 miniature color swatches + theme name)
+    // Quiet Active Theme switcher (subtle accent dot + theme name)
     let theme_action = on_action.clone();
     right = right.child(
         div()
             .id("statusbar-theme-popover")
-            .h(px(18.0))
+            .h(px(20.0))
             .px(px(6.0))
             .rounded(px(4.0))
             .cursor_pointer()
             .bg(if props.theme_popover_open {
-                glass.accent_tint
+                glass.control_active_bg
             } else {
-                glass.z3_elevated
-            })
-            .border_1()
-            .border_color(if props.theme_popover_open {
-                glass.accent_border
-            } else {
-                glass.hairline
+                rgba(0x00000000).into()
             })
             .flex()
             .flex_row()
             .items_center()
             .gap(px(5.0))
-            .hover(move |s| s.bg(pill_hover_bg).border_color(pill_hover_border))
+            .text_size(px(11.0))
+            .text_color(if props.theme_popover_open {
+                theme.text
+            } else {
+                theme.text_muted
+            })
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
             .on_click(move |_ev, window, cx| {
                 theme_action(ChromeAction::ToggleThemePopover, window, cx);
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(theme.term_bg)
-                            .border_1()
-                            .border_color(glass.hairline),
-                    )
-                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent))
-                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.success)),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .child(props.theme_name.clone()),
-            ),
+            .child(div().w(px(6.5)).h(px(6.5)).rounded_full().bg(theme.accent))
+            .child(props.theme_name.clone()),
     );
 
-    // Settings quick-button
+    // Quiet Settings quick-button (`14px` Settings SVG)
     let settings_action = on_action.clone();
-    let settings_hover_fg = theme.text;
+    let settings_fg = if props.settings_open {
+        theme.accent
+    } else {
+        theme.text_muted
+    };
     right = right.child(
         div()
             .id("statusbar-settings")
-            .w(px(20.0))
-            .h(px(18.0))
+            .w(px(22.0))
+            .h(px(20.0))
             .rounded(px(4.0))
             .cursor_pointer()
             .bg(if props.settings_open {
-                glass.accent_tint
+                glass.control_active_bg
             } else {
                 rgba(0x00000000).into()
             })
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(11.0))
-            .text_color(if props.settings_open {
-                theme.accent
-            } else {
-                theme.text_muted
-            })
-            .hover(move |s| s.bg(pill_hover_bg).text_color(settings_hover_fg))
+            .hover(move |s| s.bg(hover_bg))
             .on_click(move |_ev, window, cx| {
                 settings_action(ChromeAction::ToggleSettings, window, cx);
             })
-            .child("⚙"),
+            .child(render_icon(IconName::Settings, ICON_SM, settings_fg)),
     );
 
     div()
@@ -398,9 +363,9 @@ pub fn render_workspace_status_bar(
         .items_center()
         .justify_between()
         .gap(px(10.0))
-        .bg(glass.z2_chrome)
+        .bg(glass.status_bar_bg)
         .border_t_1()
-        .border_color(glass.hairline)
+        .border_color(glass.divider)
         .child(left)
         .child(right)
 }
@@ -411,10 +376,10 @@ mod tests {
 
     #[test]
     fn backdrop_badge_formats_cleanly() {
-        assert_eq!(format_backdrop_badge(BackdropMode::Acrylic, 0.82), "Blur 82%");
+        assert_eq!(format_backdrop_badge(BackdropMode::Acrylic, 0.82), "82%");
         assert_eq!(
             format_backdrop_badge(BackdropMode::Transparent, 0.75),
-            "Transparent 75%"
+            "Glass 75%"
         );
         assert_eq!(format_backdrop_badge(BackdropMode::Opaque, 0.50), "Opaque");
     }

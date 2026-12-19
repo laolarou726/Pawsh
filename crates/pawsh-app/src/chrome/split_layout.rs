@@ -1,22 +1,19 @@
 //! Recursive binary split-pane layout container rendering any [`pawsh_core::LayoutNode`].
 //!
-//! - `SplitDirection::Horizontal` renders children side-by-side (`flex_row`) separated by a
-//!   crisp `1px` vertical glass divider.
-//! - `SplitDirection::Vertical` renders children stacked (`flex_col`) separated by a
-//!   crisp `1px` horizontal glass divider.
-//! - Uses `flex_basis(px(0.0))` + `flex_grow(ratio)` vs `flex_grow(1.0 - ratio)` for exact
-//!   proportional split sizing independent of intrinsic child width/height.
-//! - Renders a sleek `24px` compact pane header bar and subtle focus border/glow whenever a
-//!   tab contains more than one pane (or is zoomed).
+//! Features ultra-clean `1px` `divider_hairline` dividers, a refined subtle `1px` focus ring
+//! on the active pane when >1 pane is open, and an understated `24px` pane header bar with
+//! crisp `14px` Lucide SVG micro-controls and smooth fade-in transition.
 
 use crate::chrome::{
     ChromeAction, ChromeActionHandler, GlassTokens, PANE_HEADER_HEIGHT, status_dot_color,
 };
+use crate::icons::{ICON_SM, IconName, render_icon};
+use crate::motion::{DURATION_FAST, animate_fade_in};
 use crate::state::SessionViewState;
-use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
+use crate::theme_runtime::ResolvedTheme;
 use gpui::{
-    AnyElement, BoxShadow, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, point, px, rgba,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px, rgba,
 };
 use pawsh_core::{ConnectionState, LayoutNode, PaneId, SessionId, SplitDirection};
 use std::collections::HashMap;
@@ -58,7 +55,7 @@ pub struct SplitLayoutProps<'a> {
     pub focused_pane: PaneId,
     /// Optional temporarily zoomed pane inside this tab.
     pub zoomed_pane: Option<PaneId>,
-    /// Whether the OS window itself is active (dims focus glow when inactive).
+    /// Whether the OS window itself is active (dims focus ring when inactive).
     pub window_focused: bool,
     pub pane_meta: &'a HashMap<SessionId, PaneMetadata>,
 }
@@ -74,7 +71,6 @@ pub fn render_split_layout(
     let glass = GlassTokens::from_theme(theme);
     let total_panes = props.layout.pane_count();
 
-    // If a pane is zoomed and still exists in the layout, render it full-bleed with a Zoomed header.
     if let Some(zoom_id) = props.zoomed_pane
         && let Some(session_id) = props.layout.session_for_pane(zoom_id)
     {
@@ -167,7 +163,7 @@ fn render_node(
                 depth_key * 2 + 2,
             );
 
-            let divider_hover = rgb_to_hsla(theme.theme.colors.accent, 0.90);
+            let divider_hover = theme.focus_ring;
             let divider_id = SharedString::from(format!("split-divider-{depth_key}"));
 
             match direction {
@@ -192,7 +188,7 @@ fn render_node(
                             .w(px(1.0))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(glass.hairline)
+                            .bg(glass.divider)
                             .cursor_col_resize()
                             .hover(move |s| s.bg(divider_hover)),
                     )
@@ -228,7 +224,7 @@ fn render_node(
                             .h(px(1.0))
                             .w_full()
                             .flex_shrink_0()
-                            .bg(glass.hairline)
+                            .bg(glass.divider)
                             .cursor_row_resize()
                             .hover(move |s| s.bg(divider_hover)),
                     )
@@ -281,26 +277,16 @@ fn render_leaf_pane(
             }
         });
 
-    // Multi-pane focus border & ambient glow per design-spec §1.3 & §2.4
+    // Subtle refined 1px focus indicator in multi-pane layouts (no garish outer glow)
     if multi_pane {
         if is_focused && props.window_focused {
             container = container.border_1().border_color(theme.focus_ring);
-
-            if theme.acrylic.focus_glow {
-                container = container.shadow(vec![BoxShadow {
-                    color: theme.focus_glow,
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(10.0),
-                    spread_radius: px(0.0),
-                    inset: true,
-                }]);
-            }
         } else {
             container = container.border_1().border_color(rgba(0x00000000));
         }
     }
 
-    // Sleek 24px compact pane header bar (shown when tab has >1 pane or is zoomed)
+    // Understated 24px compact pane header bar (>1 pane or zoomed)
     if show_header {
         let meta = props.pane_meta.get(&session_id);
         let title = meta
@@ -335,9 +321,8 @@ fn render_leaf_pane(
         .relative()
         .child(content_el);
 
-    // Subtle non-blocking dimming tint on unfocused panes when configured
     if multi_pane && !is_focused && theme.acrylic.dim_unfocused_panes {
-        content_wrapper = content_wrapper.opacity(0.88);
+        content_wrapper = content_wrapper.opacity(0.90);
     }
 
     container = container.child(content_wrapper);
@@ -359,14 +344,12 @@ fn render_pane_header(
 ) -> AnyElement {
     let dot_color = status_dot_color(conn_state, theme);
     let header_bg = if is_focused {
-        glass.z3_elevated
+        glass.pane_header_bg
     } else {
-        glass.z2_chrome
+        glass.titlebar_bg
     };
-    let hover_bg = glass.z3_hover;
-    let hover_fg = theme.text;
+    let hover_bg = glass.control_hover_bg;
     let danger_bg = glass.danger_tint;
-    let danger_fg = theme.danger;
 
     let focus_hdr = on_action.clone();
     let split_r = on_action.clone();
@@ -375,6 +358,7 @@ fn render_pane_header(
     let close_act = on_action.clone();
 
     let hdr_id = SharedString::from(format!("pane-hdr-{pane_id}"));
+    let fade_id = SharedString::from(format!("pane-hdr-fade-{pane_id}"));
     let sr_id = SharedString::from(format!("pane-sr-{pane_id}"));
     let sd_id = SharedString::from(format!("pane-sd-{pane_id}"));
     let zm_id = SharedString::from(format!("pane-zm-{pane_id}"));
@@ -389,24 +373,25 @@ fn render_pane_header(
         .flex_1()
         .child(
             div()
-                .w(px(6.0))
-                .h(px(6.0))
+                .w(px(5.5))
+                .h(px(5.5))
                 .flex_shrink_0()
                 .rounded_full()
                 .bg(dot_color),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if is_ssh {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                })
-                .child(if is_ssh { "◈" } else { ">_" }),
-        )
+        .child(render_icon(
+            if is_ssh {
+                IconName::Server
+            } else {
+                IconName::Terminal
+            },
+            ICON_SM,
+            if is_ssh {
+                theme.accent
+            } else {
+                theme.text_muted
+            },
+        ))
         .child(
             div()
                 .flex_1()
@@ -416,7 +401,7 @@ fn render_pane_header(
                 .text_color(if is_focused {
                     theme.text
                 } else {
-                    theme.text_muted
+                    glass.tab_inactive_text
                 })
                 .truncate()
                 .child(title.to_string()),
@@ -430,10 +415,8 @@ fn render_pane_header(
                 .py(px(1.0))
                 .rounded(px(4.0))
                 .bg(glass.accent_tint)
-                .border_1()
-                .border_color(glass.accent_border)
-                .text_size(px(9.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.accent)
                 .child("Zoomed"),
         );
@@ -447,10 +430,9 @@ fn render_pane_header(
         .flex_shrink_0()
         .child(pane_micro_btn(
             sr_id,
-            "◫",
+            IconName::SplitHorizontal,
             theme.text_muted,
             hover_bg,
-            hover_fg,
             move |window, cx| {
                 split_r(
                     ChromeAction::SplitPane(pane_id, SplitDirection::Horizontal),
@@ -461,10 +443,9 @@ fn render_pane_header(
         ))
         .child(pane_micro_btn(
             sd_id,
-            "⬓",
+            IconName::SplitVertical,
             theme.text_muted,
             hover_bg,
-            hover_fg,
             move |window, cx| {
                 split_d(
                     ChromeAction::SplitPane(pane_id, SplitDirection::Vertical),
@@ -475,24 +456,26 @@ fn render_pane_header(
         ))
         .child(pane_micro_btn(
             zm_id,
-            if is_zoomed { "⤡" } else { "⤢" },
+            if is_zoomed {
+                IconName::Minimize
+            } else {
+                IconName::Maximize
+            },
             if is_zoomed {
                 theme.accent
             } else {
                 theme.text_muted
             },
             hover_bg,
-            hover_fg,
             move |window, cx| {
                 zoom_act(ChromeAction::ToggleZoomPane(pane_id), window, cx);
             },
         ))
         .child(pane_micro_btn(
             cl_id,
-            "×",
+            IconName::Close,
             theme.text_muted,
             danger_bg,
-            danger_fg,
             move |window, cx| {
                 close_act(ChromeAction::ClosePane(pane_id), window, cx);
             },
@@ -504,7 +487,7 @@ fn render_pane_header(
             .group_hover(pane_group, |s| s.opacity(1.0));
     }
 
-    div()
+    let header = div()
         .id(hdr_id)
         .h(px(PANE_HEADER_HEIGHT))
         .w_full()
@@ -517,36 +500,34 @@ fn render_pane_header(
         .gap(px(6.0))
         .bg(header_bg)
         .border_b_1()
-        .border_color(glass.hairline)
+        .border_color(glass.divider)
         .cursor_pointer()
         .on_click(move |_ev, window, cx| {
             focus_hdr(ChromeAction::FocusPane(pane_id), window, cx);
         })
         .child(left)
-        .child(controls)
-        .into_any_element()
+        .child(controls);
+
+    animate_fade_in(fade_id, DURATION_FAST, header).into_any_element()
 }
 
 fn pane_micro_btn(
     id: SharedString,
-    glyph: &'static str,
+    icon: IconName,
     fg: gpui::Hsla,
     hover_bg: gpui::Hsla,
-    hover_fg: gpui::Hsla,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     div()
         .id(id)
-        .w(px(18.0))
+        .w(px(20.0))
         .h(px(18.0))
         .rounded(px(4.0))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(px(11.0))
-        .text_color(fg)
-        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .hover(move |s| s.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -554,6 +535,6 @@ fn pane_micro_btn(
             cx.stop_propagation();
             on_click(window, cx);
         })
-        .child(glyph)
+        .child(render_icon(icon, ICON_SM, fg))
         .into_any_element()
 }

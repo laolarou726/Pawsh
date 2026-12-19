@@ -1,4 +1,7 @@
+pub mod assets;
 pub mod chrome;
+pub mod icons;
+pub mod motion;
 pub mod session_manager;
 pub mod settings;
 pub mod ssh_ui;
@@ -7,10 +10,14 @@ pub mod terminal_canvas;
 pub mod theme_runtime;
 pub mod window_effects;
 
+use crate::assets::PawshAssets;
 use crate::chrome::{
     ChromeAction, SplitLayoutProps, StatusBarProps, TitlebarProps, chrome_handler,
     pane_metadata_from_sessions, render_split_layout, render_workspace_status_bar,
     render_workspace_titlebar,
+};
+use crate::motion::{
+    AnimatedPresence, DURATION_MODAL, DURATION_PANEL, animate_fade_in, cursor_opacity,
 };
 use crate::session_manager::SessionManager;
 use crate::settings::{
@@ -23,15 +30,15 @@ use crate::ssh_ui::{
 };
 use crate::state::{ActiveModal, LaunchOptions, PawshState, SessionViewState, WorkspaceTab};
 use crate::terminal_canvas::{
-    CellMetrics, TerminalCanvas, keystroke_to_terminal_input, pixel_to_cell,
+    CellMetrics, TerminalCanvas, keystroke_to_terminal_input, measure_chain_cell_metrics,
+    pixel_to_cell,
 };
 use crate::theme_runtime::ResolvedTheme;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, QuitMode, Render, ScrollDelta,
-    ScrollEvent, Styled, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
-    WindowOptions, actions, canvas, div, point, px, size,
+    ScrollEvent, Styled, Task, Window, actions, canvas, div, point, px, size,
 };
 use pawsh_config::{BackdropMode, SshHostConfig};
 use pawsh_core::{
@@ -44,7 +51,7 @@ use pawsh_ssh::SshConfigLoader;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 actions!(
     pawsh,
@@ -93,7 +100,9 @@ pub struct PawshApp {
     pub focus_handle: FocusHandle,
     pane_bounds: HashMap<PaneId, Rc<Cell<Bounds<Pixels>>>>,
     dragging_selection: Option<PaneId>,
-    cursor_blink_visible: bool,
+    cursor_phase_start: Instant,
+    sidebar_motion: AnimatedPresence,
+    settings_motion: AnimatedPresence,
     save_debounce_task: Option<Task<()>>,
     _blink_task: Task<()>,
 }
@@ -112,19 +121,15 @@ impl PawshApp {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        // 530ms smooth cursor blink loop (active only when `cursor_blink` is enabled).
+        // Smooth sine-breathing cursor animation ticker (~30fps only while cursor_blink is enabled).
         let blink_task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(530))
+                    .timer(Duration::from_millis(33))
                     .await;
                 let keep_going = this
                     .update(cx, |app, cx| {
-                        if app.state.config.terminal.cursor_blink {
-                            app.cursor_blink_visible = !app.cursor_blink_visible;
-                            cx.notify();
-                        } else if !app.cursor_blink_visible {
-                            app.cursor_blink_visible = true;
+                        if app.state.config.terminal.cursor_blink && !cx.reduce_motion() {
                             cx.notify();
                         }
                     })
@@ -135,13 +140,21 @@ impl PawshApp {
             }
         });
 
+        let sidebar_motion = AnimatedPresence::new(state.sidebar_open, DURATION_PANEL);
+        let settings_motion = AnimatedPresence::new(
+            matches!(state.active_modal, ActiveModal::Settings),
+            DURATION_PANEL,
+        );
+
         let mut app = Self {
             state,
             sessions,
             focus_handle,
             pane_bounds: HashMap::new(),
             dragging_selection: None,
-            cursor_blink_visible: true,
+            cursor_phase_start: Instant::now(),
+            sidebar_motion,
+            settings_motion,
             save_debounce_task: None,
             _blink_task: blink_task,
         };
@@ -688,8 +701,7 @@ impl PawshApp {
                         .themes
                         .get_or_default(&self.state.config.active_theme);
                     self.state.settings_ui.sync_selected_slot(&theme, true);
-                    self.state.settings_ui.font_input =
-                        self.state.config.terminal.font_family.clone();
+                    self.state.settings_ui.font_input.clear();
                     self.state.active_modal = ActiveModal::Settings;
                 }
                 cx.notify();
@@ -1085,9 +1097,27 @@ impl PawshApp {
                 let trimmed = family.trim();
                 if !trimmed.is_empty() {
                     self.state.config.terminal.font_family = trimmed.to_string();
-                    self.state.settings_ui.font_input = trimmed.to_string();
                     should_save = true;
                 }
+            }
+            SettingsAction::AddFontFallback(family) => {
+                if self.state.config.terminal.add_font_fallback(family) {
+                    should_save = true;
+                }
+            }
+            SettingsAction::RemoveFontAt(index) => {
+                if self.state.config.terminal.remove_font_at(index) {
+                    should_save = true;
+                }
+            }
+            SettingsAction::MoveFont { from, to } => {
+                if self.state.config.terminal.move_font(from, to) {
+                    should_save = true;
+                }
+            }
+            SettingsAction::ResetFontChain => {
+                self.state.config.terminal.reset_font_chain();
+                should_save = true;
             }
             SettingsAction::SetFontSize(sz) => {
                 let clamped = sz.clamp(9.0, 32.0);
@@ -1105,9 +1135,7 @@ impl PawshApp {
             }
             SettingsAction::SetCursorBlink(blink) => {
                 self.state.config.terminal.cursor_blink = blink;
-                if !blink {
-                    self.cursor_blink_visible = true;
-                }
+                self.cursor_phase_start = Instant::now();
                 should_save = true;
             }
             SettingsAction::SetScrollbackLines(lines) => {
@@ -1196,7 +1224,7 @@ impl PawshApp {
         if let Some((_, session_id)) = self.state.active_pane_and_session()
             && let Some(input_ev) = keystroke_to_terminal_input(&event.keystroke)
         {
-            self.cursor_blink_visible = true;
+            self.cursor_phase_start = Instant::now();
             if let Some(snap) = self.sessions.send_input(session_id, &input_ev)
                 && let Some(view) = self.state.sessions.get_mut(&session_id)
             {
@@ -1722,24 +1750,45 @@ impl Render for PawshApp {
         titlebar_props.is_maximized = is_maximized;
         let titlebar_el = render_workspace_titlebar(&titlebar_props, &resolved, &on_chrome);
 
-        // 2. Collapsible 264px SSH & Sessions Sidebar
+        let reduce_motion = cx.reduce_motion();
+        self.sidebar_motion.set_open(self.state.sidebar_open);
+        let sidebar_progress = self.sidebar_motion.tick(window, reduce_motion);
+        self.settings_motion
+            .set_open(matches!(self.state.active_modal, ActiveModal::Settings));
+        let settings_progress = self.settings_motion.tick(window, reduce_motion);
+
+        // 2. Collapsible 264px SSH & Sessions Sidebar (smoothly animated open/close glide)
         let saved_profiles = self.state.saved_ssh_profiles();
-        let sidebar_el = if self.state.sidebar_open {
+        let target_sidebar_w = self.state.config.sidebar_width.clamp(210.0, 380.0);
+        let sidebar_el = if self.sidebar_motion.is_visible() {
             let sidebar_props = SidebarProps {
-                width: self.state.config.sidebar_width.clamp(210.0, 380.0),
+                width: target_sidebar_w,
                 active_sessions: SidebarProps::active_sessions_from_state(&self.state),
                 saved_profiles: &saved_profiles,
                 imported_profiles: &self.state.imported_ssh_profiles,
                 ui_state: &self.state.ssh_ui,
             };
-            Some(render_ssh_sidebar(&sidebar_props, &resolved, &on_ssh).into_any_element())
+            let animated_w = (target_sidebar_w * sidebar_progress).max(0.0);
+            Some(
+                div()
+                    .w(px(animated_w))
+                    .h_full()
+                    .overflow_hidden()
+                    .opacity(sidebar_progress.clamp(0.0, 1.0))
+                    .flex_shrink_0()
+                    .child(render_ssh_sidebar(&sidebar_props, &resolved, &on_ssh))
+                    .into_any_element(),
+            )
         } else {
             None
         };
 
         // 3. Recursive Split Panes populated with live GPU TerminalCanvas elements
         let pane_meta = pane_metadata_from_sessions(&self.state.sessions);
-        let active_tab_layout = self.state.active_tab_ref().map(|t| (t.layout.clone(), t.focused_pane));
+        let active_tab_layout = self
+            .state
+            .active_tab_ref()
+            .map(|t| (t.layout.clone(), t.focused_pane));
 
         let workspace_panes: AnyElement = if let Some((layout, focused_pane)) = active_tab_layout {
             let split_props = SplitLayoutProps {
@@ -1751,7 +1800,11 @@ impl Render for PawshApp {
             };
 
             let terminal_settings = self.state.config.terminal.clone();
-            let blink_visible = self.cursor_blink_visible;
+            let cursor_alpha = if terminal_settings.cursor_blink && !reduce_motion {
+                cursor_opacity(self.cursor_phase_start.elapsed().as_secs_f32())
+            } else {
+                1.0
+            };
             let bold_as_bright = self.state.config.terminal.bold_as_bright;
             let sessions_map = &self.state.sessions;
 
@@ -1776,7 +1829,7 @@ impl Render for PawshApp {
                     terminal_settings.clone(),
                 )
                 .focused(is_focused && window_focused)
-                .cursor_blink_visible(blink_visible)
+                .cursor_opacity(cursor_alpha)
                 .bold_as_bright(bold_as_bright);
 
                 // Use a lightweight invisible canvas tracker for exact bounds + deferred resize dispatch.
@@ -1785,7 +1838,7 @@ impl Render for PawshApp {
                     .cloned()
                     .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
                 let padding = resolved.acrylic.terminal_padding;
-                let font_family = terminal_settings.font_family.clone();
+                let font_chain = terminal_settings.font_chain();
                 let font_size = terminal_settings.font_size.clamp(9.0, 32.0);
                 let line_height_mult = terminal_settings.line_height.clamp(1.0, 1.8);
                 let resize_handle = entity.clone();
@@ -1797,22 +1850,12 @@ impl Render for PawshApp {
                 let bounds_tracker = canvas(
                     move |bounds, window, cx| {
                         bounds_cell.set(bounds);
-                        let line_height = (font_size * line_height_mult).ceil();
-                        let font = gpui::font(font_family);
-                        let font_id = window.text_system().resolve_font(&font);
-                        let cell_width = window
-                            .text_system()
-                            .advance(font_id, px(font_size), 'm')
-                            .map(|adv| {
-                                let w: f32 = adv.width.into();
-                                if w > 1.0 { w } else { font_size * 0.6 }
-                            })
-                            .unwrap_or(font_size * 0.6);
-                        let metrics = CellMetrics {
-                            cell_width,
-                            line_height,
+                        let (_, metrics) = measure_chain_cell_metrics(
+                            &font_chain,
                             font_size,
-                        };
+                            line_height_mult,
+                            window,
+                        );
                         let measured = metrics.grid_size_for_bounds(
                             bounds.size.width.into(),
                             bounds.size.height.into(),
@@ -1960,7 +2003,7 @@ impl Render for PawshApp {
             root = root.child(sb);
         }
 
-        // 6. Status-bar quick popovers (Z4 anchored above bottom right status bar)
+        // 6. Status-bar quick popovers (Z4 anchored above bottom right status bar; animated internally)
         match self.state.settings_ui.active_popover {
             StatusPopover::ThemeSwitcher => {
                 root = root.child(
@@ -1992,65 +2035,89 @@ impl Render for PawshApp {
             StatusPopover::None => {}
         }
 
-        // 7. Right-docked 420px Live Settings Slide-Over & Z4/Z5 SSH Modals
+        // 7. Right-docked 420px Live Settings Slide-Over (smoothly animated open/close glide)
         let bottom_inset = if self.state.config.acrylic.show_status_bar {
             px(window_effects::STATUSBAR_HEIGHT)
         } else {
             px(0.0)
         };
 
+        if self.settings_motion.is_visible() {
+            let panel_w = SETTINGS_PANEL_WIDTH.min((viewport_w - 48.0).max(320.0));
+            let slide_right = self.settings_motion.lerp(-panel_w, 0.0);
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(window_effects::TITLEBAR_HEIGHT))
+                    .right(px(slide_right))
+                    .bottom(bottom_inset)
+                    .w(px(panel_w))
+                    .opacity(settings_progress.clamp(0.0, 1.0))
+                    .child(render_settings_panel(
+                        &self.state.settings_ui,
+                        &self.state.config,
+                        &self.state.themes,
+                        &resolved,
+                        on_settings,
+                    )),
+            );
+        }
+
+        // 8. Z4/Z5 SSH Modals (full-window scrim fade-in; inner dialog cards use `animate_modal_enter`)
         match &self.state.active_modal {
-            ActiveModal::Settings => {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .top(px(window_effects::TITLEBAR_HEIGHT))
-                        .right(px(0.0))
-                        .bottom(bottom_inset)
-                        .w(px(SETTINGS_PANEL_WIDTH.min((viewport_w - 48.0).max(320.0))))
-                        .child(render_settings_panel(
-                            &self.state.settings_ui,
-                            &self.state.config,
-                            &self.state.themes,
-                            &resolved,
-                            on_settings,
-                        )),
-                );
-            }
             ActiveModal::QuickConnect => {
-                root = root.child(render_quick_connect_modal(
-                    &self.state.ssh_ui,
-                    &saved_profiles,
-                    &self.state.imported_ssh_profiles,
-                    &resolved,
-                    &on_ssh,
+                root = root.child(animate_fade_in(
+                    "quick-connect-modal-enter",
+                    DURATION_MODAL,
+                    div().absolute().inset_0().child(render_quick_connect_modal(
+                        &self.state.ssh_ui,
+                        &saved_profiles,
+                        &self.state.imported_ssh_profiles,
+                        &resolved,
+                        &on_ssh,
+                    )),
                 ));
             }
             ActiveModal::HostEditor { .. } => {
-                root = root.child(render_host_editor_modal(
-                    &self.state.ssh_ui,
-                    &resolved,
-                    &on_ssh,
+                root = root.child(animate_fade_in(
+                    "host-editor-modal-enter",
+                    DURATION_MODAL,
+                    div().absolute().inset_0().child(render_host_editor_modal(
+                        &self.state.ssh_ui,
+                        &resolved,
+                        &on_ssh,
+                    )),
                 ));
             }
             ActiveModal::HostKeyPrompt(prompt) => {
-                root = root.child(render_host_key_modal(
-                    prompt,
-                    &self.state.ssh_ui,
-                    &resolved,
-                    &on_ssh,
+                root = root.child(animate_fade_in(
+                    "host-key-modal-enter",
+                    DURATION_MODAL,
+                    div().absolute().inset_0().child(render_host_key_modal(
+                        prompt,
+                        &self.state.ssh_ui,
+                        &resolved,
+                        &on_ssh,
+                    )),
                 ));
             }
             ActiveModal::AuthPrompt(prompt) => {
-                root = root.child(render_auth_modal(
-                    prompt,
-                    &self.state.ssh_ui,
-                    &resolved,
-                    &on_ssh,
+                root = root.child(animate_fade_in(
+                    "auth-modal-enter",
+                    DURATION_MODAL,
+                    div().absolute().inset_0().child(render_auth_modal(
+                        prompt,
+                        &self.state.ssh_ui,
+                        &resolved,
+                        &on_ssh,
+                    )),
                 ));
             }
-            ActiveModal::None => {}
+            ActiveModal::None | ActiveModal::Settings => {}
         }
+
+        // 9. Client-side 8-edge window resize handles (active only on CSD platforms like Linux/Windows)
+        root = root.children(window_effects::render_client_resize_handles(window));
 
         root
     }
@@ -2298,6 +2365,7 @@ fn main() {
         .init();
 
     gpui_platform::application()
+        .with_assets(PawshAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             bind_default_keys(cx);
@@ -2309,22 +2377,7 @@ fn main() {
                 .unwrap_or(initial_config.acrylic.backdrop_mode);
             let window_background = window_effects::gpui_background_appearance(initial_backdrop);
             let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
-
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Pawsh".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.0), px(12.0))),
-                }),
-                window_background,
-                window_decorations: Some(WindowDecorations::Client),
-                window_min_size: Some(size(px(720.0), px(480.0))),
-                app_owns_titlebar_drag: true,
-                focus: true,
-                show: true,
-                ..Default::default()
-            };
+            let options = window_effects::pawsh_window_options(bounds, window_background);
 
             let opts_for_window = launch_opts.clone();
             let opening = cx.open_window(options, move |window, cx| {

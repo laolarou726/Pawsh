@@ -1,85 +1,65 @@
-//! Reusable frosted-glass UI primitives shared across Settings tabs and quick popovers.
+//! Quiet native macOS / Zed / Linear frosted-glass UI primitives shared across
+//! Settings tabs and status-bar popovers.
 
 use super::state::{SettingsAction, SettingsCallback};
+use crate::icons::{ICON_SM, IconName, render_icon};
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use gpui::{
-    BoxShadow, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, point, px,
+    AnyElement, BoxShadow, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, point, px, relative,
 };
 use pawsh_core::RgbColor;
 
-/// Computes the high-legibility Z4 frosted glass fill for the Settings panel and popovers.
-pub fn overlay_glass_bg(theme: &ResolvedTheme) -> Hsla {
-    let alpha = match theme.acrylic.backdrop_mode {
-        pawsh_config::BackdropMode::Opaque => 1.0,
-        _ => (theme.acrylic.chrome_opacity + 0.14).clamp(0.88, 0.96),
-    };
-    rgb_to_hsla(theme.theme.colors.surface, alpha)
-}
-
-/// Computes an elevated Z3 control fill for cards, tracks, and inputs inside Settings.
-pub fn control_bg(theme: &ResolvedTheme) -> Hsla {
-    let alpha = match theme.acrylic.backdrop_mode {
-        pawsh_config::BackdropMode::Opaque => 1.0,
-        _ => (theme.acrylic.chrome_opacity + 0.12).clamp(0.76, 0.95),
-    };
-    rgb_to_hsla(theme.theme.colors.elevated, alpha)
-}
-
-/// Computes the subtle 1px hairline border color calibrated for dark vs light glass.
-pub fn hairline_border(theme: &ResolvedTheme) -> Hsla {
-    let alpha = if theme.theme.is_light { 0.85 } else { 0.72 };
-    rgb_to_hsla(theme.theme.colors.border, alpha)
-}
-
-/// Returns a subtle accent-tinted surface fill for active pills and selected controls.
-pub fn accent_soft_bg(theme: &ResolvedTheme) -> Hsla {
-    rgb_to_hsla(
-        theme.theme.colors.accent,
-        if theme.theme.is_light { 0.14 } else { 0.18 },
-    )
-}
-
-/// Returns the ambient elevation shadow for floating Z4 drawers and popovers.
+/// Subtle elevation shadow for the Settings slide-over drawer and floating popovers.
 pub fn overlay_shadow(theme: &ResolvedTheme) -> Vec<BoxShadow> {
-    if theme.theme.is_light {
-        vec![
-            BoxShadow {
-                color: rgb_to_hsla(RgbColor::from_u32(0x1E2438), 0.14),
-                offset: point(px(-8.0), px(8.0)),
-                blur_radius: px(28.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: rgb_to_hsla(RgbColor::from_u32(0x1E2438), 0.06),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(6.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
+    let base = if theme.theme.is_light {
+        RgbColor::from_u32(0x181C2A)
     } else {
-        vec![
-            BoxShadow {
-                color: rgb_to_hsla(RgbColor::BLACK, 0.45),
-                offset: point(px(-10.0), px(10.0)),
-                blur_radius: px(32.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: rgb_to_hsla(RgbColor::BLACK, 0.25),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(8.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
-    }
+        RgbColor::BLACK
+    };
+    let alpha = theme.elevation_shadow_alpha;
+    vec![
+        BoxShadow {
+            color: rgb_to_hsla(base, alpha),
+            offset: point(px(-8.0), px(8.0)),
+            blur_radius: px(28.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: rgb_to_hsla(base, alpha * 0.45),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(6.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
 }
 
-/// Renders an uppercase `11px` muted section header with optional right-side badge/readout.
+/// Crisp soft shadow under floating slider thumbs.
+pub fn thumb_shadow(theme: &ResolvedTheme) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: rgb_to_hsla(
+            RgbColor::BLACK,
+            if theme.theme.is_light { 0.20 } else { 0.45 },
+        ),
+        offset: point(px(0.0), px(1.0)),
+        blur_radius: px(4.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+/// Quiet 1px horizontal section separator using `resolved.divider_hairline`.
+pub fn section_divider(theme: &ResolvedTheme) -> Div {
+    div()
+        .w_full()
+        .h(px(1.0))
+        .bg(theme.divider_hairline)
+        .my(px(2.0))
+}
+
+/// Understated `11px` muted section label with optional right-side caption.
 pub fn section_header(
     title: impl Into<SharedString>,
     trailing: Option<SharedString>,
@@ -90,7 +70,6 @@ pub fn section_header(
         .flex()
         .items_center()
         .justify_between()
-        .mb(px(6.0))
         .child(
             div()
                 .text_size(px(11.0))
@@ -111,8 +90,8 @@ pub fn section_header(
     row
 }
 
-/// Renders a crisp compact pill chip (selectable preset stop / option button).
-pub fn preset_chip(
+/// Quiet selectable pill chip (zero thick borders; uses quiet translucent fills).
+pub fn quiet_chip(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     active: bool,
@@ -123,26 +102,24 @@ pub fn preset_chip(
 ) -> impl IntoElement {
     let cb = on_action.clone();
     let bg = if active {
-        accent_soft_bg(theme)
+        theme.accent_subtle_bg
     } else {
-        control_bg(theme)
+        theme.control_bg
     };
-    let border = if active {
-        theme.accent
+    let hover_bg = if active {
+        rgb_to_hsla(
+            theme.theme.colors.accent,
+            if theme.theme.is_light { 0.19 } else { 0.22 },
+        )
     } else {
-        hairline_border(theme)
+        theme.control_hover_bg
     };
     let text = if disabled {
-        rgb_to_hsla(theme.theme.colors.text_muted, 0.5)
+        rgb_to_hsla(theme.theme.colors.text_muted, 0.45)
     } else if active {
         theme.accent
     } else {
-        theme.text
-    };
-    let hover_bg = if active {
-        rgb_to_hsla(theme.theme.colors.accent, 0.24)
-    } else {
-        rgb_to_hsla(theme.theme.colors.elevated, 0.96)
+        theme.text_muted
     };
 
     let mut el = div()
@@ -151,9 +128,7 @@ pub fn preset_chip(
         .py(px(4.0))
         .rounded(px(6.0))
         .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_size(px(11.0))
+        .text_size(px(11.5))
         .font_weight(if active {
             FontWeight::SEMIBOLD
         } else {
@@ -165,7 +140,7 @@ pub fn preset_chip(
     if !disabled {
         el = el
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
+            .hover(move |s| s.bg(hover_bg).text_color(if active { theme.accent } else { theme.text }))
             .on_click(move |_, window, cx| {
                 cb(action.clone(), window, cx);
             });
@@ -173,9 +148,10 @@ pub fn preset_chip(
     el
 }
 
-/// Renders an interactive button (`primary = true` uses accent fill).
-pub fn action_button(
+/// Quiet icon+label inline action button for secondary/primary actions.
+pub fn icon_action_button(
     id: impl Into<SharedString>,
+    icon: IconName,
     label: impl Into<SharedString>,
     primary: bool,
     theme: &ResolvedTheme,
@@ -183,71 +159,69 @@ pub fn action_button(
     on_action: &SettingsCallback,
 ) -> impl IntoElement {
     let cb = on_action.clone();
-    let (bg, border, text_color, hover_bg) = if primary {
+    let (bg, hover_bg, fg) = if primary {
         (
-            accent_soft_bg(theme),
-            rgb_to_hsla(theme.theme.colors.accent, 0.65),
+            theme.accent_subtle_bg,
+            rgb_to_hsla(
+                theme.theme.colors.accent,
+                if theme.theme.is_light { 0.20 } else { 0.24 },
+            ),
             theme.accent,
-            rgb_to_hsla(theme.theme.colors.accent, 0.26),
         )
     } else {
-        (
-            control_bg(theme),
-            hairline_border(theme),
-            theme.text,
-            rgb_to_hsla(theme.theme.colors.elevated, 0.98),
-        )
+        (theme.control_bg, theme.control_hover_bg, theme.text)
     };
 
     div()
         .id(id.into())
-        .px(px(10.0))
-        .py(px(6.0))
+        .px(px(9.0))
+        .py(px(5.0))
         .rounded(px(6.0))
         .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_size(px(12.0))
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(text_color)
+        .text_color(fg)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .on_click(move |_, window, cx| {
             cb(action.clone(), window, cx);
         })
+        .child(render_icon(icon, ICON_SM, fg))
         .child(label.into())
 }
 
-/// Renders a `-` / `+` fine stepper micro-button.
-pub fn step_button(
+/// Compact square SVG icon button (quiet transparent resting state, `control_hover_bg` on hover).
+#[allow(clippy::too_many_arguments)]
+pub fn quiet_icon_button(
     id: impl Into<SharedString>,
-    glyph: &'static str,
+    icon: IconName,
+    icon_size: f32,
+    box_size: f32,
     disabled: bool,
     theme: &ResolvedTheme,
     action: SettingsAction,
     on_action: &SettingsCallback,
 ) -> impl IntoElement {
     let cb = on_action.clone();
-    let hover_bg = rgb_to_hsla(theme.theme.colors.elevated, 0.98);
+    let fg = if disabled {
+        rgb_to_hsla(theme.theme.colors.text_muted, 0.35)
+    } else {
+        theme.text_muted
+    };
+    let hover_bg = theme.control_hover_bg;
+
     let mut el = div()
         .id(id.into())
-        .w(px(22.0))
-        .h(px(22.0))
-        .rounded(px(5.0))
+        .w(px(box_size))
+        .h(px(box_size))
+        .rounded(px(6.0))
         .flex()
         .items_center()
         .justify_center()
-        .bg(control_bg(theme))
-        .border_1()
-        .border_color(hairline_border(theme))
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(if disabled {
-            rgb_to_hsla(theme.theme.colors.text_muted, 0.45)
-        } else {
-            theme.text
-        })
-        .child(glyph);
+        .child(render_icon(icon, icon_size, fg));
 
     if !disabled {
         el = el
@@ -260,7 +234,164 @@ pub fn step_button(
     el
 }
 
-/// Renders a labeled boolean switch row with smooth pill toggle.
+/// Sleek continuous `6px` rounded bar slider with a crisp `14×14px` floating circular thumb
+/// and transparent 28-stop click target across the entire `22px`-tall hit area.
+#[allow(clippy::too_many_arguments)]
+pub fn continuous_fill_slider(
+    id_prefix: &'static str,
+    normalized: f32,
+    disabled: bool,
+    theme: &ResolvedTheme,
+    on_pick: impl Fn(f32) -> SettingsAction + Copy + 'static,
+    on_action: &SettingsCallback,
+) -> AnyElement {
+    const HIT_ZONES: usize = 28;
+    let frac = normalized.clamp(0.0, 1.0);
+    let track_bg = theme.control_active_bg;
+    let fill_bg = if disabled {
+        rgb_to_hsla(theme.theme.colors.text_muted, 0.30)
+    } else {
+        theme.accent
+    };
+    let thumb_bg = if disabled {
+        rgb_to_hsla(theme.theme.colors.border, 0.90)
+    } else {
+        rgb_to_hsla(RgbColor::WHITE, 0.98)
+    };
+    let thumb_ring = if disabled {
+        theme.subtle_border
+    } else if theme.theme.is_light {
+        rgb_to_hsla(theme.theme.colors.accent, 0.55)
+    } else {
+        rgb_to_hsla(RgbColor::BLACK, 0.25)
+    };
+
+    // Transparent full-width click hit strips (zero visual seams)
+    let mut hit_overlay = div().absolute().inset_0().flex();
+    for idx in 0..HIT_ZONES {
+        let t = idx as f32 / (HIT_ZONES - 1) as f32;
+        let cb = on_action.clone();
+        let mut zone = div().id(format!("{id_prefix}-hit-{idx}")).flex_1().h_full();
+        if !disabled {
+            zone = zone.cursor_pointer().on_click(move |_, window, cx| {
+                cb(on_pick(t), window, cx);
+            });
+        }
+        hit_overlay = hit_overlay.child(zone);
+    }
+
+    div()
+        .relative()
+        .flex_1()
+        .h(px(22.0))
+        .flex()
+        .items_center()
+        // Smooth 6px rounded pill track + continuous accent fill
+        .child(
+            div()
+                .w_full()
+                .h(px(6.0))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(track_bg)
+                .child(div().h_full().w(relative(frac)).rounded_full().bg(fill_bg)),
+        )
+        // Floating 14px circular native thumb
+        .child(
+            div()
+                .absolute()
+                .left(relative(frac))
+                .ml(px(-7.0))
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_full()
+                .bg(thumb_bg)
+                .border_1()
+                .border_color(thumb_ring)
+                .shadow(thumb_shadow(theme)),
+        )
+        // Click hit overlay on top
+        .child(hit_overlay)
+        .into_any_element()
+}
+
+/// Sleek continuous `6px` rounded gradient spectrum slider (for RGB & HSL color channels)
+/// with floating circular color-preview thumb and transparent click overlay.
+#[allow(clippy::too_many_arguments)]
+pub fn continuous_gradient_slider(
+    id_prefix: &'static str,
+    normalized: f32,
+    thumb_color: RgbColor,
+    sample_stop: impl Fn(f32) -> RgbColor,
+    on_pick: impl Fn(f32) -> SettingsAction + Copy + 'static,
+    theme: &ResolvedTheme,
+    on_action: &SettingsCallback,
+) -> AnyElement {
+    const VISUAL_STOPS: usize = 32;
+    const HIT_ZONES: usize = 28;
+    let frac = normalized.clamp(0.0, 1.0);
+
+    // Smooth continuous spectrum bar (32 seamless slices inside 6px rounded pill)
+    let mut spectrum = div()
+        .w_full()
+        .h(px(6.0))
+        .rounded_full()
+        .overflow_hidden()
+        .flex();
+    for idx in 0..VISUAL_STOPS {
+        let t = idx as f32 / (VISUAL_STOPS - 1) as f32;
+        let c = sample_stop(t);
+        spectrum = spectrum.child(div().flex_1().h_full().bg(rgb_to_hsla(c, 1.0)));
+    }
+
+    // Transparent click hit overlay
+    let mut hit_overlay = div().absolute().inset_0().flex();
+    for idx in 0..HIT_ZONES {
+        let t = idx as f32 / (HIT_ZONES - 1) as f32;
+        let cb = on_action.clone();
+        hit_overlay = hit_overlay.child(
+            div()
+                .id(format!("{id_prefix}-ghit-{idx}"))
+                .flex_1()
+                .h_full()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    cb(on_pick(t), window, cx);
+                }),
+        );
+    }
+
+    let thumb_ring = if theme.theme.is_light {
+        rgb_to_hsla(RgbColor::WHITE, 0.98)
+    } else {
+        rgb_to_hsla(RgbColor::WHITE, 0.92)
+    };
+
+    div()
+        .relative()
+        .flex_1()
+        .h(px(22.0))
+        .flex()
+        .items_center()
+        .child(spectrum)
+        .child(
+            div()
+                .absolute()
+                .left(relative(frac))
+                .ml(px(-7.0))
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_full()
+                .bg(rgb_to_hsla(thumb_color, 1.0))
+                .border_2()
+                .border_color(thumb_ring)
+                .shadow(thumb_shadow(theme)),
+        )
+        .child(hit_overlay)
+        .into_any_element()
+}
+
+/// Borderless native preference toggle switch row (hover tint, zero heavy box border).
 pub fn toggle_row(
     id: impl Into<SharedString>,
     title: impl Into<SharedString>,
@@ -274,26 +405,23 @@ pub fn toggle_row(
     let track_bg = if enabled {
         theme.accent
     } else {
-        rgb_to_hsla(theme.theme.colors.border, 0.85)
+        theme.control_active_bg
     };
     let knob_color = rgb_to_hsla(RgbColor::WHITE, 0.98);
-    let row_hover = rgb_to_hsla(theme.theme.colors.elevated, 0.60);
+    let hover_bg = theme.control_hover_bg;
 
     div()
         .id(id.into())
         .w_full()
-        .px(px(10.0))
-        .py(px(8.0))
-        .rounded(px(8.0))
-        .bg(control_bg(theme))
-        .border_1()
-        .border_color(hairline_border(theme))
+        .px(px(6.0))
+        .py(px(7.0))
+        .rounded(px(7.0))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(px(12.0))
         .cursor_pointer()
-        .hover(move |s| s.bg(row_hover))
+        .hover(move |s| s.bg(hover_bg))
         .on_click(move |_, window, cx| {
             cb(action.clone(), window, cx);
         })
@@ -321,18 +449,74 @@ pub fn toggle_row(
             div()
                 .w(px(34.0))
                 .h(px(19.0))
-                .rounded(px(999.0))
+                .rounded_full()
                 .bg(track_bg)
                 .p(px(2.0))
                 .flex()
                 .items_center()
                 .when(enabled, |d| d.justify_end())
                 .when(!enabled, |d| d.justify_start())
-                .child(div().w(px(15.0)).h(px(15.0)).rounded(px(999.0)).bg(knob_color)),
+                .child(
+                    div()
+                        .w(px(15.0))
+                        .h(px(15.0))
+                        .rounded_full()
+                        .bg(knob_color)
+                        .shadow(thumb_shadow(theme)),
+                ),
         )
 }
 
-/// Helper trait adding `.when(cond, f)` ergonomics for fluent GPUI builder chains.
+/// Compact segmented control option inside a quiet recessed track.
+pub fn segmented_option(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    active: bool,
+    theme: &ResolvedTheme,
+    action: SettingsAction,
+    on_action: &SettingsCallback,
+) -> impl IntoElement {
+    let cb = on_action.clone();
+    let fg: Hsla = if active { theme.text } else { theme.text_muted };
+    let icon_fg: Hsla = if active { theme.accent } else { theme.text_muted };
+    let hover_bg = theme.control_hover_bg;
+
+    let mut el = div()
+        .id(id.into())
+        .flex_1()
+        .h(px(26.0))
+        .px(px(6.0))
+        .rounded(px(6.0))
+        .bg(if active {
+            theme.control_active_bg
+        } else {
+            rgb_to_hsla(theme.theme.colors.surface, 0.0)
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(5.0))
+        .text_size(px(11.5))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(if active { theme.control_active_bg } else { hover_bg }))
+        .on_click(move |_, window, cx| {
+            cb(action.clone(), window, cx);
+        });
+
+    if let Some(ic) = icon {
+        el = el.child(render_icon(ic, ICON_SM, icon_fg));
+    }
+    el.child(label.into())
+}
+
+/// Fluent `.when(cond, f)` helper for clean GPUI builder chains.
 pub trait WhenExt: Sized {
     fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
         if condition { f(self) } else { self }

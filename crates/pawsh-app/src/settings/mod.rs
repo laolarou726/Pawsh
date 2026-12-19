@@ -1,11 +1,11 @@
-//! Live Theme & Color Settings slide-over panel (`420px` frosted glass drawer)
-//! and compact status-bar quick popovers.
+//! Flagship native frosted-glass Preferences & Live Theme Studio (`420px` slide-over panel)
+//! and animated status-bar quick popovers.
 //!
 //! Covers four live-updating tabs:
-//! - **Themes**: 2-column preset cards with mini terminal previews, filter pills, duplicate/reset/export/import.
-//! - **Colors**: All 10 UI chrome tokens, terminal core tokens, and 16 ANSI colors with inline Hex + RGB/HSL sliders + quick swatches.
-//! - **Acrylic**: Backdrop mode selector (`Acrylic` / `Transparent` / `Opaque`), window & chrome opacity sliders, inner padding, focus glow.
-//! - **Terminal**: Font family picker, font size & line height steppers, cursor style (`Block`/`Beam`/`Underline`), blink, bold-as-bright, scrollback.
+//! - **Themes**: Clean 2-column preset cards with color swatch strips, SVG checkmarks, and inline actions.
+//! - **Colors**: Inline Hex / RGB / HSL editor with sleek continuous sliders + borderless token lists & 16-color ANSI palette.
+//! - **Acrylic**: Segmented backdrop selector, continuous opacity sliders, terminal padding, and appearance switches.
+//! - **Terminal**: Ordered Multi-Font Fallback Chain editor (Icon → English → CJK) + typography, cursor & scrollback controls.
 
 pub mod acrylic_tab;
 pub mod color_math;
@@ -26,22 +26,24 @@ pub use state::{
     SettingsTab, SettingsUiState, StatusPopover, ThemeFilter,
 };
 
+use crate::icons::{ICON_TOOLBAR, IconName};
+use crate::motion::{DURATION_FAST, animate_fade_in};
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use gpui::{
     FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, px,
 };
 use pawsh_config::{AppConfig, ThemeRegistry};
-use widgets::{action_button, hairline_border, overlay_glass_bg, overlay_shadow};
+use widgets::{overlay_shadow, quiet_icon_button, segmented_option};
 
 /// Width of the right-docked frosted glass Settings slide-over panel (`docs/design-spec.md` §3.1).
 pub const SETTINGS_PANEL_WIDTH: f32 = 420.0;
 
-/// Renders the right-docked `420px` frosted glass Live Theme & Color Settings slide-over panel.
+/// Renders the right-docked `420px` frosted glass Preferences slide-over panel.
 ///
 /// Positioned between the custom titlebar (`38px`) and bottom status bar (`26px`) so live
-/// edits to theme tokens, ANSI colors, acrylic opacity, and typography preview immediately
-/// on the visible terminal canvas to the left.
+/// edits to theme tokens, ANSI colors, acrylic opacity, and multi-font fallback chains
+/// preview immediately on the visible terminal canvas to the left.
 pub fn render_settings_panel(
     ui: &SettingsUiState,
     config: &AppConfig,
@@ -49,140 +51,89 @@ pub fn render_settings_panel(
     theme: &ResolvedTheme,
     on_action: SettingsCallback,
 ) -> impl IntoElement {
-    let cb_close = on_action.clone();
-    let close_hover = rgb_to_hsla(theme.theme.colors.elevated, 0.9);
-
-    // Header (46px): Title + green "Live" badge + close button
+    // Clean, quiet header: Title + active theme subtitle + single crisp 16px SVG Close button
+    let origin = if theme.theme.builtin {
+        "Built-in"
+    } else {
+        "Custom"
+    };
     let header = div()
         .w_full()
-        .h(px(46.0))
-        .px(px(14.0))
+        .px(px(16.0))
+        .pt(px(14.0))
+        .pb(px(10.0))
         .flex()
         .items_center()
         .justify_between()
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(px(8.0))
+                .flex_col()
+                .gap(px(1.0))
                 .child(
                     div()
                         .text_size(px(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
-                        .child("Appearance & Settings"),
+                        .child("Preferences"),
                 )
                 .child(
                     div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(999.0))
-                        .bg(rgb_to_hsla(theme.theme.colors.success, 0.16))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded(px(999.0))
-                                .bg(theme.success),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.success)
-                                .child("Live"),
-                        ),
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(format!("{} · {origin}", theme.theme.name)),
                 ),
         )
-        .child(
-            div()
-                .id("settings-panel-close")
-                .w(px(24.0))
-                .h(px(24.0))
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(14.0))
-                .text_color(theme.text_muted)
-                .cursor_pointer()
-                .hover(move |s| s.bg(close_hover))
-                .on_click(move |_, window, cx| {
-                    cb_close(SettingsAction::Close, window, cx);
-                })
-                .child("×"),
-        );
+        .child(quiet_icon_button(
+            "settings-panel-close",
+            IconName::Close,
+            ICON_TOOLBAR,
+            28.0,
+            false,
+            theme,
+            SettingsAction::Close,
+            &on_action,
+        ));
 
-    // 4-tab segmented navigation bar
+    // Quiet 4-tab segmented navigation strip with crisp 14px SVG icons
+    let tab_items = [
+        (SettingsTab::Themes, IconName::Palette),
+        (SettingsTab::Colors, IconName::Sliders),
+        (SettingsTab::Acrylic, IconName::Layers),
+        (SettingsTab::Terminal, IconName::Type),
+    ];
+
     let mut tab_track = div()
         .w_full()
         .p(px(3.0))
         .rounded(px(8.0))
-        .bg(rgb_to_hsla(theme.theme.colors.elevated, 0.55))
-        .border_1()
-        .border_color(hairline_border(theme))
+        .bg(theme.control_bg)
         .flex()
         .items_center()
-        .gap(px(3.0));
+        .gap(px(2.0));
 
-    for tab in SettingsTab::ALL {
-        let active = ui.active_tab == tab;
-        let cb = on_action.clone();
-        let hover_bg = rgb_to_hsla(theme.theme.colors.elevated, 0.78);
-
-        tab_track = tab_track.child(
-            div()
-                .id(format!("settings-tab-{}", tab.label()))
-                .flex_1()
-                .h(px(26.0))
-                .rounded(px(6.0))
-                .bg(if active {
-                    rgb_to_hsla(theme.theme.colors.elevated, 0.98)
-                } else {
-                    rgb_to_hsla(theme.theme.colors.surface, 0.0)
-                })
-                .border_1()
-                .border_color(if active {
-                    hairline_border(theme)
-                } else {
-                    rgb_to_hsla(theme.theme.colors.border, 0.0)
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                })
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_, window, cx| {
-                    cb(SettingsAction::SwitchTab(tab), window, cx);
-                })
-                .child(tab.label()),
-        );
+    for (tab, icon) in tab_items {
+        tab_track = tab_track.child(segmented_option(
+            format!("settings-tab-{}", tab.label()),
+            tab.label(),
+            Some(icon),
+            ui.active_tab == tab,
+            theme,
+            SettingsAction::SwitchTab(tab),
+            &on_action,
+        ));
     }
 
     let tab_bar = div()
         .w_full()
-        .px(px(14.0))
-        .pb(px(10.0))
+        .px(px(16.0))
+        .pb(px(12.0))
         .border_b_1()
-        .border_color(hairline_border(theme))
+        .border_color(theme.divider_hairline)
         .child(tab_track);
 
-    // Active tab content
-    let tab_content = match ui.active_tab {
+    // Active tab content wrapped in smooth fade transition on tab switches
+    let tab_body = match ui.active_tab {
         SettingsTab::Themes => themes_tab::render_themes_tab(
             ui,
             registry,
@@ -199,38 +150,31 @@ pub fn render_settings_panel(
         }
     };
 
+    let animated_body = animate_fade_in(
+        format!("settings-body-{}", ui.active_tab.label()),
+        DURATION_FAST,
+        div().w_full().child(tab_body),
+    );
+
     // Optional feedback toast (export/import confirmations or errors)
     let toast_el = ui.toast_message.as_ref().map(|(msg, is_error)| {
-        let (bg, border, fg) = if *is_error {
-            (
-                rgb_to_hsla(theme.theme.colors.danger, 0.16),
-                rgb_to_hsla(theme.theme.colors.danger, 0.55),
-                theme.danger,
-            )
+        let (bg, fg) = if *is_error {
+            (rgb_to_hsla(theme.theme.colors.danger, 0.14), theme.danger)
         } else {
-            (
-                rgb_to_hsla(theme.theme.colors.success, 0.14),
-                rgb_to_hsla(theme.theme.colors.success, 0.45),
-                theme.success,
-            )
+            (rgb_to_hsla(theme.theme.colors.success, 0.13), theme.success)
         };
-        div()
-            .w_full()
-            .px(px(14.0))
-            .pt(px(8.0))
-            .child(
-                div()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .text_size(px(11.0))
-                    .text_color(fg)
-                    .child(msg.clone()),
-            )
+        div().w_full().px(px(16.0)).pt(px(10.0)).child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(bg)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(msg.clone()),
+        )
     });
 
     let scroll_body = div()
@@ -239,50 +183,17 @@ pub fn render_settings_panel(
         .min_h(px(0.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(14.0))
-        .py(px(12.0))
-        .child(tab_content);
-
-    // Footer (44px)
-    let origin_tag = if theme.theme.builtin {
-        "Built-in"
-    } else {
-        "Custom"
-    };
-    let footer = div()
-        .w_full()
-        .h(px(44.0))
-        .px(px(14.0))
-        .border_t_1()
-        .border_color(hairline_border(theme))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(format!("{} · {origin_tag}", theme.theme.name)),
-        )
-        .child(action_button(
-            "settings-footer-done",
-            "Done",
-            false,
-            theme,
-            SettingsAction::Close,
-            &on_action,
-        ));
+        .px(px(16.0))
+        .py(px(14.0))
+        .child(animated_body);
 
     let mut panel = div()
         .id("pawsh-settings-panel")
         .w(px(SETTINGS_PANEL_WIDTH))
         .h_full()
-        .bg(overlay_glass_bg(theme))
+        .bg(theme.popover_bg)
         .border_l_1()
-        .border_color(hairline_border(theme))
-        .rounded_tl(px(12.0))
-        .rounded_bl(px(12.0))
+        .border_color(theme.divider_hairline)
         .shadow(overlay_shadow(theme))
         .flex()
         .flex_col()
@@ -294,18 +205,19 @@ pub fn render_settings_panel(
         panel = panel.child(toast);
     }
 
-    panel.child(scroll_body).child(footer)
+    panel.child(scroll_body)
 }
 
-/// Backward-compatible stub settings overlay banner retained during Phase 2 parallel builds.
+/// Backward-compatible stub settings overlay banner retained for API stability.
+#[allow(dead_code)]
 pub fn render_settings_stub(theme: &ResolvedTheme) -> impl IntoElement {
     div()
         .p(px(16.0))
         .rounded(px(10.0))
         .bg(theme.elevated)
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.subtle_border)
         .text_sm()
         .text_color(theme.text)
-        .child("Theme & Color Settings (Phase 2 module)")
+        .child("Preferences")
 }

@@ -1,8 +1,11 @@
-//! `Themes` tab: category filters, 2-column mini-terminal preset cards, and
-//! Duplicate / Reset / Copy TOML / Paste Theme management actions.
+//! `Themes` tab: understated 2-column preset selector with crisp color swatch bars,
+//! `15px` SVG active checkmarks, category filters, and inline SVG theme actions.
 
 use super::state::{SettingsAction, SettingsCallback, SettingsUiState, ThemeFilter};
-use super::widgets::{action_button, control_bg, hairline_border, preset_chip, section_header};
+use super::widgets::{
+    icon_action_button, quiet_chip, section_divider, section_header,
+};
+use crate::icons::{ICON_INLINE, IconName, render_icon};
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -10,7 +13,7 @@ use gpui::{
 };
 use pawsh_config::{Theme, ThemeRegistry};
 
-/// Renders the `Themes` tab content inside the Settings slide-over panel.
+/// Renders the flagship `Themes` tab inside the Settings slide-over panel.
 pub fn render_themes_tab(
     ui: &SettingsUiState,
     registry: &ThemeRegistry,
@@ -25,14 +28,16 @@ pub fn render_themes_tab(
         .filter(|t| ui.theme_filter.matches(t))
         .collect();
 
-    let total_count = all_themes.len();
-
-    // Category filter bar
-    let mut filter_row = div().w_full().flex().items_center().gap(px(6.0)).mb(px(12.0));
+    // Quiet category filter pills
+    let mut filter_row = div().w_full().flex().items_center().gap(px(5.0));
     for filter in ThemeFilter::ALL {
         let count = all_themes.iter().filter(|t| filter.matches(t)).count();
-        let label = format!("{} ({})", filter.label(), count);
-        filter_row = filter_row.child(preset_chip(
+        let label = if filter == ThemeFilter::All {
+            format!("All ({count})")
+        } else {
+            filter.label().to_string()
+        };
+        filter_row = filter_row.child(quiet_chip(
             format!("theme-filter-{}", filter.label()),
             label,
             ui.theme_filter == filter,
@@ -43,39 +48,37 @@ pub fn render_themes_tab(
         ));
     }
 
-    // 2-column preset card grid built as explicit paired rows for predictable sizing
-    let mut grid = div().w_full().flex().flex_col().gap(px(10.0));
+    // 2-column quiet theme selector grid
+    let mut grid = div().w_full().flex().flex_col().gap(px(8.0));
     if filtered.is_empty() {
         grid = grid.child(
             div()
                 .w_full()
-                .py(px(24.0))
+                .py(px(28.0))
                 .px(px(12.0))
                 .rounded(px(8.0))
-                .bg(control_bg(theme))
-                .border_1()
-                .border_color(hairline_border(theme))
+                .bg(theme.control_bg)
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .child("No themes in this category"),
+                        .child("No custom themes yet"),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child("Click Duplicate below to create a custom theme."),
+                        .child("Duplicate any preset below to customize."),
                 ),
         );
     } else {
         for pair in filtered.chunks(2) {
-            let mut row = div().w_full().flex().items_stretch().gap(px(10.0));
+            let mut row = div().w_full().flex().items_stretch().gap(px(8.0));
             for preset in pair {
                 let is_active = preset.id == active_theme_id;
                 row = row.child(render_theme_card(preset, is_active, theme, on_action));
@@ -87,76 +90,74 @@ pub fn render_themes_tab(
         }
     }
 
-    // Theme management action strip
+    // Inline management actions with crisp 14px SVG icons
     let active_id_dup = active_theme_id.to_string();
     let active_id_reset = active_theme_id.to_string();
-    let actions_section = div()
+    let actions_row = div()
         .w_full()
-        .mt(px(14.0))
-        .pt(px(12.0))
-        .border_t_1()
-        .border_color(hairline_border(theme))
         .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(section_header("MANAGE ACTIVE THEME", None, theme))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .gap(px(8.0))
-                .child(action_button(
-                    "theme-btn-duplicate",
-                    "Duplicate & Customize",
-                    true,
-                    theme,
-                    SettingsAction::DuplicateTheme(active_id_dup),
-                    on_action,
-                ))
-                .child(action_button(
-                    "theme-btn-reset",
-                    "Reset",
-                    false,
-                    theme,
-                    SettingsAction::ResetTheme(active_id_reset),
-                    on_action,
-                ))
-                .child(action_button(
-                    "theme-btn-export",
-                    "Copy Theme TOML",
-                    false,
-                    theme,
-                    SettingsAction::ExportActiveTheme,
-                    on_action,
-                ))
-                .child(action_button(
-                    "theme-btn-import",
-                    "Paste Theme",
-                    false,
-                    theme,
-                    SettingsAction::ImportThemeFromClipboard,
-                    on_action,
-                )),
-        );
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(icon_action_button(
+            "theme-btn-duplicate",
+            IconName::Copy,
+            "Duplicate",
+            true,
+            theme,
+            SettingsAction::DuplicateTheme(active_id_dup),
+            on_action,
+        ))
+        .child(icon_action_button(
+            "theme-btn-reset",
+            IconName::RotateCcw,
+            "Reset",
+            false,
+            theme,
+            SettingsAction::ResetTheme(active_id_reset),
+            on_action,
+        ))
+        .child(icon_action_button(
+            "theme-btn-export",
+            IconName::Copy,
+            "Copy TOML",
+            false,
+            theme,
+            SettingsAction::ExportActiveTheme,
+            on_action,
+        ))
+        .child(icon_action_button(
+            "theme-btn-import",
+            IconName::Download,
+            "Paste",
+            false,
+            theme,
+            SettingsAction::ImportThemeFromClipboard,
+            on_action,
+        ));
 
     div()
         .w_full()
         .flex()
         .flex_col()
-        .child(section_header(
-            "CURATED & CUSTOM THEMES",
-            Some(format!("{total_count} available").into()),
-            theme,
-        ))
+        .gap(px(12.0))
         .child(filter_row)
         .child(grid)
-        .child(actions_section)
+        .child(section_divider(theme))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(section_header("ACTIVE THEME", None, theme))
+                .child(actions_row),
+        )
         .into_any_element()
 }
 
-/// Renders a single visual theme preset card with mini titlebar, mini terminal preview,
-/// 8-swatch ANSI bar, dark/light badge, and active accent ring.
+/// Renders a refined, minimal theme card: quiet frosted tile, theme name, crisp `15px`
+/// `IconName::Check` indicator when selected, and an understated rounded color swatch bar.
 fn render_theme_card(
     preset: &Theme,
     is_active: bool,
@@ -165,199 +166,115 @@ fn render_theme_card(
 ) -> AnyElement {
     let cb = on_action.clone();
     let preset_id = preset.id.clone();
-
     let c = &preset.colors;
-    let mini_chrome = rgb_to_hsla(c.surface, 1.0);
-    let mini_bg = rgb_to_hsla(c.term_bg, 1.0);
-    let mini_fg = rgb_to_hsla(c.term_fg, 1.0);
-    let mini_accent = rgb_to_hsla(c.accent, 1.0);
-    let mini_green = rgb_to_hsla(preset.ansi.green, 1.0);
-    let mini_sel = rgb_to_hsla(c.selection_bg, 0.9);
-    let mini_border = rgb_to_hsla(c.border, 0.85);
 
-    let card_border = if is_active {
-        app_theme.accent
+    let card_bg = if is_active {
+        app_theme.control_active_bg
     } else {
-        hairline_border(app_theme)
+        app_theme.control_bg
     };
-    let hover_border = rgb_to_hsla(app_theme.theme.colors.accent, 0.72);
+    let hover_bg = app_theme.control_hover_bg;
+    let card_border = if is_active {
+        rgb_to_hsla(app_theme.theme.colors.accent, 0.72)
+    } else {
+        app_theme.subtle_border
+    };
 
-    // 8-swatch horizontal ANSI & accent strip
-    let swatch_colors = [
+    // Understated rounded 7-swatch palette strip representing the theme's visual signature
+    let swatches = [
+        c.term_bg,
+        c.surface,
         c.accent,
         preset.ansi.red,
         preset.ansi.green,
         preset.ansi.yellow,
-        preset.ansi.blue,
         preset.ansi.magenta,
-        preset.ansi.cyan,
-        c.term_fg,
     ];
-    let mut swatch_bar = div().w_full().h(px(6.0)).flex();
-    for sw in swatch_colors {
+    let mut swatch_bar = div()
+        .w_full()
+        .h(px(14.0))
+        .rounded(px(5.0))
+        .overflow_hidden()
+        .border_1()
+        .border_color(app_theme.subtle_border)
+        .flex();
+    for sw in swatches {
         swatch_bar = swatch_bar.child(div().flex_1().h_full().bg(rgb_to_hsla(sw, 1.0)));
     }
 
-    let mode_tag = if preset.is_light { "Light" } else { "Dark" };
+    let meta_caption = if !preset.builtin {
+        format!(
+            "Custom · {:.0}%",
+            preset.default_window_opacity * 100.0
+        )
+    } else if preset.is_light {
+        format!("Light · {:.0}%", preset.default_window_opacity * 100.0)
+    } else {
+        format!("Dark · {:.0}%", preset.default_window_opacity * 100.0)
+    };
 
     div()
         .id(format!("theme-card-{}", preset.id))
         .flex_1()
         .min_w(px(0.0))
+        .p(px(10.0))
         .rounded(px(8.0))
-        .overflow_hidden()
-        .bg(control_bg(app_theme))
+        .bg(card_bg)
         .border_1()
         .border_color(card_border)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
         .cursor_pointer()
-        .hover(move |s| s.border_color(hover_border))
+        .hover(move |s| {
+            if is_active {
+                s
+            } else {
+                s.bg(hover_bg)
+            }
+        })
         .on_click(move |_, window, cx| {
             cb(SettingsAction::SelectTheme(preset_id.clone()), window, cx);
         })
-        // Mini titlebar strip
         .child(
             div()
                 .w_full()
-                .h(px(16.0))
-                .px(px(6.0))
-                .bg(mini_chrome)
-                .border_b_1()
-                .border_color(mini_border)
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(6.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
-                        .items_center()
-                        .gap(px(3.0))
+                        .flex_col()
+                        .gap(px(1.0))
                         .child(
                             div()
-                                .w(px(5.0))
-                                .h(px(5.0))
-                                .rounded(px(999.0))
-                                .bg(rgb_to_hsla(c.danger, 0.95)),
+                                .text_size(px(12.5))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(app_theme.text)
+                                .truncate()
+                                .child(preset.name.clone()),
                         )
                         .child(
                             div()
-                                .w(px(5.0))
-                                .h(px(5.0))
-                                .rounded(px(999.0))
-                                .bg(rgb_to_hsla(c.warning, 0.95)),
-                        )
-                        .child(
-                            div()
-                                .w(px(5.0))
-                                .h(px(5.0))
-                                .rounded(px(999.0))
-                                .bg(rgb_to_hsla(c.success, 0.95)),
+                                .text_size(px(10.5))
+                                .text_color(app_theme.text_muted)
+                                .child(meta_caption),
                         ),
-                )
-                .child(
-                    div()
-                        .text_size(px(9.0))
-                        .text_color(rgb_to_hsla(c.text_muted, 0.95))
-                        .child(mode_tag),
-                ),
-        )
-        // Mini terminal preview body
-        .child(
-            div()
-                .w_full()
-                .h(px(40.0))
-                .px(px(8.0))
-                .py(px(5.0))
-                .bg(mini_bg)
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .text_size(px(10.0))
-                        .child(div().text_color(mini_accent).child("~"))
-                        .child(div().text_color(mini_green).child("$"))
-                        .child(div().text_color(mini_fg).child("ssh prod")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .px(px(4.0))
-                                .py(px(1.0))
-                                .rounded(px(3.0))
-                                .bg(mini_sel)
-                                .text_size(px(9.0))
-                                .text_color(mini_fg)
-                                .child("connected"),
-                        )
-                        .child(
-                            div()
-                                .w(px(5.0))
-                                .h(px(10.0))
-                                .rounded(px(1.0))
-                                .bg(rgb_to_hsla(c.cursor, 1.0)),
-                        ),
-                ),
-        )
-        // 8-swatch color bar
-        .child(swatch_bar)
-        // Card footer with theme name & active badge
-        .child(
-            div()
-                .w_full()
-                .h(px(28.0))
-                .px(px(8.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(if is_active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if is_active {
-                            app_theme.accent
-                        } else {
-                            app_theme.text
-                        })
-                        .truncate()
-                        .child(preset.name.clone()),
                 )
                 .child(if is_active {
-                    div()
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(rgb_to_hsla(app_theme.theme.colors.accent, 0.2))
-                        .text_size(px(9.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(app_theme.accent)
-                        .child("Active")
-                        .into_any_element()
-                } else if !preset.builtin {
-                    div()
-                        .px(px(4.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(rgb_to_hsla(app_theme.theme.colors.border, 0.4))
-                        .text_size(px(9.0))
-                        .text_color(app_theme.text_muted)
-                        .child("Custom")
-                        .into_any_element()
+                    render_icon(IconName::Check, ICON_INLINE, app_theme.accent).into_any_element()
                 } else {
-                    div().into_any_element()
+                    div().w(px(ICON_INLINE)).h(px(ICON_INLINE)).into_any_element()
                 }),
         )
+        .child(swatch_bar)
         .into_any_element()
 }

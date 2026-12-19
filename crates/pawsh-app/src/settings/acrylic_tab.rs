@@ -1,22 +1,18 @@
-//! `Acrylic` tab: Backdrop mode selector (`Acrylic Blur`, `Transparent`, `Opaque`),
-//! interactive Window & Chrome opacity sliders with preset stops, terminal inner padding,
-//! focus glow, unfocused pane dimming, and status bar visibility toggles.
+//! `Acrylic` tab: quiet native segmented backdrop selector (`Acrylic`, `Transparent`, `Opaque`),
+//! sleek continuous 6px opacity sliders with circular thumbs, terminal padding controls,
+//! and borderless appearance switches.
 
 use super::state::{SettingsAction, SettingsCallback};
 use super::widgets::{
-    accent_soft_bg, control_bg, hairline_border, preset_chip, section_header, step_button,
-    toggle_row,
+    continuous_fill_slider, quiet_chip, quiet_icon_button, section_divider, section_header,
+    segmented_option, toggle_row,
 };
+use crate::icons::{ICON_SM, IconName};
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
-use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
-};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_config::{AcrylicSettings, BackdropMode};
 
-const OPACITY_BAR_STEPS: usize = 22;
-
-/// Renders the `Acrylic & Appearance` tab inside the Settings slide-over panel.
+/// Renders the refined `Acrylic & Appearance` tab inside the Settings slide-over panel.
 pub fn render_acrylic_tab(
     acrylic: &AcrylicSettings,
     theme: &ResolvedTheme,
@@ -25,59 +21,44 @@ pub fn render_acrylic_tab(
     let is_opaque = acrylic.backdrop_mode == BackdropMode::Opaque;
     let platform_hint = platform_backdrop_label();
 
-    // 1. Backdrop mode 3-card selector
-    let modes = [
-        (BackdropMode::Acrylic, "Acrylic Blur", platform_hint),
-        (BackdropMode::Transparent, "Transparent", "Clear alpha glass"),
-        (BackdropMode::Opaque, "Opaque", "Solid 100% fill"),
-    ];
-    let mut mode_row = div().w_full().flex().items_stretch().gap(px(8.0));
-    for (mode, title, desc) in modes {
-        let active = acrylic.backdrop_mode == mode;
-        let cb = on_action.clone();
-        let hover_bg = rgb_to_hsla(theme.theme.colors.elevated, 0.96);
-        mode_row = mode_row.child(
-            div()
-                .id(format!("backdrop-mode-{title}"))
-                .flex_1()
-                .p(px(8.0))
-                .rounded(px(8.0))
-                .bg(if active {
-                    accent_soft_bg(theme)
-                } else {
-                    control_bg(theme)
-                })
-                .border_1()
-                .border_color(if active {
-                    theme.accent
-                } else {
-                    hairline_border(theme)
-                })
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_, window, cx| {
-                    cb(SettingsAction::SetBackdropMode(mode), window, cx);
-                })
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if active { theme.accent } else { theme.text })
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(theme.text_muted)
-                        .child(desc),
-                ),
-        );
-    }
+    // 1. Clean 3-way segmented backdrop control inside one recessed track
+    let mode_segmented = div()
+        .w_full()
+        .p(px(3.0))
+        .rounded(px(8.0))
+        .bg(theme.control_bg)
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .child(segmented_option(
+            "backdrop-mode-acrylic",
+            "Acrylic",
+            None,
+            acrylic.backdrop_mode == BackdropMode::Acrylic,
+            theme,
+            SettingsAction::SetBackdropMode(BackdropMode::Acrylic),
+            on_action,
+        ))
+        .child(segmented_option(
+            "backdrop-mode-transparent",
+            "Transparent",
+            None,
+            acrylic.backdrop_mode == BackdropMode::Transparent,
+            theme,
+            SettingsAction::SetBackdropMode(BackdropMode::Transparent),
+            on_action,
+        ))
+        .child(segmented_option(
+            "backdrop-mode-opaque",
+            "Opaque",
+            None,
+            acrylic.backdrop_mode == BackdropMode::Opaque,
+            theme,
+            SettingsAction::SetBackdropMode(BackdropMode::Opaque),
+            on_action,
+        ));
 
-    // 2. Window opacity slider (0.45..=1.00) + presets + legibility hint
+    // 2. Window opacity slider (0.45..=1.00)
     let low_threshold = if theme.theme.is_light { 0.70 } else { 0.58 };
     let show_low_tip = !is_opaque && acrylic.window_opacity < low_threshold;
     let window_opacity_section = render_opacity_control(
@@ -97,7 +78,7 @@ pub fn render_acrylic_tab(
     // 3. Chrome surface opacity slider (0.40..=1.00)
     let chrome_opacity_section = render_opacity_control(
         "chrome-opacity",
-        "CHROME SURFACE OPACITY",
+        "CHROME OPACITY",
         acrylic.chrome_opacity,
         AcrylicSettings::MIN_CHROME_OPACITY,
         AcrylicSettings::MAX_OPACITY,
@@ -109,12 +90,12 @@ pub fn render_acrylic_tab(
         on_action,
     );
 
-    // 4. Terminal inner padding selector (8 / 12 / 16 / 20 / 24 px + steppers)
+    // 4. Terminal inner padding (8 / 12 / 16 / 20 / 24 px + SVG steppers)
     let padding_presets: [f32; 5] = [8.0, 12.0, 16.0, 20.0, 24.0];
-    let mut padding_chips = div().flex().items_center().flex_wrap().gap(px(6.0));
+    let mut padding_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
     for pad in padding_presets {
         let is_active = (acrylic.terminal_padding - pad).abs() < 0.5;
-        padding_chips = padding_chips.child(preset_chip(
+        padding_chips = padding_chips.child(quiet_chip(
             format!("term-pad-{}", pad as u32),
             format!("{} px", pad as u32),
             is_active,
@@ -127,11 +108,6 @@ pub fn render_acrylic_tab(
 
     let padding_section = div()
         .w_full()
-        .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(control_bg(theme))
-        .border_1()
-        .border_color(hairline_border(theme))
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -146,16 +122,18 @@ pub fn render_acrylic_tab(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
-                        .child("TERMINAL INNER PADDING"),
+                        .child("TERMINAL PADDING"),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(step_button(
+                        .gap(px(4.0))
+                        .child(quiet_icon_button(
                             "pad-dec",
-                            "−",
+                            IconName::Minimize,
+                            12.0,
+                            22.0,
                             acrylic.terminal_padding <= 0.0,
                             theme,
                             SettingsAction::SetTerminalPadding(
@@ -165,17 +143,19 @@ pub fn render_acrylic_tab(
                         ))
                         .child(
                             div()
-                                .w(px(40.0))
+                                .w(px(38.0))
                                 .flex()
                                 .justify_center()
                                 .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .child(format!("{:.0} px", acrylic.terminal_padding)),
                         )
-                        .child(step_button(
+                        .child(quiet_icon_button(
                             "pad-inc",
-                            "+",
+                            IconName::Plus,
+                            12.0,
+                            22.0,
                             acrylic.terminal_padding >= 32.0,
                             theme,
                             SettingsAction::SetTerminalPadding(
@@ -187,16 +167,16 @@ pub fn render_acrylic_tab(
         )
         .child(padding_chips);
 
-    // 5. Visual effect toggles
+    // 5. Borderless preference toggles
     let toggles = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(2.0))
         .child(toggle_row(
             "toggle-focus-glow",
             "Focus Glow",
-            "Subtle accent halo on the active split pane & controls",
+            "Subtle accent edge on the active split pane",
             acrylic.focus_glow,
             theme,
             SettingsAction::SetFocusGlow(!acrylic.focus_glow),
@@ -205,7 +185,7 @@ pub fn render_acrylic_tab(
         .child(toggle_row(
             "toggle-dim-unfocused",
             "Dim Unfocused Panes",
-            "Applies a gentle 10% veil to inactive split panes",
+            "Gentle veil over inactive panes in split view",
             acrylic.dim_unfocused_panes,
             theme,
             SettingsAction::SetDimUnfocusedPanes(!acrylic.dim_unfocused_panes),
@@ -214,7 +194,7 @@ pub fn render_acrylic_tab(
         .child(toggle_row(
             "toggle-status-bar",
             "Show Status Bar",
-            "Display compact 26px bottom bar with theme & blur controls",
+            "Display compact bottom bar with session & blur controls",
             acrylic.show_status_bar,
             theme,
             SettingsAction::SetShowStatusBar(!acrylic.show_status_bar),
@@ -225,56 +205,59 @@ pub fn render_acrylic_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(14.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(section_header("BACKDROP MODE", None, theme))
-                .child(mode_row),
+                .gap(px(7.0))
+                .child(section_header(
+                    "BACKDROP",
+                    Some(platform_hint.into()),
+                    theme,
+                ))
+                .child(mode_segmented),
         );
 
     if is_opaque {
         container = container.child(
             div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .bg(rgb_to_hsla(theme.theme.colors.border, 0.35))
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child("Opacity sliders apply in Acrylic Blur or Transparent mode."),
+                .child("Opacity controls apply in Acrylic or Transparent mode."),
         );
     }
 
-    container = container.child(window_opacity_section);
+    container = container
+        .child(section_divider(theme))
+        .child(window_opacity_section);
 
     if show_low_tip {
         container = container.child(
             div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(6.0))
+                .px(px(8.0))
+                .py(px(5.0))
                 .rounded(px(6.0))
-                .bg(rgb_to_hsla(theme.theme.colors.warning, 0.14))
-                .border_1()
-                .border_color(rgb_to_hsla(theme.theme.colors.warning, 0.45))
+                .bg(rgb_to_hsla(theme.theme.colors.warning, 0.12))
                 .text_size(px(10.5))
                 .text_color(theme.warning)
-                .child("Low opacity may reduce terminal legibility over bright wallpapers."),
+                .child("Low opacity may reduce legibility over bright wallpapers."),
         );
     }
 
     container
         .child(chrome_opacity_section)
+        .child(section_divider(theme))
         .child(padding_section)
+        .child(section_divider(theme))
         .child(toggles)
         .into_any_element()
 }
 
-/// Interactive bar slider + fine steppers + quick preset stops for opacity values.
+/// Sleek continuous 6px opacity slider + SVG steppers + quiet preset chips + theme-default reset.
 #[allow(clippy::too_many_arguments)]
 pub fn render_opacity_control(
     id_prefix: &'static str,
@@ -292,72 +275,35 @@ pub fn render_opacity_control(
     let clamped = value.clamp(min_val, max_val);
     let pct = (clamped * 100.0).round() as u32;
     let normalized = ((clamped - min_val) / (max_val - min_val)).clamp(0.0, 1.0);
-    let filled_steps = (normalized * (OPACITY_BAR_STEPS - 1) as f32).round() as usize;
 
-    // Interactive segmented fill track
-    let mut bar = div()
-        .flex_1()
-        .h(px(14.0))
-        .rounded(px(5.0))
-        .overflow_hidden()
-        .border_1()
-        .border_color(hairline_border(theme))
-        .flex();
+    let slider = continuous_fill_slider(
+        id_prefix,
+        normalized,
+        disabled,
+        theme,
+        move |t| {
+            let v = ((min_val + t * (max_val - min_val)) * 100.0).round() / 100.0;
+            make_action(v)
+        },
+        on_action,
+    );
 
-    for idx in 0..OPACITY_BAR_STEPS {
-        let t = idx as f32 / (OPACITY_BAR_STEPS - 1) as f32;
-        let stop_val = ((min_val + t * (max_val - min_val)) * 100.0).round() / 100.0;
-        let filled = idx <= filled_steps;
-        let is_thumb = idx == filled_steps;
-        let cb = on_action.clone();
-
-        let fill_color = if disabled {
-            rgb_to_hsla(theme.theme.colors.border, if filled { 0.65 } else { 0.25 })
-        } else if is_thumb {
-            theme.accent
-        } else if filled {
-            rgb_to_hsla(theme.theme.colors.accent, 0.55)
-        } else {
-            rgb_to_hsla(theme.theme.colors.surface, 0.75)
-        };
-
-        let mut slice = div()
-            .id(format!("{id_prefix}-bar-{idx}"))
-            .flex_1()
-            .h_full()
-            .bg(fill_color);
-
-        if !disabled {
-            slice = slice.cursor_pointer().on_click(move |_, window, cx| {
-                cb(make_action(stop_val), window, cx);
-            });
-        }
-        bar = bar.child(slice);
-    }
-
-    // Header row with percentage readout + optional theme default reset
+    // Header right: optional theme-default reset button + tabular % readout
     let mut header_right = div().flex().items_center().gap(px(6.0));
     if let Some(def_val) = theme_default
         && !disabled
         && (clamped - def_val).abs() > 0.015
     {
-        let cb_reset = on_action.clone();
-        header_right = header_right.child(
-            div()
-                .id(format!("{id_prefix}-reset-default"))
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .bg(rgb_to_hsla(theme.theme.colors.border, 0.4))
-                .text_size(px(9.5))
-                .text_color(theme.text_muted)
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.85))
-                .on_click(move |_, window, cx| {
-                    cb_reset(make_action(def_val), window, cx);
-                })
-                .child(format!("Default {:.0}%", def_val * 100.0)),
-        );
+        header_right = header_right.child(quiet_icon_button(
+            format!("{id_prefix}-reset-default"),
+            IconName::RotateCcw,
+            ICON_SM,
+            20.0,
+            false,
+            theme,
+            make_action(def_val),
+            on_action,
+        ));
     }
     header_right = header_right.child(
         div()
@@ -371,12 +317,12 @@ pub fn render_opacity_control(
             .child(format!("{pct}%")),
     );
 
-    // Preset chips row
+    // Quiet preset stops
     let mut chip_row = div().w_full().flex().items_center().gap(px(5.0));
     for &p in presets {
         let p_pct = (p * 100.0).round() as u32;
         let active = !disabled && (clamped - p).abs() < 0.015;
-        chip_row = chip_row.child(preset_chip(
+        chip_row = chip_row.child(quiet_chip(
             format!("{id_prefix}-preset-{p_pct}"),
             format!("{p_pct}%"),
             active,
@@ -392,14 +338,9 @@ pub fn render_opacity_control(
 
     div()
         .w_full()
-        .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(control_bg(theme))
-        .border_1()
-        .border_color(hairline_border(theme))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(
             div()
                 .w_full()
@@ -420,19 +361,23 @@ pub fn render_opacity_control(
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .child(step_button(
+                .gap(px(5.0))
+                .child(quiet_icon_button(
                     format!("{id_prefix}-dec"),
-                    "−",
+                    IconName::Minimize,
+                    12.0,
+                    20.0,
                     disabled || clamped <= min_val + 0.001,
                     theme,
                     make_action(dec_val),
                     on_action,
                 ))
-                .child(bar)
-                .child(step_button(
+                .child(slider)
+                .child(quiet_icon_button(
                     format!("{id_prefix}-inc"),
-                    "+",
+                    IconName::Plus,
+                    12.0,
+                    20.0,
                     disabled || clamped >= max_val - 0.001,
                     theme,
                     make_action(inc_val),

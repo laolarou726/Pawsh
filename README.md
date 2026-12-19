@@ -8,7 +8,7 @@
 
 - **GPU-Accelerated Terminal Canvas (`pawsh-term` + `pawsh-app`):**
   - Powered by `alacritty_terminal` + `vte` with full 16/256-color, 24-bit TrueColor RGB, bold/italic/dim/underline/double-underline/undercurl/strikethrough/inverse attributes, wide CJK & emoji alignment, alternate screen buffer, DEC modes, bracketed paste, SGR mouse reporting, OSC 0/2 titles, OSC 52 clipboard, and configurable scrollback (default 10,000 lines).
-  - Custom batched `gpui::Element` canvas merging contiguous background quads and shaped monospace text runs at native display refresh rate, plus dynamic `cols × rows` resizing, word/line/block mouse selection, and a thin overlay scrollbar.
+  - Custom batched `gpui::Element` canvas merging contiguous background quads and shaped monospace text runs at native display refresh rate, **ordered multi-font fallback chain** (e.g. Icon/Nerd Font → English Mono → Chinese/CJK → Emoji) with column-anchored wide/icon shaping, dynamic `cols × rows` resizing, smooth sine-breathing cursor, word/line/block mouse selection, and a thin overlay scrollbar.
   - Cross-platform local PTY spawning (`portable-pty`: `openpty` on macOS/Linux, ConPTY on Windows).
 - **Pure-Rust Cross-Platform Async SSH Client (`pawsh-ssh`):**
   - Built on `russh 0.66` (`ring` crypto backend) + `ssh-key 0.7` + Tokio — zero OpenSSL, `libssh2`, or CMake build dependencies on macOS, Windows, or Linux.
@@ -17,13 +17,13 @@
   - Supports SSH Agent (`SSH_AUTH_SOCK` / Windows OpenSSH agent / Pageant), encrypted private keys (interactive passphrase prompt), Password, and Keyboard-Interactive / 2FA authentication.
 - **OS-Native Acrylic / Vibrancy Blur & Modern Glass UI:**
   - Layered Z0–Z5 acrylic compositing (`Acrylic`, `Transparent`, `Opaque`) via GPUI's `WindowBackgroundAppearance::Blurred` (macOS `NSVisualEffectView`, Windows DWM Acrylic/Mica, Linux Wayland/X11 compositor blur with clean translucent fallback).
-  - Frameless `38px` unified titlebar + frosted glass tab bar respecting native macOS traffic lights (`78px` inset) and Windows/Linux right-aligned window controls.
+  - Frameless `38px` unified titlebar + frosted glass tab bar with native window drag/move & 8-edge resize, embedded vector Lucide SVG icons (`PawshAssets`), and GPU-frame-paced animations (gliding sidebar/settings drawers, modal/popover enters, reduced-motion aware).
   - Collapsible `264px` SSH & Sessions sidebar with instant search, active sessions, favorites, groups, host CRUD modal, and Quick Connect & Command Palette (`Cmd+K` / `Ctrl+Shift+K`).
   - Recursive horizontal/vertical split panes with focus ring, zoom toggle, and conditional `24px` pane headers.
 - **Live Theme & Color Customization Studio (`pawsh-config` + `settings/`):**
   - **8 Curated Built-in Themes:** `Pawsh Obsidian` (default dark acrylic), `Tokyo Night`, `Catppuccin Mocha`, `Catppuccin Latte` (light acrylic), `Dracula`, `Nord`, `Rosé Pine`, and `Gruvbox Dark`.
   - Right-docked `420px` frosted slide-over panel with **0ms real-time preview** across all 10 UI chrome tokens, terminal core tokens, and all 16 ANSI colors via Hex input, interactive RGB/HSL sliders, curated swatches, WCAG contrast badges, duplicate/reset, and TOML/JSON clipboard export & import.
-  - Live-adjustable backdrop mode, window & chrome opacity (`45%–100%`), terminal padding, focus glow, font family/size/line height, cursor shape (`Block` / `Beam` / `Underline`), blink, and scrollback — persisted with 250ms debounced atomic TOML writes.
+  - Live-adjustable backdrop mode, window & chrome opacity (`45%–100%`), terminal padding, focus glow, **ordered multi-font fallback chain** (add/remove/reorder Icon, English, and CJK fonts with live multi-script preview), font size/line height, cursor shape (`Block` / `Beam` / `Underline`), breathing blink, and scrollback — persisted with 250ms debounced atomic TOML writes.
 
 ---
 

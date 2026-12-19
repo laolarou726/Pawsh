@@ -1,7 +1,12 @@
 //! Cross-platform OS-native acrylic, vibrancy, and transparency window effects,
-//! plus platform-specific window chrome geometry constants (`docs/design-spec.md` §1.4).
+//! platform window chrome geometry constants, and verified GPUI 0.3 window drag/resize helpers.
 
-use gpui::WindowBackgroundAppearance;
+use gpui::{
+    AnyElement, Bounds, CursorStyle, Decorations, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, Pixels, ResizeEdge, Styled, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, point, px,
+    size,
+};
 use pawsh_config::{AcrylicSettings, BackdropMode};
 
 /// Unified custom titlebar height across all platforms (logical pixels).
@@ -27,6 +32,14 @@ pub const LINUX_RIGHT_CONTROLS_WIDTH: f32 = 100.0;
 
 /// Right window control cluster width on macOS (controls sit on the left).
 pub const MACOS_RIGHT_CONTROLS_WIDTH: f32 = 0.0;
+
+/// Minimum supported window dimensions (logical pixels).
+pub const MIN_WINDOW_WIDTH: f32 = 720.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 480.0;
+
+/// Thickness of invisible edge/corner resize hit strips for CSD windows (Linux / Windows).
+const CLIENT_RESIZE_EDGE_PX: f32 = 6.0;
+const CLIENT_RESIZE_CORNER_PX: f32 = 10.0;
 
 /// Returns the left titlebar inset (logical px) for the current OS.
 #[inline]
@@ -86,13 +99,6 @@ pub const fn supports_os_blur() -> bool {
 }
 
 /// Converts Pawsh's [`BackdropMode`] into GPUI's native [`WindowBackgroundAppearance`].
-///
-/// - `Acrylic` → `WindowBackgroundAppearance::Blurred`
-///   - macOS: `NSVisualEffectView` installed beneath Metal layer by `gpui_platform_macos`.
-///   - Windows: DWM Acrylic backdrop via `gpui_platform_windows`.
-///   - Linux: ARGB transparent surface with compositor blur hint where supported.
-/// - `Transparent` → `WindowBackgroundAppearance::Transparent`
-/// - `Opaque` → `WindowBackgroundAppearance::Opaque`
 pub fn gpui_background_appearance(mode: BackdropMode) -> WindowBackgroundAppearance {
     match mode {
         BackdropMode::Acrylic => WindowBackgroundAppearance::Blurred,
@@ -101,17 +107,189 @@ pub fn gpui_background_appearance(mode: BackdropMode) -> WindowBackgroundAppeara
     }
 }
 
-/// Applies the configured [`AcrylicSettings`] to a live GPUI window (dark-mode default).
+/// Builds platform-verified GPUI 0.3 [`WindowOptions`] guaranteeing smooth window dragging,
+/// edge/corner resizing, native macOS traffic lights, and OS-native acrylic vibrancy.
 ///
-/// Kept backward-compatible with the initial 2-argument call site in `main.rs`;
-/// prefer [`apply_window_effects_with_theme`] when the active theme's `is_light` flag is known.
-pub fn apply_window_effects(window: &mut gpui::Window, settings: &AcrylicSettings) {
+/// ### Verified GPUI 0.3 Platform Mechanics
+/// - **macOS:** `TitlebarOptions { appears_transparent: true, .. }` + `is_resizable: true` sets
+///   `NSWindowStyleMask::Titled | Closable | Miniaturizable | Resizable | FullSizeContentView`.
+///   Keeping `app_owns_titlebar_drag: false` preserves AppKit's native titlebar dragging &
+///   top-edge resize hit zones (`_opaqueRectForWindowMoveWhenInTitlebar` returns `NSZeroRect`),
+///   while explicit [`handle_titlebar_drag_mouse_down`] calls `window.start_window_move()`
+///   (`performWindowDragWithEvent:`) across the full `38px` titlebar drag strip.
+/// - **Windows & Linux:** Uses `WindowDecorations::Client` paired with `WindowControlArea::Drag`,
+///   [`handle_titlebar_drag_mouse_down`], and [`render_client_resize_handles`].
+pub fn pawsh_window_options(
+    bounds: Bounds<Pixels>,
+    window_background: WindowBackgroundAppearance,
+) -> WindowOptions {
+    #[cfg(target_os = "macos")]
+    let window_decorations = Some(WindowDecorations::Server);
+    #[cfg(not(target_os = "macos"))]
+    let window_decorations = Some(WindowDecorations::Client);
+
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Pawsh".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.0), px(12.0))),
+        }),
+        window_background,
+        window_decorations,
+        window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+        is_resizable: true,
+        is_movable: true,
+        is_minimizable: true,
+        app_owns_titlebar_drag: false,
+        focus: true,
+        show: true,
+        ..Default::default()
+    }
+}
+
+/// Handles left mouse-down on non-interactive titlebar drag regions across all platforms:
+/// - Double-click invokes `window.titlebar_double_click()` (macOS zoom/minimize preference,
+///   Windows/Linux maximize toggle).
+/// - Single-click invokes `window.start_window_move()` (macOS `performWindowDragWithEvent:`,
+///   Windows/Linux native window move).
+///
+/// Pair this with `.window_control_area(WindowControlArea::Drag)` on empty titlebar drag areas.
+pub fn handle_titlebar_drag_mouse_down(event: &MouseDownEvent, window: &mut Window) {
+    if event.button != MouseButton::Left {
+        return;
+    }
+    if event.click_count >= 2 {
+        window.titlebar_double_click();
+    } else {
+        window.start_window_move();
+    }
+}
+
+/// Renders invisible 8-edge / corner resize hit strips when GPUI is running with
+/// client-side decorations (`Decorations::Client`, e.g. Linux Wayland/X11 CSD).
+///
+/// Returns an empty vector when the OS owns resize borders (`Decorations::Server`, e.g. macOS)
+/// or when the window is maximized, so native AppKit edge resize regions are never occluded
+/// and no full-window overlay container sits above interactive content.
+pub fn render_client_resize_handles(window: &Window) -> Vec<AnyElement> {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return Vec::new();
+    };
+    if window.is_maximized() {
+        return Vec::new();
+    }
+
+    let edge = px(CLIENT_RESIZE_EDGE_PX);
+    let corner = px(CLIENT_RESIZE_CORNER_PX);
+
+    let make_edge = |edge_kind: ResizeEdge, cursor: CursorStyle| {
+        div()
+            .absolute()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(edge_kind);
+            })
+    };
+
+    let mut handles = Vec::with_capacity(8);
+
+    // Untiled edges
+    if !tiling.top {
+        handles.push(
+            make_edge(ResizeEdge::Top, CursorStyle::ResizeUpDown)
+                .top_0()
+                .left(corner)
+                .right(corner)
+                .h(edge)
+                .into_any_element(),
+        );
+    }
+    if !tiling.bottom {
+        handles.push(
+            make_edge(ResizeEdge::Bottom, CursorStyle::ResizeUpDown)
+                .bottom_0()
+                .left(corner)
+                .right(corner)
+                .h(edge)
+                .into_any_element(),
+        );
+    }
+    if !tiling.left {
+        handles.push(
+            make_edge(ResizeEdge::Left, CursorStyle::ResizeLeftRight)
+                .left_0()
+                .top(corner)
+                .bottom(corner)
+                .w(edge)
+                .into_any_element(),
+        );
+    }
+    if !tiling.right {
+        handles.push(
+            make_edge(ResizeEdge::Right, CursorStyle::ResizeLeftRight)
+                .right_0()
+                .top(corner)
+                .bottom(corner)
+                .w(edge)
+                .into_any_element(),
+        );
+    }
+
+    // Untiled corners
+    if !tiling.top && !tiling.left {
+        handles.push(
+            make_edge(ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight)
+                .top_0()
+                .left_0()
+                .w(corner)
+                .h(corner)
+                .into_any_element(),
+        );
+    }
+    if !tiling.top && !tiling.right {
+        handles.push(
+            make_edge(ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft)
+                .top_0()
+                .right_0()
+                .w(corner)
+                .h(corner)
+                .into_any_element(),
+        );
+    }
+    if !tiling.bottom && !tiling.left {
+        handles.push(
+            make_edge(ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft)
+                .bottom_0()
+                .left_0()
+                .w(corner)
+                .h(corner)
+                .into_any_element(),
+        );
+    }
+    if !tiling.bottom && !tiling.right {
+        handles.push(
+            make_edge(ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight)
+                .bottom_0()
+                .right_0()
+                .w(corner)
+                .h(corner)
+                .into_any_element(),
+        );
+    }
+
+    handles
+}
+
+/// Applies the configured [`AcrylicSettings`] to a live GPUI window (dark-mode default).
+pub fn apply_window_effects(window: &mut Window, settings: &AcrylicSettings) {
     apply_window_effects_with_theme(window, settings, false);
 }
 
 /// Applies [`AcrylicSettings`] and synchronizes platform dark/light backdrop hints for `is_light`.
 pub fn apply_window_effects_with_theme(
-    window: &mut gpui::Window,
+    window: &mut Window,
     settings: &AcrylicSettings,
     is_light: bool,
 ) {
@@ -122,15 +300,7 @@ pub fn apply_window_effects_with_theme(
 }
 
 #[cfg(target_os = "macos")]
-fn sync_platform_backdrop(
-    _window: &mut gpui::Window,
-    settings: &AcrylicSettings,
-    is_light: bool,
-) {
-    // GPUI 0.3 (`gpui_platform_macos`) installs `NSVisualEffectView` automatically on
-    // `WindowBackgroundAppearance::Blurred`, configures `NSWindow.isOpaque = false`, and
-    // preserves native shadows via a 0.0001-alpha clear color.
-    // Light/dark tint legibility is calibrated in `ResolvedTheme` (`docs/design-spec.md` §1.3).
+fn sync_platform_backdrop(_window: &mut Window, settings: &AcrylicSettings, is_light: bool) {
     tracing::debug!(
         backdrop = ?settings.backdrop_mode,
         window_opacity = settings.window_opacity,
@@ -141,15 +311,7 @@ fn sync_platform_backdrop(
 }
 
 #[cfg(target_os = "windows")]
-fn sync_platform_backdrop(
-    _window: &mut gpui::Window,
-    settings: &AcrylicSettings,
-    is_light: bool,
-) {
-    // GPUI 0.3 (`gpui_platform_windows`) configures DWM Acrylic for `WindowBackgroundAppearance::Blurred`
-    // (and also exposes `MicaBackdrop`/`MicaAltBackdrop` on Windows 11 22H2+).
-    // Future Windows-specific DWM attributes (e.g. `DWMWA_USE_IMMERSIVE_DARK_MODE` synced to
-    // `!is_light`) hook in cleanly right here via `raw_window_handle` + `windows-sys`.
+fn sync_platform_backdrop(_window: &mut Window, settings: &AcrylicSettings, is_light: bool) {
     tracing::debug!(
         backdrop = ?settings.backdrop_mode,
         window_opacity = settings.window_opacity,
@@ -160,14 +322,7 @@ fn sync_platform_backdrop(
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn sync_platform_backdrop(
-    _window: &mut gpui::Window,
-    settings: &AcrylicSettings,
-    is_light: bool,
-) {
-    // On Wayland and X11, GPUI configures an ARGB alpha-capable surface and requests
-    // compositor blur where supported (e.g. KDE KWin blur manager, Hyprland rules),
-    // degrading gracefully to tinted translucency on non-blurring compositors.
+fn sync_platform_backdrop(_window: &mut Window, settings: &AcrylicSettings, is_light: bool) {
     tracing::debug!(
         backdrop = ?settings.backdrop_mode,
         window_opacity = settings.window_opacity,
@@ -196,6 +351,19 @@ mod tests {
             gpui_background_appearance(BackdropMode::Opaque),
             WindowBackgroundAppearance::Opaque
         );
+    }
+
+    #[test]
+    fn pawsh_window_options_enables_resize_move_and_transparent_titlebar() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1240.0), px(780.0)));
+        let opts = pawsh_window_options(bounds, WindowBackgroundAppearance::Blurred);
+        assert!(opts.is_resizable);
+        assert!(opts.is_movable);
+        assert!(opts.is_minimizable);
+        assert!(!opts.app_owns_titlebar_drag);
+        let tb = opts.titlebar.expect("titlebar options must be present");
+        assert!(tb.appears_transparent);
+        assert!(tb.traffic_light_position.is_some());
     }
 
     #[test]
