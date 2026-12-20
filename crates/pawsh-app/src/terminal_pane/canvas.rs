@@ -19,12 +19,12 @@ use crate::terminal_pane::prep::{
     TerminalCanvasCache,
 };
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, Element, ElementId, GlobalElementId,
-    InspectorElementId, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString,
-    StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point,
-    px, relative, size,
+    App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, FontWeight,
+    GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseUpEvent, PaintQuad,
+    Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
-use pawsh_core::{CellFlags, CursorShape, TerminalSize, TerminalSnapshot};
+use pawsh_core::{CellFlags, CursorShape, RowHighlighter, TerminalSize, TerminalSnapshot};
 use pawsh_ui::ResolvedTheme;
 use std::cell::{Cell, RefCell};
 use std::panic::Location;
@@ -38,8 +38,7 @@ fn perf_log_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var("PAWSH_PERF_LOG")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     })
 }
 
@@ -72,13 +71,16 @@ enum CursorGlyphPaint {
     Direct {
         origin: Point<Pixels>,
         entry: AsciiGlyphEntry,
-        color: gpui::Hsla,
+        color: Hsla,
     },
     Shaped {
         origin: Point<Pixels>,
         line: Box<ShapedLine>,
     },
 }
+
+/// Window-level callback invoked when a mouse-up occurs anywhere while a selection drag is active.
+pub type SelectionEndCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// High-performance two-tier GPUI [`Element`] rendering a [`TerminalSnapshot`].
 pub struct TerminalCanvas {
@@ -93,7 +95,12 @@ pub struct TerminalCanvas {
     cursor_opacity: f32,
     cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
     bounds_cell: Rc<Cell<Bounds<Pixels>>>,
+    cursor_rect_cell: Option<Rc<Cell<Bounds<Pixels>>>>,
+    highlighter: Option<Arc<dyn RowHighlighter>>,
     on_resize: Option<Rc<dyn Fn(TerminalSize)>>,
+    watermark: Option<(SharedString, Hsla)>,
+    scrollbar_right_inset: f32,
+    on_selection_end: Option<SelectionEndCallback>,
 }
 
 impl TerminalCanvas {
@@ -121,7 +128,12 @@ impl TerminalCanvas {
             cursor_opacity: 1.0,
             cache,
             bounds_cell,
+            cursor_rect_cell: None,
+            highlighter: None,
             on_resize: None,
+            watermark: None,
+            scrollbar_right_inset: 0.0,
+            on_selection_end: None,
         }
     }
 
@@ -135,16 +147,48 @@ impl TerminalCanvas {
         self
     }
 
+    pub fn cursor_rect_cell(mut self, cell: Rc<Cell<Bounds<Pixels>>>) -> Self {
+        self.cursor_rect_cell = Some(cell);
+        self
+    }
+
+    pub fn highlighter(mut self, highlighter: Option<Arc<dyn RowHighlighter>>) -> Self {
+        self.highlighter = highlighter;
+        self
+    }
+
     pub fn on_resize(mut self, callback: impl Fn(TerminalSize) + 'static) -> Self {
         self.on_resize = Some(Rc::new(callback));
         self
     }
+
+    pub fn watermark(mut self, watermark: Option<(SharedString, Hsla)>) -> Self {
+        self.watermark = watermark;
+        self
+    }
+
+    pub const fn scrollbar_right_inset(mut self, inset_px: f32) -> Self {
+        self.scrollbar_right_inset = inset_px.max(0.0);
+        self
+    }
+
+    pub fn on_selection_end(mut self, callback: Option<SelectionEndCallback>) -> Self {
+        self.on_selection_end = callback;
+        self
+    }
+}
+
+struct WatermarkPaint {
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    line: Box<ShapedLine>,
 }
 
 #[doc(hidden)]
 pub struct TerminalCanvasPrepaint {
     grid_left: f32,
     grid_top: f32,
+    watermark: Option<WatermarkPaint>,
     cursor_quad: Option<PaintQuad>,
     cursor_glyph: Option<CursorGlyphPaint>,
     scrollbar_quad: Option<PaintQuad>,
@@ -238,9 +282,22 @@ impl Element for TerminalCanvas {
                 self.font_bundle.font_gen,
                 self.bold_as_bright,
                 allow_tier1,
+                self.highlighter.as_deref(),
                 &mut shaper,
             )
         };
+
+        // Record exact window-space cursor anchor bounds (independent of blink alpha so
+        // cursor-anchored overlays like IntelliSense stay rock-steady across blink ticks).
+        if let Some(cursor_cell) = &self.cursor_rect_cell {
+            let cursor = self.snapshot.cursor;
+            let cx_px = grid_left + cursor.col as f32 * metrics.cell_width;
+            let cy_px = grid_top + cursor.row as f32 * metrics.line_height;
+            cursor_cell.set(Bounds::new(
+                point(px(cx_px), px(cy_px)),
+                size(px(metrics.cell_width), px(metrics.line_height)),
+            ));
+        }
 
         let (cursor_quad, cursor_glyph) = build_cursor_visual(
             &self.snapshot,
@@ -255,7 +312,48 @@ impl Element for TerminalCanvas {
             window,
         );
 
-        let scrollbar_quad = build_scrollbar_quad(&self.snapshot, &self.theme, bounds);
+        let scrollbar_quad = build_scrollbar_quad(
+            &self.snapshot,
+            &self.theme,
+            bounds,
+            self.scrollbar_right_inset,
+        );
+
+        let watermark = self.watermark.as_ref().and_then(|(text, color)| {
+            if text.is_empty() || bounds_w < 80.0 || bounds_h < 40.0 {
+                return None;
+            }
+            let char_count = text.chars().count().max(1) as f32;
+            let max_by_width = (bounds_w * 0.72) / (char_count * 0.62);
+            let max_by_height = bounds_h * 0.36;
+            let wm_px = (bounds_w * 0.085)
+                .clamp(18.0, 52.0)
+                .min(max_by_width)
+                .min(max_by_height)
+                .max(12.0);
+            let mut wm_font = self.font_bundle.font_for(true, false).clone();
+            wm_font.weight = FontWeight::BOLD;
+            let run = TextRun {
+                len: text.len(),
+                font: wm_font,
+                color: *color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window
+                .text_system()
+                .shape_line(text.clone(), px(wm_px), &[run], None);
+            let line_h = px(wm_px * 1.15);
+            let line_w = f32::from(line.width);
+            let wm_x = origin_x + ((bounds_w - line_w) * 0.5).max(8.0);
+            let wm_y = origin_y + ((bounds_h - f32::from(line_h)) * 0.5).max(4.0);
+            Some(WatermarkPaint {
+                origin: point(px(wm_x), px(wm_y)),
+                line_height: line_h,
+                line: Box::new(line),
+            })
+        });
 
         if let Some(start) = t_start {
             let elapsed_us = start.elapsed().as_micros();
@@ -278,6 +376,7 @@ impl Element for TerminalCanvas {
         TerminalCanvasPrepaint {
             grid_left,
             grid_top,
+            watermark,
             cursor_quad,
             cursor_glyph,
             scrollbar_quad,
@@ -313,22 +412,41 @@ impl Element for TerminalCanvas {
         let cache = self.cache.borrow();
         let rows = cache.prepared_rows();
 
+        if let Some(on_end) = &self.on_selection_end {
+            let cb = Rc::clone(on_end);
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    cb(window, cx);
+                }
+            });
+        }
+
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            // 0) Base terminal surface quad
+            // 0) Base terminal surface quad + optional background environment watermark (behind text!)
             window.paint_quad(fill(bounds, term_bg));
+            if let Some(wm) = prepaint.watermark.take() {
+                let _ = wm.line.paint(
+                    wm.origin,
+                    wm.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
 
             // 1) Batched background quads across all visible rows first
             for (row_idx, visual) in rows.iter().enumerate() {
                 let bg_spans = match visual.as_ref() {
                     CachedRowVisual::Blank => continue,
-                    CachedRowVisual::AsciiDirect { bg_spans, .. } => bg_spans,
-                    CachedRowVisual::Shaped { bg_spans, .. } => bg_spans,
+                    CachedRowVisual::AsciiDirect { bg_spans, .. }
+                    | CachedRowVisual::Shaped { bg_spans, .. } => bg_spans,
                 };
                 if bg_spans.is_empty() {
                     continue;
                 }
                 let row_y = grid_top + row_idx as f32 * metrics.line_height;
-                for span in bg_spans.iter() {
+                for span in bg_spans {
                     let x = grid_left + span.start_col as f32 * metrics.cell_width;
                     let w = (span.end_col - span.start_col) as f32 * metrics.cell_width;
                     window.paint_quad(fill(
@@ -349,7 +467,7 @@ impl Element for TerminalCanvas {
                         ..
                     } => {
                         let row_y_px = px(row_y);
-                        for draw in glyphs.iter() {
+                        for draw in glyphs {
                             if let Some(entry) =
                                 self.font_bundle.ascii_glyph(draw.style_idx, draw.byte)
                             {
@@ -367,7 +485,7 @@ impl Element for TerminalCanvas {
                             }
                         }
 
-                        for dec in decorations.iter() {
+                        for dec in decorations {
                             let dx = grid_left + dec.start_col as f32 * metrics.cell_width;
                             let dw =
                                 px((dec.end_col - dec.start_col) as f32 * metrics.cell_width);
@@ -419,7 +537,7 @@ impl Element for TerminalCanvas {
                         }
                     }
                     CachedRowVisual::Shaped { segments, .. } => {
-                        for seg in segments.iter() {
+                        for seg in segments {
                             let sx = grid_left + seg.start_col as f32 * metrics.cell_width;
                             let _ = seg.line.paint(
                                 point(px(sx), px(row_y)),
@@ -623,6 +741,7 @@ fn build_scrollbar_quad(
     snapshot: &TerminalSnapshot,
     theme: &ResolvedTheme,
     bounds: Bounds<Pixels>,
+    right_inset_px: f32,
 ) -> Option<PaintQuad> {
     if snapshot.history_size == 0 && snapshot.display_offset == 0 {
         return None;
@@ -641,8 +760,10 @@ fn build_scrollbar_quad(
         Into::<f32>::into(bounds.origin.y) + track_pad + scroll_fraction * (track_h - thumb_h);
 
     let thumb_w = if snapshot.display_offset > 0 { 6.0 } else { 4.0 };
-    let thumb_x =
-        Into::<f32>::into(bounds.origin.x) + Into::<f32>::into(bounds.size.width) - thumb_w - 3.0;
+    let thumb_x = Into::<f32>::into(bounds.origin.x) + Into::<f32>::into(bounds.size.width)
+        - thumb_w
+        - 3.0
+        - right_inset_px;
     let thumb_color = if snapshot.display_offset > 0 {
         theme.scrollbar_thumb_hover
     } else {

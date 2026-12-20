@@ -84,8 +84,7 @@ fn find_rc_exe() -> Option<PathBuf> {
     if Command::new("rc.exe")
         .arg("/?")
         .output()
-        .map(|o| o.status.success() || !o.stdout.is_empty() || !o.stderr.is_empty())
-        .unwrap_or(false)
+        .is_ok_and(|o| o.status.success() || !o.stdout.is_empty() || !o.stderr.is_empty())
     {
         return Some(PathBuf::from("rc.exe"));
     }

@@ -15,12 +15,21 @@ members = [
     "plugins/pawsh-plugin-window-effects",
     "plugins/pawsh-plugin-command-palette",
     "plugins/pawsh-plugin-motion",
+    "plugins/pawsh-plugin-telemetry",
+    "plugins/pawsh-plugin-broadcast",
+    "plugins/pawsh-plugin-command-blocks",
+    "plugins/pawsh-plugin-intellisense",
+    "plugins/pawsh-plugin-highlighter",
+    "plugins/pawsh-plugin-ssh-tunnels",
+    "plugins/pawsh-plugin-sftp",
+    "plugins/pawsh-plugin-scp",
+    "plugins/pawsh-plugin-env-isolation",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 authors = ["Pawsh Contributors"]
 
 [workspace.dependencies]
@@ -40,6 +49,15 @@ pawsh-plugin-themes = { path = "plugins/pawsh-plugin-themes" }
 pawsh-plugin-window-effects = { path = "plugins/pawsh-plugin-window-effects" }
 pawsh-plugin-command-palette = { path = "plugins/pawsh-plugin-command-palette" }
 pawsh-plugin-motion = { path = "plugins/pawsh-plugin-motion" }
+pawsh-plugin-telemetry = { path = "plugins/pawsh-plugin-telemetry" }
+pawsh-plugin-broadcast = { path = "plugins/pawsh-plugin-broadcast" }
+pawsh-plugin-command-blocks = { path = "plugins/pawsh-plugin-command-blocks" }
+pawsh-plugin-intellisense = { path = "plugins/pawsh-plugin-intellisense" }
+pawsh-plugin-highlighter = { path = "plugins/pawsh-plugin-highlighter" }
+pawsh-plugin-ssh-tunnels = { path = "plugins/pawsh-plugin-ssh-tunnels" }
+pawsh-plugin-sftp = { path = "plugins/pawsh-plugin-sftp" }
+pawsh-plugin-scp = { path = "plugins/pawsh-plugin-scp" }
+pawsh-plugin-env-isolation = { path = "plugins/pawsh-plugin-env-isolation" }
 
 # UI framework (GPUI 0.3 + cross-platform backend; font-kit enables macOS CoreText text rendering,
 # runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)
@@ -91,6 +109,64 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 bitflags = { version = "2.6", features = ["serde"] }
 uuid = { version = "1.11", features = ["v4", "serde"] }
+zeroize = { version = "1.9", features = ["zeroize_derive"] }
+raw-window-handle = "0.6.2"
+aho-corasick = "1.1"
+regex = "1.11"
+sysinfo = { version = "0.31", default-features = false, features = ["system", "network"] }
 
 # Benchmarks
 criterion = { version = "0.5", features = ["html_reports"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unused_extern_crates = "warn"
+unused_import_braces = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+# Official rust-clippy core groups (keep correctness at deny)
+all = { level = "warn", priority = -2 }
+correctness = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# Selected high-signal nursery lints
+derive_partial_eq_without_eq = "warn"
+or_fun_call = "warn"
+redundant_clone = "warn"
+
+# Selected restriction lints for production hygiene
+dbg_macro = "warn"
+empty_structs_with_brackets = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+# Selected cargo manifest lints
+negative_feature_names = "warn"
+redundant_feature_names = "warn"
+wildcard_dependencies = "warn"
+
+# Intentional allows tuned for a GPUI + GPU terminal emulator workspace
+cast_lossless = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+doc_markdown = "allow"
+fn_params_excessive_bools = "allow"
+inline_always = "allow"
+many_single_char_names = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+too_long_first_doc_paragraph = "allow"
+too_many_lines = "allow"
+unreadable_literal = "allow"
+unused_async_trait_impl = "allow"

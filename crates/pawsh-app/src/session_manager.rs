@@ -17,6 +17,16 @@ use std::sync::Arc;
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 use tokio::sync::mpsc;
 
+/// Builds Pawsh's shared dedicated `"pawsh-io"` Tokio multi-threaded runtime.
+pub fn create_shared_io_runtime() -> anyhow::Result<Arc<Runtime>> {
+    let runtime = RuntimeBuilder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("pawsh-io")
+        .enable_all()
+        .build()?;
+    Ok(Arc::new(runtime))
+}
+
 /// Manages the dedicated Tokio I/O runtime and all active [`SessionWorkerHandle`]s.
 pub struct SessionManager {
     runtime: Arc<Runtime>,
@@ -29,20 +39,24 @@ impl SessionManager {
     /// and returns the unified low-frequency control event receiver for the workbench.
     pub fn new()
     -> anyhow::Result<(Self, mpsc::UnboundedReceiver<(SessionId, SessionControlEvent)>)> {
-        let runtime = RuntimeBuilder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("pawsh-io")
-            .enable_all()
-            .build()?;
+        let runtime = create_shared_io_runtime()?;
+        Ok(Self::with_runtime(runtime))
+    }
+
+    /// Creates a [`SessionManager`] reusing an existing process-wide `"pawsh-io"` Tokio runtime
+    /// so secondary windows never spawn redundant I/O thread pools.
+    pub fn with_runtime(
+        runtime: Arc<Runtime>,
+    ) -> (Self, mpsc::UnboundedReceiver<(SessionId, SessionControlEvent)>) {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
-        Ok((
+        (
             Self {
-                runtime: Arc::new(runtime),
+                runtime,
                 sessions: HashMap::new(),
                 control_tx,
             },
             control_rx,
-        ))
+        )
     }
 
     pub fn runtime(&self) -> &Arc<Runtime> {
@@ -51,6 +65,32 @@ impl SessionManager {
 
     pub fn get(&self, session_id: SessionId) -> Option<&SessionWorkerHandle> {
         self.sessions.get(&session_id)
+    }
+
+    /// Iterates over all live `(SessionId, &SessionWorkerHandle)` pairs owned by this window.
+    pub fn handles(&self) -> impl Iterator<Item = (&SessionId, &SessionWorkerHandle)> {
+        self.sessions.iter()
+    }
+
+    fn build_transport(
+        session_id: SessionId,
+        target: &SessionTarget,
+        plugin_host: &PluginHost,
+    ) -> Result<Box<dyn SessionTransport>, TransportError> {
+        if target.transport_id == LOCAL_TRANSPORT_ID {
+            let local_cfg = target.as_local_config().unwrap_or_default();
+            Ok(Box::new(LocalPtyTransport::new(session_id, local_cfg)))
+        } else {
+            let provider = plugin_host
+                .transport_provider(&target.transport_id)
+                .ok_or_else(|| {
+                    TransportError::Other(format!(
+                        "transport '{}' is not available (enable its plugin in Preferences -> Plugins)",
+                        target.transport_id
+                    ))
+                })?;
+            provider.create_transport(session_id, target)
+        }
     }
 
     /// Spawns a local PTY or plugin-provided transport inside a background [`SessionWorkerHandle`].
@@ -63,20 +103,7 @@ impl SessionManager {
         plugin_host: &PluginHost,
         on_frame_dirty: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<SessionWorkerHandle, TransportError> {
-        let transport: Box<dyn SessionTransport> = if target.transport_id == LOCAL_TRANSPORT_ID {
-            let local_cfg = target.as_local_config().unwrap_or_default();
-            Box::new(LocalPtyTransport::new(session_id, local_cfg))
-        } else {
-            let provider = plugin_host
-                .transport_provider(&target.transport_id)
-                .ok_or_else(|| {
-                    TransportError::Other(format!(
-                        "transport '{}' is not available (enable its plugin in Preferences -> Plugins)",
-                        target.transport_id
-                    ))
-                })?;
-            provider.create_transport(session_id, target)?
-        };
+        let transport = Self::build_transport(session_id, target, plugin_host)?;
 
         let config = WorkerConfig {
             scrollback_lines,
@@ -96,6 +123,30 @@ impl SessionManager {
 
         self.sessions.insert(session_id, handle.clone());
         Ok(handle)
+    }
+
+    /// Hot-swaps the underlying [`SessionTransport`] for an existing live or parked worker
+    /// without losing any terminal scrollback, screen grid, CWD, or OSC 133 command blocks.
+    pub fn replace_transport(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+        plugin_host: &PluginHost,
+    ) -> Result<(), TransportError> {
+        let handle = self
+            .sessions
+            .get(&session_id)
+            .ok_or(TransportError::Closed)?;
+        let transport = Self::build_transport(session_id, target, plugin_host)?;
+        handle.replace_transport(transport)
+    }
+
+    /// Broadcasts a [`TransportControl`] signal (e.g. `CONTROL_SYSTEM_WAKE` or
+    /// `CONTROL_NETWORK_CHANGED`) to every active session transport.
+    pub fn broadcast_control_all(&self, control: &TransportControl) {
+        for handle in self.sessions.values() {
+            let _ = handle.send_control(control.clone());
+        }
     }
 
     /// Writes raw bytes asynchronously to `session_id`.

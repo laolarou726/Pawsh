@@ -7,6 +7,11 @@
 pub mod bootstrap;
 pub mod cli;
 pub mod core_settings;
+pub mod i18n;
+pub mod logging_init;
+pub mod oobe;
+pub mod power_monitor;
 pub mod session_manager;
 pub mod terminal_pane;
 pub mod workbench;
+pub mod workspace_hub;

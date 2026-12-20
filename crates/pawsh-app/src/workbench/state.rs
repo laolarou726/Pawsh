@@ -4,12 +4,14 @@
 use crate::core_settings::{CoreTerminalUiState, TAB_TERMINAL};
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{
-    ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, SessionId, SessionTarget, TabId,
-    TerminalSize,
+    ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, PluginId, SessionId, SessionNotice,
+    SessionTarget, TabId, TerminalSize, WindowId,
 };
 use pawsh_plugin_api::OverlayId;
+use pawsh_term::{LocalProfileCatalog, discover_local_profiles, discover_local_profiles_fast};
 use pawsh_ui::{ActiveSessionSummary, SessionSummary, TabSummary};
 use std::collections::HashMap;
+use std::time::Instant;
 
 /// Lightweight metadata tracked per live session on the workbench (zero grid copies!).
 #[derive(Clone, Debug)]
@@ -59,13 +61,32 @@ fn collect_layout_leaves(node: &LayoutNode, out: &mut Vec<(PaneId, SessionId)>) 
     }
 }
 
-/// Top-level workspace tab containing a single pane (Core mode) or split tree (when `pawsh.split_panes` is enabled).
+/// Descriptor for a plugin-contributed workspace tab (e.g. SSH Tunnels or standalone SFTP).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginTabView {
+    pub plugin_id: PluginId,
+    pub view_id: String,
+    pub bound_session: Option<SessionId>,
+    pub icon_path: Option<String>,
+}
+
+/// Active subtle non-blocking toast notice (e.g. seamless reconnect hint).
+#[derive(Clone, Debug)]
+pub struct ActiveSessionNotice {
+    pub session_id: SessionId,
+    pub notice: SessionNotice,
+    pub expires_at: Instant,
+}
+
+/// Top-level workspace tab containing either a terminal pane layout (`plugin_view == None`)
+/// or a plugin-contributed workspace view (`plugin_view == Some(..)`).
 #[derive(Clone, Debug)]
 pub struct WorkspaceTab {
     pub id: TabId,
     pub title: String,
     pub layout: LayoutNode,
     pub focused_pane: PaneId,
+    pub plugin_view: Option<PluginTabView>,
 }
 
 impl WorkspaceTab {
@@ -78,12 +99,55 @@ impl WorkspaceTab {
                 session_id,
             },
             focused_pane: pane_id,
+            plugin_view: None,
+        }
+    }
+
+    pub fn plugin_view(
+        title: impl Into<String>,
+        plugin_id: PluginId,
+        view_id: String,
+        icon_path: Option<String>,
+        bound_session: Option<SessionId>,
+    ) -> Self {
+        let sentinel_pane = PaneId::new();
+        let sentinel_session = SessionId::new();
+        Self {
+            id: TabId::new(),
+            title: title.into(),
+            layout: LayoutNode::Leaf {
+                pane_id: sentinel_pane,
+                session_id: sentinel_session,
+            },
+            focused_pane: sentinel_pane,
+            plugin_view: Some(PluginTabView {
+                plugin_id,
+                view_id,
+                bound_session,
+                icon_path,
+            }),
+        }
+    }
+
+    #[inline]
+    pub fn is_plugin_view(&self) -> bool {
+        self.plugin_view.is_some()
+    }
+
+    /// Returns terminal `(PaneId, SessionId)` leaves for terminal tabs, or an empty `Vec`
+    /// for plugin-contributed workspace tabs.
+    pub fn terminal_leaves(&self) -> Vec<(PaneId, SessionId)> {
+        if self.plugin_view.is_some() {
+            Vec::new()
+        } else {
+            layout_leaves(&self.layout)
         }
     }
 }
 
 /// Lean Core workspace state owned by `PawshWorkbench`.
 pub struct CoreState {
+    pub window_id: WindowId,
     pub config_store: ConfigStore,
     pub config: AppConfig,
     pub tabs: Vec<WorkspaceTab>,
@@ -96,6 +160,8 @@ pub struct CoreState {
     pub active_settings_tab: String,
     pub base_font_size: f32,
     pub terminal_ui: CoreTerminalUiState,
+    pub active_notice: Option<ActiveSessionNotice>,
+    pub local_profiles: LocalProfileCatalog,
 }
 
 impl CoreState {
@@ -107,18 +173,33 @@ impl CoreState {
         settings_tab: Option<String>,
     ) -> (Self, PaneId, SessionId) {
         let initial_size = TerminalSize::default();
-        let target = SessionTarget::local_default();
+        let mut local_profiles = discover_local_profiles_fast();
+        if let Some(ref pref) = config.terminal.default_profile
+            && !pref.trim().is_empty()
+            && !local_profiles
+                .profiles
+                .iter()
+                .any(|p| p.id.eq_ignore_ascii_case(pref) || p.name.eq_ignore_ascii_case(pref))
+        {
+            local_profiles = discover_local_profiles();
+        }
+        let target = local_profiles.resolve_default(
+            config.terminal.default_profile.as_deref(),
+            config.terminal.default_shell.as_deref(),
+        );
         let session_id = SessionId::new();
         let pane_id = PaneId::new();
         let meta = CoreSessionMeta::new(session_id, target, initial_size);
         let tab = WorkspaceTab::single_pane(meta.title.clone(), pane_id, session_id);
         let active_tab = tab.id;
         let base_font_size = config.terminal.font_size;
+        let bold_as_bright = config.terminal.bold_as_bright;
 
         let mut sessions = HashMap::new();
         sessions.insert(session_id, meta);
 
         let state = Self {
+            window_id: WindowId::new(),
             config_store,
             config,
             tabs: vec![tab],
@@ -130,10 +211,30 @@ impl CoreState {
             settings_open: open_settings,
             active_settings_tab: settings_tab.unwrap_or_else(|| TAB_TERMINAL.to_string()),
             base_font_size,
-            terminal_ui: CoreTerminalUiState::default(),
+            terminal_ui: CoreTerminalUiState {
+                bold_as_bright,
+                ..CoreTerminalUiState::default()
+            },
+            active_notice: None,
+            local_profiles,
         };
 
         (state, pane_id, session_id)
+    }
+
+    /// Resolves the default local [`SessionTarget`] honoring `terminal.default_profile`
+    /// and `terminal.default_shell`.
+    pub fn default_local_target(&self) -> SessionTarget {
+        self.local_profiles.resolve_default(
+            self.config.terminal.default_profile.as_deref(),
+            self.config.terminal.default_shell.as_deref(),
+        )
+    }
+
+    /// Returns the effective default local profile ID for UI highlighting.
+    pub fn effective_default_profile_id(&self) -> Option<&str> {
+        self.local_profiles
+            .effective_default_id(self.config.terminal.default_profile.as_deref())
     }
 
     pub fn active_tab_ref(&self) -> Option<&WorkspaceTab> {
@@ -146,12 +247,19 @@ impl CoreState {
 
     pub fn active_pane_and_session(&self) -> Option<(PaneId, SessionId)> {
         let tab = self.active_tab_ref()?;
+        if tab.is_plugin_view() {
+            return None;
+        }
         let sid = tab.layout.session_for_pane(tab.focused_pane)?;
         Some((tab.focused_pane, sid))
     }
 
     pub fn active_session_meta(&self) -> Option<&CoreSessionMeta> {
-        let (_, sid) = self.active_pane_and_session()?;
+        let tab = self.active_tab_ref()?;
+        if let Some(pv) = &tab.plugin_view {
+            return pv.bound_session.and_then(|sid| self.sessions.get(&sid));
+        }
+        let sid = tab.layout.session_for_pane(tab.focused_pane)?;
         self.sessions.get(&sid)
     }
 
@@ -168,7 +276,7 @@ impl CoreState {
 
     /// Updates a session's title and propagates it to any tab whose focused pane owns it.
     /// Returns `true` only if any visible title actually changed.
-    pub fn apply_session_title(&mut self, session_id: SessionId, title: String) -> bool {
+    pub fn apply_session_title(&mut self, session_id: SessionId, title: &str) -> bool {
         let trimmed = title.trim();
         if trimmed.is_empty() {
             return false;
@@ -181,7 +289,8 @@ impl CoreState {
             changed = true;
         }
         for tab in &mut self.tabs {
-            if tab.layout.session_for_pane(tab.focused_pane) == Some(session_id)
+            if !tab.is_plugin_view()
+                && tab.layout.session_for_pane(tab.focused_pane) == Some(session_id)
                 && tab.title != trimmed
             {
                 tab.title = trimmed.to_string();
@@ -198,7 +307,7 @@ impl CoreState {
         let mut next_tabs = Vec::with_capacity(self.tabs.len());
 
         for mut tab in self.tabs.drain(..) {
-            if tab.layout.pane_count() <= 1 {
+            if tab.is_plugin_view() || tab.layout.pane_count() <= 1 {
                 next_tabs.push(tab);
                 continue;
             }
@@ -218,7 +327,7 @@ impl CoreState {
                 };
                 tab.focused_pane = primary_pane;
                 if let Some(meta) = self.sessions.get(&primary_session) {
-                    tab.title = meta.title.clone();
+                    tab.title.clone_from(&meta.title);
                 }
                 next_tabs.push(tab);
 
@@ -228,9 +337,7 @@ impl CoreState {
                     }
                     let title = self
                         .sessions
-                        .get(&session_id)
-                        .map(|m| m.title.clone())
-                        .unwrap_or_else(|| "Shell".to_string());
+                        .get(&session_id).map_or_else(|| "Shell".to_string(), |m| m.title.clone());
                     next_tabs.push(WorkspaceTab::single_pane(title, pane_id, session_id));
                 }
             } else {
@@ -250,6 +357,23 @@ impl CoreState {
         self.tabs
             .iter()
             .map(|tab| {
+                if let Some(pv) = &tab.plugin_view {
+                    let connection_state = pv
+                        .bound_session
+                        .and_then(|sid| self.sessions.get(&sid))
+                        .map_or(ConnectionState::Connected, |m| m.connection_state.clone());
+                    return TabSummary {
+                        id: tab.id,
+                        title: tab.title.clone(),
+                        transport_id: pv.plugin_id.as_str().to_string(),
+                        icon_path: pv.icon_path.clone(),
+                        color_tag: None,
+                        connection_state,
+                        pane_count: 1,
+                        is_active: tab.id == self.active_tab,
+                    };
+                }
+
                 let focused_meta = tab
                     .layout
                     .session_for_pane(tab.focused_pane)
@@ -262,10 +386,10 @@ impl CoreState {
                             meta.target.icon_path.clone(),
                             meta.target.color_tag.clone(),
                             meta.connection_state.clone(),
-                            if !meta.title.is_empty() {
-                                meta.title.clone()
-                            } else {
+                            if meta.title.is_empty() {
                                 tab.title.clone()
+                            } else {
+                                meta.title.clone()
                             },
                         ),
                         None => (
@@ -306,10 +430,13 @@ impl CoreState {
 
     /// Builds lightweight entries for every open pane/session across all tabs (used by sidebars).
     pub fn build_all_session_summaries(&self) -> Vec<ActiveSessionSummary> {
-        let active_pane = self.active_tab_ref().map(|t| t.focused_pane);
+        let active_pane = self
+            .active_tab_ref()
+            .filter(|t| !t.is_plugin_view())
+            .map(|t| t.focused_pane);
         let mut out = Vec::new();
         for tab in &self.tabs {
-            for (pane_id, session_id) in layout_leaves(&tab.layout) {
+            for (pane_id, session_id) in tab.terminal_leaves() {
                 if let Some(meta) = self.sessions.get(&session_id) {
                     let subtitle = meta
                         .target
@@ -393,9 +520,9 @@ mod tests {
     #[test]
     fn title_update_propagates_to_focused_tab_and_deduplicates() {
         let (mut state, _, s1) = test_state();
-        assert!(state.apply_session_title(s1, "vim main.rs".to_string()));
+        assert!(state.apply_session_title(s1, "vim main.rs"));
         assert_eq!(state.tabs[0].title, "vim main.rs");
-        assert!(!state.apply_session_title(s1, "vim main.rs".to_string()));
-        assert!(!state.apply_session_title(s1, "   ".to_string()));
+        assert!(!state.apply_session_title(s1, "vim main.rs"));
+        assert!(!state.apply_session_title(s1, "   "));
     }
 }

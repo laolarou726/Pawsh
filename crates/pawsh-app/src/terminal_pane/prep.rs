@@ -20,10 +20,10 @@ use crate::terminal_pane::font_plan::{ASCII_ATLAS_END, ASCII_ATLAS_START, Resolv
 use gpui::{Hsla, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black};
 use lru::LruCache;
 use pawsh_core::{
-    CellFlags, CompactCell, PackedColor, RowFlags, SelectionPoint, TerminalRow, TerminalSelection,
-    TerminalSnapshot,
+    CellFlags, CompactCell, HighlightSpan, HighlightStyle, PackedColor, RowFlags, RowHighlighter,
+    SelectionPoint, TerminalRow, TerminalSelection, TerminalSnapshot,
 };
-use pawsh_ui::ResolvedTheme;
+use pawsh_ui::{ResolvedTheme, rgb_to_hsla};
 use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
@@ -121,7 +121,7 @@ pub fn is_cell_selected(
 }
 
 /// Contiguous horizontal background span `[start_col, end_col)` sharing one resolved `Hsla`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BgSpan {
     pub start_col: u16,
     pub end_col: u16,
@@ -129,7 +129,7 @@ pub struct BgSpan {
 }
 
 /// Single direct printable-ASCII glyph painted by Tier 1 (`window.paint_glyph`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AsciiGlyphDraw {
     pub col: u16,
     pub byte: u8,
@@ -148,7 +148,7 @@ pub enum DecorationKind {
 }
 
 /// Contiguous horizontal underline or strikethrough span `[start_col, end_col)`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecorationSpan {
     pub start_col: u16,
     pub end_col: u16,
@@ -215,6 +215,7 @@ struct RowSlotKey {
     sel_range: Option<(u16, u16)>,
     theme_gen: u64,
     font_gen: u64,
+    highlight_gen: u64,
     bold_as_bright: bool,
     allow_tier1: bool,
 }
@@ -229,6 +230,7 @@ struct RowContentKey {
     sel_range: Option<(u16, u16)>,
     theme_gen: u64,
     font_gen: u64,
+    highlight_gen: u64,
     bold_as_bright: bool,
     allow_tier1: bool,
 }
@@ -399,26 +401,23 @@ fn resolve_run_style_key(
     row: &TerminalRow,
     fg: Hsla,
     theme: &ResolvedTheme,
+    hl: Option<HighlightStyle>,
 ) -> RunStyleKey {
-    let style_idx = ResolvedFontBundle::style_index(
-        cell.flags.contains(CellFlags::BOLD),
-        cell.flags.contains(CellFlags::ITALIC),
-    );
+    let bold = cell.flags.contains(CellFlags::BOLD) || hl.is_some_and(|s| s.bold);
+    let italic = cell.flags.contains(CellFlags::ITALIC) || hl.is_some_and(|s| s.italic);
+    let style_idx = ResolvedFontBundle::style_index(bold, italic);
     let underline_kind = if cell.flags.contains(CellFlags::UNDERCURL) {
         3
     } else if cell.flags.contains(CellFlags::DOUBLE_UNDERLINE) {
         2
-    } else if cell.flags.contains(CellFlags::UNDERLINE) {
-        1
-    } else {
-        0
-    };
-    let underline_color = if underline_kind != 0 && cell.flags.contains(CellFlags::HAS_UNDERLINE_COLOR)
+    } else { u8::from(cell.flags.contains(CellFlags::UNDERLINE) || hl.is_some_and(|s| s.underline)) };
+    let underline_color = if underline_kind != 0
+        && cell.flags.contains(CellFlags::HAS_UNDERLINE_COLOR)
+        && hl.is_none_or(|s| s.fg.is_none())
     {
         row.extra(cell.extra_idx)
             .and_then(|e| e.underline_color)
-            .map(|u| theme.resolve_cell_color(&u, true, false, false))
-            .unwrap_or(fg)
+            .map_or(fg, |u| theme.resolve_cell_color(u, true, false, false))
     } else {
         fg
     };
@@ -432,6 +431,35 @@ fn resolve_run_style_key(
         underline_color_bits: hsla_bits(underline_color),
         strikeout,
     }
+}
+
+/// Resolves the active [`HighlightStyle`] covering `col` from a sorted slice of [`HighlightSpan`]s
+/// using a monotonically advancing cursor (`O(1)` amortized for disjoint spans, zero allocations).
+#[inline]
+fn highlight_style_at(
+    spans: &[HighlightSpan],
+    cursor: &mut usize,
+    col: u16,
+) -> Option<HighlightStyle> {
+    while *cursor < spans.len() && spans[*cursor].end_col <= col {
+        *cursor += 1;
+    }
+    let first = spans.get(*cursor)?;
+    if col < first.start_col {
+        return None;
+    }
+    let mut best_prio = first.priority;
+    let mut best_style = first.style;
+    let mut probe = *cursor + 1;
+    while probe < spans.len() && spans[probe].start_col <= col {
+        let candidate = spans[probe];
+        if col < candidate.end_col && candidate.priority < best_prio {
+            best_prio = candidate.priority;
+            best_style = candidate.style;
+        }
+        probe += 1;
+    }
+    Some(best_style)
 }
 
 #[inline]
@@ -455,6 +483,7 @@ pub struct TerminalCanvasCache<TLine> {
     blank_row: Arc<CachedRowVisual<TLine>>,
     last_font_gen: u64,
     last_theme_gen: u64,
+    last_highlight_gen: u64,
 
     // Reusable per-frame / per-row scratch buffers (zero steady-state churn).
     frame_rows: Vec<Arc<CachedRowVisual<TLine>>>,
@@ -465,6 +494,9 @@ pub struct TerminalCanvasCache<TLine> {
     scratch_text: String,
     scratch_run_plans: Vec<(RunStyleKey, usize)>,
     scratch_text_runs: Vec<TextRun>,
+    scratch_hl_text: String,
+    scratch_hl_col_map: Vec<u16>,
+    scratch_hl_spans: Vec<HighlightSpan>,
 }
 
 impl<TLine: Clone> Default for TerminalCanvasCache<TLine> {
@@ -482,6 +514,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             blank_row: Arc::new(CachedRowVisual::Blank),
             last_font_gen: 0,
             last_theme_gen: 0,
+            last_highlight_gen: 0,
             frame_rows: Vec::with_capacity(64),
             scratch_bg: Vec::with_capacity(16),
             scratch_glyphs: Vec::with_capacity(200),
@@ -490,6 +523,9 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             scratch_text: String::with_capacity(256),
             scratch_run_plans: Vec::with_capacity(16),
             scratch_text_runs: Vec::with_capacity(16),
+            scratch_hl_text: String::with_capacity(256),
+            scratch_hl_col_map: Vec::with_capacity(256),
+            scratch_hl_spans: Vec::with_capacity(16),
         }
     }
 
@@ -508,6 +544,9 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
 
     /// Prepares all visible rows (`0..visible_rows`) of `snapshot` using the two-tier
     /// cache and returns detailed frame statistics.
+    ///
+    /// When `highlighter` is `Some` and enabled, rules are evaluated ONLY on dirty/uncached
+    /// rows using reusable scratch buffers (`0` matcher calls & `0` allocs on slot/LRU hits).
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_frame<S: RowTextShaper<TLine>>(
         &mut self,
@@ -518,8 +557,12 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         font_gen: u64,
         bold_as_bright: bool,
         allow_tier1: bool,
+        highlighter: Option<&dyn RowHighlighter>,
         shaper: &mut S,
     ) -> FramePrepStats {
+        let active_highlighter = highlighter.filter(|h| h.is_enabled());
+        let highlight_gen = active_highlighter.map_or(0, |h| h.revision().max(1));
+
         if self.last_font_gen != font_gen {
             self.grapheme_lru.clear();
             self.shaped_row_lru.clear();
@@ -530,6 +573,11 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             self.shaped_row_lru.clear();
             self.row_slots.clear();
             self.last_theme_gen = theme.theme_gen;
+        }
+        if self.last_highlight_gen != highlight_gen {
+            self.shaped_row_lru.clear();
+            self.row_slots.clear();
+            self.last_highlight_gen = highlight_gen;
         }
 
         let row_count = visible_rows.min(snapshot.rows.len());
@@ -554,7 +602,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             let row = &snapshot.rows[row_idx];
             let sel_range = selection_cols_for_row(selection, display_offset, row_idx, cols);
 
-            // 1. O(1) blank-row early out (zero allocs, zero scans).
+            // 1. O(1) blank-row early out (zero allocs, zero scans, zero highlighter calls).
             if row.last_visible_col.is_none()
                 && !row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG)
                 && sel_range.is_none()
@@ -569,11 +617,12 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 sel_range,
                 theme_gen: theme.theme_gen,
                 font_gen,
+                highlight_gen,
                 bold_as_bright,
                 allow_tier1,
             };
 
-            // 2. Per-row generation slot hit (0 allocs, 0 scans, 0 shaping).
+            // 2. Per-row generation slot hit (0 allocs, 0 scans, 0 shaping, 0 highlight calls).
             if let Some(slot) = &self.row_slots[row_idx]
                 && slot.key == slot_key
             {
@@ -583,7 +632,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 continue;
             }
 
-            // 3. Scroll-resilient content-hash LRU hit (0 allocs, 0 scans, 0 shaping).
+            // 3. Scroll-resilient content-hash LRU hit (0 allocs, 0 scans, 0 shaping, 0 highlight calls).
             let content_key = RowContentKey {
                 content_hash: row.content_hash,
                 last_visible_col: row.last_visible_col,
@@ -592,6 +641,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 sel_range,
                 theme_gen: theme.theme_gen,
                 font_gen,
+                highlight_gen,
                 bold_as_bright,
                 allow_tier1,
             };
@@ -610,7 +660,13 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             // 4. Cache miss: prepare single-pass Tier 1 (AsciiDirect) or Tier 2 (Shaped).
             let visual = if allow_tier1 && row.row_flags.contains(RowFlags::ASCII_ONLY) {
                 stats.tier1_builds += 1;
-                Arc::new(self.build_tier1_ascii_row(row, sel_range, theme, bold_as_bright))
+                Arc::new(self.build_tier1_ascii_row(
+                    row,
+                    sel_range,
+                    theme,
+                    bold_as_bright,
+                    active_highlighter,
+                ))
             } else {
                 stats.tier2_builds += 1;
                 Arc::new(self.build_tier2_shaped_row(
@@ -620,6 +676,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     fonts,
                     font_gen,
                     bold_as_bright,
+                    active_highlighter,
                     shaper,
                     &mut stats,
                 ))
@@ -637,6 +694,98 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         stats
     }
 
+    /// Evaluates `highlighter` into `self.scratch_hl_spans` for an ASCII Tier 1 row using
+    /// `self.scratch_hl_text` (1 byte == 1 column; zero heap allocations after warmup).
+    fn compute_tier1_highlights(
+        &mut self,
+        cells: &[CompactCell],
+        last_vis: Option<usize>,
+        highlighter: Option<&dyn RowHighlighter>,
+    ) {
+        self.scratch_hl_spans.clear();
+        let (Some(hl), Some(lv)) = (highlighter, last_vis) else {
+            return;
+        };
+        let end = (lv + 1).min(cells.len());
+        if end == 0 {
+            return;
+        }
+        self.scratch_hl_text.clear();
+        for cell in &cells[..end] {
+            let ch = if cell.ch == '\0' || cell.ch == '\n' || cell.ch == '\r' {
+                ' '
+            } else {
+                cell.ch
+            };
+            self.scratch_hl_text.push(ch);
+        }
+        hl.highlight_row(&self.scratch_hl_text, None, &mut self.scratch_hl_spans);
+        if self.scratch_hl_spans.len() > 1
+            && !self
+                .scratch_hl_spans
+                .is_sorted_by_key(|s| (s.start_col, s.priority))
+        {
+            self.scratch_hl_spans
+                .sort_unstable_by_key(|s| (s.start_col, s.priority));
+        }
+    }
+
+    /// Evaluates `highlighter` into `self.scratch_hl_spans` for a UTF-8 / wide Tier 2 row,
+    /// filling `self.scratch_hl_text` and `self.scratch_hl_col_map` in a single pass.
+    fn compute_tier2_highlights(
+        &mut self,
+        cells: &[CompactCell],
+        last_vis: Option<usize>,
+        highlighter: Option<&dyn RowHighlighter>,
+    ) {
+        self.scratch_hl_spans.clear();
+        let (Some(hl), Some(lv)) = (highlighter, last_vis) else {
+            return;
+        };
+        let end = (lv + 1).min(cells.len());
+        if end == 0 {
+            return;
+        }
+        self.scratch_hl_text.clear();
+        self.scratch_hl_col_map.clear();
+        for (col, cell) in cells[..end].iter().enumerate() {
+            if cell
+                .flags
+                .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            let ch = if cell.ch == '\0' || cell.ch == '\n' || cell.ch == '\r' {
+                ' '
+            } else {
+                cell.ch
+            };
+            let before = self.scratch_hl_text.len();
+            self.scratch_hl_text.push(ch);
+            let added = self.scratch_hl_text.len() - before;
+            let col_u16 = col.min(u16::MAX as usize) as u16;
+            for _ in 0..added {
+                self.scratch_hl_col_map.push(col_u16);
+            }
+        }
+        self.scratch_hl_col_map
+            .push(end.min(u16::MAX as usize) as u16);
+
+        hl.highlight_row(
+            &self.scratch_hl_text,
+            Some(&self.scratch_hl_col_map),
+            &mut self.scratch_hl_spans,
+        );
+        if self.scratch_hl_spans.len() > 1
+            && !self
+                .scratch_hl_spans
+                .is_sorted_by_key(|s| (s.start_col, s.priority))
+        {
+            self.scratch_hl_spans
+                .sort_unstable_by_key(|s| (s.start_col, s.priority));
+        }
+    }
+
     /// Single-pass Tier 1 ASCII direct row builder: ZERO `String`s, ZERO `Font` clones,
     /// ZERO `TextRun`s, ZERO `shape_line` calls!
     fn build_tier1_ascii_row(
@@ -645,6 +794,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         sel_range: Option<(u16, u16)>,
         theme: &ResolvedTheme,
         bold_as_bright: bool,
+        highlighter: Option<&dyn RowHighlighter>,
     ) -> CachedRowVisual<TLine> {
         self.scratch_bg.clear();
         self.scratch_glyphs.clear();
@@ -655,8 +805,15 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let has_decorations = row.row_flags.contains(RowFlags::HAS_DECORATIONS);
         let last_vis = row.last_visible_col.map(|c| c as usize);
 
-        // Fast selection-only background emission when row has no explicit cell backgrounds.
-        if !has_explicit_bg
+        self.compute_tier1_highlights(cells, last_vis, highlighter);
+        let has_hl = !self.scratch_hl_spans.is_empty();
+        let hl_has_bg = has_hl && self.scratch_hl_spans.iter().any(|s| s.style.bg.is_some());
+        let hl_has_ul = has_hl && self.scratch_hl_spans.iter().any(|s| s.style.underline);
+        let track_bg = has_explicit_bg || hl_has_bg;
+        let track_decs = has_decorations || hl_has_ul;
+
+        // Fast selection-only background emission when row has no explicit or highlight backgrounds.
+        if !track_bg
             && let Some((s, e)) = sel_range
         {
             self.scratch_bg.push(BgSpan {
@@ -666,24 +823,46 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             });
         }
 
-        let scan_limit = if has_explicit_bg {
+        let mut scan_limit = if has_explicit_bg {
             cells.len()
         } else {
             last_vis.map_or(0, |c| (c + 1).min(cells.len()))
         };
+        if hl_has_bg
+            && let Some((_, e)) = sel_range
+        {
+            scan_limit = scan_limit.max((e as usize + 1).min(cells.len()));
+        }
 
         let mut active_bg: Option<BgSpan> = None;
         let mut active_ul: Option<DecorationSpan> = None;
         let mut active_strike: Option<DecorationSpan> = None;
         let mut style_memo: Option<LastCellStyle> = None;
+        let mut hl_cursor = 0usize;
 
         for (col, &cell) in cells.iter().take(scan_limit).enumerate() {
             let col_u16 = col as u16;
             let selected = sel_range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
-            let (fg, maybe_bg) =
+            let (mut fg, mut maybe_bg) =
                 resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
 
-            if has_explicit_bg {
+            let hl_style = if has_hl && !selected {
+                highlight_style_at(&self.scratch_hl_spans, &mut hl_cursor, col_u16)
+            } else {
+                None
+            };
+            if let Some(hl) = hl_style {
+                if let Some(rgb) = hl.fg
+                    && !cell.flags.contains(CellFlags::HIDDEN)
+                {
+                    fg = rgb_to_hsla(rgb, 1.0);
+                }
+                if let Some(rgb) = hl.bg {
+                    maybe_bg = Some(rgb_to_hsla(rgb, 1.0));
+                }
+            }
+
+            if track_bg {
                 push_bg_cell(&mut self.scratch_bg, &mut active_bg, col_u16, maybe_bg);
             }
 
@@ -693,10 +872,11 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     && code <= ASCII_ATLAS_END as u32
                     && !cell.flags.contains(CellFlags::HIDDEN)
                 {
-                    let style_idx = ResolvedFontBundle::style_index(
-                        cell.flags.contains(CellFlags::BOLD),
-                        cell.flags.contains(CellFlags::ITALIC),
-                    );
+                    let bold =
+                        cell.flags.contains(CellFlags::BOLD) || hl_style.is_some_and(|s| s.bold);
+                    let italic = cell.flags.contains(CellFlags::ITALIC)
+                        || hl_style.is_some_and(|s| s.italic);
+                    let style_idx = ResolvedFontBundle::style_index(bold, italic);
                     self.scratch_glyphs.push(AsciiGlyphDraw {
                         col: col_u16,
                         byte: code as u8,
@@ -705,22 +885,25 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     });
                 }
 
-                if has_decorations {
+                if track_decs {
                     let ul_kind = if cell.flags.contains(CellFlags::UNDERCURL) {
                         Some(DecorationKind::Undercurl)
                     } else if cell.flags.contains(CellFlags::DOUBLE_UNDERLINE) {
                         Some(DecorationKind::DoubleUnderline)
-                    } else if cell.flags.contains(CellFlags::UNDERLINE) {
+                    } else if cell.flags.contains(CellFlags::UNDERLINE)
+                        || hl_style.is_some_and(|s| s.underline)
+                    {
                         Some(DecorationKind::Underline)
                     } else {
                         None
                     };
                     let ul_entry = ul_kind.map(|kind| {
-                        let color = if cell.flags.contains(CellFlags::HAS_UNDERLINE_COLOR) {
+                        let color = if cell.flags.contains(CellFlags::HAS_UNDERLINE_COLOR)
+                            && hl_style.is_none_or(|s| s.fg.is_none())
+                        {
                             row.extra(cell.extra_idx)
                                 .and_then(|e| e.underline_color)
-                                .map(|u| theme.resolve_cell_color(&u, true, false, false))
-                                .unwrap_or(fg)
+                                .map_or(fg, |u| theme.resolve_cell_color(u, true, false, false))
                         } else {
                             fg
                         };
@@ -781,6 +964,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         fonts: &[gpui::Font; 4],
         font_gen: u64,
         bold_as_bright: bool,
+        highlighter: Option<&dyn RowHighlighter>,
         shaper: &mut S,
         stats: &mut FramePrepStats,
     ) -> CachedRowVisual<TLine> {
@@ -794,7 +978,12 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let has_explicit_bg = row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG);
         let last_vis = row.last_visible_col.map(|c| c as usize);
 
-        if !has_explicit_bg
+        self.compute_tier2_highlights(cells, last_vis, highlighter);
+        let has_hl = !self.scratch_hl_spans.is_empty();
+        let hl_has_bg = has_hl && self.scratch_hl_spans.iter().any(|s| s.style.bg.is_some());
+        let track_bg = has_explicit_bg || hl_has_bg;
+
+        if !track_bg
             && let Some((s, e)) = sel_range
         {
             self.scratch_bg.push(BgSpan {
@@ -804,14 +993,20 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             });
         }
 
-        let scan_limit = if has_explicit_bg {
+        let mut scan_limit = if has_explicit_bg {
             cells.len()
         } else {
             last_vis.map_or(0, |c| (c + 1).min(cells.len()))
         };
+        if hl_has_bg
+            && let Some((_, e)) = sel_range
+        {
+            scan_limit = scan_limit.max((e as usize + 1).min(cells.len()));
+        }
 
         let mut active_bg: Option<BgSpan> = None;
         let mut style_memo: Option<LastCellStyle> = None;
+        let mut hl_cursor = 0usize;
 
         // Current in-flight batched segment (either Narrow 1-col or Wide 2-col).
         let mut active_seg: Option<(u16, SegmentStride)> = None;
@@ -819,10 +1014,26 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         for (col, &cell) in cells.iter().take(scan_limit).enumerate() {
             let col_u16 = col as u16;
             let selected = sel_range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
-            let (fg, maybe_bg) =
+            let (mut fg, mut maybe_bg) =
                 resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
 
-            if has_explicit_bg {
+            let hl_style = if has_hl && !selected {
+                highlight_style_at(&self.scratch_hl_spans, &mut hl_cursor, col_u16)
+            } else {
+                None
+            };
+            if let Some(hl) = hl_style {
+                if let Some(rgb) = hl.fg
+                    && !cell.flags.contains(CellFlags::HIDDEN)
+                {
+                    fg = rgb_to_hsla(rgb, 1.0);
+                }
+                if let Some(rgb) = hl.bg {
+                    maybe_bg = Some(rgb_to_hsla(rgb, 1.0));
+                }
+            }
+
+            if track_bg {
                 push_bg_cell(&mut self.scratch_bg, &mut active_bg, col_u16, maybe_bg);
             }
 
@@ -847,8 +1058,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             let has_zw = cell.flags.contains(CellFlags::HAS_ZEROWIDTH);
             let is_icon = is_pua_or_icon_glyph(ch);
             let is_wide = cell.flags.contains(CellFlags::WIDE_CHAR);
-            let is_plain_blank =
-                ch == ' ' && !has_zw && !cell.flags.intersects(DECORATION_FLAG_MASK);
+            let is_plain_blank = ch == ' '
+                && !has_zw
+                && !cell.flags.intersects(DECORATION_FLAG_MASK)
+                && !hl_style.is_some_and(|s| s.underline);
 
             // Isolated grapheme path: PUA/Nerd Font icons or combining/ZWJ clusters.
             if is_icon || has_zw {
@@ -863,7 +1076,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     stats,
                 );
 
-                let style_key = resolve_run_style_key(cell, row, fg, theme);
+                let style_key = resolve_run_style_key(cell, row, fg, theme, hl_style);
                 let zw_str = has_zw
                     .then(|| row.extra(cell.extra_idx).and_then(|e| e.zerowidth.as_deref()))
                     .flatten();
@@ -947,7 +1160,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             let char_len = ch.len_utf8();
             self.scratch_text.push(ch);
 
-            let style_key = resolve_run_style_key(cell, row, fg, theme);
+            let style_key = resolve_run_style_key(cell, row, fg, theme, hl_style);
             if let Some((prev_key, prev_len)) = self.scratch_run_plans.last_mut()
                 && prev_key.matches(&style_key)
             {
@@ -1102,7 +1315,7 @@ fn accumulate_cached_counts<TLine>(visual: &CachedRowVisual<TLine>, stats: &mut 
 
 /// Headless line token and shaper for zero-window Criterion benchmarks and unit tests.
 pub mod bench_prep {
-    use super::*;
+    use super::{RowTextShaper, TextRun, SegmentStride, TerminalCanvasCache, TerminalSnapshot, ResolvedTheme, FramePrepStats, RowHighlighter};
     use crate::terminal_pane::font_plan::{ResolvedFontPlan, font_from_plan};
 
     /// Lightweight shaped-line stand-in recording run count during headless benchmarks.
@@ -1160,13 +1373,26 @@ pub mod bench_prep {
             }
         }
 
-        /// Runs the exact production two-tier preparation pass over `snapshot`.
+        /// Runs the exact production two-tier preparation pass over `snapshot` (no highlighter).
         #[inline]
         pub fn prepare_frame(
             &mut self,
             snapshot: &TerminalSnapshot,
             theme: &ResolvedTheme,
             bold_as_bright: bool,
+        ) -> FramePrepStats {
+            self.prepare_frame_with_highlighter(snapshot, theme, bold_as_bright, None)
+        }
+
+        /// Runs the exact production two-tier preparation pass over `snapshot` with an optional
+        /// [`RowHighlighter`].
+        #[inline]
+        pub fn prepare_frame_with_highlighter(
+            &mut self,
+            snapshot: &TerminalSnapshot,
+            theme: &ResolvedTheme,
+            bold_as_bright: bool,
+            highlighter: Option<&dyn RowHighlighter>,
         ) -> FramePrepStats {
             let mut shaper = HeadlessShaper;
             self.cache.prepare_frame(
@@ -1177,6 +1403,7 @@ pub mod bench_prep {
                 self.font_gen,
                 bold_as_bright,
                 true,
+                highlighter,
                 &mut shaper,
             )
         }
@@ -1291,6 +1518,9 @@ mod tests {
             selection: None,
             generation: gen_base,
             damaged_rows_hint: 0,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
         }
     }
 
@@ -1385,6 +1615,9 @@ mod tests {
             selection: None,
             generation: 1,
             damaged_rows_hint: 1,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
         };
 
         let stats = prep.prepare_frame(&snap, &theme, true);
@@ -1430,6 +1663,9 @@ mod tests {
             selection: None,
             generation: 1,
             damaged_rows_hint: 1,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
         };
 
         let stats = prep.prepare_frame(&snap, &theme, true);
@@ -1438,5 +1674,200 @@ mod tests {
         // (+ 2 spaces between icons) — repeated PUA icons hit grapheme_lru!
         assert_eq!(stats.grapheme_hits, 2);
         assert!(stats.shape_calls <= 4, "expected <= 4 shape calls, got {}", stats.shape_calls);
+    }
+
+    #[test]
+    fn row_highlighter_applies_overrides_skips_cached_rows_and_invalidates_on_revision() {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        struct CountingHighlighter {
+            rev: AtomicU64,
+            calls: AtomicUsize,
+        }
+
+        impl RowHighlighter for CountingHighlighter {
+            fn revision(&self) -> u64 {
+                self.rev.load(Ordering::Relaxed)
+            }
+
+            fn is_enabled(&self) -> bool {
+                true
+            }
+
+            fn highlight_row(
+                &self,
+                row_text: &str,
+                col_map: Option<&[u16]>,
+                out: &mut Vec<HighlightSpan>,
+            ) {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                if let Some(pos) = row_text.find("hello") {
+                    let start = col_map.map_or(pos as u16, |m| m[pos]);
+                    let end = col_map.map_or((pos + 5) as u16, |m| m[pos + 5]);
+                    out.push(HighlightSpan::new(
+                        start,
+                        end,
+                        HighlightStyle {
+                            fg: Some(RgbColor::new(255, 80, 80)),
+                            bg: Some(RgbColor::new(40, 10, 10)),
+                            bold: true,
+                            italic: true,
+                            underline: true,
+                        },
+                        0,
+                    ));
+                }
+            }
+        }
+
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+        let hl = CountingHighlighter {
+            rev: AtomicU64::new(1),
+            calls: AtomicUsize::new(0),
+        };
+
+        let snap1 = make_ascii_snapshot(32, 4, 1);
+        let s1 = prep.prepare_frame_with_highlighter(&snap1, &theme, true, Some(&hl));
+        assert_eq!(s1.tier1_builds, 4);
+        assert_eq!(hl.calls.load(Ordering::Relaxed), 4);
+
+        // Verify Tier 1 applied highlight fg, bg, bold+italic (style_idx = 3), and underline!
+        let CachedRowVisual::AsciiDirect {
+            bg_spans,
+            glyphs,
+            decorations,
+        } = prep.cache.prepared_rows()[0].as_ref()
+        else {
+            panic!("expected Tier 1 AsciiDirect row");
+        };
+        assert_eq!(bg_spans.len(), 1);
+        assert_eq!((bg_spans[0].start_col, bg_spans[0].end_col), (9, 14));
+        assert_eq!(decorations.len(), 1);
+        assert_eq!(decorations[0].kind, DecorationKind::Underline);
+        assert_eq!((decorations[0].start_col, decorations[0].end_col), (9, 14));
+        let h_glyph = glyphs.iter().find(|g| g.col == 9).unwrap();
+        assert_eq!(h_glyph.style_idx, 3);
+        assert_eq!(h_glyph.fg, rgb_to_hsla(RgbColor::new(255, 80, 80), 1.0));
+
+        // Idle frame: 100% slot hits -> ZERO highlighter calls!
+        let s2 = prep.prepare_frame_with_highlighter(&snap1, &theme, true, Some(&hl));
+        assert_eq!(s2.slot_hits, 4);
+        assert_eq!(hl.calls.load(Ordering::Relaxed), 4);
+
+        // Scroll shift by 1 line: 3 LRU hits + 1 new row -> ONLY 1 highlighter call!
+        let mut shifted = snap1.rows[1..].to_vec();
+        let mut new_bottom = vec![CompactCell::blank(); 32];
+        for (i, ch) in "fresh hello row".chars().enumerate() {
+            new_bottom[i].ch = ch;
+        }
+        shifted.push(make_row_from_cells(new_bottom, 99));
+        let snap2 = TerminalSnapshot {
+            rows: shifted.into(),
+            generation: 2,
+            ..snap1.clone()
+        };
+        let s3 = prep.prepare_frame_with_highlighter(&snap2, &theme, true, Some(&hl));
+        assert_eq!(s3.lru_hits, 3);
+        assert_eq!(s3.tier1_builds, 1);
+        assert_eq!(hl.calls.load(Ordering::Relaxed), 5);
+
+        // Revision bump invalidates cached rows and re-highlights all 4 rows cleanly.
+        hl.rev.store(2, Ordering::Relaxed);
+        let s4 = prep.prepare_frame_with_highlighter(&snap2, &theme, true, Some(&hl));
+        assert_eq!(s4.tier1_builds, 4);
+        assert_eq!(hl.calls.load(Ordering::Relaxed), 9);
+
+        // Selection takes visual precedence over highlight bg/fg.
+        let snap_sel = TerminalSnapshot {
+            selection: Some(TerminalSelection {
+                start: SelectionPoint { line: 0, col: 9 },
+                end: SelectionPoint { line: 0, col: 13 },
+                block: false,
+            }),
+            ..snap1
+        };
+        let _ = prep.prepare_frame_with_highlighter(&snap_sel, &theme, true, Some(&hl));
+        let CachedRowVisual::AsciiDirect { bg_spans, .. } = prep.cache.prepared_rows()[0].as_ref()
+        else {
+            panic!("expected Tier 1 AsciiDirect row");
+        };
+        assert_eq!(bg_spans[0].color, theme.selection_bg);
+    }
+
+    #[test]
+    fn row_highlighter_aligns_columns_accurately_for_tier2_cjk_wide_rows() {
+        struct CjkKeywordHighlighter;
+        impl RowHighlighter for CjkKeywordHighlighter {
+            fn revision(&self) -> u64 {
+                7
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            fn highlight_row(
+                &self,
+                row_text: &str,
+                col_map: Option<&[u16]>,
+                out: &mut Vec<HighlightSpan>,
+            ) {
+                let map = col_map.expect("Tier 2 passes col_map");
+                if let Some(pos) = row_text.find("ERR") {
+                    out.push(HighlightSpan::new(
+                        map[pos],
+                        map[pos + 3],
+                        HighlightStyle {
+                            bg: Some(RgbColor::new(180, 30, 30)),
+                            bold: true,
+                            ..Default::default()
+                        },
+                        0,
+                    ));
+                }
+            }
+        }
+
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+        // Two CJK chars occupy cols 0..4, space at col 4, "ERR" at cols 5..8!
+        let mut cells = vec![CompactCell::blank(); 12];
+        cells[0].ch = '错';
+        cells[0].flags = CellFlags::WIDE_CHAR;
+        cells[1].ch = ' ';
+        cells[1].flags = CellFlags::WIDE_CHAR_SPACER;
+        cells[2].ch = '误';
+        cells[2].flags = CellFlags::WIDE_CHAR;
+        cells[3].ch = ' ';
+        cells[3].flags = CellFlags::WIDE_CHAR_SPACER;
+        cells[4].ch = ' ';
+        cells[5].ch = 'E';
+        cells[6].ch = 'R';
+        cells[7].ch = 'R';
+
+        let snap = TerminalSnapshot {
+            size: TerminalSize::new(12, 1),
+            rows: vec![make_row_from_cells(cells, 1)].into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::empty(),
+            display_offset: 0,
+            history_size: 0,
+            title: None,
+            selection: None,
+            generation: 1,
+            damaged_rows_hint: 1,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
+        };
+
+        let hl = CjkKeywordHighlighter;
+        let stats = prep.prepare_frame_with_highlighter(&snap, &theme, true, Some(&hl));
+        assert_eq!(stats.tier2_builds, 1);
+        let CachedRowVisual::Shaped { bg_spans, .. } = prep.cache.prepared_rows()[0].as_ref()
+        else {
+            panic!("expected Tier 2 Shaped visual");
+        };
+        assert_eq!(bg_spans.len(), 1);
+        assert_eq!((bg_spans[0].start_col, bg_spans[0].end_col), (5, 8));
     }
 }

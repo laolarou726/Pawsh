@@ -23,6 +23,15 @@ default = [
     "plugin-window-effects",
     "plugin-command-palette",
     "plugin-motion",
+    "plugin-telemetry",
+    "plugin-broadcast",
+    "plugin-command-blocks",
+    "plugin-intellisense",
+    "plugin-highlighter",
+    "plugin-ssh-tunnels",
+    "plugin-sftp",
+    "plugin-scp",
+    "plugin-env-isolation",
 ]
 plugin-ssh = ["dep:pawsh-plugin-ssh"]
 plugin-split-panes = ["dep:pawsh-plugin-split-panes"]
@@ -31,6 +40,15 @@ plugin-themes = ["dep:pawsh-plugin-themes"]
 plugin-window-effects = ["dep:pawsh-plugin-window-effects"]
 plugin-command-palette = ["dep:pawsh-plugin-command-palette"]
 plugin-motion = ["dep:pawsh-plugin-motion"]
+plugin-telemetry = ["dep:pawsh-plugin-telemetry"]
+plugin-broadcast = ["dep:pawsh-plugin-broadcast"]
+plugin-command-blocks = ["dep:pawsh-plugin-command-blocks"]
+plugin-intellisense = ["dep:pawsh-plugin-intellisense"]
+plugin-highlighter = ["dep:pawsh-plugin-highlighter"]
+plugin-ssh-tunnels = ["dep:pawsh-plugin-ssh-tunnels"]
+plugin-sftp = ["dep:pawsh-plugin-sftp"]
+plugin-scp = ["dep:pawsh-plugin-scp"]
+plugin-env-isolation = ["dep:pawsh-plugin-env-isolation"]
 
 [dependencies]
 anyhow.workspace = true
@@ -62,6 +80,15 @@ pawsh-plugin-themes = { workspace = true, optional = true }
 pawsh-plugin-window-effects = { workspace = true, optional = true }
 pawsh-plugin-command-palette = { workspace = true, optional = true }
 pawsh-plugin-motion = { workspace = true, optional = true }
+pawsh-plugin-telemetry = { workspace = true, optional = true }
+pawsh-plugin-broadcast = { workspace = true, optional = true }
+pawsh-plugin-command-blocks = { workspace = true, optional = true }
+pawsh-plugin-intellisense = { workspace = true, optional = true }
+pawsh-plugin-highlighter = { workspace = true, optional = true }
+pawsh-plugin-ssh-tunnels = { workspace = true, optional = true }
+pawsh-plugin-sftp = { workspace = true, optional = true }
+pawsh-plugin-scp = { workspace = true, optional = true }
+pawsh-plugin-env-isolation = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
@@ -69,3 +96,6 @@ criterion.workspace = true
 [[bench]]
 name = "render_prep_bench"
 harness = false
+
+[lints]
+workspace = true

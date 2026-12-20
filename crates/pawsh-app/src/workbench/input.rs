@@ -8,6 +8,8 @@ use crate::core_settings::{CoreTerminalAction, TAB_TERMINAL};
 use crate::terminal_pane::input::keystroke_to_terminal_input;
 use crate::workbench::PawshWorkbench;
 use gpui::{Context, KeyDownEvent, Window};
+use pawsh_plugin_api::{HookFlags, HostEvent};
+use std::collections::VecDeque;
 
 impl PawshWorkbench {
     pub fn on_key_down(
@@ -22,7 +24,7 @@ impl PawshWorkbench {
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
-            && self.handle_core_font_input_key(ks, cx)
+            && self.handle_core_font_input_key(ks, window, cx)
         {
             return;
         }
@@ -36,10 +38,11 @@ impl PawshWorkbench {
             return;
         }
 
-        // 3. Global Escape closes floating popovers -> modal overlays -> settings drawer cleanly.
+        // 3. Global Escape closes floating popovers -> modal overlays -> settings modal cleanly.
         if ks.key == "escape" && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform
         {
             if self.state.active_popover.take().is_some() {
+                self.sync_pane_scroll_suppression(cx);
                 cx.notify();
                 return;
             }
@@ -52,30 +55,53 @@ impl PawshWorkbench {
                 self.state.settings_open = false;
                 self.settings_motion.set_open(false);
                 self.state.terminal_ui.font_input_focused = false;
+                self.sync_pane_scroll_suppression(cx);
                 cx.notify();
                 return;
             }
         }
 
-        // Do not leak terminal keystrokes while a blocking modal overlay is displayed.
-        if self.state.active_overlay.is_some() {
+        // Do not leak terminal keystrokes while a blocking modal overlay or Preferences modal is displayed.
+        if self.state.active_overlay.is_some() || self.state.settings_open {
             return;
         }
 
-        // 4. Direct passthrough to focused terminal pane (does NOT call workbench `cx.notify()`!)
+        // 4. Direct passthrough to focused terminal pane (does NOT call workbench `cx.notify()`
+        //    unless an IntelliSense plugin is actively subscribed!).
         if let Some(input_ev) = keystroke_to_terminal_input(ks)
-            && let Some((pane_id, _)) = self.state.active_pane_and_session()
+            && let Some((pane_id, session_id)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
             pane.update(cx, |pane, cx| {
                 pane.send_input(&input_ev, cx);
             });
+
+            if self
+                .plugin_host
+                .hook_mask()
+                .is_active(HookFlags::ON_INTELLISENSE)
+            {
+                let mut follow = VecDeque::new();
+                self.broadcast_host_event(
+                    &HostEvent::TerminalInputActivity {
+                        session_id,
+                        pane_id,
+                    },
+                    &mut follow,
+                    window,
+                    cx,
+                );
+                if !follow.is_empty() {
+                    self.dispatch_host_actions(follow.into(), window, cx);
+                }
+            }
         }
     }
 
     fn handle_core_font_input_key(
         &mut self,
         ks: &gpui::Keystroke,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if ks.modifiers.platform || ks.modifiers.control {
@@ -89,11 +115,15 @@ impl PawshWorkbench {
             }
             "enter" => {
                 let pending = self.state.terminal_ui.font_input.trim().to_string();
-                if !pending.is_empty() {
-                    self.handle_core_terminal_action(CoreTerminalAction::AddFontFallback(pending), cx);
-                } else {
+                if pending.is_empty() {
                     self.state.terminal_ui.font_input_focused = false;
                     cx.notify();
+                } else {
+                    self.handle_core_terminal_action(
+                        CoreTerminalAction::AddFontFallback(pending),
+                        window,
+                        cx,
+                    );
                 }
                 true
             }

@@ -21,6 +21,73 @@ pub const ASCII_ATLAS_START: u8 = 0x20;
 pub const ASCII_ATLAS_END: u8 = 0x7E;
 pub const ASCII_ATLAS_LEN: usize = (ASCII_ATLAS_END - ASCII_ATLAS_START + 1) as usize;
 
+/// Byte stride between adjacent printable ASCII slots inside [`build_isolated_ascii_probe`].
+/// Every printable ASCII character is followed by `' '` so no two punctuation codepoints
+/// (such as `<`, `=`, `>`) are ever adjacent during atlas shaping.
+const ASCII_PROBE_STRIDE: usize = 2;
+
+/// Returns OpenType [`FontFeatures`] explicitly disabling contextual and standard ligatures
+/// (`calt`, `liga`, `clig`, `dlig`, `hlig`) so standalone ASCII atlas shaping never substitutes
+/// programming-font ligatures (e.g. `<=>` -> `⇒`).
+pub fn no_ligature_font_features() -> FontFeatures {
+    FontFeatures(Arc::new(vec![
+        ("calt".to_string(), 0),
+        ("liga".to_string(), 0),
+        ("clig".to_string(), 0),
+        ("dlig".to_string(), 0),
+        ("hlig".to_string(), 0),
+    ]))
+}
+
+/// Builds the space-separated printable ASCII (`0x20..=0x7E`) probe string where slot `i`
+/// lives at byte index `i * 2` and every non-space glyph is isolated by `' '` on both sides.
+pub fn build_isolated_ascii_probe() -> String {
+    let mut probe = String::with_capacity(ASCII_ATLAS_LEN * ASCII_PROBE_STRIDE);
+    for b in ASCII_ATLAS_START..=ASCII_ATLAS_END {
+        probe.push(b as char);
+        probe.push(' ');
+    }
+    probe
+}
+
+/// Maps a shaped glyph byte `index` inside [`build_isolated_ascii_probe`] back to its
+/// `[0..ASCII_ATLAS_LEN)` atlas slot, returning `None` for inter-glyph separator spaces
+/// (odd offsets) or out-of-range indices.
+#[inline]
+pub const fn isolated_ascii_probe_slot(byte_index: usize) -> Option<usize> {
+    if !byte_index.is_multiple_of(ASCII_PROBE_STRIDE) {
+        return None;
+    }
+    let slot = byte_index / ASCII_PROBE_STRIDE;
+    if slot < ASCII_ATLAS_LEN {
+        Some(slot)
+    } else {
+        None
+    }
+}
+
+/// Populates printable ASCII atlas slots from `(byte_index, is_emoji, entry)` items emitted by
+/// shaping [`build_isolated_ascii_probe`]. Separator spaces and emoji glyphs are skipped, and
+/// each slot is written at most once so multi-glyph substitutions never overwrite a valid entry.
+pub fn populate_ascii_atlas_slots<T>(
+    glyphs: impl IntoIterator<Item = (usize, bool, T)>,
+    slots: &mut [Option<T>; ASCII_ATLAS_LEN],
+) -> usize {
+    let mut filled = 0usize;
+    for (byte_index, is_emoji, entry) in glyphs {
+        if is_emoji {
+            continue;
+        }
+        if let Some(slot) = isolated_ascii_probe_slot(byte_index)
+            && slots[slot].is_none()
+        {
+            slots[slot] = Some(entry);
+            filled += 1;
+        }
+    }
+    filled
+}
+
 /// Safety net monospace, CJK, and emoji families appended after the user's ordered font chain.
 pub const SAFETY_FALLBACK_FONTS: &[&str] = &[
     "JetBrains Mono",
@@ -187,8 +254,7 @@ pub fn resolve_window_font_plan(
             }
             text_system
                 .advance(id, px(14.0), 'm')
-                .map(|adv| f32::from(adv.width) > 1.0)
-                .unwrap_or(false)
+                .is_ok_and(|adv| f32::from(adv.width) > 1.0)
         },
     )
 }
@@ -333,11 +399,10 @@ impl ResolvedFontBundle {
 
         let cell_width = text_system
             .advance(font_ids[0], px(clamped_size), 'm')
-            .map(|adv| {
+            .map_or(clamped_size * 0.6, |adv| {
                 let w: f32 = adv.width.into();
                 if w > 1.0 { w } else { clamped_size * 0.6 }
-            })
-            .unwrap_or(clamped_size * 0.6);
+            });
 
         let metrics = CellMetrics {
             cell_width,
@@ -347,10 +412,14 @@ impl ResolvedFontBundle {
 
         // Populate 4×95 ASCII glyph atlas in just 4 `shape_line` calls and harvest exact
         // `ascent`/`descent` from the regular style so Tier 1 aligns to Tier 2 with 0.0px delta.
-        let mut ascii_string = String::with_capacity(ASCII_ATLAS_LEN);
-        for b in ASCII_ATLAS_START..=ASCII_ATLAS_END {
-            ascii_string.push(b as char);
-        }
+        //
+        // Defense-in-depth against programming-font ligatures (e.g. Cascadia Code collapsing
+        // `<=>` in a contiguous `0x20..=0x7E` string into `⇒` and corrupting `<`, `=`, `>`):
+        //   1. Disable OpenType `calt`/`liga`/`clig`/`dlig`/`hlig` features on the probe font.
+        //   2. Isolate every printable ASCII byte with `' '` separators so no two punctuation
+        //      characters are ever adjacent during shaping.
+        let ascii_probe = build_isolated_ascii_probe();
+        let no_ligatures = no_ligature_font_features();
 
         let mut ascii_atlas = [[None; ASCII_ATLAS_LEN]; 4];
         let mut ascent = px(clamped_size * 0.80);
@@ -358,16 +427,18 @@ impl ResolvedFontBundle {
         let mut atlas_ok = true;
 
         for style_idx in 0..4 {
+            let mut probe_font = fonts[style_idx].clone();
+            probe_font.features = no_ligatures.clone();
             let run = TextRun {
-                len: ascii_string.len(),
-                font: fonts[style_idx].clone(),
+                len: ascii_probe.len(),
+                font: probe_font,
                 color: gpui::white(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
             let shaped = text_system.shape_line(
-                SharedString::from(ascii_string.clone()),
+                SharedString::from(ascii_probe.clone()),
                 px(clamped_size),
                 &[run],
                 Some(px(cell_width)),
@@ -378,21 +449,24 @@ impl ResolvedFontBundle {
                 descent = shaped.descent;
             }
 
-            let mut filled = 0usize;
-            for run in &shaped.runs {
-                for glyph in &run.glyphs {
-                    if glyph.index < ASCII_ATLAS_LEN && !glyph.is_emoji {
-                        ascii_atlas[style_idx][glyph.index] = Some(AsciiGlyphEntry {
-                            font_id: run.font_id,
-                            glyph_id: glyph.id,
-                            y_offset: glyph.position.y,
-                        });
-                        filled += 1;
-                    }
-                }
-            }
-            // If shaping merged ligatures or omitted expected printable glyphs, mark unavailable
-            // for any missing slots; individual misses still safely fall back cleanly.
+            let filled = populate_ascii_atlas_slots(
+                shaped.runs.iter().flat_map(|run| {
+                    let font_id = run.font_id;
+                    run.glyphs.iter().map(move |glyph| {
+                        (
+                            glyph.index,
+                            glyph.is_emoji,
+                            AsciiGlyphEntry {
+                                font_id,
+                                glyph_id: glyph.id,
+                                y_offset: glyph.position.y,
+                            },
+                        )
+                    })
+                }),
+                &mut ascii_atlas[style_idx],
+            );
+            // If shaping omitted expected printable glyphs, fall back cleanly to Tier 2.
             if filled < 60 {
                 atlas_ok = false;
             }
@@ -531,5 +605,68 @@ mod tests {
         assert_eq!(sz.rows, 30);
         assert_eq!(sz.cell_width_px, 8);
         assert_eq!(sz.cell_height_px, 18);
+    }
+
+    #[test]
+    fn ascii_atlas_probe_isolates_every_glyph_and_disables_ligatures() {
+        let probe = build_isolated_ascii_probe();
+        assert_eq!(probe.len(), ASCII_ATLAS_LEN * ASCII_PROBE_STRIDE);
+
+        // No two non-space ASCII characters may ever be adjacent (guards `<=>`, `<=`, `=>`, `::`, etc.).
+        for forbidden in [
+            "<=>", "<=", "=>", "::", "!=", "==", "->", "<-", "/*", "*/", "//", "||", "&&", "++",
+            "--",
+        ] {
+            assert!(
+                !probe.contains(forbidden),
+                "isolated ASCII probe must never contain adjacent ligature sequence {forbidden:?}"
+            );
+        }
+
+        // Every printable ASCII codepoint sits at its exact even offset followed by `' '`.
+        let bytes = probe.as_bytes();
+        for b in ASCII_ATLAS_START..=ASCII_ATLAS_END {
+            let slot = (b - ASCII_ATLAS_START) as usize;
+            let offset = slot * ASCII_PROBE_STRIDE;
+            assert_eq!(bytes[offset], b);
+            assert_eq!(bytes[offset + 1], b' ');
+            assert_eq!(isolated_ascii_probe_slot(offset), Some(slot));
+            assert_eq!(isolated_ascii_probe_slot(offset + 1), None);
+        }
+        assert_eq!(isolated_ascii_probe_slot(ASCII_ATLAS_LEN * ASCII_PROBE_STRIDE), None);
+
+        // OpenType ligature features are all explicitly disabled.
+        let features = no_ligature_font_features();
+        for tag in ["calt", "liga", "clig", "dlig", "hlig"] {
+            assert!(
+                features
+                    .tag_value_list()
+                    .iter()
+                    .any(|(t, v)| t == tag && *v == 0),
+                "expected OpenType feature {tag}=0"
+            );
+        }
+
+        // Populating slots from probe glyphs maps `<`, `=`, `>` distinctly, skips separator spaces
+        // & emojis, and refuses to overwrite an already-populated slot.
+        let mut slots: [Option<u8>; ASCII_ATLAS_LEN] = [None; ASCII_ATLAS_LEN];
+        let mut synthetic_glyphs: Vec<(usize, bool, u8)> = Vec::new();
+        for b in ASCII_ATLAS_START..=ASCII_ATLAS_END {
+            let slot = (b - ASCII_ATLAS_START) as usize;
+            let offset = slot * ASCII_PROBE_STRIDE;
+            synthetic_glyphs.push((offset, false, b));
+            // Separator space at odd offset must be ignored.
+            synthetic_glyphs.push((offset + 1, false, b' '));
+        }
+        // Attempt duplicate overwrite of `'>'` slot and emoji injection on an out-of-range offset.
+        let gt_slot = (b'>' - ASCII_ATLAS_START) as usize;
+        synthetic_glyphs.push((gt_slot * ASCII_PROBE_STRIDE, false, 0xFF));
+        synthetic_glyphs.push((0, true, 0xFE));
+
+        let filled = populate_ascii_atlas_slots(synthetic_glyphs, &mut slots);
+        assert_eq!(filled, ASCII_ATLAS_LEN);
+        assert_eq!(slots[(b'<' - ASCII_ATLAS_START) as usize], Some(b'<'));
+        assert_eq!(slots[(b'=' - ASCII_ATLAS_START) as usize], Some(b'='));
+        assert_eq!(slots[gt_slot], Some(b'>'));
     }
 }

@@ -17,10 +17,31 @@ pub struct CliLaunchOptions {
     pub open_settings: bool,
     /// Open Core Preferences directly to a specific tab slug (`--settings-tab <slug>`).
     pub settings_tab: Option<String>,
+    /// Force-open the Out-of-Box Experience (OOBE) first-run setup window (`--oobe`).
+    pub force_oobe: bool,
+    /// Skip the Out-of-Box Experience (OOBE) setup window on first run (`--skip-oobe`).
+    pub skip_oobe: bool,
     /// Plugin-owned CLI flags forwarded to active plugins via `HostEvent::CliFlag`.
     pub plugin_flags: Vec<(String, Option<String>)>,
     /// True when `-h` or `--help` was requested.
     pub show_help: bool,
+}
+
+impl CliLaunchOptions {
+    /// Resolves whether the OOBE setup window should open before the main workbench.
+    ///
+    /// `--oobe` always forces the setup wizard open; `--skip-oobe` suppresses it;
+    /// otherwise it opens when `is_first_run` is `true`.
+    #[inline]
+    pub const fn should_show_oobe(&self, is_first_run: bool) -> bool {
+        if self.force_oobe {
+            true
+        } else if self.skip_oobe {
+            false
+        } else {
+            is_first_run
+        }
+    }
 }
 
 /// Parses raw process arguments (excluding `argv[0]`) using Core switches plus any
@@ -60,6 +81,12 @@ where
             }
             "--open-settings" => {
                 opts.open_settings = true;
+            }
+            "--oobe" => {
+                opts.force_oobe = true;
+            }
+            "--skip-oobe" => {
+                opts.skip_oobe = true;
             }
             "--settings-tab" => {
                 if let Some(val) = iter.next() {
@@ -142,6 +169,8 @@ pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
            --disable-plugin <id>     Disable a plugin for this session\n  \
            --open-settings           Open Preferences slide-over panel on launch\n  \
            --settings-tab <slug>     Open Preferences directly to a tab (terminal, plugins, ...)\n  \
+           --oobe                    Open the First-Run Setup (OOBE) wizard on launch\n  \
+           --skip-oobe               Skip the First-Run Setup (OOBE) wizard on first launch\n  \
            -h, --help                Print help\n",
     );
 
@@ -153,11 +182,14 @@ pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
             } else {
                 spec.flag.to_string()
             };
-            out.push_str(&format!(
-                "  {label:<25} {} [{}]\n",
-                spec.help,
-                spec.owner.as_str()
-            ));
+            let _ = std::fmt::Write::write_fmt(
+                &mut out,
+                format_args!(
+                    "  {label:<25} {} [{}]\n",
+                    spec.help,
+                    spec.owner.as_str()
+                ),
+            );
         }
     }
 
@@ -228,7 +260,36 @@ mod tests {
         }];
         let help = format_help(&specs);
         assert!(help.contains("--no-plugins"));
+        assert!(help.contains("--oobe"));
+        assert!(help.contains("--skip-oobe"));
         assert!(help.contains("--theme <value>"));
         assert!(help.contains("pawsh.themes"));
+    }
+
+    #[test]
+    fn parses_oobe_and_skip_oobe_flags_and_precedence() {
+        let default_opts = parse_cli_args(Vec::<&str>::new(), &[]);
+        assert!(!default_opts.force_oobe);
+        assert!(!default_opts.skip_oobe);
+        assert!(default_opts.should_show_oobe(true));
+        assert!(!default_opts.should_show_oobe(false));
+
+        let forced = parse_cli_args(["--oobe"], &[]);
+        assert!(forced.force_oobe);
+        assert!(!forced.skip_oobe);
+        assert!(forced.should_show_oobe(false));
+        assert!(forced.should_show_oobe(true));
+
+        let skipped = parse_cli_args(["--skip-oobe"], &[]);
+        assert!(!skipped.force_oobe);
+        assert!(skipped.skip_oobe);
+        assert!(!skipped.should_show_oobe(true));
+        assert!(!skipped.should_show_oobe(false));
+
+        // Explicit `--oobe` takes precedence over `--skip-oobe`.
+        let both = parse_cli_args(["--skip-oobe", "--oobe"], &[]);
+        assert!(both.force_oobe);
+        assert!(both.skip_oobe);
+        assert!(both.should_show_oobe(false));
     }
 }

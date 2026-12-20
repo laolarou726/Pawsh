@@ -7,18 +7,23 @@ use gpui::{
     AnyElement, App, Font, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use pawsh_config::TerminalSettings;
-use pawsh_core::CursorShape;
+use pawsh_config::{LogConfig, TerminalSettings, UiSettings};
+use pawsh_core::{CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
+use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use pawsh_ui::widgets::{
     icon_action_button, quiet_chip, quiet_icon_button, section_divider, section_header, toggle_row,
 };
+use std::path::Path;
 use std::rc::Rc;
 
 /// Interactive actions emitted exclusively by Core's built-in `Terminal` preferences tab.
 #[derive(Clone, Debug)]
 pub enum CoreTerminalAction {
+    SetLocale(Option<Locale>),
+    SetDefaultProfile(Option<String>),
+    RefreshLocalProfiles,
     AddFontFallback(String),
     RemoveFontAt(usize),
     MoveFont { from: usize, to: usize },
@@ -27,9 +32,15 @@ pub enum CoreTerminalAction {
     SetLineHeight(f32),
     SetCursorStyle(CursorShape),
     SetCursorBlink(bool),
+    SetCursorBlinkStyle(CursorBlinkStyle),
+    SetCursorBlinkRate(u32),
     SetBoldAsBright(bool),
     SetCopyOnSelect(bool),
     SetScrollbackLines(usize),
+    SetLoggingEnabled(bool),
+    SetLogLevel(LogLevel),
+    OpenLogsDirectory,
+    OpenSetupWizard,
     SetFontInputFocus(bool),
 }
 
@@ -53,17 +64,21 @@ impl Default for CoreTerminalUiState {
     }
 }
 
-/// Renders Core's built-in `Terminal` preferences tab.
+/// Renders Core's built-in `Terminal` preferences tab (localized in `en` & `zh-CN`).
+#[allow(clippy::too_many_arguments)]
 pub fn render_terminal_tab(
     ui: &CoreTerminalUiState,
+    local_profiles: &LocalProfileCatalog,
     terminal: &TerminalSettings,
+    ui_settings: &UiSettings,
+    log_config: &LogConfig,
+    log_dir: &Path,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
     let font_chain = terminal.font_chain();
 
-    let cb_blink = on_action.clone();
-    let next_blink = !terminal.cursor_blink;
     let cb_bright = on_action.clone();
     let next_bright = !ui.bold_as_bright;
     let cb_copy = on_action.clone();
@@ -74,18 +89,30 @@ pub fn render_terminal_tab(
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(render_font_fallback_section(
-            ui,
-            &font_chain,
-            terminal.font_size,
+        .child(render_language_section(ui_settings, i18n, theme, on_action))
+        .child(section_divider(theme))
+        .child(render_default_profile_section(
+            terminal,
+            local_profiles,
+            i18n,
             theme,
             on_action,
         ))
         .child(section_divider(theme))
-        .child(render_font_size_section(terminal, theme, on_action))
-        .child(render_line_height_section(terminal, theme, on_action))
+        .child(render_font_fallback_section(
+            ui,
+            &font_chain,
+            terminal.font_size,
+            i18n,
+            theme,
+            on_action,
+        ))
         .child(section_divider(theme))
-        .child(render_cursor_style_section(terminal, theme, on_action))
+        .child(render_font_size_section(terminal, i18n, theme, on_action))
+        .child(render_line_height_section(terminal, i18n, theme, on_action))
+        .child(section_divider(theme))
+        .child(render_cursor_style_section(terminal, i18n, theme, on_action))
+        .child(render_cursor_blink_section(terminal, i18n, theme, on_action))
         .child(
             div()
                 .w_full()
@@ -93,62 +120,202 @@ pub fn render_terminal_tab(
                 .flex_col()
                 .gap(px(2.0))
                 .child(toggle_row(
-                    "toggle-cursor-blink",
-                    "Cursor Blink",
-                    "Blink the active terminal cursor when idle",
-                    terminal.cursor_blink,
-                    theme,
-                    move |window, cx| cb_blink(CoreTerminalAction::SetCursorBlink(next_blink), window, cx),
-                ))
-                .child(toggle_row(
                     "toggle-bold-as-bright",
-                    "Bold as Bright",
-                    "Render bold standard ANSI colors using bright palette slots",
+                    i18n.t("core.toggle.bold_as_bright").into_owned(),
+                    i18n.t("core.toggle.bold_as_bright_desc").into_owned(),
                     ui.bold_as_bright,
                     theme,
                     move |window, cx| {
-                        cb_bright(CoreTerminalAction::SetBoldAsBright(next_bright), window, cx)
+                        cb_bright(CoreTerminalAction::SetBoldAsBright(next_bright), window, cx);
                     },
                 ))
                 .child(toggle_row(
                     "toggle-copy-on-select",
-                    "Copy on Select",
-                    "Automatically copy highlighted terminal text to the clipboard",
+                    i18n.t("core.toggle.copy_on_select").into_owned(),
+                    i18n.t("core.toggle.copy_on_select_desc").into_owned(),
                     terminal.copy_on_select,
                     theme,
                     move |window, cx| {
-                        cb_copy(CoreTerminalAction::SetCopyOnSelect(next_copy), window, cx)
+                        cb_copy(CoreTerminalAction::SetCopyOnSelect(next_copy), window, cx);
                     },
                 )),
         )
         .child(section_divider(theme))
-        .child(render_scrollback_section(terminal, theme, on_action))
+        .child(render_scrollback_section(terminal, i18n, theme, on_action))
+        .child(section_divider(theme))
+        .child(render_logging_section(log_config, log_dir, i18n, theme, on_action))
+        .child(section_divider(theme))
+        .child(render_setup_wizard_section(i18n, theme, on_action))
         .into_any_element()
 }
 
-fn render_font_fallback_section(
-    ui: &CoreTerminalUiState,
-    chain: &[String],
-    font_size: f32,
+fn render_language_section(
+    ui_settings: &UiSettings,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
-    let cb_reset = on_action.clone();
+    let active_locale = ui_settings.resolved_locale();
+    let badge = if ui_settings.locale.is_none() {
+        i18n.t_args("core.language.auto_hint", &[("locale", active_locale.native_name())])
+    } else {
+        active_locale.native_name().to_string()
+    };
+
+    let options: [(Option<Locale>, String, &str); 3] = [
+        (
+            None,
+            i18n.t("core.language.follow_system").into_owned(),
+            "auto",
+        ),
+        (Some(Locale::En), Locale::En.native_name().to_string(), "en"),
+        (
+            Some(Locale::ZhCn),
+            Locale::ZhCn.native_name().to_string(),
+            "zh",
+        ),
+    ];
+
+    let mut track = div()
+        .w_full()
+        .p(px(3.0))
+        .rounded(px(8.0))
+        .bg(theme.control_bg)
+        .flex()
+        .items_center()
+        .gap(px(2.0));
+
+    for (choice, label, slug) in options {
+        let active = ui_settings.locale == choice;
+        let cb = on_action.clone();
+        track = track.child(
+            div()
+                .id(format!("lang-choice-{slug}"))
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(26.0))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .overflow_hidden()
+                .bg(if active {
+                    theme.control_active_bg
+                } else {
+                    rgb_to_hsla(theme.palette.colors.surface, 0.0)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(theme.control_hover_bg)
+                    }
+                })
+                .on_click(move |_, window, cx| {
+                    cb(CoreTerminalAction::SetLocale(choice), window, cx);
+                })
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(label),
+                ),
+        );
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(section_header(
+            i18n.t("core.language.section").into_owned(),
+            Some(badge.into()),
+            theme,
+        ))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(i18n.t("core.language.caption").into_owned()),
+        )
+        .child(track)
+        .into_any_element()
+}
+
+fn render_default_profile_section(
+    terminal: &TerminalSettings,
+    catalog: &LocalProfileCatalog,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    on_action: &CoreTerminalCallback,
+) -> AnyElement {
+    let count_str = catalog.profiles.len().to_string();
+    let badge = if catalog.has_windows_terminal_profiles() {
+        i18n.t_args("core.profiles.source.wt", &[("count", &count_str)])
+    } else {
+        i18n.t_args("core.profiles.source.system", &[("count", &count_str)])
+    };
+
+    let cb_refresh = on_action.clone();
+    let refresh_hover_text = theme.text;
     let header = div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
+        .gap(px(8.0))
         .child(
             div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child("FONT FALLBACK CHAIN"),
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(i18n.t("core.profiles.section").into_owned()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(theme.pill_bg)
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .child(badge),
+                ),
         )
         .child(
             div()
-                .id("font-chain-reset")
+                .id("profiles-settings-refresh")
+                .group("profiles-settings-refresh-grp")
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(5.0))
@@ -159,19 +326,294 @@ fn render_font_fallback_section(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.control_hover_bg).text_color(theme.text))
+                .hover(move |s| s.bg(theme.control_hover_bg).text_color(refresh_hover_text))
+                .on_click(move |_, window, cx| {
+                    cb_refresh(CoreTerminalAction::RefreshLocalProfiles, window, cx);
+                })
+                .child(
+                    render_icon(IconName::RefreshCw, 12.0, theme.text_muted).group_hover(
+                        "profiles-settings-refresh-grp",
+                        move |s| s.text_color(refresh_hover_text),
+                    ),
+                )
+                .child(i18n.t("core.profiles.refresh").into_owned()),
+        );
+
+    let mut list = div()
+        .w_full()
+        .rounded(px(8.0))
+        .bg(theme.control_bg)
+        .border_1()
+        .border_color(theme.subtle_border)
+        .overflow_hidden()
+        .flex()
+        .flex_col();
+
+    let is_auto = terminal.default_profile.is_none();
+    let cb_auto = on_action.clone();
+    list = list.child(
+        div()
+            .id("profile-default-auto")
+            .w_full()
+            .px(px(9.0))
+            .py(px(6.5))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .bg(if is_auto {
+                theme.accent_subtle_bg
+            } else {
+                rgb_to_hsla(theme.palette.colors.surface, 0.0)
+            })
+            .cursor_pointer()
+            .hover(move |s| {
+                if is_auto {
+                    s
+                } else {
+                    s.bg(theme.control_hover_bg)
+                }
+            })
+            .on_click(move |_, window, cx| {
+                cb_auto(CoreTerminalAction::SetDefaultProfile(None), window, cx);
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .min_w(px(0.0))
+                    .child(render_icon(
+                        IconName::Terminal,
+                        13.0,
+                        if is_auto {
+                            theme.accent
+                        } else {
+                            theme.text_muted
+                        },
+                    ))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .text_size(px(11.5))
+                            .font_weight(if is_auto {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_auto {
+                                theme.text
+                            } else {
+                                theme.text_muted
+                            })
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(i18n.t("core.profiles.auto_default").into_owned()),
+                    ),
+            )
+            .child(if is_auto {
+                render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
+            } else {
+                div()
+                    .w(px(ICON_SM))
+                    .h(px(ICON_SM))
+                    .flex_shrink_0()
+                    .into_any_element()
+            }),
+    );
+
+    if catalog.profiles.is_empty() {
+        list = list.child(
+            div()
+                .w_full()
+                .px(px(9.0))
+                .py(px(8.0))
+                .border_t_1()
+                .border_color(theme.divider_hairline)
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(i18n.t("core.profiles.empty").into_owned()),
+        );
+    } else {
+        for (idx, profile) in catalog.profiles.iter().enumerate() {
+            let selected = terminal
+                .default_profile
+                .as_deref()
+                .is_some_and(|pref| pref.eq_ignore_ascii_case(&profile.id));
+            let cb_sel = on_action.clone();
+            let pid = profile.id.clone();
+            let icon_color = match profile.kind {
+                LocalProfileKind::PowerShell => rgb_to_hsla(theme.palette.ansi.blue, 1.0),
+                LocalProfileKind::Wsl => rgb_to_hsla(theme.palette.ansi.yellow, 1.0),
+                LocalProfileKind::VisualStudio => rgb_to_hsla(theme.palette.ansi.magenta, 1.0),
+                LocalProfileKind::Conda => rgb_to_hsla(theme.palette.ansi.green, 1.0),
+                LocalProfileKind::GitBash => rgb_to_hsla(theme.palette.ansi.cyan, 1.0),
+                LocalProfileKind::CommandPrompt
+                | LocalProfileKind::UnixShell
+                | LocalProfileKind::Custom => theme.text_muted,
+            };
+
+            list = list.child(
+                div()
+                    .id(("profile-default-row", idx))
+                    .w_full()
+                    .px(px(9.0))
+                    .py(px(6.0))
+                    .border_t_1()
+                    .border_color(theme.divider_hairline)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .bg(if selected {
+                        theme.accent_subtle_bg
+                    } else {
+                        rgb_to_hsla(theme.palette.colors.surface, 0.0)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if selected {
+                            s
+                        } else {
+                            s.bg(theme.control_hover_bg)
+                        }
+                    })
+                    .on_click(move |_, window, cx| {
+                        cb_sel(
+                            CoreTerminalAction::SetDefaultProfile(Some(pid.clone())),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(render_icon(IconName::Terminal, 13.0, icon_color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_size(px(11.5))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(if selected {
+                                        theme.text
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(profile.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(4.5))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .bg(theme.pill_bg)
+                                    .text_size(px(9.0))
+                                    .text_color(theme.text_muted)
+                                    .child(profile.kind.label()),
+                            ),
+                    )
+                    .child(if selected {
+                        render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
+                    } else {
+                        div()
+                            .w(px(ICON_SM))
+                            .h(px(ICON_SM))
+                            .flex_shrink_0()
+                            .into_any_element()
+                    }),
+            );
+        }
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(header)
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(i18n.t("core.profiles.caption").into_owned()),
+        )
+        .child(list)
+        .into_any_element()
+}
+
+fn render_font_fallback_section(
+    ui: &CoreTerminalUiState,
+    chain: &[String],
+    font_size: f32,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    on_action: &CoreTerminalCallback,
+) -> AnyElement {
+    let cb_reset = on_action.clone();
+    let hover_text = theme.text;
+    let header = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(i18n.t("core.font.section").into_owned()),
+        )
+        .child(
+            div()
+                .id("font-chain-reset")
+                .group("font-chain-reset-grp")
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(5.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_muted)
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.control_hover_bg).text_color(hover_text))
                 .on_click(move |_, window, cx| {
                     cb_reset(CoreTerminalAction::ResetFontChain, window, cx);
                 })
-                .child(render_icon(IconName::RotateCcw, 12.0, theme.text_muted))
-                .child("Reset"),
+                .child(
+                    render_icon(IconName::RotateCcw, 12.0, theme.text_muted)
+                        .group_hover("font-chain-reset-grp", move |s| s.text_color(hover_text)),
+                )
+                .child(i18n.t("core.action.reset").into_owned()),
         );
 
     let caption = div()
         .w_full()
         .text_size(px(11.0))
         .text_color(theme.text_muted)
-        .child("Checked top to bottom — e.g. Icon font → English → CJK");
+        .child(i18n.t("core.font.caption").into_owned());
 
     let chain_len = chain.len();
     let mut chain_list = div()
@@ -189,7 +631,7 @@ fn render_font_fallback_section(
         let can_up = idx > 0;
         let can_down = idx + 1 < chain_len;
         let can_remove = chain_len > 1;
-        let role_label = classify_font_role(family, is_primary);
+        let role_label = i18n.t(classify_font_role_key(family, is_primary)).into_owned();
 
         let cb_up = on_action.clone();
         let cb_down = on_action.clone();
@@ -244,6 +686,7 @@ fn render_font_fallback_section(
                             .gap(px(6.0))
                             .child(
                                 div()
+                                    .min_w(px(0.0))
                                     .text_size(px(12.0))
                                     .font_weight(if is_primary {
                                         FontWeight::SEMIBOLD
@@ -251,6 +694,7 @@ fn render_font_fallback_section(
                                         FontWeight::MEDIUM
                                     })
                                     .text_color(theme.text)
+                                    .whitespace_nowrap()
                                     .truncate()
                                     .child(family.clone()),
                             )
@@ -260,6 +704,7 @@ fn render_font_fallback_section(
                                     .py(px(1.0))
                                     .rounded(px(4.0))
                                     .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .bg(theme.pill_bg)
                                     .text_size(px(9.5))
                                     .font_weight(FontWeight::MEDIUM)
@@ -338,7 +783,7 @@ fn render_font_fallback_section(
     let display_text = if font_focused {
         format!("{}|", ui.font_input)
     } else if is_empty_input {
-        "Add custom font family…".to_string()
+        i18n.t("core.font.input_placeholder").into_owned()
     } else {
         ui.font_input.clone()
     };
@@ -346,6 +791,45 @@ fn render_font_fallback_section(
     let cb_focus = on_action.clone();
     let cb_add = on_action.clone();
     let pending_family = ui.font_input.trim().to_string();
+
+    let add_btn: AnyElement = if is_empty_input {
+        let disabled_fg = rgb_to_hsla(theme.palette.colors.text_muted, 0.45);
+        div()
+            .id("add-custom-font-btn")
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .px(px(9.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(theme.control_bg)
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(disabled_fg)
+            .child(render_icon(IconName::Plus, ICON_SM, disabled_fg))
+            .child(i18n.t("core.font.add").into_owned())
+            .into_any_element()
+    } else {
+        icon_action_button(
+            "add-custom-font-btn",
+            IconName::Plus,
+            i18n.t("core.font.add").into_owned(),
+            true,
+            theme,
+            move |window, cx| {
+                if !pending_family.is_empty() {
+                    cb_add(
+                        CoreTerminalAction::AddFontFallback(pending_family.clone()),
+                        window,
+                        cx,
+                    );
+                }
+            },
+        )
+        .into_any_element()
+    };
 
     let add_row = div()
         .w_full()
@@ -356,9 +840,11 @@ fn render_font_fallback_section(
             div()
                 .id("custom-font-input")
                 .flex_1()
+                .min_w(px(0.0))
                 .h(px(28.0))
                 .px(px(9.0))
                 .rounded(px(6.0))
+                .overflow_hidden()
                 .bg(theme.control_bg)
                 .border_1()
                 .border_color(if font_focused {
@@ -371,36 +857,24 @@ fn render_font_fallback_section(
                 .justify_between()
                 .cursor_text()
                 .on_click(move |_, window, cx| {
-                    cb_focus(CoreTerminalAction::SetFontInputFocus(!font_focused), window, cx);
+                    cb_focus(CoreTerminalAction::SetFontInputFocus(true), window, cx);
                 })
                 .child(
                     div()
+                        .w_full()
+                        .min_w(px(0.0))
                         .text_size(px(11.5))
                         .text_color(if !font_focused && is_empty_input {
                             theme.text_muted
                         } else {
                             theme.text
                         })
+                        .whitespace_nowrap()
                         .truncate()
                         .child(display_text),
                 ),
         )
-        .child(icon_action_button(
-            "add-custom-font-btn",
-            IconName::Plus,
-            "Add",
-            !is_empty_input,
-            theme,
-            move |window, cx| {
-                if !pending_family.is_empty() {
-                    cb_add(
-                        CoreTerminalAction::AddFontFallback(pending_family.clone()),
-                        window,
-                        cx,
-                    );
-                }
-            },
-        ));
+        .child(add_btn);
 
     let preset_groups = div()
         .w_full()
@@ -409,7 +883,7 @@ fn render_font_fallback_section(
         .gap(px(8.0))
         .child(render_preset_group(
             "icon",
-            "Icons (Nerd Font)",
+            i18n.t("core.font.group.icon").into_owned(),
             TerminalSettings::ICON_FONT_PRESETS,
             chain,
             theme,
@@ -417,7 +891,7 @@ fn render_font_fallback_section(
         ))
         .child(render_preset_group(
             "mono",
-            "English Mono",
+            i18n.t("core.font.group.mono").into_owned(),
             TerminalSettings::ENGLISH_MONO_PRESETS,
             chain,
             theme,
@@ -425,14 +899,14 @@ fn render_font_fallback_section(
         ))
         .child(render_preset_group(
             "cjk",
-            "Chinese / CJK",
+            i18n.t("core.font.group.cjk").into_owned(),
             TerminalSettings::CJK_FONT_PRESETS,
             chain,
             theme,
             on_action,
         ));
 
-    let specimen = render_multi_script_specimen(chain, font_size, theme);
+    let specimen = render_multi_script_specimen(chain, font_size, i18n, theme);
 
     div()
         .w_full()
@@ -450,7 +924,7 @@ fn render_font_fallback_section(
 
 fn render_preset_group(
     slug: &'static str,
-    title: &'static str,
+    title: String,
     presets: &[&'static str],
     active_chain: &[String],
     theme: &ResolvedTheme,
@@ -473,8 +947,26 @@ fn render_preset_group(
         };
         let hover_bg = theme.control_hover_bg;
 
+        let group_name = gpui::SharedString::from(format!("font-preset-grp-{slug}-{preset}"));
+        let hover_text = theme.text;
+        let mut icon_el = render_icon(
+            if already_added {
+                IconName::Check
+            } else {
+                IconName::Plus
+            },
+            12.0,
+            fg,
+        );
+        if !already_added {
+            icon_el = icon_el.group_hover(group_name.clone(), move |s| s.text_color(hover_text));
+        }
+
         let mut chip = div()
             .id(format!("font-preset-{slug}-{preset}"))
+            .group(group_name)
+            .flex_shrink_0()
+            .whitespace_nowrap()
             .px(px(7.0))
             .py(px(3.5))
             .rounded(px(6.0))
@@ -485,21 +977,13 @@ fn render_preset_group(
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
-            .child(render_icon(
-                if already_added {
-                    IconName::Check
-                } else {
-                    IconName::Plus
-                },
-                12.0,
-                fg,
-            ))
+            .child(icon_el)
             .child(preset);
 
         if !already_added {
             chip = chip
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(theme.text))
+                .hover(move |s| s.bg(hover_bg).text_color(hover_text))
                 .on_click(move |_, window, cx| {
                     cb(
                         CoreTerminalAction::AddFontFallback(family_owned.clone()),
@@ -530,6 +1014,7 @@ fn render_preset_group(
 fn render_multi_script_specimen(
     chain: &[String],
     font_size: f32,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
 ) -> AnyElement {
     let preview_font = specimen_font_for_chain(chain);
@@ -548,6 +1033,7 @@ fn render_multi_script_specimen(
         .w_full()
         .p(px(10.0))
         .rounded(px(8.0))
+        .overflow_hidden()
         .bg(rgb_to_hsla(c.term_bg, 0.92))
         .border_1()
         .border_color(theme.subtle_border)
@@ -560,17 +1046,22 @@ fn render_multi_script_specimen(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_size(px(10.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb_to_hsla(c.text_muted, 0.90))
-                        .child("LIVE SPECIMEN"),
+                        .text_color(rgb_to_hsla(c.term_fg, 0.62))
+                        .child(i18n.t("core.font.specimen.title").into_owned()),
                 )
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_size(px(10.0))
-                        .text_color(rgb_to_hsla(c.text_muted, 0.80))
+                        .text_color(rgb_to_hsla(c.term_fg, 0.52))
+                        .whitespace_nowrap()
                         .truncate()
                         .child(cascade_label),
                 ),
@@ -578,15 +1069,31 @@ fn render_multi_script_specimen(
         .child(
             div()
                 .w_full()
+                .overflow_hidden()
                 .font(preview_font.clone())
                 .text_size(px(preview_px))
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .child(div().text_color(rgb_to_hsla(ansi.magenta, 1.0)).child("fn"))
-                .child(div().text_color(rgb_to_hsla(c.accent, 1.0)).child("main()"))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(rgb_to_hsla(ansi.magenta, 1.0))
+                        .child("fn"),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(rgb_to_hsla(c.accent, 1.0))
+                        .child("main()"),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .truncate()
                         .text_color(rgb_to_hsla(c.term_fg, 1.0))
                         .child("· 0O1lI -> Ok(())"),
                 ),
@@ -594,6 +1101,7 @@ fn render_multi_script_specimen(
         .child(
             div()
                 .w_full()
+                .overflow_hidden()
                 .font(preview_font)
                 .text_size(px(preview_px))
                 .flex()
@@ -601,14 +1109,35 @@ fn render_multi_script_specimen(
                 .gap(px(6.0))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_color(rgb_to_hsla(ansi.green, 1.0))
                         .child("中文终端"),
                 )
-                .child(div().text_color(rgb_to_hsla(c.text_muted, 0.9)).child("·"))
-                .child(div().text_color(rgb_to_hsla(ansi.cyan, 1.0)).child("日本語"))
-                .child(div().text_color(rgb_to_hsla(c.text_muted, 0.9)).child("·"))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .text_color(rgb_to_hsla(c.term_fg, 0.55))
+                        .child("·"),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(rgb_to_hsla(ansi.cyan, 1.0))
+                        .child("日本語"),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(rgb_to_hsla(c.term_fg, 0.55))
+                        .child("·"),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .truncate()
                         .text_color(rgb_to_hsla(ansi.yellow, 1.0))
                         .child("⌘ ⌥ ⇧"),
                 ),
@@ -631,9 +1160,9 @@ fn is_icon_only_font(name: &str) -> bool {
     lower.contains("symbols nerd font") || lower.contains("nerd font symbols")
 }
 
-fn classify_font_role(family: &str, is_primary: bool) -> &'static str {
+fn classify_font_role_key(family: &str, is_primary: bool) -> &'static str {
     if is_primary {
-        return "Primary";
+        return "core.font.role.primary";
     }
     if TerminalSettings::ICON_FONT_PRESETS
         .iter()
@@ -641,7 +1170,7 @@ fn classify_font_role(family: &str, is_primary: bool) -> &'static str {
         || family.to_ascii_lowercase().contains("nerd")
         || family.to_ascii_lowercase().contains("symbol")
     {
-        return "Icon";
+        return "core.font.role.icon";
     }
     if TerminalSettings::CJK_FONT_PRESETS
         .iter()
@@ -650,16 +1179,17 @@ fn classify_font_role(family: &str, is_primary: bool) -> &'static str {
         || family.to_ascii_lowercase().contains("pingfang")
         || family.to_ascii_lowercase().contains("yahei")
     {
-        return "CJK";
+        return "core.font.role.cjk";
     }
     if family.to_ascii_lowercase().contains("emoji") {
-        return "Emoji";
+        return "core.font.role.emoji";
     }
-    "Fallback"
+    "core.font.role.fallback"
 }
 
 fn render_font_size_section(
     terminal: &TerminalSettings,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
@@ -694,18 +1224,24 @@ fn render_font_size_section(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
-                        .child("FONT SIZE"),
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(i18n.t("core.font.size_section").into_owned()),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(4.0))
+                        .flex_shrink_0()
                         .child(quiet_icon_button(
                             "font-size-dec",
                             IconName::Minimize,
@@ -719,9 +1255,11 @@ fn render_font_size_section(
                         ))
                         .child(
                             div()
-                                .w(px(46.0))
+                                .w(px(50.0))
+                                .flex_shrink_0()
                                 .flex()
                                 .justify_center()
+                                .whitespace_nowrap()
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
@@ -746,6 +1284,7 @@ fn render_font_size_section(
 
 fn render_line_height_section(
     terminal: &TerminalSettings,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
@@ -780,18 +1319,24 @@ fn render_line_height_section(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
-                        .child("LINE HEIGHT"),
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(i18n.t("core.font.line_height_section").into_owned()),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(4.0))
+                        .flex_shrink_0()
                         .child(quiet_icon_button(
                             "lh-dec",
                             IconName::Minimize,
@@ -805,9 +1350,11 @@ fn render_line_height_section(
                         ))
                         .child(
                             div()
-                                .w(px(42.0))
+                                .w(px(46.0))
+                                .flex_shrink_0()
                                 .flex()
                                 .justify_center()
+                                .whitespace_nowrap()
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
@@ -832,13 +1379,26 @@ fn render_line_height_section(
 
 fn render_cursor_style_section(
     terminal: &TerminalSettings,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
     let options = [
-        (CursorShape::Block, "Block"),
-        (CursorShape::Beam, "Beam"),
-        (CursorShape::Underline, "Underline"),
+        (
+            CursorShape::Block,
+            "block",
+            i18n.t("core.cursor.shape.block").into_owned(),
+        ),
+        (
+            CursorShape::Beam,
+            "beam",
+            i18n.t("core.cursor.shape.beam").into_owned(),
+        ),
+        (
+            CursorShape::Underline,
+            "underline",
+            i18n.t("core.cursor.shape.underline").into_owned(),
+        ),
     ];
 
     let mut track = div()
@@ -850,7 +1410,7 @@ fn render_cursor_style_section(
         .items_center()
         .gap(px(2.0));
 
-    for (shape, label) in options {
+    for (shape, slug, label) in options {
         let active = terminal.cursor_style == shape;
         let cb = on_action.clone();
         let glyph_color = if active {
@@ -863,18 +1423,21 @@ fn render_cursor_style_section(
             CursorShape::Block => div()
                 .w(px(7.0))
                 .h(px(12.0))
+                .flex_shrink_0()
                 .rounded(px(1.5))
                 .bg(glyph_color)
                 .into_any_element(),
             CursorShape::Beam => div()
                 .w(px(2.0))
                 .h(px(13.0))
+                .flex_shrink_0()
                 .rounded(px(1.0))
                 .bg(glyph_color)
                 .into_any_element(),
             _ => div()
                 .w(px(9.0))
                 .h(px(12.0))
+                .flex_shrink_0()
                 .flex()
                 .items_end()
                 .child(div().w_full().h(px(2.0)).rounded(px(1.0)).bg(glyph_color))
@@ -883,10 +1446,13 @@ fn render_cursor_style_section(
 
         track = track.child(
             div()
-                .id(format!("cursor-style-{label}"))
+                .id(format!("cursor-style-{slug}"))
                 .flex_1()
+                .min_w(px(0.0))
                 .h(px(26.0))
+                .px(px(6.0))
                 .rounded(px(6.0))
+                .overflow_hidden()
                 .bg(if active {
                     theme.control_active_bg
                 } else {
@@ -910,6 +1476,7 @@ fn render_cursor_style_section(
                 .child(geometric_glyph)
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_size(px(11.5))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
@@ -921,6 +1488,8 @@ fn render_cursor_style_section(
                         } else {
                             theme.text_muted
                         })
+                        .whitespace_nowrap()
+                        .truncate()
                         .child(label),
                 ),
         );
@@ -931,13 +1500,162 @@ fn render_cursor_style_section(
         .flex()
         .flex_col()
         .gap(px(7.0))
-        .child(section_header("CURSOR STYLE", None, theme))
+        .child(section_header(
+            i18n.t("core.cursor.style_section").into_owned(),
+            None,
+            theme,
+        ))
         .child(track)
+        .into_any_element()
+}
+
+fn render_cursor_blink_section(
+    terminal: &TerminalSettings,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    on_action: &CoreTerminalCallback,
+) -> AnyElement {
+    let active_style = if terminal.cursor_blink {
+        terminal.cursor_blink_style
+    } else {
+        CursorBlinkStyle::Solid
+    };
+
+    let options = [
+        (
+            CursorBlinkStyle::Solid,
+            "solid",
+            i18n.t("core.cursor.blink.solid").into_owned(),
+        ),
+        (
+            CursorBlinkStyle::StepBlink,
+            "step",
+            i18n.t("core.cursor.blink.step_blink").into_owned(),
+        ),
+        (
+            CursorBlinkStyle::SmoothFade,
+            "fade",
+            i18n.t("core.cursor.blink.smooth_fade").into_owned(),
+        ),
+        (
+            CursorBlinkStyle::Pulse,
+            "pulse",
+            i18n.t("core.cursor.blink.pulse").into_owned(),
+        ),
+    ];
+
+    let mut track = div()
+        .w_full()
+        .p(px(3.0))
+        .rounded(px(8.0))
+        .bg(theme.control_bg)
+        .flex()
+        .items_center()
+        .gap(px(2.0));
+
+    for (style, slug, label) in options {
+        let active = active_style == style;
+        let cb = on_action.clone();
+        track = track.child(
+            div()
+                .id(format!("cursor-blink-{slug}"))
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(26.0))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .overflow_hidden()
+                .bg(if active {
+                    theme.control_active_bg
+                } else {
+                    rgb_to_hsla(theme.palette.colors.surface, 0.0)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(theme.control_hover_bg)
+                    }
+                })
+                .on_click(move |_, window, cx| {
+                    cb(CoreTerminalAction::SetCursorBlinkStyle(style), window, cx);
+                })
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(label),
+                ),
+        );
+    }
+
+    let rate_presets: [u32; 4] = [300, 530, 800, 1000];
+    let rate_disabled = !active_style.is_blinking();
+    let mut rate_chips = div().w_full().flex().items_center().flex_wrap().gap(px(5.0));
+    for ms in rate_presets {
+        let cb = on_action.clone();
+        rate_chips = rate_chips.child(quiet_chip(
+            format!("blink-rate-{ms}"),
+            format!("{ms} ms"),
+            terminal.cursor_blink_rate_ms == ms && !rate_disabled,
+            rate_disabled,
+            theme,
+            move |window, cx| cb(CoreTerminalAction::SetCursorBlinkRate(ms), window, cx),
+        ));
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(7.0))
+        .child(section_header(
+            i18n.t("core.cursor.blink_section").into_owned(),
+            None,
+            theme,
+        ))
+        .child(track)
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(theme.text_muted)
+                .child(i18n.t("core.cursor.blink_caption").into_owned()),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(section_header(
+                    i18n.t("core.cursor.blink_rate_section").into_owned(),
+                    Some(format!("{} ms", terminal.cursor_blink_rate_ms).into()),
+                    theme,
+                ))
+                .child(rate_chips),
+        )
         .into_any_element()
 }
 
 fn render_scrollback_section(
     terminal: &TerminalSettings,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
@@ -947,7 +1665,7 @@ fn render_scrollback_section(
         (50_000, "50,000"),
         (100_000, "100,000"),
     ];
-    let mut chips = div().w_full().flex().items_center().gap(px(5.0));
+    let mut chips = div().w_full().flex().items_center().flex_wrap().gap(px(5.0));
     for (lines, label) in presets {
         let cb = on_action.clone();
         chips = chips.child(quiet_chip(
@@ -960,16 +1678,186 @@ fn render_scrollback_section(
         ));
     }
 
+    let count_str = terminal.scrollback_lines.to_string();
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(7.0))
         .child(section_header(
-            "SCROLLBACK HISTORY",
-            Some(format!("{} lines", terminal.scrollback_lines).into()),
+            i18n.t("core.scrollback.section").into_owned(),
+            Some(i18n.t_args("core.scrollback.lines", &[("count", &count_str)]).into()),
             theme,
         ))
         .child(chips)
+        .into_any_element()
+}
+
+fn render_logging_section(
+    log_config: &LogConfig,
+    log_dir: &Path,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    on_action: &CoreTerminalCallback,
+) -> AnyElement {
+    let cb_toggle = on_action.clone();
+    let next_enabled = !log_config.enabled;
+
+    let levels = [
+        (LogLevel::Error, "error", "core.logging.level.error"),
+        (LogLevel::Warn, "warn", "core.logging.level.warn"),
+        (LogLevel::Info, "info", "core.logging.level.info"),
+        (LogLevel::Debug, "debug", "core.logging.level.debug"),
+        (LogLevel::Trace, "trace", "core.logging.level.trace"),
+    ];
+
+    let mut level_chips = div().w_full().flex().items_center().flex_wrap().gap(px(5.0));
+    for (lvl, slug, key) in levels {
+        let cb = on_action.clone();
+        level_chips = level_chips.child(quiet_chip(
+            format!("log-level-{slug}"),
+            i18n.t(key).into_owned(),
+            log_config.level == lvl,
+            false,
+            theme,
+            move |window, cx| cb(CoreTerminalAction::SetLogLevel(lvl), window, cx),
+        ));
+    }
+
+    let cb_open = on_action.clone();
+    let dir_display = log_dir.display().to_string();
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(section_header(
+            i18n.t("core.logging.section").into_owned(),
+            Some(log_config.level.as_filter_str().to_uppercase().into()),
+            theme,
+        ))
+        .child(toggle_row(
+            "toggle-file-logging",
+            i18n.t("core.logging.enabled").into_owned(),
+            i18n.t("core.logging.enabled_desc").into_owned(),
+            log_config.enabled,
+            theme,
+            move |window, cx| {
+                cb_toggle(CoreTerminalAction::SetLoggingEnabled(next_enabled), window, cx);
+            },
+        ))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_muted)
+                        .child(i18n.t("core.logging.level").into_owned()),
+                )
+                .child(level_chips),
+        )
+        .child(
+            div()
+                .w_full()
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .bg(theme.control_bg)
+                .border_1()
+                .border_color(theme.subtle_border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.text_muted)
+                                .child(i18n.t("core.logging.dir_label").into_owned()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w(px(0.0))
+                                .text_size(px(10.5))
+                                .text_color(theme.text)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(dir_display),
+                        ),
+                )
+                .child(icon_action_button(
+                    "open-logs-dir-btn",
+                    IconName::Terminal,
+                    i18n.t("core.logging.open_dir").into_owned(),
+                    false,
+                    theme,
+                    move |window, cx| {
+                        cb_open(CoreTerminalAction::OpenLogsDirectory, window, cx);
+                    },
+                )),
+        )
+        .into_any_element()
+}
+
+fn render_setup_wizard_section(
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    on_action: &CoreTerminalCallback,
+) -> AnyElement {
+    let cb_open = on_action.clone();
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(section_header(
+            i18n.t("core.oobe.section").into_owned(),
+            None,
+            theme,
+        ))
+        .child(
+            div()
+                .w_full()
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(theme.control_bg)
+                .border_1()
+                .border_color(theme.subtle_border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(i18n.t("core.oobe.desc").into_owned()),
+                )
+                .child(icon_action_button(
+                    "open-setup-wizard-btn",
+                    IconName::Sparkles,
+                    i18n.t("core.oobe.run_btn").into_owned(),
+                    true,
+                    theme,
+                    move |window, cx| {
+                        cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
+                    },
+                )),
+        )
         .into_any_element()
 }

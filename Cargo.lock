@@ -4370,11 +4370,20 @@ dependencies = [
  "pawsh-config",
  "pawsh-core",
  "pawsh-plugin-api",
+ "pawsh-plugin-broadcast",
+ "pawsh-plugin-command-blocks",
  "pawsh-plugin-command-palette",
+ "pawsh-plugin-env-isolation",
+ "pawsh-plugin-highlighter",
+ "pawsh-plugin-intellisense",
  "pawsh-plugin-motion",
+ "pawsh-plugin-scp",
+ "pawsh-plugin-sftp",
  "pawsh-plugin-split-panes",
  "pawsh-plugin-ssh",
+ "pawsh-plugin-ssh-tunnels",
  "pawsh-plugin-status-bar",
+ "pawsh-plugin-telemetry",
  "pawsh-plugin-themes",
  "pawsh-plugin-window-effects",
  "pawsh-term",
@@ -4406,13 +4415,20 @@ dependencies = [
 name = "pawsh-core"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "bitflags 2.13.2",
  "bytes",
+ "criterion",
+ "parking_lot",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -4422,11 +4438,43 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
+ "parking_lot",
  "pawsh-config",
  "pawsh-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-broadcast"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "parking_lot",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-command-blocks"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "parking_lot",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
@@ -4445,6 +4493,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-env-isolation"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "parking_lot",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-highlighter"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "criterion",
+ "gpui",
+ "parking_lot",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "regex",
+ "serde",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-intellisense"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "dirs 7.0.0",
+ "gpui",
+ "parking_lot",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
 name = "pawsh-plugin-motion"
 version = "0.1.0"
 dependencies = [
@@ -4453,6 +4554,41 @@ dependencies = [
  "pawsh-plugin-api",
  "pawsh-ui",
  "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-scp"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "parking_lot",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ssh",
+ "pawsh-ui",
+ "serde",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-sftp"
+version = "0.1.0"
+dependencies = [
+ "dirs 7.0.0",
+ "gpui",
+ "parking_lot",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ssh",
+ "pawsh-ui",
+ "serde",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
@@ -4481,8 +4617,27 @@ dependencies = [
  "pawsh-plugin-api",
  "pawsh-ssh",
  "pawsh-ui",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "pawsh-plugin-ssh-tunnels"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "parking_lot",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ssh",
+ "pawsh-ui",
+ "serde",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
@@ -4496,6 +4651,23 @@ dependencies = [
  "pawsh-plugin-api",
  "pawsh-ui",
  "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-telemetry"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "gpui",
+ "parking_lot",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "sysinfo",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
@@ -4537,16 +4709,24 @@ dependencies = [
  "async-trait",
  "bytes",
  "dirs 7.0.0",
+ "libc",
+ "objc2-core-foundation",
+ "objc2-security",
+ "oo7",
  "parking_lot",
  "pawsh-core",
  "russh",
  "serde",
  "serde_json",
+ "sha2",
  "ssh-key",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
+ "windows 0.62.2",
+ "windows-future 0.3.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -4559,11 +4739,14 @@ dependencies = [
  "async-trait",
  "bytes",
  "criterion",
+ "dirs 7.0.0",
  "memchr",
  "parking_lot",
  "pawsh-core",
  "portable-pty",
  "rustc-hash 2.1.5",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

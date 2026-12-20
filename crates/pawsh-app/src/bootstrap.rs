@@ -1,7 +1,7 @@
 //! Plugin bootstrap composition root.
 //!
 //! Core `pawsh-app` has zero compile-time coupling to any plugin crate when built with
-//! `--no-default-features`. Each of the 7 built-in workspace plugins is wired behind its
+//! `--no-default-features`. Each of the 16 built-in workspace plugins is wired behind its
 //! own Cargo feature flag so plugins can be excluded at compile time OR toggled live at
 //! runtime via Preferences -> Plugins or `--no-plugins`.
 
@@ -69,6 +69,69 @@ pub fn create_builtin_plugins(config_root: &Path) -> BuiltinPluginBundle {
     #[cfg(feature = "plugin-command-palette")]
     {
         let (p, u) = pawsh_plugin_command_palette::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-telemetry")]
+    {
+        let (p, u) = pawsh_plugin_telemetry::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-broadcast")]
+    {
+        let (p, u) = pawsh_plugin_broadcast::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-command-blocks")]
+    {
+        let (p, u) = pawsh_plugin_command_blocks::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-intellisense")]
+    {
+        let (p, u) = pawsh_plugin_intellisense::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-highlighter")]
+    {
+        let (p, u) = pawsh_plugin_highlighter::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-ssh-tunnels")]
+    {
+        let (p, u) = pawsh_plugin_ssh_tunnels::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-sftp")]
+    {
+        let (p, u) = pawsh_plugin_sftp::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-scp")]
+    {
+        let (p, u) = pawsh_plugin_scp::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-env-isolation")]
+    {
+        let (p, u) = pawsh_plugin_env_isolation::create_plugin();
         domain.push(p);
         ui.push(u);
     }

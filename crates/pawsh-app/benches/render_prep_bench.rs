@@ -8,9 +8,9 @@ use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, c
 use pawsh_app::terminal_pane::prep::bench_prep::HeadlessPanePrep;
 use pawsh_app::terminal_pane::prep::{FramePrepStats, is_pua_or_icon_glyph};
 use pawsh_core::{
-    CellFlags, ColorSpec, CompactCell, CursorState, PackedColor, RgbColor, RowFlags,
-    SelectionPoint, TerminalModeFlags, TerminalRow, TerminalSelection, TerminalSize,
-    TerminalSnapshot,
+    CellFlags, ColorSpec, CompactCell, CursorState, HighlightSpan, HighlightStyle, PackedColor,
+    RgbColor, RowFlags, RowHighlighter, SelectionPoint, TerminalModeFlags, TerminalRow,
+    TerminalSelection, TerminalSize, TerminalSnapshot,
 };
 use pawsh_ui::ResolvedTheme;
 use rustc_hash::FxHasher;
@@ -416,6 +416,9 @@ fn build_snapshot(kind: WorkloadKind, cols: usize, rows: usize, gen_base: u64) -
         selection,
         generation: gen_base,
         damaged_rows_hint: 0,
+        abs_top_line: 0,
+        cwd: None,
+        visible_blocks: pawsh_core::empty_visible_blocks(),
     }
 }
 
@@ -637,5 +640,262 @@ fn bench_canvas_prep(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_canvas_prep);
+/// Lightweight multi-keyword bench highlighter (zero cross-crate plugin dependency) measuring
+/// real `TerminalCanvasCache::prepare_frame` highlighting overhead across idle, 1-row dirty,
+/// scroll-shift, and full-churn 200x60 workloads.
+struct BenchLogHighlighter {
+    rules: [(&'static str, HighlightStyle); 8],
+}
+
+impl BenchLogHighlighter {
+    fn new() -> Self {
+        Self {
+            rules: [
+                (
+                    "ERROR",
+                    HighlightStyle {
+                        fg: Some(RgbColor::new(248, 113, 113)),
+                        bg: Some(RgbColor::new(69, 10, 10)),
+                        bold: true,
+                        italic: false,
+                        underline: false,
+                    },
+                ),
+                (
+                    "WARN",
+                    HighlightStyle {
+                        fg: Some(RgbColor::new(251, 191, 36)),
+                        bg: None,
+                        bold: true,
+                        italic: false,
+                        underline: false,
+                    },
+                ),
+                (
+                    "INFO",
+                    HighlightStyle {
+                        fg: Some(RgbColor::new(56, 189, 248)),
+                        bg: None,
+                        bold: true,
+                        italic: false,
+                        underline: false,
+                    },
+                ),
+                (
+                    "status=OK",
+                    HighlightStyle {
+                        fg: Some(RgbColor::new(52, 211, 153)),
+                        bg: None,
+                        bold: false,
+                        italic: false,
+                        underline: true,
+                    },
+                ),
+                (
+                    "latency=",
+                    HighlightStyle {
+                        fg: Some(RgbColor::new(192, 132, 252)),
+                        bg: None,
+                        bold: false,
+                        italic: true,
+                        underline: false,
+                    },
+                ),
+                (
+                    "pawsh::render",
+                    HighlightStyle {
+                        fg: Some(RgbColor::new(129, 140, 248)),
+                        bg: None,
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                    },
+                ),
+                (
+                    "/usr/local/bin/pawsh",
+                    HighlightStyle {
+                        fg: Some(RgbColor::new(148, 163, 184)),
+                        bg: None,
+                        bold: false,
+                        italic: false,
+                        underline: true,
+                    },
+                ),
+                (
+                    "CRITICAL",
+                    HighlightStyle {
+                        fg: Some(RgbColor::new(255, 255, 255)),
+                        bg: Some(RgbColor::new(220, 38, 38)),
+                        bold: true,
+                        italic: false,
+                        underline: false,
+                    },
+                ),
+            ],
+        }
+    }
+}
+
+impl RowHighlighter for BenchLogHighlighter {
+    fn revision(&self) -> u64 {
+        1
+    }
+
+    fn is_enabled(&self) -> bool {
+        true
+    }
+
+    fn highlight_row(
+        &self,
+        row_text: &str,
+        col_map: Option<&[u16]>,
+        out: &mut Vec<HighlightSpan>,
+    ) {
+        for (prio, (needle, style)) in self.rules.iter().enumerate() {
+            let mut offset = 0usize;
+            while let Some(rel) = row_text[offset..].find(needle) {
+                let byte_start = offset + rel;
+                let byte_end = byte_start + needle.len();
+                let (sc, ec) = match col_map {
+                    Some(map) => (map[byte_start], map[byte_end]),
+                    None => (byte_start as u16, byte_end as u16),
+                };
+                out.push(HighlightSpan::new(sc, ec, *style, prio as u16));
+                offset = byte_end;
+            }
+        }
+    }
+}
+
+fn bench_canvas_prep_highlight(c: &mut Criterion) {
+    let theme = ResolvedTheme::core_default();
+    let hl = BenchLogHighlighter::new();
+    let mut group = c.benchmark_group("canvas_prep");
+
+    // 1. Disabled highlighter overhead check (200x60 1-row dirty, highlighter = None)
+    {
+        let base = build_snapshot(WorkloadKind::OneRowDirtyAscii, 200, 60, 1);
+        let mut pane = HeadlessPanePrep::new();
+        let _ = pane.prepare_frame_with_highlighter(&base, &theme, true, None);
+        let mut tick = 1u64;
+        group.bench_function("highlight_disabled_200x60", |b| {
+            b.iter_batched(
+                || {
+                    let t = tick;
+                    tick = tick.wrapping_add(1);
+                    step_workload_snapshot(&base, WorkloadKind::OneRowDirtyAscii, t)
+                },
+                |snap| {
+                    black_box(pane.prepare_frame_with_highlighter(
+                        black_box(&snap),
+                        black_box(&theme),
+                        true,
+                        None,
+                    ))
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    // 2. Idle cursor blink with highlighter active (100% slot hits -> 0 matcher calls!)
+    {
+        let snap = build_snapshot(WorkloadKind::IdleCursorBlink, 200, 60, 1);
+        let mut pane = HeadlessPanePrep::new();
+        let _ = pane.prepare_frame_with_highlighter(&snap, &theme, true, Some(&hl));
+        group.bench_function("highlight_idle_blink_200x60", |b| {
+            b.iter(|| {
+                black_box(pane.prepare_frame_with_highlighter(
+                    black_box(&snap),
+                    black_box(&theme),
+                    true,
+                    Some(&hl),
+                ))
+            });
+        });
+    }
+
+    // 3. 1 dirty row per frame (59 slot hits + 1 row highlighted)
+    {
+        let base = build_snapshot(WorkloadKind::OneRowDirtyAscii, 200, 60, 1);
+        let mut pane = HeadlessPanePrep::new();
+        let _ = pane.prepare_frame_with_highlighter(&base, &theme, true, Some(&hl));
+        let mut tick = 1u64;
+        group.bench_function("highlight_1_row_dirty_200x60", |b| {
+            b.iter_batched(
+                || {
+                    let t = tick;
+                    tick = tick.wrapping_add(1);
+                    step_workload_snapshot(&base, WorkloadKind::OneRowDirtyAscii, t)
+                },
+                |snap| {
+                    black_box(pane.prepare_frame_with_highlighter(
+                        black_box(&snap),
+                        black_box(&theme),
+                        true,
+                        Some(&hl),
+                    ))
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    // 4. Scroll shift by 1 line (59 LRU hits + 1 new bottom row highlighted!)
+    {
+        let mut rolling = build_snapshot(WorkloadKind::ScrollShift1Line, 200, 60, 1);
+        let mut pane = HeadlessPanePrep::new();
+        let _ = pane.prepare_frame_with_highlighter(&rolling, &theme, true, Some(&hl));
+        let mut tick = 1u64;
+        group.bench_function("highlight_scroll_shift_1_line_200x60", |b| {
+            b.iter_batched(
+                || {
+                    let t = tick;
+                    tick = tick.wrapping_add(1);
+                    rolling = step_workload_snapshot(&rolling, WorkloadKind::ScrollShift1Line, t);
+                    rolling.clone()
+                },
+                |snap| {
+                    black_box(pane.prepare_frame_with_highlighter(
+                        black_box(&snap),
+                        black_box(&theme),
+                        true,
+                        Some(&hl),
+                    ))
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    // 5. Full 60-row churn with highlighter active
+    {
+        let base = build_snapshot(WorkloadKind::FullChurnAscii, 200, 60, 1);
+        let mut pane = HeadlessPanePrep::new();
+        let _ = pane.prepare_frame_with_highlighter(&base, &theme, true, Some(&hl));
+        let mut tick = 1u64;
+        group.bench_function("highlight_full_churn_200x60", |b| {
+            b.iter_batched(
+                || {
+                    let t = tick;
+                    tick = tick.wrapping_add(1);
+                    step_workload_snapshot(&base, WorkloadKind::FullChurnAscii, t)
+                },
+                |snap| {
+                    black_box(pane.prepare_frame_with_highlighter(
+                        black_box(&snap),
+                        black_box(&theme),
+                        true,
+                        Some(&hl),
+                    ))
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_canvas_prep, bench_canvas_prep_highlight);
 criterion_main!(benches);

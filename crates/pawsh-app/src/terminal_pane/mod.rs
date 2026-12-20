@@ -7,24 +7,28 @@ pub mod font_plan;
 pub mod input;
 pub mod prep;
 
-use canvas::TerminalCanvas;
+use canvas::{SelectionEndCallback, TerminalCanvas};
 use font_plan::{CellMetrics, FontConfigKey, ResolvedFontBundle, pixel_to_cell};
 use gpui::{
-    Bounds, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollEvent, ShapedLine, Styled, Task, Window, div, point,
+    Bounds, ClipboardItem, Context, ElementId, ExternalPaths, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, ScrollEvent, ShapedLine, SharedString, Styled, Task, Window, div, point, px,
 };
 use input::ScrollAccumulator;
 use pawsh_config::TerminalSettings;
 use pawsh_core::{
-    MouseButton as TermMouseButton, MouseEventKind, PaneId, SessionId, TerminalInputEvent,
-    TerminalModeFlags, TerminalSize, TerminalSnapshot,
+    CommandBlockVisualSpan, CursorBlinkStyle, EnvironmentVisualStyle,
+    MouseButton as TermMouseButton, MouseEventKind, PaneId, RgbColor, RowHighlighter, SessionId,
+    TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot,
 };
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::{HookFlags, HostAction};
 use pawsh_term::worker::SessionWorkerHandle;
-use pawsh_ui::{HostActionSink, MotionPolicy, ResolvedTheme};
+use pawsh_ui::{HostActionSink, MotionPolicy, ResolvedTheme, rgb_to_hsla};
 use prep::TerminalCanvasCache;
+use rustc_hash::FxHasher;
 use std::cell::{Cell, RefCell};
+use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,6 +40,72 @@ const RESIZE_DEBOUNCE: Duration = Duration::from_millis(85);
 
 /// Optional callback notifying the workbench only when a pane's committed grid size changes.
 pub type ResizeNotifyCallback = Rc<dyn Fn(SessionId, TerminalSize, &mut gpui::App)>;
+
+/// Optional callback notifying the workbench when external files hover or leave a remote pane.
+pub type FileHoverCallback = Rc<dyn Fn(PaneId, SessionId, bool, usize, &mut Window, &mut gpui::App)>;
+
+/// Lightweight callback requesting a workbench chrome/overlay repaint when pane-anchored
+/// overlays (OSC 133 Command Blocks or IntelliSense cursor prompt) change.
+pub type OverlaySyncCallback = Rc<dyn Fn(&mut gpui::App)>;
+
+/// Fast O(N) fingerprint over visible OSC 133 block spans (`0` when empty) used to detect
+/// block scroll, appearance, disappearance, or collapse transitions with zero allocations.
+#[inline]
+pub fn visible_blocks_fingerprint(blocks: &[CommandBlockVisualSpan]) -> u64 {
+    if blocks.is_empty() {
+        return 0;
+    }
+    let mut hasher = FxHasher::default();
+    blocks.len().hash(&mut hasher);
+    for b in blocks {
+        b.id.0.hash(&mut hasher);
+        b.start_row.hash(&mut hasher);
+        b.end_row.hash(&mut hasher);
+        b.state.hash(&mut hasher);
+        b.duration_ms.hash(&mut hasher);
+        b.collapsed.hash(&mut hasher);
+        b.hidden_lines.hash(&mut hasher);
+    }
+    // Never collide with the empty-slice sentinel `0`.
+    hasher.finish().max(1)
+}
+
+#[inline]
+fn snapshot_cursor_signature(snap: &TerminalSnapshot) -> (usize, usize, bool, u64) {
+    let in_alt = snap.mode.contains(TerminalModeFlags::ALT_SCREEN);
+    let row_hash = snap
+        .rows
+        .get(snap.cursor.row)
+        .map_or(0, |r| r.content_hash);
+    (snap.cursor.row, snap.cursor.col, in_alt, row_hash)
+}
+
+/// Quotes a local filesystem path safely for pasting into a local terminal shell.
+pub fn shell_quote_local_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if raw.is_empty() {
+        return String::new();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if raw.chars().any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '(' | ')' | '^' | ';' | '\'' | '"')) {
+            format!("\"{}\"", raw.replace('"', "\\\""))
+        } else {
+            raw.into_owned()
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'@' | b':' | b'~'))
+        {
+            raw.into_owned()
+        } else {
+            format!("'{}'", raw.replace('\'', "'\\''"))
+        }
+    }
+}
 
 /// Isolated GPUI view entity for a single terminal pane.
 ///
@@ -60,9 +130,15 @@ pub struct TerminalPaneView {
     font_key: Option<FontConfigKey>,
     font_bundle: Option<Arc<ResolvedFontBundle>>,
 
-    // Per-pane two-tier render cache & inline viewport bounds
+    // Per-pane two-tier render cache, viewport bounds & cursor anchor geometry
     cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
     bounds_cell: Rc<Cell<Bounds<Pixels>>>,
+    cursor_rect_cell: Rc<Cell<Bounds<Pixels>>>,
+    highlighter: Option<Arc<dyn RowHighlighter>>,
+    active_env_style: Option<EnvironmentVisualStyle>,
+    is_local: bool,
+    is_file_drag_over: bool,
+    drag_clear_task: Option<Task<()>>,
 
     // Local mouse selection, scrolling & debounced resize state
     scroll_acc: ScrollAccumulator,
@@ -79,6 +155,10 @@ pub struct TerminalPaneView {
     // Deferred action channel back to workbench (focus, close popover, resize status sync)
     action_sink: HostActionSink,
     on_size_changed: Option<ResizeNotifyCallback>,
+    on_file_hover: Option<FileHoverCallback>,
+    on_overlay_sync: Option<OverlaySyncCallback>,
+    last_blocks_fp: u64,
+    last_cursor_sig: (usize, usize, bool, u64),
 }
 
 impl TerminalPaneView {
@@ -98,11 +178,13 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) -> Self {
         let reduce_motion = cx.reduce_motion();
+        let initial_snap = Arc::new(TerminalSnapshot::blank(initial_size));
+        let initial_cursor_sig = snapshot_cursor_signature(&initial_snap);
         let mut view = Self {
             pane_id,
             session_id,
             worker: None,
-            snapshot: Arc::new(TerminalSnapshot::blank(initial_size)),
+            snapshot: initial_snap,
             theme,
             terminal_settings,
             bold_as_bright,
@@ -116,6 +198,12 @@ impl TerminalPaneView {
             font_bundle: None,
             cache: Rc::new(RefCell::new(TerminalCanvasCache::new())),
             bounds_cell: Rc::new(Cell::new(Bounds::default())),
+            cursor_rect_cell: Rc::new(Cell::new(Bounds::default())),
+            highlighter: None,
+            active_env_style: None,
+            is_local: true,
+            is_file_drag_over: false,
+            drag_clear_task: None,
             scroll_acc: ScrollAccumulator::default(),
             dragging_selection: false,
             last_drag_cell: None,
@@ -126,6 +214,10 @@ impl TerminalPaneView {
             dirty_pump_task: None,
             action_sink,
             on_size_changed,
+            on_file_hover: None,
+            on_overlay_sync: None,
+            last_blocks_fp: 0,
+            last_cursor_sig: initial_cursor_sig,
         };
         view.sync_blink_timer(cx);
         view
@@ -146,6 +238,115 @@ impl TerminalPaneView {
         &self.snapshot
     }
 
+    #[inline]
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds_cell.get()
+    }
+
+    #[inline]
+    pub fn cursor_rect(&self) -> Bounds<Pixels> {
+        self.cursor_rect_cell.get()
+    }
+
+    #[inline]
+    pub fn cell_metrics(&self) -> CellMetrics {
+        self.current_metrics()
+    }
+
+    #[inline]
+    pub fn is_file_drag_over(&self) -> bool {
+        self.is_file_drag_over
+    }
+
+    #[inline]
+    pub fn in_alt_screen(&self) -> bool {
+        self.snapshot.mode.contains(TerminalModeFlags::ALT_SCREEN)
+    }
+
+    /// Reads the current command line preceding the cursor for IntelliSense completion.
+    pub fn active_line_before_cursor(&self) -> String {
+        if self.in_alt_screen() {
+            return String::new();
+        }
+        self.worker
+            .as_ref()
+            .map_or_default(SessionWorkerHandle::active_line_before_cursor)
+    }
+
+    /// Configures whether this pane targets a local PTY (`true`) or remote transport (`false`).
+    pub fn set_is_local(&mut self, is_local: bool) {
+        self.is_local = is_local;
+    }
+
+    /// Registers a callback fired when external files drag over / leave a non-local pane.
+    pub fn set_on_file_hover(&mut self, cb: Option<FileHoverCallback>) {
+        self.on_file_hover = cb;
+    }
+
+    /// Registers a lightweight callback fired ONLY when pane-anchored overlays (OSC 133
+    /// visible blocks or focused IntelliSense cursor/prompt line) actually change.
+    pub fn set_on_overlay_sync(&mut self, cb: Option<OverlaySyncCallback>) {
+        self.on_overlay_sync = cb;
+    }
+
+    /// Checks whether the latest `self.snapshot` changed either visible OSC 133 block
+    /// geometry/state or (when `ON_INTELLISENSE` is subscribed on the focused pane) the
+    /// cursor row/position, notifying the workbench ONLY on real overlay deltas.
+    fn sync_workbench_overlays_if_changed(&mut self, cx: &mut Context<Self>) {
+        let blocks_fp = visible_blocks_fingerprint(&self.snapshot.visible_blocks);
+        let blocks_changed = blocks_fp != self.last_blocks_fp;
+        self.last_blocks_fp = blocks_fp;
+
+        let cursor_sig = snapshot_cursor_signature(&self.snapshot);
+        let intellisense_active = self.is_focused
+            && self.is_visible
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|w| (w.active_hooks_bits() & HookFlags::ON_INTELLISENSE.bits()) != 0);
+        let cursor_changed = intellisense_active && cursor_sig != self.last_cursor_sig;
+        self.last_cursor_sig = cursor_sig;
+
+        if (blocks_changed || cursor_changed)
+            && let Some(cb) = &self.on_overlay_sync
+        {
+            cb(cx);
+        }
+    }
+
+    /// Updates the active custom [`RowHighlighter`] (`None` incurs zero per-frame work).
+    pub fn set_highlighter(
+        &mut self,
+        highlighter: Option<Arc<dyn RowHighlighter>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.highlighter = highlighter;
+        cx.notify();
+    }
+
+    /// Updates the resolved [`EnvironmentVisualStyle`] watermark displayed on this pane.
+    pub fn set_env_style(
+        &mut self,
+        style: Option<EnvironmentVisualStyle>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_env_style != style {
+            self.active_env_style = style;
+            cx.notify();
+        }
+    }
+
+    /// Pulls the latest snapshot from the bound worker immediately (e.g. after toggling an
+    /// OSC 133 command block collapse state).
+    pub fn refresh_snapshot_from_worker(&mut self, cx: &mut Context<Self>) {
+        if let Some(worker) = &self.worker {
+            let _ = worker.take_dirty();
+            self.snapshot = worker.latest_snapshot();
+            self.sync_workbench_overlays_if_changed(cx);
+            cx.notify();
+        }
+    }
+
     /// Binds (or rebinds after reconnect) this pane to a live [`SessionWorkerHandle`] and
     /// starts its zero-copy dirty-snapshot wakeup pump.
     pub fn bind_worker(
@@ -156,6 +357,8 @@ impl TerminalPaneView {
     ) {
         worker.set_visible(self.is_visible);
         self.snapshot = worker.latest_snapshot();
+        self.last_blocks_fp = visible_blocks_fingerprint(&self.snapshot.visible_blocks);
+        self.last_cursor_sig = snapshot_cursor_signature(&self.snapshot);
         self.worker = Some(worker);
         self.initial_layout_done = false;
         self.pending_resize = None;
@@ -171,6 +374,7 @@ impl TerminalPaneView {
                         };
                         if worker.take_dirty() {
                             pane.snapshot = worker.latest_snapshot();
+                            pane.sync_workbench_overlays_if_changed(cx);
                             cx.notify();
                         }
                     })
@@ -194,6 +398,9 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         let blink_changed = self.terminal_settings.cursor_blink != terminal_settings.cursor_blink
+            || self.terminal_settings.cursor_blink_style != terminal_settings.cursor_blink_style
+            || self.terminal_settings.cursor_blink_rate_ms
+                != terminal_settings.cursor_blink_rate_ms
             || self.motion.cursor_tick_interval != motion.cursor_tick_interval
             || self.motion.smooth_cursor_breathing != motion.smooth_cursor_breathing;
 
@@ -204,6 +411,7 @@ impl TerminalPaneView {
         self.reduce_motion = cx.reduce_motion();
 
         if blink_changed {
+            self.cursor_phase_start = Instant::now();
             self.sync_blink_timer(cx);
         }
         cx.notify();
@@ -293,6 +501,7 @@ impl TerminalPaneView {
 
         if scrolled_back {
             self.snapshot = worker.latest_snapshot();
+            self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
     }
@@ -305,53 +514,70 @@ impl TerminalPaneView {
 
     pub fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
         if let Some(worker) = &self.worker {
-            worker.with_engine(|engine| engine.clear_scrollback());
+            worker.with_engine(pawsh_term::TerminalEngine::clear_scrollback);
             self.snapshot = worker.latest_snapshot();
+            self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
     }
 
     pub fn scroll_page_up(&mut self, cx: &mut Context<Self>) {
         if let Some(worker) = &self.worker {
-            worker.with_engine(|engine| engine.scroll_page_up());
+            worker.with_engine(pawsh_term::TerminalEngine::scroll_page_up);
             self.snapshot = worker.latest_snapshot();
+            self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
     }
 
     pub fn scroll_page_down(&mut self, cx: &mut Context<Self>) {
         if let Some(worker) = &self.worker {
-            worker.with_engine(|engine| engine.scroll_page_down());
+            worker.with_engine(pawsh_term::TerminalEngine::scroll_page_down);
             self.snapshot = worker.latest_snapshot();
+            self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
     }
 
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         if let Some(worker) = &self.worker {
-            worker.with_engine(|engine| engine.scroll_to_bottom());
+            worker.with_engine(pawsh_term::TerminalEngine::scroll_to_bottom);
             self.snapshot = worker.latest_snapshot();
+            self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
+        }
+    }
+
+    /// Resolves the effective [`CursorBlinkStyle`] honoring both `cursor_blink_style` and
+    /// legacy `cursor_blink == false`.
+    #[inline]
+    fn effective_blink_style(&self) -> CursorBlinkStyle {
+        if self.terminal_settings.cursor_blink {
+            self.terminal_settings.cursor_blink_style
+        } else {
+            CursorBlinkStyle::Solid
         }
     }
 
     /// Starts or cancels the per-pane cursor blink timer.
     ///
-    /// Runs ONLY when this pane is focused, visible, `cursor_blink == true`, and OS
-    /// `reduce_motion` is disabled. Uses `MotionPolicy::cursor_tick_interval` (`530ms` binary
-    /// blink in Core-only mode; `33ms` smooth breathing when `pawsh.motion` is active).
+    /// Runs ONLY when this pane is focused, visible, `effective_blink_style()` is blinking
+    /// (`Solid` schedules **0** background timers), and OS `reduce_motion` is disabled.
     fn sync_blink_timer(&mut self, cx: &mut Context<Self>) {
-        let should_run = self.is_focused
-            && self.is_visible
-            && self.terminal_settings.cursor_blink
-            && !self.reduce_motion;
+        let style = self.effective_blink_style();
+        let rate_ms = self.terminal_settings.cursor_blink_rate_ms;
 
-        if !should_run {
+        if !self.is_focused || !self.is_visible || self.reduce_motion {
             self.blink_task = None;
             return;
         }
 
-        let interval = self.motion.cursor_tick_interval.max(Duration::from_millis(16));
+        let Some(interval) = style.tick_interval(rate_ms) else {
+            // `CursorBlinkStyle::Solid` -> 0 idle wakeups!
+            self.blink_task = None;
+            return;
+        };
+
         let task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(interval).await;
@@ -359,7 +585,7 @@ impl TerminalPaneView {
                     .update(cx, |pane, cx| {
                         if !pane.is_focused
                             || !pane.is_visible
-                            || !pane.terminal_settings.cursor_blink
+                            || !pane.effective_blink_style().is_blinking()
                             || cx.reduce_motion()
                         {
                             return;
@@ -566,7 +792,7 @@ impl TerminalPaneView {
         }
     }
 
-    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_selection(&mut self, cx: &mut Context<Self>) {
         if self.dragging_selection {
             self.dragging_selection = false;
             self.last_drag_cell = None;
@@ -576,7 +802,12 @@ impl TerminalPaneView {
             {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
+            cx.notify();
         }
+    }
+
+    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_selection(cx);
     }
 
     fn on_scroll_wheel(
@@ -633,6 +864,114 @@ impl TerminalPaneView {
 
         worker.with_engine(|engine| engine.scroll_lines(delta_lines));
         self.snapshot = worker.latest_snapshot();
+        self.sync_workbench_overlays_if_changed(cx);
+        cx.notify();
+    }
+
+    fn on_external_paths_hover(
+        &mut self,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was_hovering = self.is_file_drag_over;
+        self.is_file_drag_over = true;
+
+        // Keep `is_file_drag_over` steady while the user holds files stationary over this pane
+        // (`cx.has_active_drag()` + cursor inside pane bounds), clearing promptly once the drag
+        // leaves the pane or finishes without dropping.
+        if !was_hovering || self.drag_clear_task.is_none() {
+            let pane_id = self.pane_id;
+            let session_id = self.session_id;
+            let on_hover = self.on_file_hover.clone();
+            let window_handle = window.window_handle();
+            self.drag_clear_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(180))
+                        .await;
+                    let mut keep_watching = false;
+                    let ok = window_handle
+                        .update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |pane, cx| {
+                                if !pane.is_file_drag_over {
+                                    return;
+                                }
+                                let still_dragging = cx.has_active_drag();
+                                let cursor_inside = pane
+                                    .bounds_cell
+                                    .get()
+                                    .contains(&window.mouse_position());
+                                if still_dragging && cursor_inside {
+                                    keep_watching = true;
+                                } else {
+                                    pane.is_file_drag_over = false;
+                                    pane.drag_clear_task = None;
+                                    if let Some(cb) = &on_hover {
+                                        cb(pane_id, session_id, false, 0, window, cx);
+                                    }
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .is_ok();
+                    if !ok || !keep_watching {
+                        break;
+                    }
+                }
+            }));
+        }
+
+        if !was_hovering {
+            if let Some(cb) = &self.on_file_hover {
+                cb(self.pane_id, self.session_id, true, count, window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn on_external_paths_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drag_clear_task = None;
+        let was_hovering = self.is_file_drag_over;
+        self.is_file_drag_over = false;
+        if was_hovering
+            && let Some(cb) = &self.on_file_hover
+        {
+            cb(self.pane_id, self.session_id, false, 0, window, cx);
+        }
+
+        let dropped: Vec<_> = paths.paths().to_vec();
+        if dropped.is_empty() {
+            cx.notify();
+            return;
+        }
+
+        if self.is_local {
+            let escaped = dropped
+                .iter()
+                .map(|p| shell_quote_local_path(p))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !escaped.is_empty() {
+                self.send_input(&TerminalInputEvent::Paste(escaped), cx);
+            }
+        } else {
+            (self.action_sink)(
+                HostAction::ExternalFilesDropped {
+                    pane_id: self.pane_id,
+                    session_id: self.session_id,
+                    paths: dropped,
+                },
+                window,
+                cx,
+            );
+        }
         cx.notify();
     }
 }
@@ -641,15 +980,53 @@ impl Render for TerminalPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font_bundle = self.ensure_font_bundle(window);
         let reduce_motion = cx.reduce_motion();
-        let cursor_alpha = if self.terminal_settings.cursor_blink {
-            self.motion
-                .cursor_opacity_at(self.cursor_phase_start.elapsed().as_secs_f32(), reduce_motion)
-        } else {
-            1.0
-        };
+        let blink_style = self.effective_blink_style();
+        let cursor_alpha = blink_style.opacity_at(
+            self.cursor_phase_start.elapsed().as_secs_f32(),
+            self.terminal_settings.cursor_blink_rate_ms,
+            reduce_motion,
+        );
 
         let weak = cx.weak_entity();
         let app_handle = cx.to_async();
+
+        // Compute responsive Light/Dark-aware background watermark painted behind terminal text.
+        let watermark = self.active_env_style.as_ref().and_then(|env_style| {
+            let text = env_style.watermark_text.as_deref()?.trim();
+            if text.is_empty() || env_style.watermark_opacity <= 0.001 {
+                return None;
+            }
+            let clamped = env_style.clamped();
+            let base_rgb = clamped
+                .border_color
+                .or(clamped.titlebar_tint)
+                .unwrap_or(self.theme.palette.colors.accent);
+            let (wm_rgb, wm_alpha) = if self.theme.palette.is_light {
+                (
+                    base_rgb.lerp(RgbColor::new(24, 28, 42), 0.30),
+                    (clamped.watermark_opacity * 1.45).clamp(0.05, 0.14),
+                )
+            } else {
+                (base_rgb, clamped.watermark_opacity.clamp(0.03, 0.14))
+            };
+            Some((SharedString::from(text.to_string()), rgb_to_hsla(wm_rgb, wm_alpha)))
+        });
+
+        let scrollbar_right_inset = self
+            .active_env_style
+            .as_ref()
+            .filter(|s| s.border_color.is_some() && s.border_width_px > 0.1)
+            .map_or(0.0, |s| s.border_width_px.clamp(1.0, 4.0) + 1.0);
+
+        let on_selection_end: Option<SelectionEndCallback> = self.dragging_selection.then(|| {
+            let end_weak = cx.weak_entity();
+            let cb: SelectionEndCallback = Rc::new(move |_window: &mut Window, cx: &mut gpui::App| {
+                let _ = end_weak.update(cx, |pane, cx| {
+                    pane.finish_selection(cx);
+                });
+            });
+            cb
+        });
 
         let canvas = TerminalCanvas::new(
             ElementId::from(("terminal-canvas", self.pane_id.as_u64())),
@@ -657,13 +1034,18 @@ impl Render for TerminalPaneView {
             Arc::clone(&self.theme),
             font_bundle,
             self.terminal_settings.cursor_style,
-            self.terminal_settings.cursor_blink,
+            blink_style.is_blinking(),
             self.bold_as_bright,
             Rc::clone(&self.cache),
             Rc::clone(&self.bounds_cell),
         )
         .focused(self.is_focused)
         .cursor_opacity(cursor_alpha)
+        .cursor_rect_cell(Rc::clone(&self.cursor_rect_cell))
+        .highlighter(self.highlighter.clone())
+        .watermark(watermark)
+        .scrollbar_right_inset(scrollbar_right_inset)
+        .on_selection_end(on_selection_end)
         .on_resize(move |measured| {
             let weak = weak.clone();
             let app_handle = app_handle.clone();
@@ -676,16 +1058,80 @@ impl Render for TerminalPaneView {
                 .detach();
         });
 
-        div()
+        let drag_border_color = self.theme.accent;
+        let drag_bg_tint = rgb_to_hsla(self.theme.palette.colors.accent, 0.06);
+
+        let mut root = div()
             .id(ElementId::from(("terminal-pane", self.pane_id.as_u64())))
             .size_full()
             .relative()
             .overflow_hidden()
             .cursor(gpui::CursorStyle::IBeam)
+            .can_drop(|value, _, _| value.is::<ExternalPaths>())
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drag_bg_tint))
+            .on_drag_move::<ExternalPaths>(cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
+                let count = event.drag(cx).paths().len();
+                this.on_external_paths_hover(count, window, cx);
+            }))
+            .on_drop::<ExternalPaths>(cx.listener(Self::on_external_paths_drop))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
-            .child(canvas)
+            .child(canvas);
+
+        // Non-layout 2px perimeter drop highlight overlay (avoids shrinking canvas & triggering SIGWINCH).
+        if self.is_file_drag_over {
+            let bw = px(2.0);
+            root = root
+                .child(div().absolute().top_0().left_0().right_0().h(bw).bg(drag_border_color))
+                .child(div().absolute().bottom_0().left_0().right_0().h(bw).bg(drag_border_color))
+                .child(div().absolute().top(bw).bottom(bw).left_0().w(bw).bg(drag_border_color))
+                .child(div().absolute().top(bw).bottom(bw).right_0().w(bw).bg(drag_border_color));
+        }
+
+        root
+    }
+}
+
+#[cfg(test)]
+mod overlay_sync_tests {
+    use super::*;
+    use pawsh_core::{CommandBlockId, CommandBlockState};
+
+    fn sample_span(id: u64, top: u16, bottom: u16, collapsed: bool) -> CommandBlockVisualSpan {
+        CommandBlockVisualSpan {
+            id: CommandBlockId(id),
+            start_row: top,
+            end_row: bottom,
+            state: CommandBlockState::Finished { exit_code: Some(0) },
+            duration_ms: Some(12),
+            started_at_unix_ms: 0,
+            collapsed,
+            hidden_lines: if collapsed { 5 } else { 0 },
+            command_preview: Arc::from("ls -la"),
+        }
+    }
+
+    #[test]
+    fn visible_blocks_fingerprint_tracks_scroll_collapse_and_empty_transitions() {
+        assert_eq!(visible_blocks_fingerprint(&[]), 0);
+
+        let a = vec![sample_span(1, 0, 4, false)];
+        let fp_a = visible_blocks_fingerprint(&a);
+        assert_ne!(fp_a, 0);
+
+        // Scrolling shifts rows -> fingerprint changes!
+        let scrolled = vec![sample_span(1, 1, 5, false)];
+        let fp_scrolled = visible_blocks_fingerprint(&scrolled);
+        assert_ne!(fp_scrolled, fp_a);
+
+        // Collapsing changes fingerprint!
+        let collapsed = vec![sample_span(1, 1, 1, true)];
+        let fp_collapsed = visible_blocks_fingerprint(&collapsed);
+        assert_ne!(fp_collapsed, fp_scrolled);
+
+        // Scrolling completely out of view returns to 0 -> triggers ghost-overlay cleanup!
+        assert_eq!(visible_blocks_fingerprint(&[]), 0);
     }
 }

@@ -8,10 +8,13 @@ use pawsh_app::workbench::actions::{CORE_OWNER_ID, register_core_commands};
 use pawsh_app::workbench::state::{CoreSessionMeta, CoreState, layout_leaves};
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{
-    BackdropMode, PaneId, SessionId, SessionTarget, SplitDirection, TerminalSize, ThemePalette,
+    BackdropMode, PaneId, RgbColor, SessionId, SessionTarget, SplitDirection, TerminalSize,
+    ThemePalette, ThemeTone, adapt_accent_for_tone, contrast_ratio,
 };
 use pawsh_plugin_api::PluginHost;
-use pawsh_ui::{MotionPolicy, ResolvedTheme, UiExtensionRegistry};
+use pawsh_ui::{
+    MotionPolicy, ResolvedTheme, UiExtensionRegistry, accent_foreground_rgb, rgb_to_hsla,
+};
 use std::path::PathBuf;
 
 fn temp_config_dir(name: &str) -> PathBuf {
@@ -41,7 +44,7 @@ fn core_only_mode_has_zero_plugin_overhead_and_preserves_sessions() {
     assert!(host.commands().all().iter().all(|c| c.owner.as_str() == CORE_OWNER_ID));
     assert!(!ui_ext.has_bottom_bar());
     assert!(!ui_ext.has_surface_decorator());
-    assert!(ui_ext.settings_tabs().is_empty());
+    assert_eq!(ui_ext.settings_tabs(), []);
 
     // Core defaults: opaque surface, static Core theme, instant 0ms motion.
     let resolved = ui_ext.resolve_appearance();
@@ -88,6 +91,36 @@ fn core_only_mode_has_zero_plugin_overhead_and_preserves_sessions() {
     assert!(sessions.contains(&s2));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn core_only_resolve_appearance_for_adapts_system_accent_and_accent_fg() {
+    let ui_ext = UiExtensionRegistry::new();
+
+    // Bright yellow on Dark stays vibrant with dark ink button text; on Light clamps <= 0.42
+    let yellow = RgbColor::from_u32(0xFFCC00);
+    let dark_yellow = ui_ext.resolve_appearance_for(ThemeTone::Dark, Some(yellow));
+    assert!(!dark_yellow.palette.is_light);
+    assert_eq!(dark_yellow.palette.colors.accent, yellow);
+    assert_eq!(dark_yellow.accent, rgb_to_hsla(yellow, 1.0));
+    assert_eq!(dark_yellow.accent_fg, rgb_to_hsla(RgbColor::BLACK, 1.0));
+
+    let light_yellow = ui_ext.resolve_appearance_for(ThemeTone::Light, Some(yellow));
+    let expected_light_yellow = adapt_accent_for_tone(yellow, ThemeTone::Light);
+    assert!(light_yellow.palette.is_light);
+    assert_eq!(light_yellow.palette.colors.accent, expected_light_yellow);
+    assert!(
+        contrast_ratio(
+            accent_foreground_rgb(light_yellow.palette.colors.accent),
+            light_yellow.palette.colors.accent,
+        ) >= 4.5
+    );
+
+    // Mid-dark Windows blue uses crisp white button text across both tones
+    let win_blue = RgbColor::from_u32(0x0078D4);
+    let dark_blue = ui_ext.resolve_appearance_for(ThemeTone::Dark, Some(win_blue));
+    assert_eq!(dark_blue.palette.colors.accent, win_blue);
+    assert_eq!(dark_blue.accent_fg, rgb_to_hsla(RgbColor::WHITE, 1.0));
 }
 
 #[test]
@@ -156,7 +189,7 @@ username = "deploy"
         .and_then(|v| v.as_table())
         .expect("migrated pawsh.status_bar settings");
     assert_eq!(
-        status_cfg.get("visible").and_then(|v| v.as_bool()),
+        status_cfg.get("visible").and_then(toml::Value::as_bool),
         Some(false)
     );
 
@@ -165,7 +198,7 @@ username = "deploy"
         .raw_settings("pawsh.ssh")
         .and_then(|v| v.as_table())
         .expect("migrated pawsh.ssh settings");
-    assert_eq!(ssh_cfg.get("sidebar_open").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(ssh_cfg.get("sidebar_open").and_then(toml::Value::as_bool), Some(true));
     assert_eq!(
         ssh_cfg
             .get("hosts")
@@ -194,15 +227,39 @@ username = "deploy"
     feature = "plugin-themes",
     feature = "plugin-window-effects",
     feature = "plugin-command-palette",
-    feature = "plugin-motion"
+    feature = "plugin-motion",
+    feature = "plugin-telemetry",
+    feature = "plugin-broadcast",
+    feature = "plugin-command-blocks",
+    feature = "plugin-intellisense",
+    feature = "plugin-highlighter",
+    feature = "plugin-ssh-tunnels",
+    feature = "plugin-sftp",
+    feature = "plugin-scp",
+    feature = "plugin-env-isolation"
 ))]
 mod full_plugin_suite {
     use super::*;
+    use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER};
+    use pawsh_app::session_manager::create_shared_io_runtime;
+    use pawsh_app::terminal_pane::prep::CachedRowVisual;
+    use pawsh_app::terminal_pane::prep::bench_prep::HeadlessPanePrep;
+    use pawsh_app::workspace_hub::WorkspaceHubState;
     use pawsh_config::PluginsConfig;
-    use pawsh_core::{PluginId, SurfaceStyle};
-    use pawsh_plugin_api::PluginState;
+    use pawsh_core::{
+        CompactCell, CursorBlinkStyle, CursorState, I18nRegistry, Locale, LogRotationConfig,
+        NonBlockingLogSink, PluginId, RowFlags, SurfaceStyle, TerminalModeFlags, TerminalRow,
+        TerminalSnapshot,
+    };
+    use pawsh_plugin_api::{
+        AsyncRuntimeService, HostEvent, PluginState, RemoteCommandRunner, WorkspaceHub,
+    };
+    use pawsh_term::TerminalEngine;
+    use rustc_hash::FxHasher;
+    use std::hash::{Hash, Hasher};
+    use std::sync::Arc;
 
-    const ALL_PLUGIN_IDS: [&str; 7] = [
+    const ALL_PLUGIN_IDS: [&str; 16] = [
         "pawsh.themes",
         "pawsh.window_effects",
         "pawsh.motion",
@@ -210,29 +267,92 @@ mod full_plugin_suite {
         "pawsh.status_bar",
         "pawsh.ssh",
         "pawsh.command_palette",
+        "pawsh.telemetry",
+        "pawsh.broadcast",
+        "pawsh.command_blocks",
+        "pawsh.intellisense",
+        "pawsh.highlighter",
+        "pawsh.ssh_tunnels",
+        "pawsh.sftp",
+        "pawsh.scp",
+        "pawsh.env_isolation",
     ];
 
-    #[test]
-    fn all_seven_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
-        let root = temp_config_dir("full-suite");
-        let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
-        assert_eq!(domain_plugins.len(), 7);
-        assert_eq!(ui_plugins.len(), 7);
+    fn make_ascii_test_row(text: &str, cols: usize, generation: u64) -> Arc<TerminalRow> {
+        let mut cells = vec![CompactCell::blank(); cols];
+        let mut hasher = FxHasher::default();
+        let mut last_vis = None;
+        for (i, ch) in text.chars().enumerate() {
+            if i < cols {
+                cells[i].ch = ch;
+            }
+        }
+        for (col, cell) in cells.iter().enumerate() {
+            cell.ch.hash(&mut hasher);
+            cell.fg.raw_bits().hash(&mut hasher);
+            cell.bg.raw_bits().hash(&mut hasher);
+            cell.flags.bits().hash(&mut hasher);
+            if cell.ch != ' ' {
+                last_vis = Some(col as u16);
+            }
+        }
+        Arc::new(TerminalRow {
+            generation,
+            content_hash: hasher.finish(),
+            cells: cells.into_boxed_slice(),
+            extras: None,
+            last_visible_col: last_vis,
+            row_flags: RowFlags::ASCII_ONLY,
+        })
+    }
 
-        let mut host = PluginHost::new();
+    #[test]
+    fn all_sixteen_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
+        let root = temp_config_dir("full-suite-16");
+        let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
+        assert_eq!(domain_plugins.len(), 16);
+        assert_eq!(ui_plugins.len(), 16);
+
+        let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
+        i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+        let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
         register_core_commands(host.commands_mut());
         let core_cmd_count = host.commands().all().len();
+
+        // Register Core runtime services before activating plugins.
+        let rt = create_shared_io_runtime().expect("create io runtime");
+        let hub = Arc::new(WorkspaceHubState::new());
+        let hub_trait: Arc<dyn WorkspaceHub> = hub;
+        host.services()
+            .register_core(Arc::new(AsyncRuntimeService(rt.handle().clone())));
+        host.services().register_core(Arc::new(hub_trait));
 
         for plugin in domain_plugins {
             host.register(plugin).expect("register built-in plugin");
         }
-        assert_eq!(host.total_count(), 7);
+        assert_eq!(host.total_count(), 16);
         assert_eq!(host.active_count(), 0);
 
-        // Verify paired UI plugins expose expected extension points before/after activation.
-        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.status_bar" && u.provides_bottom_bar_shell()));
-        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.themes" && u.settings_tabs().len() == 2));
-        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.window_effects" && u.settings_tabs().len() == 1));
+        // Verify paired UI plugins expose expected extension points.
+        assert!(
+            ui_plugins
+                .iter()
+                .any(|u| u.id().as_str() == "pawsh.status_bar" && u.provides_bottom_bar_shell())
+        );
+        assert!(
+            ui_plugins
+                .iter()
+                .any(|u| u.id().as_str() == "pawsh.themes" && u.settings_tabs().len() == 2)
+        );
+        assert!(
+            ui_plugins
+                .iter()
+                .any(|u| u.id().as_str() == "pawsh.window_effects" && u.settings_tabs().len() == 1)
+        );
+        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.highlighter"));
+        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.env_isolation"));
+        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.sftp"));
+        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.ssh_tunnels"));
 
         // Verify CLI flags registered at init() cover all plugin switches.
         let registered_flags: Vec<&str> = host.cli_flags().iter().map(|f| f.flag).collect();
@@ -250,22 +370,32 @@ mod full_plugin_suite {
             );
         }
 
-        // 1. Activate all 7 plugins.
+        // 1. Activate all 16 plugins.
         let cfg = PluginsConfig::default();
         host.activate_configured(&cfg, &root);
-        assert_eq!(host.active_count(), 7);
+        assert_eq!(host.active_count(), 16);
         for id in ALL_PLUGIN_IDS {
-            assert_eq!(host.state_of(&PluginId::new(id)), Some(PluginState::Active));
+            assert_eq!(
+                host.state_of(&PluginId::new(id)),
+                Some(PluginState::Active),
+                "plugin {id} failed to activate"
+            );
         }
 
-        // Verify key domain contributions are live.
+        // Verify cross-plugin ServiceRegistry wiring (`WorkspaceHub`, `AsyncRuntimeService`, `RemoteCommandRunner`).
+        assert!(host.services().get::<AsyncRuntimeService>().is_some());
+        assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
+        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_some());
         assert!(host.transport_provider("ssh").is_some());
         assert!(!host.quick_connect_providers().is_empty());
-        assert!(host.commands().all().len() > core_cmd_count + 10);
+        assert!(host.commands().all().len() > core_cmd_count + 20);
         assert!(!host.hook_mask().is_empty());
 
         // Verify Themes, Window Effects, and Motion UI providers return rich non-core defaults when active.
-        let themes_ui = ui_plugins.iter().find(|u| u.id().as_str() == "pawsh.themes").unwrap();
+        let themes_ui = ui_plugins
+            .iter()
+            .find(|u| u.id().as_str() == "pawsh.themes")
+            .unwrap();
         assert!(themes_ui.provide_theme_palette().is_some());
         let fx_ui = ui_plugins
             .iter()
@@ -275,51 +405,58 @@ mod full_plugin_suite {
         fx_ui.decorate_surface(&mut decorated);
         assert_eq!(decorated.backdrop_mode, BackdropMode::Acrylic);
 
-        // 2. Toggle EACH plugin OFF individually and verify exact purge + zero blast radius.
+        // 2. Toggle EACH of the 16 plugins OFF individually and verify exact purge + zero blast radius.
         for target_id in ALL_PLUGIN_IDS {
             let pid = PluginId::new(target_id);
             host.deactivate_plugin(&pid)
                 .expect("deactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Inactive));
-            assert_eq!(host.active_count(), 6);
+            assert_eq!(host.active_count(), 15);
 
-            // Specific contribution checks while target_id is OFF:
             if target_id == "pawsh.ssh" {
                 assert!(host.transport_provider("ssh").is_none());
                 assert!(host.quick_connect_providers().is_empty());
+                assert!(
+                    host.services().get::<Arc<dyn RemoteCommandRunner>>().is_none(),
+                    "deactivating pawsh.ssh must auto-purge RemoteCommandRunner"
+                );
+                // Core services remain untouched.
+                assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
+                assert!(host.services().get::<AsyncRuntimeService>().is_some());
             } else {
-                // Every non-SSH toggle leaves SSH transport intact!
                 assert!(host.transport_provider("ssh").is_some());
+                assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_some());
             }
 
-            // No commands owned by the disabled plugin remain in CommandRegistry.
             assert!(
                 host.commands().all().iter().all(|c| c.owner != pid),
                 "disabled plugin {target_id} left stale commands"
             );
 
-            // Re-enable target plugin live and confirm clean recovery.
             host.activate_plugin(&pid, &cfg, &root)
                 .expect("reactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Active));
-            assert_eq!(host.active_count(), 7);
+            assert_eq!(host.active_count(), 16);
         }
 
-        // 3. Disable ALL 7 plugins -> pure Core-Only Mode!
+        // 3. Disable ALL 16 plugins -> pure Core-Only Mode!
         host.deactivate_all();
         assert_eq!(host.active_count(), 0);
         assert!(host.hook_mask().is_empty());
         assert!(host.transport_provider("ssh").is_none());
         assert!(host.quick_connect_providers().is_empty());
+        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_none());
+        assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
         assert_eq!(host.commands().all().len(), core_cmd_count);
         for id in ALL_PLUGIN_IDS {
             assert_eq!(host.state_of(&PluginId::new(id)), Some(PluginState::Inactive));
         }
 
-        // 4. Re-enable all 7 plugins live -> full functionality returns cleanly.
+        // 4. Re-enable all 16 plugins live -> full functionality returns cleanly.
         host.activate_configured(&cfg, &root);
-        assert_eq!(host.active_count(), 7);
+        assert_eq!(host.active_count(), 16);
         assert!(host.transport_provider("ssh").is_some());
+        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_some());
 
         // 5. Clean shutdown.
         host.shutdown_all();
@@ -327,5 +464,397 @@ mod full_plugin_suite {
         assert!(host.hook_mask().is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unified_i18n_en_and_zh_cn_live_switching_covers_core_and_plugins() {
+        let root = temp_config_dir("i18n-all-16");
+        let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
+        i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+        let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
+
+        let (domain_plugins, _) = create_builtin_plugins(&root);
+        for plugin in domain_plugins {
+            host.register(plugin).expect("register plugin");
+        }
+        host.activate_configured(&PluginsConfig::default(), &root);
+
+        // Verify representative EN keys resolve cleanly across Core + ALL 16 plugins.
+        let probe_keys = [
+            "core.preferences",
+            "core.language.section",
+            "core.cursor.blink.smooth_fade",
+            "core.logging.open_dir",
+            "cmd.core.new_window.title",
+            "themes.tab.themes",
+            "window_effects.tab.acrylic",
+            "motion.plugin.name",
+            "split_panes.zoomed",
+            "status_bar.no_session",
+            "palette.section.commands",
+            "ssh.settings.sec_reconnect",
+            "telemetry.tab.title",
+            "broadcast.titlebar.label",
+            "command_blocks.tab.title",
+            "intellisense.settings.tab_label",
+            "highlighter.tab.title",
+            "cmd.pawsh.highlighter.toggle.title",
+            "cmd.intellisense.trigger.title",
+            "ssh_tunnels.title",
+            "sftp.title",
+            "scp.tab.title",
+            "env_isolation.tab.title",
+        ];
+
+        let en_snap = i18n.snapshot();
+        for key in probe_keys {
+            let val = en_snap.t(key);
+            assert_ne!(
+                val.as_ref(),
+                key,
+                "missing English translation for key `{key}`"
+            );
+        }
+
+        // Switch live to Simplified Chinese (`zh-CN`) and verify translations update!
+        let rev_before = i18n.revision();
+        let rev_after = i18n.set_locale(Locale::ZhCn);
+        assert!(rev_after > rev_before);
+
+        let zh_snap = i18n.snapshot();
+        assert_eq!(zh_snap.locale(), Locale::ZhCn);
+        for key in probe_keys {
+            let en_val = en_snap.t(key);
+            let zh_val = zh_snap.t(key);
+            assert_ne!(
+                zh_val.as_ref(),
+                key,
+                "missing zh-CN translation for key `{key}`"
+            );
+            assert_ne!(
+                zh_val.as_ref(),
+                en_val.as_ref(),
+                "expected localized zh-CN translation to differ from EN for `{key}`"
+            );
+        }
+
+        // Fallback to key itself when missing.
+        assert_eq!(zh_snap.t("nonexistent.demo.key"), "nonexistent.demo.key");
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn follow_system_light_dark_theme_and_cursor_blink_invariants() {
+        let root = temp_config_dir("follow-system-theme");
+
+        // Core-only light & dark palettes are distinct.
+        let dark_core = ThemePalette::core_default();
+        let light_core = ThemePalette::core_light_default();
+        assert!(!dark_core.is_light);
+        assert!(light_core.is_light);
+        assert_ne!(dark_core.colors.term_bg, light_core.colors.term_bg);
+
+        // `pawsh-plugin-themes` resolves distinct Light vs Dark palettes when activated in FollowSystem mode.
+        let themes_dir = pawsh_plugin_themes::default_themes_dir(&root);
+        let (themes_domain, themes_ui) = pawsh_plugin_themes::create_plugin(themes_dir);
+        let mut host = PluginHost::new();
+        host.register(themes_domain).expect("register themes");
+        let mut cfg = PluginsConfig::default();
+        cfg.set_raw(
+            "pawsh.themes",
+            toml::toml! {
+                follow_system = true
+                light_theme_id = "pawsh-porcelain"
+                dark_theme_id = "pawsh-obsidian"
+            }
+            .into(),
+        );
+        host.activate_configured(&cfg, &root);
+
+        let dark_p = themes_ui
+            .provide_theme_palette_for_tone(ThemeTone::Dark)
+            .expect("dark theme palette");
+        let light_p = themes_ui
+            .provide_theme_palette_for_tone(ThemeTone::Light)
+            .expect("light theme palette");
+        assert!(!dark_p.is_light);
+        assert!(light_p.is_light);
+        assert_ne!(dark_p.id, light_p.id);
+
+        // CursorBlinkStyle invariants: Solid schedules ZERO timers; blinking styles schedule timers.
+        assert!(CursorBlinkStyle::Solid.tick_interval(530).is_none());
+        assert_eq!(CursorBlinkStyle::Solid.opacity_at(0.75, 530, false), 1.0);
+        assert!(CursorBlinkStyle::StepBlink.tick_interval(530).is_some());
+        assert!(CursorBlinkStyle::SmoothFade.tick_interval(530).is_some());
+        assert!(CursorBlinkStyle::Pulse.tick_interval(530).is_some());
+        // Reduced motion keeps cursor steady at 1.0 across all styles.
+        for style in CursorBlinkStyle::ALL {
+            assert_eq!(style.opacity_at(0.6, 530, true), 1.0);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn system_accent_plugin_integration_updates_resolved_accent_and_fg_across_tones() {
+        let root = temp_config_dir("system-accent-themes");
+        let themes_dir = pawsh_plugin_themes::default_themes_dir(&root);
+        let (themes_domain, themes_ui) = pawsh_plugin_themes::create_plugin(themes_dir);
+
+        let mut host = PluginHost::new();
+        host.register(themes_domain).expect("register themes");
+        let mut cfg = PluginsConfig::default();
+        cfg.set_raw(
+            "pawsh.themes",
+            toml::toml! {
+                follow_system = true
+                use_system_accent = true
+                light_theme_id = "pawsh-porcelain"
+                dark_theme_id = "pawsh-obsidian"
+            }
+            .into(),
+        );
+        host.activate_configured(&cfg, &root);
+
+        // 1. Dispatch bright yellow OS accent -> Dark keeps vibrant yellow + dark accent_fg,
+        //    Light adapts luminance <= 0.42 while maintaining >= 4.5:1 accent_fg contrast.
+        let bright_yellow = RgbColor::from_u32(0xFFCC00);
+        let actions = host.dispatch_host_event(&HostEvent::SystemAccentChanged {
+            accent: Some(bright_yellow),
+        });
+        assert!(
+            !actions.is_empty(),
+            "SystemAccentChanged should trigger appearance refresh when use_system_accent = true"
+        );
+
+        let dark_yellow_palette = themes_ui
+            .provide_theme_palette_for_appearance(ThemeTone::Dark, None)
+            .expect("dark palette with cached OS accent");
+        let dark_yellow_theme =
+            ResolvedTheme::resolve(&dark_yellow_palette, &SurfaceStyle::core_opaque());
+        assert!(!dark_yellow_theme.palette.is_light);
+        assert_eq!(dark_yellow_theme.palette.colors.accent, bright_yellow);
+        assert_eq!(dark_yellow_theme.accent, rgb_to_hsla(bright_yellow, 1.0));
+        assert_eq!(dark_yellow_theme.accent_fg, rgb_to_hsla(RgbColor::BLACK, 1.0));
+
+        let light_yellow_palette = themes_ui
+            .provide_theme_palette_for_appearance(ThemeTone::Light, Some(bright_yellow))
+            .expect("light palette with adapted OS accent");
+        let light_yellow_theme =
+            ResolvedTheme::resolve(&light_yellow_palette, &SurfaceStyle::core_opaque());
+        let expected_light_yellow = adapt_accent_for_tone(bright_yellow, ThemeTone::Light);
+        assert!(light_yellow_theme.palette.is_light);
+        assert_eq!(
+            light_yellow_theme.palette.colors.accent,
+            expected_light_yellow
+        );
+        assert_eq!(
+            light_yellow_theme.accent,
+            rgb_to_hsla(expected_light_yellow, 1.0)
+        );
+        assert!(
+            contrast_ratio(
+                accent_foreground_rgb(light_yellow_theme.palette.colors.accent),
+                light_yellow_theme.palette.colors.accent,
+            ) >= 4.5
+        );
+
+        // 2. Dispatch mid-dark Windows blue -> both Dark & Light apply #0078D4 with white accent_fg.
+        let win_blue = RgbColor::from_u32(0x0078D4);
+        let _ = host.dispatch_host_event(&HostEvent::SystemAccentChanged {
+            accent: Some(win_blue),
+        });
+        for tone in [ThemeTone::Dark, ThemeTone::Light] {
+            let palette = themes_ui
+                .provide_theme_palette_for_appearance(tone, None)
+                .expect("palette after live SystemAccentChanged");
+            let resolved = ResolvedTheme::resolve(&palette, &SurfaceStyle::core_opaque());
+            assert_eq!(resolved.palette.colors.accent, win_blue);
+            assert_eq!(resolved.accent, rgb_to_hsla(win_blue, 1.0));
+            assert_eq!(resolved.accent_fg, rgb_to_hsla(RgbColor::WHITE, 1.0));
+        }
+
+        // 3. Dispatch extreme dark navy -> Dark tone lifts luminance >= 0.16; Light keeps raw navy.
+        let deep_navy = RgbColor::from_u32(0x001133);
+        let _ = host.dispatch_host_event(&HostEvent::SystemAccentChanged {
+            accent: Some(deep_navy),
+        });
+        let dark_navy_palette = themes_ui
+            .provide_theme_palette_for_appearance(ThemeTone::Dark, None)
+            .expect("dark palette with lifted navy");
+        let dark_navy_theme =
+            ResolvedTheme::resolve(&dark_navy_palette, &SurfaceStyle::core_opaque());
+        assert_eq!(
+            dark_navy_theme.palette.colors.accent,
+            adapt_accent_for_tone(deep_navy, ThemeTone::Dark)
+        );
+        assert!(
+            contrast_ratio(
+                accent_foreground_rgb(dark_navy_theme.palette.colors.accent),
+                dark_navy_theme.palette.colors.accent,
+            ) >= 4.5
+        );
+
+        let light_navy_palette = themes_ui
+            .provide_theme_palette_for_appearance(ThemeTone::Light, None)
+            .expect("light palette with raw deep navy");
+        let light_navy_theme =
+            ResolvedTheme::resolve(&light_navy_palette, &SurfaceStyle::core_opaque());
+        assert_eq!(light_navy_theme.palette.colors.accent, deep_navy);
+        assert_eq!(light_navy_theme.accent_fg, rgb_to_hsla(RgbColor::WHITE, 1.0));
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn row_highlighter_and_env_isolation_integrate_cleanly_with_canvas_prep() {
+        let root = temp_config_dir("hl-env-prep");
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+
+        // Construct and activate real `pawsh.highlighter` & `pawsh.env_isolation` plugins.
+        let (hl_domain, hl_ui) = pawsh_plugin_highlighter::create_plugin();
+        let (env_domain, env_ui) = pawsh_plugin_env_isolation::create_plugin();
+        let mut host = PluginHost::new();
+        host.register(hl_domain).expect("register highlighter");
+        host.register(env_domain).expect("register env isolation");
+        host.activate_configured(&PluginsConfig::default(), &root);
+
+        let highlighter = hl_ui
+            .provide_row_highlighter()
+            .expect("highlighter provides RowHighlighter when active");
+
+        let rows = vec![
+            make_ascii_test_row("2026-12-20 ERROR failed to connect to 10.0.0.1", 80, 1),
+            make_ascii_test_row("2026-12-20 WARN retrying handshake", 80, 2),
+            make_ascii_test_row("2026-12-20 INFO session ready", 80, 3),
+        ];
+        let snap = TerminalSnapshot {
+            size: TerminalSize::new(80, 3),
+            rows: rows.into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::empty(),
+            display_offset: 0,
+            history_size: 0,
+            title: None,
+            selection: None,
+            generation: 1,
+            damaged_rows_hint: 0b111,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
+        };
+
+        let s1 = prep.prepare_frame_with_highlighter(&snap, &theme, true, Some(highlighter.as_ref()));
+        assert_eq!(s1.tier1_builds, 3);
+        assert_eq!(s1.shape_calls, 0);
+        // Ensure row 0 stayed in Tier 1 AsciiDirect and received styled glyphs.
+        assert!(matches!(
+            prep.cache.prepared_rows()[0].as_ref(),
+            CachedRowVisual::AsciiDirect { .. }
+        ));
+
+        // Second frame with identical snapshot hits row slot cache 100% (0 builds).
+        let s2 = prep.prepare_frame_with_highlighter(&snap, &theme, true, Some(highlighter.as_ref()));
+        assert_eq!(s2.slot_hits, 3);
+        assert_eq!(s2.tier1_builds, 0);
+
+        // Verify `pawsh.env_isolation` resolves Prod / Staging / Dev styles cleanly.
+        let mut prod_target = SessionTarget::local_default();
+        prod_target.env_tag = Some("prod".to_string());
+        let prod_style = env_ui
+            .resolve_environment_style(&prod_target)
+            .expect("prod environment visual style");
+        assert_eq!(prod_style.id, "prod");
+        assert!(prod_style.require_broadcast_confirm);
+        assert!(prod_style.titlebar_tint.is_some());
+        assert!(prod_style.border_color.is_some());
+        assert!(prod_style.watermark_text.is_some());
+
+        let mut dev_target = SessionTarget::local_default();
+        dev_target.env_tag = Some("dev".to_string());
+        let dev_style = env_ui
+            .resolve_environment_style(&dev_target)
+            .expect("dev environment visual style");
+        assert_eq!(dev_style.id, "dev");
+        assert!(!dev_style.require_broadcast_confirm);
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn osc133_command_blocks_end_to_end_track_collapse_and_extract() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 1000);
+        let stream = concat!(
+            "\x1b]7;file://localhost/workspace/pawsh\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07echo hello-pawsh\r\n",
+            "\x1b]133;C\x07line 1\r\nline 2\r\nline 3\r\n",
+            "\x1b]133;D;0\x07",
+            "\x1b]133;A\x07$ \x1b]133;B\x07git st"
+        );
+        engine.process_bytes(stream.as_bytes());
+
+        assert_eq!(engine.cwd(), Some("/workspace/pawsh"));
+        assert_eq!(engine.active_line_before_cursor(), "git st");
+        assert!(engine.command_blocks().len() >= 2);
+
+        let first_id = engine.command_blocks()[0].id;
+        let cmd = engine
+            .extract_block_command(first_id)
+            .expect("extract command");
+        assert!(cmd.contains("echo hello-pawsh"), "got cmd: {cmd:?}");
+        let output = engine
+            .extract_block_output(first_id)
+            .expect("extract output");
+        assert!(output.contains("line 1") && output.contains("line 3"));
+
+        // Collapse block -> snapshot reflects collapsed summary span without mutating grid.
+        assert!(engine.toggle_block_collapsed(first_id));
+        let snap_collapsed = engine.sync_snapshot();
+        assert!(snap_collapsed.visible_blocks.iter().any(|b| b.id == first_id && b.collapsed));
+
+        // Expand block -> original output intact.
+        assert!(engine.toggle_block_collapsed(first_id));
+        let output_after = engine.extract_block_output(first_id).unwrap();
+        assert_eq!(output_after, output);
+    }
+
+    #[test]
+    fn non_blocking_rotating_file_logging_writes_rotates_and_flushes() {
+        let dir = temp_config_dir("logging-rotation");
+        let (sink, guard) = NonBlockingLogSink::new(LogRotationConfig {
+            dir: dir.clone(),
+            file_prefix: "pawsh".to_string(),
+            max_file_bytes: 512,
+            max_files: 3,
+            channel_capacity: 256,
+        })
+        .expect("init non-blocking log sink");
+
+        for i in 0..40 {
+            let line = format!("2026-12-20T12:00:00Z INFO pawsh::test record={i:03} payload=abcdefghij\n");
+            assert!(sink.try_enqueue_bytes(line.as_bytes()));
+        }
+        guard.flush();
+
+        let stats = sink.stats().snapshot();
+        assert_eq!(stats.records_written, 40);
+        assert!(stats.bytes_written > 1500);
+        assert!(stats.rotations >= 1, "expected at least one size rotation");
+
+        let log_files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".log"))
+            .collect();
+        assert!(!log_files.is_empty());
+        assert!(log_files.len() <= 3, "expected <= max_files (3) retained log files");
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

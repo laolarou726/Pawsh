@@ -1,0 +1,291 @@
+//! Process-wide non-blocking rotating file logging runtime (`LogRuntime`) for `pawsh-app`.
+//!
+//! Connects [`pawsh_core::NonBlockingLogSink`] into `tracing_subscriber` alongside a
+//! dynamically reloadable [`EnvFilter`] so users can adjust log levels or toggle file
+//! logging live from `Preferences -> Terminal -> Application Logging` without restarting
+//! and with zero blocking disk I/O on the GPUI UI thread or PTY workers.
+
+use parking_lot::Mutex;
+use pawsh_config::LogConfig;
+use pawsh_core::{LogGuard, LogLevel, LogStatsSnapshot, NonBlockingLogSink, NonBlockingLogWriter};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Registry, fmt, reload};
+
+/// Wrapper around [`NonBlockingLogSink`] that gates file writes through a single relaxed
+/// [`AtomicBool`] so disabling file logging live drops to a 1ns no-op without tearing down
+/// the global `tracing` subscriber.
+#[derive(Clone)]
+struct ToggleableLogSink {
+    enabled: Arc<AtomicBool>,
+    inner: NonBlockingLogSink,
+}
+
+enum ToggleableLogWriter {
+    Active(NonBlockingLogWriter),
+    Noop,
+}
+
+impl Write for ToggleableLogWriter {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Active(writer) => writer.write(buf),
+            Self::Noop => Ok(buf.len()),
+        }
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Active(writer) => writer.flush(),
+            Self::Noop => Ok(()),
+        }
+    }
+}
+
+impl<'a> MakeWriter<'a> for ToggleableLogSink {
+    type Writer = ToggleableLogWriter;
+
+    #[inline]
+    fn make_writer(&'a self) -> Self::Writer {
+        if self.enabled.load(Ordering::Relaxed) {
+            ToggleableLogWriter::Active(self.inner.make_writer())
+        } else {
+            ToggleableLogWriter::Noop
+        }
+    }
+}
+
+/// Process-lifetime logging handle owning the [`LogGuard`] background writer thread and
+/// hot-reloadable [`EnvFilter`] handle.
+pub struct LogRuntime {
+    log_dir: PathBuf,
+    enabled: Arc<AtomicBool>,
+    reload_handle: Option<reload::Handle<EnvFilter, Registry>>,
+    sink: Option<NonBlockingLogSink>,
+    guard: Mutex<Option<LogGuard>>,
+}
+
+impl std::fmt::Debug for LogRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LogRuntime")
+            .field("log_dir", &self.log_dir)
+            .field("enabled", &self.enabled.load(Ordering::Relaxed))
+            .field("has_reload", &self.reload_handle.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LogRuntime {
+    /// Creates an inert fallback runtime (used in unit tests or when `tracing` was already
+    /// initialized by another harness).
+    pub fn noop(log_dir: PathBuf, enabled: bool) -> Arc<Self> {
+        Arc::new(Self {
+            log_dir,
+            enabled: Arc::new(AtomicBool::new(enabled)),
+            reload_handle: None,
+            sink: None,
+            guard: Mutex::new(None),
+        })
+    }
+
+    /// Initializes the global `tracing_subscriber` with a non-blocking rotating file sink
+    /// and a hot-reloadable [`EnvFilter`].
+    ///
+    /// Safe to call even if `NonBlockingLogSink` cannot create the log directory or if a
+    /// global subscriber was already installed (falls back gracefully without panicking).
+    pub fn init(cfg: &LogConfig, config_root: &Path) -> Arc<Self> {
+        let clamped = cfg.clamped();
+        let rot_cfg = clamped.to_rotation_config(config_root);
+        let log_dir = rot_cfg.dir.clone();
+        let enabled = Arc::new(AtomicBool::new(clamped.enabled));
+
+        let env_filter = EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| build_filter_for_level(clamped.level));
+        let (filter_layer, reload_handle) = reload::Layer::new(env_filter);
+
+        let (sink_opt, guard_opt) = match NonBlockingLogSink::new(rot_cfg) {
+            Ok((sink, guard)) => (Some(sink), Some(guard)),
+            Err(err) => {
+                eprintln!(
+                    "pawsh: failed to initialize rotating file log sink in {}: {err}",
+                    log_dir.display()
+                );
+                (None, None)
+            }
+        };
+
+        let file_layer = sink_opt.clone().map(|sink| {
+            let toggleable = ToggleableLogSink {
+                enabled: Arc::clone(&enabled),
+                inner: sink,
+            };
+            fmt::layer()
+                .with_ansi(false)
+                .with_target(true)
+                .with_thread_names(true)
+                .with_writer(toggleable)
+        });
+
+        let stderr_layer = clamped.stderr_enabled.then(|| {
+            fmt::layer()
+                .with_target(true)
+                .with_writer(io::stderr)
+        });
+
+        let installed = Registry::default()
+            .with(filter_layer)
+            .with(file_layer)
+            .with(stderr_layer)
+            .try_init()
+            .is_ok();
+
+        if installed {
+            tracing::info!(
+                log_dir = %log_dir.display(),
+                level = %clamped.level,
+                file_logging = clamped.enabled,
+                "Pawsh logging initialized"
+            );
+        }
+
+        Arc::new(Self {
+            log_dir,
+            enabled,
+            reload_handle: installed.then_some(reload_handle),
+            sink: sink_opt,
+            guard: Mutex::new(guard_opt),
+        })
+    }
+
+    /// Directory receiving rotating `pawsh.YYYY-MM-DD[.N].log` files.
+    pub fn log_dir(&self) -> &Path {
+        &self.log_dir
+    }
+
+    /// Returns whether file logging is currently active.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Enables or disables rotating file writes live with zero restart.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Relaxed);
+        tracing::info!(file_logging = enabled, "Pawsh file logging toggled");
+    }
+
+    /// Updates the live `tracing` [`EnvFilter`] level dynamically without restarting.
+    pub fn set_level(&self, level: LogLevel) {
+        if let Some(handle) = &self.reload_handle {
+            let next = build_filter_for_level(level);
+            if let Err(err) = handle.reload(next) {
+                tracing::warn!(%err, %level, "failed to reload tracing log level");
+            } else {
+                tracing::info!(%level, "Pawsh log level updated live");
+            }
+        }
+    }
+
+    /// Synchronously flushes any buffered log records to disk.
+    pub fn flush(&self) {
+        if let Some(guard) = self.guard.lock().as_ref() {
+            guard.flush();
+        }
+    }
+
+    /// Returns atomic logging telemetry counters, if the file sink is active.
+    pub fn stats(&self) -> Option<LogStatsSnapshot> {
+        self.sink.as_ref().map(|s| s.stats().snapshot())
+    }
+
+    /// Reveals the rotating logs directory in the native OS file manager without blocking.
+    pub fn open_logs_directory(&self) {
+        let _ = std::fs::create_dir_all(&self.log_dir);
+        let dir = self.log_dir.clone();
+
+        #[cfg(target_os = "windows")]
+        let spawn_res = std::process::Command::new("explorer").arg(&dir).spawn();
+
+        #[cfg(target_os = "macos")]
+        let spawn_res = std::process::Command::new("open").arg(&dir).spawn();
+
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        let spawn_res = std::process::Command::new("xdg-open").arg(&dir).spawn();
+
+        if let Err(err) = spawn_res {
+            tracing::warn!(dir = %dir.display(), %err, "failed to open logs directory");
+        }
+    }
+}
+
+/// Builds a quiet-by-default [`EnvFilter`] applying `level` to Pawsh crates while keeping
+/// noisy GPU/font dependencies at `warn` unless `Trace` is explicitly requested.
+pub fn build_filter_for_level(level: LogLevel) -> EnvFilter {
+    let lvl = level.as_filter_str();
+    let spec = match level {
+        LogLevel::Trace => "trace".to_string(),
+        _ => format!("{lvl},gpui=warn,wgpu=warn,naga=warn,cosmic_text=warn,russh=warn"),
+    };
+    EnvFilter::new(spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::LogRotationConfig;
+
+    #[test]
+    fn build_filter_for_all_log_levels_succeeds() {
+        for lvl in LogLevel::ALL {
+            let _ = build_filter_for_level(lvl);
+        }
+    }
+
+    #[test]
+    fn toggleable_sink_respects_enabled_flag_without_blocking() {
+        let dir = std::env::temp_dir().join(format!(
+            "pawsh-app-log-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (sink, guard) = NonBlockingLogSink::new(LogRotationConfig {
+            dir: dir.clone(),
+            file_prefix: "pawsh-test".to_string(),
+            max_file_bytes: 1024 * 1024,
+            max_files: 3,
+            channel_capacity: 64,
+        })
+        .expect("create sink");
+
+        let enabled = Arc::new(AtomicBool::new(false));
+        let toggle = ToggleableLogSink {
+            enabled: Arc::clone(&enabled),
+            inner: sink.clone(),
+        };
+
+        {
+            let mut w = toggle.make_writer();
+            w.write_all(b"suppressed line\n").unwrap();
+        }
+        guard.flush();
+        assert_eq!(sink.stats().snapshot().records_written, 0);
+
+        enabled.store(true, Ordering::Relaxed);
+        {
+            let mut w = toggle.make_writer();
+            w.write_all(b"active line\n").unwrap();
+        }
+        guard.flush();
+        assert_eq!(sink.stats().snapshot().records_written, 1);
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
