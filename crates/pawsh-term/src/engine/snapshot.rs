@@ -580,6 +580,29 @@ impl TerminalEngine {
     pub fn snapshot(&mut self) -> Arc<TerminalSnapshot> {
         self.sync_snapshot()
     }
+
+    /// Returns the single scrollback row immediately above `rows[0]` for sub-pixel smooth
+    /// scrolling overscan.
+    ///
+    /// Returns `None` in the alternate screen, when any OSC 133 command block is collapsed,
+    /// or when `display_offset >= history_size` (already pinned at the oldest history line).
+    pub fn overscan_top_row(&self) -> Option<Arc<TerminalRow>> {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) || self.blocks.collapsed_count() > 0 {
+            return None;
+        }
+        let grid = self.term.grid();
+        let history_size = grid.history_size();
+        let display_offset = grid.display_offset().min(history_size);
+        if display_offset >= history_size {
+            return None;
+        }
+        let line = Line(-(display_offset as i32) - 1);
+        Some(build_terminal_row(
+            &grid[line],
+            grid.columns(),
+            self.generation,
+        ))
+    }
 }
 
 #[inline]

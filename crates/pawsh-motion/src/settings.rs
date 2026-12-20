@@ -3,7 +3,7 @@
 //! Designed to live cleanly inside `[plugins.settings."pawsh.motion"]` (or any host app's
 //! config) while remaining 100% backward-compatible with legacy `reduce_motion = true` configs.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Minimum allowed animation duration multiplier when animations are enabled.
 pub const MIN_DURATION_SCALE: f32 = 0.25;
@@ -106,8 +106,7 @@ impl ReducedMotionMode {
 }
 
 /// Complete persisted motion configuration supporting presets and granular low-end PC tuning.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MotionSettings {
     /// Selected high-level performance preset.
     pub preset: MotionPreset,
@@ -119,6 +118,8 @@ pub struct MotionSettings {
     pub max_fps: Option<u16>,
     /// Use velocity-preserving analytic springs instead of lightweight cubic easing.
     pub springs_enabled: bool,
+    /// Smoothly interpolate discrete scroll wheel movements across UI lists and terminal scrollback.
+    pub smooth_scrolling: bool,
     /// Animate interactive UI controls (switches, segmented pills, tabs, buttons, step dots).
     pub control_transitions: bool,
     /// Animate page/view/step transitions (OOBE steps, Settings tabs, plugin views).
@@ -142,6 +143,80 @@ pub struct MotionSettings {
     pub reduce_motion: Option<bool>,
 }
 
+impl<'de> Deserialize<'de> for MotionSettings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct RawMotionSettings {
+            preset: MotionPreset,
+            reduced_motion_mode: ReducedMotionMode,
+            duration_scale: f32,
+            max_fps: Option<u16>,
+            springs_enabled: bool,
+            smooth_scrolling: Option<bool>,
+            control_transitions: bool,
+            page_transitions: bool,
+            page_slide_motion: bool,
+            stagger_enabled: bool,
+            panel_animations: bool,
+            overlay_animations: bool,
+            oobe_simplified: bool,
+            animated_shadows: bool,
+            smooth_cursor_breathing: bool,
+            #[serde(default)]
+            reduce_motion: Option<bool>,
+        }
+
+        impl Default for RawMotionSettings {
+            fn default() -> Self {
+                let d = MotionSettings::default();
+                Self {
+                    preset: d.preset,
+                    reduced_motion_mode: d.reduced_motion_mode,
+                    duration_scale: d.duration_scale,
+                    max_fps: d.max_fps,
+                    springs_enabled: d.springs_enabled,
+                    smooth_scrolling: None,
+                    control_transitions: d.control_transitions,
+                    page_transitions: d.page_transitions,
+                    page_slide_motion: d.page_slide_motion,
+                    stagger_enabled: d.stagger_enabled,
+                    panel_animations: d.panel_animations,
+                    overlay_animations: d.overlay_animations,
+                    oobe_simplified: d.oobe_simplified,
+                    animated_shadows: d.animated_shadows,
+                    smooth_cursor_breathing: d.smooth_cursor_breathing,
+                    reduce_motion: None,
+                }
+            }
+        }
+
+        let raw = RawMotionSettings::deserialize(deserializer)?;
+        let smooth_scrolling = raw
+            .smooth_scrolling
+            .unwrap_or_else(|| Self::from_preset(raw.preset).smooth_scrolling);
+
+        Ok(Self {
+            preset: raw.preset,
+            reduced_motion_mode: raw.reduced_motion_mode,
+            duration_scale: raw.duration_scale,
+            max_fps: raw.max_fps,
+            springs_enabled: raw.springs_enabled,
+            smooth_scrolling,
+            control_transitions: raw.control_transitions,
+            page_transitions: raw.page_transitions,
+            page_slide_motion: raw.page_slide_motion,
+            stagger_enabled: raw.stagger_enabled,
+            panel_animations: raw.panel_animations,
+            overlay_animations: raw.overlay_animations,
+            oobe_simplified: raw.oobe_simplified,
+            animated_shadows: raw.animated_shadows,
+            smooth_cursor_breathing: raw.smooth_cursor_breathing,
+            reduce_motion: raw.reduce_motion,
+        })
+    }
+}
+
 impl Default for MotionSettings {
     fn default() -> Self {
         Self::from_preset(MotionPreset::Balanced)
@@ -159,6 +234,7 @@ impl MotionSettings {
                 duration_scale: 1.0,
                 max_fps: None,
                 springs_enabled: true,
+                smooth_scrolling: true,
                 control_transitions: true,
                 page_transitions: true,
                 page_slide_motion: true,
@@ -176,6 +252,7 @@ impl MotionSettings {
                 duration_scale: 0.9,
                 max_fps: None,
                 springs_enabled: true,
+                smooth_scrolling: true,
                 control_transitions: true,
                 page_transitions: true,
                 page_slide_motion: true,
@@ -193,6 +270,7 @@ impl MotionSettings {
                 duration_scale: 0.65,
                 max_fps: Some(30),
                 springs_enabled: false,
+                smooth_scrolling: false,
                 control_transitions: false,
                 page_transitions: true,
                 page_slide_motion: false,
@@ -210,6 +288,7 @@ impl MotionSettings {
                 duration_scale: 0.35,
                 max_fps: Some(30),
                 springs_enabled: false,
+                smooth_scrolling: false,
                 control_transitions: false,
                 page_transitions: true,
                 page_slide_motion: false,
@@ -227,6 +306,7 @@ impl MotionSettings {
                 duration_scale: 0.0,
                 max_fps: None,
                 springs_enabled: false,
+                smooth_scrolling: false,
                 control_transitions: false,
                 page_transitions: false,
                 page_slide_motion: false,
@@ -292,6 +372,7 @@ impl MotionSettings {
             (norm.duration_scale - base.duration_scale).abs() < 1e-3
                 && norm.max_fps == base.max_fps
                 && norm.springs_enabled == base.springs_enabled
+                && norm.smooth_scrolling == base.smooth_scrolling
                 && norm.control_transitions == base.control_transitions
                 && norm.page_transitions == base.page_transitions
                 && norm.page_slide_motion == base.page_slide_motion
@@ -397,5 +478,32 @@ smooth_cursor_breathing = false
         );
         assert_eq!(MotionPreset::from_slug("off"), Some(MotionPreset::Off));
         assert_eq!(MotionPreset::from_slug("unknown"), None);
+    }
+
+    #[test]
+    fn legacy_low_end_toml_without_smooth_scrolling_keeps_preset_match() {
+        let legacy_low_end = r#"
+preset = "low_end"
+duration_scale = 0.65
+max_fps = 30
+springs_enabled = false
+control_transitions = false
+page_transitions = true
+page_slide_motion = false
+stagger_enabled = false
+panel_animations = false
+overlay_animations = true
+oobe_simplified = true
+animated_shadows = false
+smooth_cursor_breathing = false
+"#;
+        let parsed: MotionSettings = toml::from_str(legacy_low_end).unwrap();
+        assert!(!parsed.smooth_scrolling);
+        assert_eq!(parsed.matched_preset(), Some(MotionPreset::LowEnd));
+
+        let explicit_on = format!("{legacy_low_end}smooth_scrolling = true\n");
+        let parsed_on: MotionSettings = toml::from_str(&explicit_on).unwrap();
+        assert!(parsed_on.smooth_scrolling);
+        assert_eq!(parsed_on.matched_preset(), None);
     }
 }

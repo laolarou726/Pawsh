@@ -432,6 +432,13 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| engine.active_line_before_cursor())
     }
 
+    /// Returns the scrollback row immediately above the current viewport's top row
+    /// for sub-pixel smooth scrolling overscan (`None` at oldest edge, alt-screen, or
+    /// when any OSC 133 command block is collapsed).
+    pub fn overscan_top_row(&self) -> Option<Arc<pawsh_core::TerminalRow>> {
+        self.with_engine(|engine| engine.overscan_top_row())
+    }
+
     /// Enqueues raw wire bytes to the underlying transport in strict FIFO order.
     #[inline]
     pub fn write_bytes(&self, data: Vec<u8>) {

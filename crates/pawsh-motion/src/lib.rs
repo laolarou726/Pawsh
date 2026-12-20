@@ -18,6 +18,7 @@ pub mod easing;
 pub mod elements;
 pub mod policy;
 pub mod presets;
+pub mod scroll;
 pub mod settings;
 pub mod spring;
 pub mod system;
@@ -32,13 +33,20 @@ pub use easing::{
     ease_in_out_quart, ease_out_back_subtle, ease_out_cubic, ease_out_expo, ease_out_quart,
     ease_out_quint, lerp_f32, lerp_f32_clamped, lerp_hsla, lerp_px, linear,
 };
-pub use elements::{MotionChannel, MotionValueElement, PrepaintMotionElement, with_motion_value};
+pub use elements::{
+    MotionChannel, MotionValueElement, PrepaintMotionElement, schedule_frame_wake,
+    with_motion_value,
+};
 pub use policy::{
     CURSOR_BINARY_TICK, CURSOR_BREATHING_TICK, MotionPolicy, binary_cursor_blink,
     cursor_breathing_opacity,
 };
 pub use presets::{
     MotionExt, PopoverEdge, TransitionDirection, TransitionPreset, apply_transition_preset,
+};
+pub use scroll::{
+    SMOOTH_SCROLL_POS_EPSILON_PX, SMOOTH_SCROLL_VEL_EPSILON_PX, SmoothScrollAxis,
+    SmoothScrollElement, SmoothScrollExt,
 };
 pub use settings::{
     MAX_DURATION_SCALE, MAX_MAX_FPS, MIN_DURATION_SCALE, MIN_MAX_FPS, MotionPreset, MotionSettings,

@@ -72,6 +72,7 @@ pub struct MotionPolicy {
 
     // --- Granular motion capabilities ---
     pub springs_enabled: bool,
+    pub smooth_scrolling: bool,
     pub control_transitions: bool,
     pub page_transitions: bool,
     pub page_slide_motion: bool,
@@ -119,6 +120,7 @@ impl MotionPolicy {
             stagger_step_ms: 0,
             stagger_max_ms: 0,
             springs_enabled: false,
+            smooth_scrolling: false,
             control_transitions: false,
             page_transitions: false,
             page_slide_motion: false,
@@ -215,6 +217,7 @@ impl MotionPolicy {
             stagger_step_ms,
             stagger_max_ms,
             springs_enabled: cfg.springs_enabled,
+            smooth_scrolling: cfg.smooth_scrolling,
             control_transitions: cfg.control_transitions,
             page_transitions: cfg.page_transitions,
             page_slide_motion: cfg.page_transitions && cfg.page_slide_motion,
@@ -347,6 +350,13 @@ impl MotionPolicy {
     #[must_use]
     pub const fn allows_springs(&self) -> bool {
         self.enabled && !self.effective_reduced_motion && self.springs_enabled
+    }
+
+    /// Returns `true` when smooth scroll interpolation is enabled.
+    #[inline]
+    #[must_use]
+    pub const fn allows_smooth_scrolling(&self) -> bool {
+        self.enabled && !self.effective_reduced_motion && self.smooth_scrolling
     }
 
     /// Returns `true` when staggered child reveal choreography is enabled.
@@ -566,6 +576,7 @@ mod tests {
         assert!(!p.should_animate_overlay());
         assert!(!p.should_animate_panel());
         assert!(!p.allows_springs());
+        assert!(!p.allows_smooth_scrolling());
         assert!(!p.allows_stagger());
         assert!(!p.allows_animated_shadows());
         assert!(!p.allows_smooth_cursor());
@@ -582,6 +593,7 @@ mod tests {
         assert_eq!(p.max_fps(), Some(30.0));
         assert_eq!(p.cursor_tick_cap_ms(), Some(33));
         assert!(!p.allows_springs());
+        assert!(!p.allows_smooth_scrolling());
         assert!(!p.should_animate_control());
         assert!(p.should_animate_page());
         assert!(!p.should_animate_oobe_slide());
@@ -602,6 +614,7 @@ mod tests {
         let p_normal = MotionPolicy::from_settings(&ultra, false);
         assert!(p_normal.enabled);
         assert!(p_normal.allows_springs());
+        assert!(p_normal.allows_smooth_scrolling());
         assert!(p_normal.should_animate_oobe_slide());
         assert!(p_normal.allows_stagger());
         assert_eq!(p_normal.page_slide_px(28.0), 28.0);
@@ -613,6 +626,11 @@ mod tests {
         let p_os_reduced = MotionPolicy::from_settings(&ultra, true);
         assert!(!p_os_reduced.enabled);
         assert!(p_os_reduced.effective_reduced_motion());
+        assert!(!p_os_reduced.allows_smooth_scrolling());
+
+        // Balanced enables smooth scrolling; Minimal disables it.
+        assert!(MotionPolicy::balanced().allows_smooth_scrolling());
+        assert!(!MotionPolicy::minimal().allows_smooth_scrolling());
 
         // IgnoreSystem + OS reduced motion => stays enabled.
         let mut ignore = ultra;

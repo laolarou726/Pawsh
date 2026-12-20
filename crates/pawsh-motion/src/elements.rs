@@ -193,6 +193,21 @@ pub(crate) fn schedule_wake_at(
     *slot = Some((due, task));
 }
 
+/// Schedules either a vsync animation frame or a `max_fps`-throttled timer wakeup.
+pub fn schedule_frame_wake(
+    slot: &mut Option<(Instant, Task<()>)>,
+    policy: &MotionPolicy,
+    now: Instant,
+    window: &Window,
+    cx: &App,
+) {
+    if let Some(interval) = policy.frame_interval() {
+        schedule_wake_at(slot, now + interval, window, cx);
+    } else {
+        window.request_animation_frame();
+    }
+}
+
 struct MotionValueState {
     current: f32,
     velocity: f32,

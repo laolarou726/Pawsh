@@ -1327,3 +1327,49 @@ fn active_line_before_cursor_osc133_and_heuristic_fallback_and_alt_screen() {
     engine.process_bytes(b"\x1b[?1049h\x1b[H$ inside vim");
     assert_eq!(engine.active_line_before_cursor(), "");
 }
+
+#[test]
+fn overscan_top_row_returns_line_above_viewport_and_handles_boundaries() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, 4), 50);
+
+    // No history yet -> None.
+    assert!(engine.overscan_top_row().is_none());
+
+    // Emit 8 lines (0..8) into a 4-row viewport -> 4 lines of history (0..4).
+    for i in 0..8 {
+        if i > 0 {
+            engine.process_bytes(b"\r\n");
+        }
+        engine.process_bytes(format!("line_{i:02}").as_bytes());
+    }
+    let bottom_snap = engine.sync_snapshot();
+    assert_eq!(row_text(&bottom_snap, 0), "line_04");
+    let over = engine.overscan_top_row().expect("overscan at bottom");
+    assert_eq!(extract_single_row_text(&over), "line_03");
+
+    // Scroll up 2 lines -> viewport starts at line_02, overscan is line_01.
+    engine.scroll_lines(2);
+    let mid_snap = engine.sync_snapshot();
+    assert_eq!(row_text(&mid_snap, 0), "line_02");
+    let over_mid = engine.overscan_top_row().expect("overscan mid history");
+    assert_eq!(extract_single_row_text(&over_mid), "line_01");
+
+    // Scroll to very top -> no older line above viewport -> None.
+    engine.scroll_to_top();
+    let _ = engine.sync_snapshot();
+    assert!(engine.overscan_top_row().is_none());
+
+    // Alt-screen -> always None.
+    engine.scroll_to_bottom();
+    engine.process_bytes(b"\x1b[?1049h\x1b[Halt");
+    assert!(engine.overscan_top_row().is_none());
+}
+
+fn extract_single_row_text(row: &TerminalRow) -> String {
+    row.cells
+        .iter()
+        .map(|c| c.ch)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
