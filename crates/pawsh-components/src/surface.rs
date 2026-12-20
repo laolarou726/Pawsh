@@ -309,12 +309,7 @@ impl RenderOnce for SelectableCard {
                         });
                 }
 
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
-                    .child(card)
+                div().w_full().flex().flex_row().items_stretch().child(card)
             },
         )
         .channel(MotionChannel::Control)
@@ -1204,38 +1199,30 @@ mod tests {
                             .flex_col()
                             .gap(px(4.0))
                             .child(
-                                div()
-                                    .relative()
-                                    .w_full()
-                                    .h(px(20.0))
-                                    .child(
-                                        canvas(
-                                            move |bounds, _, _| {
-                                                p_title.borrow_mut()[idx].title = bounds;
-                                            },
-                                            |_, (), _, _| {},
-                                        )
-                                        .absolute()
-                                        .inset_0(),
-                                    ),
+                                div().relative().w_full().h(px(20.0)).child(
+                                    canvas(
+                                        move |bounds, _, _| {
+                                            p_title.borrow_mut()[idx].title = bounds;
+                                        },
+                                        |_, (), _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
                             )
                             .child(div().w_full().h(px(desc_h))),
                     )
                     .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(24.0))
-                            .child(
-                                canvas(
-                                    move |bounds, _, _| {
-                                        p_pill.borrow_mut()[idx].pill = bounds;
-                                    },
-                                    |_, (), _, _| {},
-                                )
-                                .absolute()
-                                .inset_0(),
-                            ),
+                        div().relative().w_full().h(px(24.0)).child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    p_pill.borrow_mut()[idx].pill = bounds;
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
                     );
 
                 let card = SelectableCard::new(("eq-card", idx), idx == 2, &theme)
@@ -1298,8 +1285,7 @@ mod tests {
 
         for i in 1..3 {
             assert!(
-                (f32::from(captured[0].card.origin.y) - f32::from(captured[i].card.origin.y))
-                    .abs()
+                (f32::from(captured[0].card.origin.y) - f32::from(captured[i].card.origin.y)).abs()
                     < 0.5,
                 "card top Y must match"
             );

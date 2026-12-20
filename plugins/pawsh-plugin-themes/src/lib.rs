@@ -1154,16 +1154,16 @@ impl UiPlugin for ThemesUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !view.settings_open || view.active_settings_tab != Some(TAB_COLORS) || !self.ui.hex_focused
+        if !view.settings_open
+            || view.active_settings_tab != Some(TAB_COLORS)
+            || !self.ui.hex_focused
         {
             return None;
         }
         match self.ui.handle_hex_paste(text) {
             HexInputOutcome::Ignored => None,
             HexInputOutcome::UpdatedUi => Some(vec![HostAction::NotifyPluginUi]),
-            HexInputOutcome::ApplyColor { slot, color } => {
-                Some(self.apply_live_color(slot, color))
-            }
+            HexInputOutcome::ApplyColor { slot, color } => Some(self.apply_live_color(slot, color)),
         }
     }
 }

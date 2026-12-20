@@ -19,7 +19,6 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Subscription, UTF16Selection, WeakEntity, Window,
     WindowControlArea, canvas, div, px, rgba,
 };
-use std::ops::Range;
 use pawsh_core::{BackdropMode, PluginId, SessionId, global_i18n};
 use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset};
 use pawsh_plugin_api::HostAction;
@@ -37,6 +36,7 @@ use pawsh_ui::window_chrome::{
     render_client_resize_handles,
 };
 use pawsh_ui::{AcrylicBackdrop, AcrylicSurfaceKind, WhenExt, host_action_sink};
+use std::ops::Range;
 
 /// Standalone window mounting a plugin's `UiPlugin::render_workspace_view` full-bleed.
 pub struct PluginWindowView {
@@ -351,22 +351,13 @@ impl Render for PluginWindowView {
         let ime_bridge = canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
-                window.handle_input(
-                    &ime_focus,
-                    ElementInputHandler::new(bounds, ime_entity),
-                    cx,
-                );
+                window.handle_input(&ime_focus, ElementInputHandler::new(bounds, ime_entity), cx);
             },
         )
         .absolute()
         .inset_0();
         let preedit_overlay = (!self.ime_marked_text.is_empty()).then(|| {
-            render_ime_preedit_overlay(
-                &self.ime_marked_text,
-                None,
-                window.viewport_size(),
-                &theme,
-            )
+            render_ime_preedit_overlay(&self.ime_marked_text, None, window.viewport_size(), &theme)
         });
 
         div()

@@ -634,10 +634,7 @@ mod tests {
             let unique = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
-            std::env::temp_dir().join(format!(
-                "pawsh-ime-test-{}-{unique}",
-                std::process::id()
-            ))
+            std::env::temp_dir().join(format!("pawsh-ime-test-{}-{unique}", std::process::id()))
         };
         #[cfg(feature = "plugin-themes")]
         let themes_tmp_dir_for_win = themes_tmp_dir.clone();
@@ -649,8 +646,7 @@ mod tests {
 
             #[cfg(feature = "plugin-themes")]
             {
-                let themes_dir =
-                    pawsh_plugin_themes::default_themes_dir(&themes_tmp_dir_for_win);
+                let themes_dir = pawsh_plugin_themes::default_themes_dir(&themes_tmp_dir_for_win);
                 let (domain, ui) = pawsh_plugin_themes::create_plugin(themes_dir);
                 let plugin_id = ui.id();
                 wb.plugin_host.register(domain).unwrap();

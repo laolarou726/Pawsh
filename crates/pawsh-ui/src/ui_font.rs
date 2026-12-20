@@ -263,8 +263,9 @@ where
         }
     }
 
-    let mut fallbacks =
-        Vec::with_capacity(cjk_static_bold.len() + cjk_static_single.len() + cjk_var_only.len() + 4);
+    let mut fallbacks = Vec::with_capacity(
+        cjk_static_bold.len() + cjk_static_single.len() + cjk_var_only.len() + 4,
+    );
     fallbacks.extend(cjk_static_bold);
     fallbacks.extend(cjk_static_single);
     fallbacks.extend(cjk_var_only);
@@ -440,7 +441,11 @@ Adwaita Sans\tunknown\n\
         // Noto Sans CJK SC stays as a last-resort CJK fallback before emoji.
         assert_eq!(
             fallbacks,
-            vec!["WenQuanYi Micro Hei", "Noto Sans CJK SC", "Noto Color Emoji"]
+            vec![
+                "WenQuanYi Micro Hei",
+                "Noto Sans CJK SC",
+                "Noto Color Emoji"
+            ]
         );
     }
 
@@ -498,11 +503,29 @@ Adwaita Sans\tunknown\n\
                 .unwrap();
         assert_eq!(fb_kr[0], "Noto Sans CJK KR");
 
-        assert_eq!(parse_cjk_region_from_locale_str("zh_TW.UTF-8"), CjkRegion::Tc);
-        assert_eq!(parse_cjk_region_from_locale_str("zh_HK.UTF-8"), CjkRegion::Tc);
-        assert_eq!(parse_cjk_region_from_locale_str("ja_JP.UTF-8"), CjkRegion::Jp);
-        assert_eq!(parse_cjk_region_from_locale_str("ko_KR.UTF-8"), CjkRegion::Kr);
-        assert_eq!(parse_cjk_region_from_locale_str("en_US.UTF-8"), CjkRegion::Sc);
-        assert_eq!(parse_cjk_region_from_locale_str("zh_CN.UTF-8"), CjkRegion::Sc);
+        assert_eq!(
+            parse_cjk_region_from_locale_str("zh_TW.UTF-8"),
+            CjkRegion::Tc
+        );
+        assert_eq!(
+            parse_cjk_region_from_locale_str("zh_HK.UTF-8"),
+            CjkRegion::Tc
+        );
+        assert_eq!(
+            parse_cjk_region_from_locale_str("ja_JP.UTF-8"),
+            CjkRegion::Jp
+        );
+        assert_eq!(
+            parse_cjk_region_from_locale_str("ko_KR.UTF-8"),
+            CjkRegion::Kr
+        );
+        assert_eq!(
+            parse_cjk_region_from_locale_str("en_US.UTF-8"),
+            CjkRegion::Sc
+        );
+        assert_eq!(
+            parse_cjk_region_from_locale_str("zh_CN.UTF-8"),
+            CjkRegion::Sc
+        );
     }
 }

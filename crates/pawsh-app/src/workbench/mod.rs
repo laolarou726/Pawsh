@@ -721,7 +721,9 @@ impl PawshWorkbench {
         })
     }
 
-    fn make_size_changed_callback(cx: &Context<Self>) -> crate::terminal_pane::ResizeNotifyCallback {
+    fn make_size_changed_callback(
+        cx: &Context<Self>,
+    ) -> crate::terminal_pane::ResizeNotifyCallback {
         let weak_wb = cx.weak_entity();
         Rc::new(
             move |sid: SessionId, new_size: TerminalSize, cx: &mut gpui::App| {
@@ -2970,11 +2972,7 @@ impl Render for PawshWorkbench {
         let ime_bridge = canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
-                window.handle_input(
-                    &ime_focus,
-                    ElementInputHandler::new(bounds, ime_entity),
-                    cx,
-                );
+                window.handle_input(&ime_focus, ElementInputHandler::new(bounds, ime_entity), cx);
             },
         )
         .absolute()
@@ -3388,10 +3386,12 @@ mod motion_policy_tests {
             let target = state.default_local_target();
             let meta_2 = CoreSessionMeta::new(session_2, target, initial_size);
             state.sessions.insert(session_2, meta_2);
-            let split_ok =
-                state.tabs[0]
-                    .layout
-                    .split_pane(pane_1, SplitDirection::Horizontal, pane_2, session_2);
+            let split_ok = state.tabs[0].layout.split_pane(
+                pane_1,
+                SplitDirection::Horizontal,
+                pane_2,
+                session_2,
+            );
             assert!(split_ok, "expected initial layout split to succeed");
             state.tabs[0].focused_pane = pane_2;
 

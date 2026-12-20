@@ -202,7 +202,11 @@ pub fn build_blurred_backdrop_image_padded(
     let padded_w = width.checked_add(2)?;
     let padded_h = height.checked_add(2)?;
 
-    let mut bgra = Vec::with_capacity((padded_w as usize).checked_mul(padded_h as usize)?.checked_mul(4)?);
+    let mut bgra = Vec::with_capacity(
+        (padded_w as usize)
+            .checked_mul(padded_h as usize)?
+            .checked_mul(4)?,
+    );
     for py in 0..padded_h {
         let sy = (py as usize).saturating_sub(1).min(h - 1);
         let row_base = sy * w * 3;
