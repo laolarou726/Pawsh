@@ -1,0 +1,18 @@
+[package]
+name = "pawsh-motion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Reusable GPUI 0.3 motion library: easing curves, analytic springs, zero-relayout prepaint transforms, presence/page transition controllers, OS reduced-motion detection, and low-end PC motion policies"
+
+[dependencies]
+gpui.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+toml.workspace = true
+
+[lints]
+workspace = true
