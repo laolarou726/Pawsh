@@ -1,2 +1,6 @@
 [http]
 multiplexing = false
+
+[alias]
+lint = ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
+lint-core = ["clippy", "-p", "pawsh-app", "--no-default-features", "--all-targets", "--", "-D", "warnings"]
