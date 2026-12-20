@@ -1,0 +1,414 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0). Defaults to v<workspace.package.version> in Cargo.toml.'
+        required: false
+        type: string
+      draft:
+        description: 'Create the GitHub Release as a draft'
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: 'Mark as prerelease (auto detects SemVer prerelease suffix like -alpha.1)'
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - 'true'
+          - 'false'
+      dry_run:
+        description: 'Build and upload artifacts without creating a GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NFPM_VERSION: '2.49.2'
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      rust_channel: ${{ steps.meta.outputs.rust_channel }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      is_draft: ${{ steps.meta.outputs.is_draft }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate version and compute release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          import tomllib
+
+          with open("Cargo.toml", "rb") as fh:
+              cargo = tomllib.load(fh)
+          cargo_version = cargo["workspace"]["package"]["version"]
+
+          with open("rust-toolchain.toml", "rb") as fh:
+              tc = tomllib.load(fh)
+          rust_channel = tc["toolchain"]["channel"]
+
+          event_name = os.environ["EVENT_NAME"]
+          if event_name == "workflow_dispatch":
+              tag = (os.environ.get("INPUT_TAG") or "").strip() or f"v{cargo_version}"
+              is_draft = os.environ.get("INPUT_DRAFT", "false").lower() == "true"
+              prerelease_mode = os.environ.get("INPUT_PRERELEASE", "auto").lower()
+              dry_run = os.environ.get("INPUT_DRY_RUN", "false").lower() == "true"
+          else:
+              tag = os.environ["REF_NAME"].strip()
+              is_draft = False
+              prerelease_mode = "auto"
+              dry_run = False
+
+          pattern = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$")
+          if not pattern.match(tag):
+              print(f"Error: tag '{tag}' does not match SemVer pattern vX.Y.Z[-prerelease]", file=sys.stderr)
+              sys.exit(1)
+
+          version = tag[1:]
+          if version != cargo_version:
+              print(
+                  f"Error: tag version '{version}' does not match Cargo.toml [workspace.package].version '{cargo_version}'. "
+                  "Bump Cargo.toml (or pass matching tag) before releasing.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          if prerelease_mode == "true":
+              is_prerelease = True
+          elif prerelease_mode == "false":
+              is_prerelease = False
+          else:
+              is_prerelease = "-" in version
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"version={version}\n")
+              out.write(f"rust_channel={rust_channel}\n")
+              out.write(f"is_prerelease={'true' if is_prerelease else 'false'}\n")
+              out.write(f"is_draft={'true' if is_draft else 'false'}\n")
+              out.write(f"dry_run={'true' if dry_run else 'false'}\n")
+
+          print(f"Release prepared: tag={tag}, version={version}, rust={rust_channel}, prerelease={is_prerelease}, draft={is_draft}, dry_run={dry_run}")
+          PY
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-15
+            platform: macos
+            arch: arm64
+            target: aarch64-apple-darwin
+            msvc_arch: ''
+            nfpm_arch: ''
+            appimage_arch: ''
+          - name: macos-x86_64
+            os: macos-15-intel
+            platform: macos
+            arch: x86_64
+            target: x86_64-apple-darwin
+            msvc_arch: ''
+            nfpm_arch: ''
+            appimage_arch: ''
+          - name: windows-x86_64
+            os: windows-latest
+            platform: windows
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
+            msvc_arch: amd64
+            nfpm_arch: ''
+            appimage_arch: ''
+          - name: windows-arm64
+            os: windows-11-arm
+            platform: windows
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+            msvc_arch: arm64
+            nfpm_arch: ''
+            appimage_arch: ''
+          - name: linux-x86_64
+            os: ubuntu-24.04
+            platform: linux
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            msvc_arch: ''
+            nfpm_arch: x86_64
+            appimage_arch: x86_64
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+            target: aarch64-unknown-linux-gnu
+            msvc_arch: ''
+            nfpm_arch: arm64
+            appimage_arch: aarch64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies and packaging tools
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            curl \
+            desktop-file-utils \
+            file \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            libx11-dev \
+            libx11-xcb-dev
+
+          # Install nFPM (deb + rpm packager)
+          NFPM_ARCHIVE="nfpm_${NFPM_VERSION}_Linux_${{ matrix.nfpm_arch }}.tar.gz"
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/${NFPM_ARCHIVE}" -o "/tmp/${NFPM_ARCHIVE}"
+          tar -xzf "/tmp/${NFPM_ARCHIVE}" -C /tmp nfpm
+          sudo install -m 0755 /tmp/nfpm /usr/local/bin/nfpm
+          rm -f "/tmp/${NFPM_ARCHIVE}" /tmp/nfpm
+          nfpm --version
+
+          # Install appimagetool
+          APPIMAGE_TOOL="appimagetool-${{ matrix.appimage_arch }}.AppImage"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/${APPIMAGE_TOOL}" -o /tmp/appimagetool
+          sudo install -m 0755 /tmp/appimagetool /usr/local/bin/appimagetool
+          rm -f /tmp/appimagetool
+
+      - name: Set up MSVC developer environment
+        if: matrix.platform == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Ensure Inno Setup 6 is installed
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $candidates = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          )
+          $found = (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -or ($candidates | Where-Object { Test-Path $_ })
+          if (-not $found) {
+            Write-Host 'Inno Setup not found; installing via Chocolatey...'
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning 'Chocolatey install failed; trying winget fallback...'
+              winget install --id JRSoftware.InnoSetup --exact --silent --accept-package-agreements --accept-source-agreements
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to install Inno Setup (exit code $LASTEXITCODE)"
+              }
+            }
+          }
+          $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $iscc) {
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw 'ISCC.exe still not found after installation'
+          }
+          Write-Host "ISCC.exe ready at: $iscc"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.prepare.outputs.rust_channel }}
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build release binary (Unix)
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          cargo build --release --locked --target "${{ matrix.target }}" -p pawsh-app --bin pawsh
+          "target/${{ matrix.target }}/release/pawsh" --help > /dev/null
+
+      - name: Build release binary (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          cargo build --release --locked --target "${{ matrix.target }}" -p pawsh-app --bin pawsh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "target\${{ matrix.target }}\release\pawsh.exe"
+          & $exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package macOS DMG
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          bash scripts/bundle-macos.sh \
+            --no-build \
+            --target "${{ matrix.target }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --dmg "dist/Pawsh-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}.dmg"
+
+      - name: Package Windows EXE installer & portable ZIP
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          .\scripts\package-windows.ps1 `
+            -Target "${{ matrix.target }}" `
+            -Arch "${{ matrix.arch }}" `
+            -Version "${{ needs.prepare.outputs.version }}" `
+            -OutDir "dist"
+
+      - name: Package Linux tar.gz, deb, rpm & AppImage
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          bash scripts/package-linux.sh \
+            --target "${{ matrix.target }}" \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --out "dist" \
+            --appimagetool /usr/local/bin/appimagetool
+
+      - name: Upload built artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pawsh-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.dry_run != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pawsh-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt, release-manifest.json, and downloads table
+        shell: bash
+        run: |
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 scripts/generate-release-manifest.py \
+            --dist-dir dist \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --tag "${{ needs.prepare.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --prerelease "${{ needs.prepare.outputs.is_prerelease }}" \
+            --published-at "$PUBLISHED_AT" \
+            --notes-out release-downloads.md
+          ls -lh dist/
+
+      - name: Compose release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          cp release-downloads.md release-body.md
+          if CHANGELOG="$(gh api "repos/${REPO}/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="$COMMIT_SHA" --jq .body 2>/dev/null)" && [[ -n "$CHANGELOG" ]]; then
+            printf '\n---\n\n%s\n' "$CHANGELOG" >> release-body.md
+          fi
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_DRAFT: ${{ needs.prepare.outputs.is_draft }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG..."
+            gh release upload "$TAG" dist/* --clobber
+            EDIT_ARGS=(--title "Pawsh $TAG" --notes-file release-body.md)
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              EDIT_ARGS+=(--prerelease)
+            else
+              EDIT_ARGS+=(--prerelease=false)
+            fi
+            if [[ "$IS_DRAFT" == "true" ]]; then
+              EDIT_ARGS+=(--draft)
+            else
+              EDIT_ARGS+=(--draft=false)
+            fi
+            gh release edit "$TAG" "${EDIT_ARGS[@]}"
+          else
+            echo "Creating new release $TAG..."
+            CREATE_ARGS=(--target "$COMMIT_SHA" --title "Pawsh $TAG" --notes-file release-body.md)
+            if [[ "$IS_DRAFT" == "true" ]]; then
+              CREATE_ARGS+=(--draft)
+            fi
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/* "${CREATE_ARGS[@]}"
+          fi
+
+      - name: Write job summary
+        shell: bash
+        run: |
+          cat release-downloads.md >> "$GITHUB_STEP_SUMMARY"

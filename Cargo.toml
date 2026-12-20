@@ -170,3 +170,9 @@ too_long_first_doc_paragraph = "allow"
 too_many_lines = "allow"
 unreadable_literal = "allow"
 unused_async_trait_impl = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

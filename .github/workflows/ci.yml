@@ -1,0 +1,158 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Format check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read Rust toolchain channel
+        id: toolchain
+        shell: bash
+        run: |
+          channel="$(python3 -c "import tomllib; print(tomllib.load(open('rust-toolchain.toml', 'rb'))['toolchain']['channel'])")"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain (rustfmt)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  check-and-test:
+    name: Check & Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            msvc_arch: ''
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            msvc_arch: ''
+          - name: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            msvc_arch: ''
+          - name: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            msvc_arch: ''
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            msvc_arch: amd64
+          - name: windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            msvc_arch: arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            libx11-dev \
+            libx11-xcb-dev
+
+      - name: Set up MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Read Rust toolchain channel (Unix)
+        if: runner.os != 'Windows'
+        id: toolchain_unix
+        shell: bash
+        run: |
+          channel="$(python3 -c "import tomllib; print(tomllib.load(open('rust-toolchain.toml', 'rb'))['toolchain']['channel'])")"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Read Rust toolchain channel (Windows)
+        if: runner.os == 'Windows'
+        id: toolchain_win
+        shell: pwsh
+        run: |
+          $content = Get-Content -Raw 'rust-toolchain.toml'
+          if ($content -match 'channel\s*=\s*"([^"]+)"') {
+            "channel=$($Matches[1])" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            throw 'Could not parse channel from rust-toolchain.toml'
+          }
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain_unix.outputs.channel || steps.toolchain_win.outputs.channel }}
+          targets: ${{ matrix.target }}
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-${{ matrix.target }}
+
+      - name: Clippy & Test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cargo clippy --workspace --all-targets --all-features --target "${{ matrix.target }}" -- -D warnings
+          cargo clippy -p pawsh-app --no-default-features --all-targets --target "${{ matrix.target }}" -- -D warnings
+          cargo test --workspace --target "${{ matrix.target }}"
+          cargo test -p pawsh-app --no-default-features --target "${{ matrix.target }}"
+
+      - name: Clippy & Test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo clippy --workspace --all-targets --all-features --target "${{ matrix.target }}" -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy -p pawsh-app --no-default-features --all-targets --target "${{ matrix.target }}" -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace --target "${{ matrix.target }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p pawsh-app --no-default-features --target "${{ matrix.target }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

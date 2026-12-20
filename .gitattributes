@@ -1,0 +1,32 @@
+* text=auto
+
+# Unix shell, CI workflows, scripts, config & source files
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.py text eol=lf
+*.toml text eol=lf
+*.rs text eol=lf
+*.md text eol=lf
+*.desktop text eol=lf
+*.plist text eol=lf
+*.svg text eol=lf
+*.json text eol=lf
+
+# Windows scripts & installer definitions
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.rc text eol=crlf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.icns binary
+*.car binary
+*.dmg binary
+*.exe binary
+*.zip binary
+*.tar.gz binary
+*.deb binary
+*.rpm binary
+*.AppImage binary

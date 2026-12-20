@@ -1,0 +1,98 @@
+name: "pawsh"
+arch: "${NFPM_ARCH}"
+platform: "linux"
+version: "${VERSION}"
+version_schema: semver
+release: "1"
+section: "utils"
+priority: "optional"
+maintainer: "Pawsh Contributors <pawsh@larou.io>"
+description: |
+  Pawsh GPU-accelerated terminal emulator and pure-Rust SSH workstation.
+  Built with Rust + GPUI 0.3 on a modular, zero-overhead plugin architecture
+  with native Wayland/X11 support, acrylic backdrops, and 16 built-in plugins.
+vendor: "Pawsh Contributors"
+homepage: "https://pawsh.larou.io"
+license: "MIT"
+
+contents:
+  - src: "${BIN_PATH}"
+    dst: "/usr/bin/pawsh"
+    file_info:
+      mode: 0755
+
+  - src: "assets/icons/linux/pawsh.desktop"
+    dst: "/usr/share/applications/pawsh.desktop"
+    file_info:
+      mode: 0644
+
+  - src: "assets/icons/linux/hicolor/16x16/apps/pawsh.png"
+    dst: "/usr/share/icons/hicolor/16x16/apps/pawsh.png"
+    file_info:
+      mode: 0644
+  - src: "assets/icons/linux/hicolor/24x24/apps/pawsh.png"
+    dst: "/usr/share/icons/hicolor/24x24/apps/pawsh.png"
+    file_info:
+      mode: 0644
+  - src: "assets/icons/linux/hicolor/32x32/apps/pawsh.png"
+    dst: "/usr/share/icons/hicolor/32x32/apps/pawsh.png"
+    file_info:
+      mode: 0644
+  - src: "assets/icons/linux/hicolor/48x48/apps/pawsh.png"
+    dst: "/usr/share/icons/hicolor/48x48/apps/pawsh.png"
+    file_info:
+      mode: 0644
+  - src: "assets/icons/linux/hicolor/64x64/apps/pawsh.png"
+    dst: "/usr/share/icons/hicolor/64x64/apps/pawsh.png"
+    file_info:
+      mode: 0644
+  - src: "assets/icons/linux/hicolor/128x128/apps/pawsh.png"
+    dst: "/usr/share/icons/hicolor/128x128/apps/pawsh.png"
+    file_info:
+      mode: 0644
+  - src: "assets/icons/linux/hicolor/256x256/apps/pawsh.png"
+    dst: "/usr/share/icons/hicolor/256x256/apps/pawsh.png"
+    file_info:
+      mode: 0644
+  - src: "assets/icons/linux/hicolor/512x512/apps/pawsh.png"
+    dst: "/usr/share/icons/hicolor/512x512/apps/pawsh.png"
+    file_info:
+      mode: 0644
+  - src: "assets/icons/linux/hicolor/scalable/apps/pawsh.svg"
+    dst: "/usr/share/icons/hicolor/scalable/apps/pawsh.svg"
+    file_info:
+      mode: 0644
+
+  - src: "LICENSE"
+    dst: "/usr/share/licenses/pawsh/LICENSE"
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: "packaging/linux/postinstall.sh"
+  postremove: "packaging/linux/postremove.sh"
+
+overrides:
+  deb:
+    depends:
+      - libc6
+      - libfontconfig1
+      - libfreetype6
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libxcb1
+      - libwayland-client0
+    recommends:
+      - libvulkan1
+      - mesa-vulkan-drivers
+  rpm:
+    group: "Applications/System"
+    depends:
+      - fontconfig
+      - freetype
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libxcb
+      - wayland-client
+    recommends:
+      - vulkan-loader
