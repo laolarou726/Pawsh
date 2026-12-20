@@ -15,7 +15,7 @@ pub use state::{
 };
 
 use gpui::{AnyElement, App, Keystroke, Window};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     BroadcastTargetInfo, CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
@@ -23,6 +23,7 @@ use pawsh_plugin_api::{
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, TerminalBarDock,
     TitlebarSlot,
 };
+use pawsh_ui::motion::{MotionPolicy, PresenceController};
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
@@ -51,7 +52,13 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
         Box::new(BroadcastPlugin {
             shared: Arc::clone(&shared),
         }),
-        Box::new(BroadcastUiPlugin { shared }),
+        Box::new(BroadcastUiPlugin {
+            shared,
+            bar_presence: Arc::new(Mutex::new(PresenceController::new(
+                false,
+                &MotionPolicy::instant(),
+            ))),
+        }),
     )
 }
 
@@ -161,9 +168,19 @@ impl PawshPlugin for BroadcastPlugin {
 /// GPUI 0.3 UI companion plugin for `pawsh.broadcast`.
 pub struct BroadcastUiPlugin {
     shared: Arc<RwLock<BroadcastState>>,
+    bar_presence: Arc<Mutex<PresenceController>>,
 }
 
 impl BroadcastUiPlugin {
+    pub fn with_shared(shared: Arc<RwLock<BroadcastState>>) -> Self {
+        Self {
+            shared,
+            bar_presence: Arc::new(Mutex::new(PresenceController::new(
+                false,
+                &MotionPolicy::instant(),
+            ))),
+        }
+    }
     /// Pure message handler usable from GPUI `handle_message` and headless unit tests.
     pub fn process_message(&self, msg: BroadcastMessage) -> Vec<HostAction> {
         let mut guard = self.shared.write();
@@ -374,6 +391,7 @@ impl UiPlugin for BroadcastUiPlugin {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.bar_presence.lock().set_immediate(false);
         self.shared.write().deactivate();
         vec![HostAction::NotifyPluginUi]
     }
@@ -515,10 +533,12 @@ impl UiPlugin for BroadcastUiPlugin {
             return Vec::new();
         }
         let guard = self.shared.read();
-        if !guard.active || !guard.broadcast_open {
+        if !guard.active {
             return Vec::new();
         }
-        vec![bar::render_broadcast_bar(&guard, view, sink)]
+        bar::render_broadcast_bar_with_presence(&guard, &self.bar_presence, view, sink)
+            .into_iter()
+            .collect()
     }
 
     fn render_pane_overlay(
@@ -632,9 +652,7 @@ mod tests {
         assert_eq!(targets.len(), 2);
 
         let shared = Arc::new(RwLock::new(BroadcastState::default()));
-        let ui = BroadcastUiPlugin {
-            shared: Arc::clone(&shared),
-        };
+        let ui = BroadcastUiPlugin::with_shared(Arc::clone(&shared));
         shared.write().activate_with(None);
         shared.write().open_bar(&targets, win_a);
 
@@ -709,9 +727,7 @@ mod tests {
         let target = sample_target(win, "local", None);
         let targets = vec![target];
         let shared = Arc::new(RwLock::new(BroadcastState::default()));
-        let ui = BroadcastUiPlugin {
-            shared: Arc::clone(&shared),
-        };
+        let ui = BroadcastUiPlugin::with_shared(Arc::clone(&shared));
         shared.write().activate_with(None);
         shared.write().open_bar(&targets, win);
 

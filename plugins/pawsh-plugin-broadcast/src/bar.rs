@@ -1,24 +1,49 @@
-//! Titlebar trigger, bottom multi-window Broadcast Bar, and per-pane `"BROADCAST"` overlay pill.
+//! Titlebar trigger, bottom multi-window Broadcast Bar, and per-pane `"BROADCAST"` overlay pill
+//! built on `pawsh_ui::components::*` and `pawsh_ui::motion::*`.
 
 use crate::state::{BroadcastMessage, BroadcastState, collect_targets, is_prod_env_tag};
 use crate::{CMD_TOGGLE_BROADCAST, PLUGIN_ID};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, rgba,
+    AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, MouseButton, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, div, point, px,
 };
+use parking_lot::Mutex;
 use pawsh_core::{SessionId, WindowId};
 use pawsh_plugin_api::{BroadcastTargetInfo, CommandId, HostAction};
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, Divider, IconButton,
+    StatusDot, TextInput, Tone,
+};
+use pawsh_ui::motion::{
+    MotionChannel, MotionExt, MotionPolicy, MotionTokens, PrepaintMotionElement,
+    PresenceController, PresencePhase, SpringPreset, TransitionPreset, lerp_hsla,
+    with_motion_value,
+};
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, PaneOverlayContext,
-    ResolvedTheme, WorkspaceRenderView, icon_action_button, quiet_chip, render_icon, rgb_to_hsla,
+    AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_TOOLBAR, IconName,
+    PaneOverlayContext, WorkspaceRenderView, rgb_to_hsla,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
+
+const BAR_SLIDE_TRAVEL_PX: f32 = 14.0;
+
+/// Effective frame [`MotionPolicy`] respecting `view.reduce_motion`.
+#[inline]
+pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
+    if view.reduce_motion {
+        MotionPolicy::instant()
+    } else {
+        *view.motion
+    }
+}
 
 fn dispatch_msg(
     sink: &HostActionSink,
     msg: BroadcastMessage,
-) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&mut Window, &mut App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
         sink(
@@ -29,85 +54,174 @@ fn dispatch_msg(
     }
 }
 
-/// Renders the compact titlebar quick-toggle button for Broadcast Mode (`28×26px` icon button,
-/// expanding only with a compact numeric count badge when broadcast mode is active with targets).
+struct BroadcastBarPresenceElement {
+    id: ElementId,
+    target_open: bool,
+    motion: MotionPolicy,
+    presence: Arc<Mutex<PresenceController>>,
+    render_fn: Option<Box<dyn FnOnce(PresencePhase, f32) -> AnyElement>>,
+}
+
+impl Element for BroadcastBarPresenceElement {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let now = cx.background_executor().now();
+        let (phase, progress) = {
+            let mut ctrl = self.presence.lock();
+            ctrl.sync_policy(&self.motion);
+            ctrl.set_open_at(self.target_open, now);
+            let _ = ctrl.tick_with_cx(window, cx, &self.motion, false);
+            (ctrl.phase(), ctrl.clamped_value())
+        };
+
+        let render_fn = self
+            .render_fn
+            .take()
+            .expect("BroadcastBarPresenceElement::request_layout called once");
+        let mut el = if phase == PresencePhase::Hidden {
+            div().into_any_element()
+        } else {
+            render_fn(phase, progress)
+        };
+        let layout_id = el.request_layout(window, cx);
+        (layout_id, el)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
+/// Renders the compact titlebar quick-toggle button for Broadcast Mode (`26×26px` icon button,
+/// expanding with a compact numeric count when broadcast mode is active with selected targets).
 pub fn render_titlebar_toggle(
     state: &BroadcastState,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
-    let glass = GlassTokens::from_theme(theme);
+    let ct = &view.theme.components;
+    let motion = effective_motion(view);
     let active = state.broadcast_open;
     let selected_count = state.selected_sessions.len();
     let show_count = active && selected_count > 0;
-
-    let fg = if active {
-        theme.accent
-    } else {
-        glass.tab_inactive_text
-    };
-    let bg = if active {
-        theme.accent_subtle_bg
-    } else {
-        rgba(0x00000000).into()
-    };
-    let hover_bg = if active {
-        rgb_to_hsla(
-            theme.palette.colors.accent,
-            if theme.palette.is_light { 0.20 } else { 0.24 },
-        )
-    } else {
-        glass.control_hover_bg
-    };
-
+    let tooltip = view.t("broadcast.titlebar.label").into_owned();
     let toggle_sink = Rc::clone(sink);
-    let mut btn = div()
-        .id("titlebar-broadcast-toggle")
-        .h(px(26.0))
+
+    let trigger: AnyElement = if show_count {
+        Button::new("titlebar-broadcast-toggle", selected_count.to_string(), ct)
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Sm)
+            .icon(IconName::Zap)
+            .tooltip(tooltip)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                toggle_sink(
+                    HostAction::InvokeCommand(CommandId::new(CMD_TOGGLE_BROADCAST)),
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element()
+    } else {
+        IconButton::new("titlebar-broadcast-toggle", IconName::Zap, ct)
+            .variant(ButtonVariant::Ghost)
+            .box_size(26.0)
+            .icon_size(ICON_TOOLBAR)
+            .radius(6.0)
+            .active(active)
+            .tooltip(tooltip)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                toggle_sink(
+                    HostAction::InvokeCommand(CommandId::new(CMD_TOGGLE_BROADCAST)),
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element()
+    };
+
+    div()
         .flex_shrink_0()
-        .rounded(px(6.0))
-        .bg(bg)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(4.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .on_click(move |_, window, cx| {
-            toggle_sink(
-                HostAction::InvokeCommand(CommandId::new(CMD_TOGGLE_BROADCAST)),
-                window,
-                cx,
-            );
-        })
-        .child(render_icon(IconName::Zap, ICON_TOOLBAR, fg).flex_shrink_0());
+        .child(trigger)
+        .into_any_element()
+}
 
-    if show_count {
-        btn = btn.px(px(6.0)).child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(4.0))
-                .py(px(1.0))
-                .rounded_full()
-                .bg(rgb_to_hsla(
-                    theme.palette.colors.accent,
-                    if theme.palette.is_light { 0.18 } else { 0.24 },
-                ))
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.accent)
-                .child(selected_count.to_string()),
-        );
-    } else {
-        btn = btn.w(px(28.0));
+/// Renders the bottom Broadcast Bar with stateful smooth enter & exit choreography (zero-reflow
+/// clipped prepaint slide+fade on `Ultra`/`Balanced`, instant 0-frame snap on `LowEnd`/`Off`).
+pub fn render_broadcast_bar_with_presence(
+    state: &BroadcastState,
+    presence: &Arc<Mutex<PresenceController>>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let is_open = state.broadcast_open;
+    if !is_open && !presence.lock().is_visible() {
+        return None;
     }
 
-    btn.into_any_element()
+    let motion = effective_motion(view);
+    let bar_div = build_broadcast_bar_div(state, view, motion, sink);
+
+    Some(
+        BroadcastBarPresenceElement {
+            id: ElementId::Name("pawsh-broadcast-bar-presence".into()),
+            target_open: is_open,
+            motion,
+            presence: Arc::clone(presence),
+            render_fn: Some(Box::new(move |_phase, progress| {
+                let p = progress.clamp(0.0, 1.0);
+                let offset_y = if motion.should_animate_panel() && motion.page_slide_motion {
+                    BAR_SLIDE_TRAVEL_PX * (1.0 - p)
+                } else {
+                    0.0
+                };
+                PrepaintMotionElement::new(bar_div.opacity(p), point(px(0.0), px(offset_y)), true)
+                    .into_any_element()
+            })),
+        }
+        .into_any_element(),
+    )
 }
 
 /// Renders the dedicated bottom Broadcast Bar (`TerminalBarDock::Bottom`) with multi-window
@@ -117,7 +231,25 @@ pub fn render_broadcast_bar(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let motion = effective_motion(view);
+    build_broadcast_bar_div(state, view, motion, sink).motion_enter(
+        "pawsh-broadcast-bar-enter",
+        &motion,
+        TransitionPreset::Slide {
+            dx: 0.0,
+            dy: BAR_SLIDE_TRAVEL_PX,
+        },
+    )
+}
+
+fn build_broadcast_bar_div(
+    state: &BroadcastState,
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> gpui::Stateful<gpui::Div> {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
     let targets = collect_targets(view);
 
@@ -149,7 +281,7 @@ pub fn render_broadcast_bar(
         &[("selected", &selected_str), ("total", &total_str)],
     );
 
-    // Header row: badge + counts + quick target selection buttons
+    // Header row: badge + counts + quick target selection chips
     let mut header_left = div()
         .flex()
         .items_center()
@@ -157,21 +289,14 @@ pub fn render_broadcast_bar(
         .min_w(px(0.0))
         .gap(px(8.0))
         .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .bg(theme.accent_subtle_bg)
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme.accent)
-                .child(render_icon(IconName::Zap, ICON_SM - 2.0, theme.accent).flex_shrink_0())
-                .child(view.t("broadcast.bar.badge").into_owned()),
+            Badge::new(view.t("broadcast.bar.badge").into_owned(), ct)
+                .tone(if prod_count > 0 {
+                    Tone::Danger
+                } else {
+                    Tone::Accent
+                })
+                .size(ControlSize::Sm)
+                .icon(IconName::Zap),
         )
         .child(
             div()
@@ -179,23 +304,19 @@ pub fn render_broadcast_bar(
                 .whitespace_nowrap()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
+                .text_color(ct.text)
                 .child(count_label),
         );
 
     if multi_window {
         let win_str = distinct_windows.len().to_string();
         header_left = header_left.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .bg(theme.pill_bg)
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .child(view.t_args("broadcast.bar.windows_count", &[("windows", &win_str)])),
+            Badge::new(
+                view.t_args("broadcast.bar.windows_count", &[("windows", &win_str)]),
+                ct,
+            )
+            .tone(Tone::Neutral)
+            .size(ControlSize::Xs),
         );
     }
 
@@ -203,15 +324,15 @@ pub fn render_broadcast_bar(
         let b_s = sent_bytes.to_string();
         let c_s = sent_targets.to_string();
         header_left = header_left.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(px(10.5))
-                .text_color(theme.success)
-                .child(view.t_args(
+            Badge::new(
+                view.t_args(
                     "broadcast.bar.sent_summary",
                     &[("bytes", &b_s), ("count", &c_s)],
-                )),
+                ),
+                ct,
+            )
+            .tone(Tone::Success)
+            .size(ControlSize::Xs),
         );
     }
 
@@ -220,46 +341,70 @@ pub fn render_broadcast_bar(
         .items_center()
         .flex_wrap()
         .gap(px(4.0))
-        .child(quiet_chip(
-            "broadcast-select-all",
-            view.t("broadcast.bar.select_all").into_owned(),
-            total_count > 0 && selected_count == total_count,
-            total_count == 0,
-            theme,
-            dispatch_msg(sink, BroadcastMessage::SelectAll(all_ids)),
-        ))
-        .child(quiet_chip(
-            "broadcast-select-window",
-            view.t("broadcast.bar.select_window").into_owned(),
-            false,
-            window_ids.is_empty(),
-            theme,
-            dispatch_msg(sink, BroadcastMessage::SelectCurrentWindow(window_ids)),
-        ))
-        .child(quiet_chip(
-            "broadcast-select-non-prod",
-            view.t("broadcast.bar.select_non_prod").into_owned(),
-            false,
-            non_prod_ids.is_empty(),
-            theme,
-            dispatch_msg(sink, BroadcastMessage::SelectNonProd(non_prod_ids)),
-        ))
-        .child(quiet_chip(
-            "broadcast-select-none",
-            view.t("broadcast.bar.select_none").into_owned(),
-            false,
-            selected_count == 0,
-            theme,
-            dispatch_msg(sink, BroadcastMessage::ClearTargets),
-        ))
-        .child(icon_action_button(
-            "broadcast-close-bar",
-            IconName::Close,
-            view.t("broadcast.bar.close").into_owned(),
-            false,
-            theme,
-            dispatch_msg(sink, BroadcastMessage::CloseMode),
-        ));
+        .child(
+            Chip::new(
+                "broadcast-select-all",
+                view.t("broadcast.bar.select_all").into_owned(),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .active(total_count > 0 && selected_count == total_count)
+            .disabled(total_count == 0)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, BroadcastMessage::SelectAll(all_ids))),
+        )
+        .child(
+            Chip::new(
+                "broadcast-select-window",
+                view.t("broadcast.bar.select_window").into_owned(),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .disabled(window_ids.is_empty())
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                BroadcastMessage::SelectCurrentWindow(window_ids),
+            )),
+        )
+        .child(
+            Chip::new(
+                "broadcast-select-non-prod",
+                view.t("broadcast.bar.select_non_prod").into_owned(),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .disabled(non_prod_ids.is_empty())
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                BroadcastMessage::SelectNonProd(non_prod_ids),
+            )),
+        )
+        .child(
+            Chip::new(
+                "broadcast-select-none",
+                view.t("broadcast.bar.select_none").into_owned(),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .disabled(selected_count == 0)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, BroadcastMessage::ClearTargets)),
+        )
+        .child(div().h(px(14.0)).child(Divider::vertical(ct).margin(2.0)))
+        .child(
+            Button::new(
+                "broadcast-close-bar",
+                view.t("broadcast.bar.close").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .icon(IconName::Close)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, BroadcastMessage::CloseMode)),
+        );
 
     // Target selector chip wrap list
     let mut target_row = div()
@@ -273,7 +418,7 @@ pub fn render_broadcast_bar(
         target_row = target_row.child(
             div()
                 .text_size(px(11.0))
-                .text_color(theme.text_muted)
+                .text_color(ct.text_muted)
                 .child(view.t("broadcast.bar.no_targets").into_owned()),
         );
     } else {
@@ -285,13 +430,14 @@ pub fn render_broadcast_bar(
                 selected,
                 multi_window,
                 target.window_id == view.window_id,
-                theme,
+                ct,
+                motion,
                 sink,
             ));
         }
     }
 
-    // Main bar container (bounded scrollable target chips prevent swallowing terminal height)
+    // Bounded scrollable target chips prevent swallowing terminal height
     let targets_scroll = div()
         .id("broadcast-targets-scroll")
         .w_full()
@@ -301,6 +447,7 @@ pub fn render_broadcast_bar(
 
     let mut bar = div()
         .id("pawsh-broadcast-bar")
+        .relative()
         .w_full()
         .flex_shrink_0()
         .overflow_hidden()
@@ -311,11 +458,16 @@ pub fn render_broadcast_bar(
         .border_color(if prod_count > 0 {
             glass.danger_border
         } else {
-            theme.divider_hairline
+            ct.border_divider
         })
         .flex()
         .flex_col()
         .gap(px(6.0))
+        .child(AcrylicBackdrop::new(
+            AcrylicSurfaceKind::DockedPanel,
+            glass.status_bar_bg,
+            ct,
+        ))
         .child(
             div()
                 .w_full()
@@ -329,7 +481,7 @@ pub fn render_broadcast_bar(
         )
         .child(targets_scroll);
 
-    // Production safety guard strip (shown when any prod target is selected)
+    // Production safety guard banner (shown when any prod target is selected)
     if state.config.require_prod_confirm && prod_count > 0 {
         let p_str = prod_count.to_string();
         let warn_msg = view.t_args("broadcast.bar.prod_warning", &[("count", &p_str)]);
@@ -338,62 +490,31 @@ pub fn render_broadcast_bar(
         } else {
             view.t("broadcast.bar.prod_confirm").into_owned()
         };
-        let banner_bg = if state.prod_confirmed {
-            glass.warning_tint
-        } else {
-            glass.danger_tint
-        };
-        let banner_border = if state.prod_confirmed {
-            glass.warning_border
-        } else {
-            glass.danger_border
-        };
-        let banner_fg = if state.prod_confirmed {
-            theme.warning
-        } else {
-            theme.danger
-        };
 
         bar = bar.child(
             div()
                 .w_full()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .bg(banner_bg)
-                .border_1()
-                .border_color(banner_border)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(banner_fg)
-                        .child(
-                            render_icon(IconName::ShieldAlert, ICON_SM, banner_fg).flex_shrink_0(),
+                    Banner::new("broadcast-prod-banner", warn_msg, ct)
+                        .tone(if state.prod_confirmed {
+                            Tone::Warning
+                        } else {
+                            Tone::Danger
+                        })
+                        .icon(IconName::ShieldAlert)
+                        .action(
+                            confirm_label,
+                            dispatch_msg(sink, BroadcastMessage::ToggleProdConfirmed),
                         )
-                        .child(div().flex_1().min_w(px(0.0)).child(warn_msg)),
-                )
-                .child(div().flex_shrink_0().child(quiet_chip(
-                    "broadcast-prod-confirm-toggle",
-                    confirm_label,
-                    state.prod_confirmed,
-                    false,
-                    theme,
-                    dispatch_msg(sink, BroadcastMessage::ToggleProdConfirmed),
-                ))),
+                        .motion(motion),
+                ),
         );
     }
 
-    // Unified command input box + Send / Ctrl+C / Clear controls
+    // Unified command input box (TextInput with exact cursor_split) + Send / Ctrl+C / Clear controls
     let (before, after) = state.split_input_at_cursor();
     let placeholder = if selected_count == 0 {
         view.t("broadcast.bar.placeholder_empty").into_owned()
@@ -401,207 +522,115 @@ pub fn render_broadcast_bar(
         view.t_args("broadcast.bar.placeholder", &[("count", &selected_str)])
     };
 
-    let focus_click = dispatch_msg(sink, BroadcastMessage::FocusInput);
-    let mut input_content = div()
+    let command_input = div()
         .flex_1()
         .min_w(px(0.0))
-        .flex()
-        .items_center()
-        .overflow_hidden()
-        .text_size(px(12.0));
-
-    if state.input_buffer.is_empty() {
-        if state.input_focused {
-            input_content = input_content.child(
-                div()
-                    .w(px(1.5))
-                    .h(px(14.0))
-                    .mr(px(2.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent),
-            );
-        }
-        input_content = input_content.child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .truncate()
-                .child(placeholder),
-        );
-    } else {
-        if !before.is_empty() {
-            input_content = input_content.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(theme.text)
-                    .child(before.to_string()),
-            );
-        }
-        if state.input_focused {
-            input_content = input_content.child(
-                div()
-                    .w(px(1.5))
-                    .h(px(14.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent),
-            );
-        }
-        if !after.is_empty() {
-            input_content = input_content.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(theme.text)
-                    .child(after.to_string()),
-            );
-        }
-    }
-
-    let input_box = div()
-        .id("broadcast-command-input")
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(28.0))
-        .px(px(9.0))
-        .rounded(px(6.0))
-        .overflow_hidden()
-        .bg(theme.window_bg)
-        .border_1()
-        .border_color(if state.input_focused {
-            theme.accent
-        } else {
-            theme.subtle_border
-        })
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .cursor_text()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .on_click(move |_, window, cx| {
-            focus_click(window, cx);
-        })
         .child(
-            render_icon(
-                IconName::Terminal,
-                ICON_SM,
-                if state.input_focused {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                },
-            )
-            .flex_shrink_0(),
-        )
-        .child(input_content);
+            TextInput::new("broadcast-command-input", state.input_buffer.clone(), ct)
+                .cursor_split(before.to_string(), after.to_string())
+                .placeholder(placeholder)
+                .focused(state.input_focused)
+                .invalid(prod_blocked)
+                .monospace(true)
+                .size(ControlSize::Sm)
+                .leading_icon(IconName::Terminal)
+                .clear_icon(IconName::Close)
+                .clear_tooltip(view.t("broadcast.bar.clear").into_owned())
+                .motion(motion)
+                .on_focus(dispatch_msg(sink, BroadcastMessage::FocusInput))
+                .on_clear(dispatch_msg(sink, BroadcastMessage::ClearInput)),
+        );
 
     let send_targets = targets.clone();
     let ctrl_c_targets = targets;
     let can_send = selected_count > 0 && !prod_blocked;
 
-    let send_btn = render_send_button(
-        view.t("broadcast.bar.send").into_owned(),
-        can_send,
-        theme,
-        dispatch_msg(
-            sink,
-            BroadcastMessage::SendCurrentInput {
-                targets: send_targets,
-                append_cr: true,
-            },
-        ),
-    );
+    let send_btn = div()
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            Button::new(
+                "broadcast-send-btn",
+                view.t("broadcast.bar.send").into_owned(),
+                ct,
+            )
+            .variant(if prod_count > 0 && state.prod_confirmed {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Primary
+            })
+            .size(ControlSize::Sm)
+            .icon(IconName::ArrowUp)
+            .disabled(!can_send)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                BroadcastMessage::SendCurrentInput {
+                    targets: send_targets,
+                    append_cr: true,
+                },
+            )),
+        );
+
+    let ctrl_c_btn = div()
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            Button::new(
+                "broadcast-ctrl-c-btn",
+                view.t("broadcast.bar.ctrl_c").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::DangerOutline)
+            .size(ControlSize::Sm)
+            .disabled(!can_send)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                BroadcastMessage::SendRawBytes {
+                    targets: ctrl_c_targets,
+                    bytes: vec![0x03],
+                },
+            )),
+        );
+
+    let clear_btn = div()
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            Button::new(
+                "broadcast-clear-input-btn",
+                view.t("broadcast.bar.clear").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .disabled(state.input_buffer.is_empty())
+            .motion(motion)
+            .on_click(dispatch_msg(sink, BroadcastMessage::ClearInput)),
+        );
 
     let input_row = div()
         .w_full()
         .flex()
         .items_center()
         .gap(px(6.0))
-        .child(input_box)
+        .child(command_input)
         .child(send_btn)
-        .child(div().flex_shrink_0().child(quiet_chip(
-            "broadcast-ctrl-c-btn",
-            view.t("broadcast.bar.ctrl_c").into_owned(),
-            false,
-            !can_send,
-            theme,
-            dispatch_msg(
-                sink,
-                BroadcastMessage::SendRawBytes {
-                    targets: ctrl_c_targets,
-                    bytes: vec![0x03],
-                },
-            ),
-        )))
-        .child(div().flex_shrink_0().child(quiet_chip(
-            "broadcast-clear-input-btn",
-            view.t("broadcast.bar.clear").into_owned(),
-            false,
-            state.input_buffer.is_empty(),
-            theme,
-            dispatch_msg(sink, BroadcastMessage::ClearInput),
-        )));
+        .child(ctrl_c_btn)
+        .child(clear_btn);
 
-    bar.child(input_row).into_any_element()
-}
-
-fn render_send_button(
-    label: String,
-    enabled: bool,
-    theme: &ResolvedTheme,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let (bg, hover_bg, fg) = if enabled {
-        (
-            theme.accent_subtle_bg,
-            rgb_to_hsla(
-                theme.palette.colors.accent,
-                if theme.palette.is_light { 0.20 } else { 0.24 },
-            ),
-            theme.accent,
-        )
-    } else {
-        (
-            theme.control_bg,
-            theme.control_bg,
-            rgb_to_hsla(theme.palette.colors.text_muted, 0.45),
-        )
-    };
-
-    let mut btn = div()
-        .id("broadcast-send-btn")
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .px(px(9.0))
-        .py(px(5.0))
-        .rounded(px(6.0))
-        .bg(bg)
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .child(render_icon(IconName::ArrowUp, ICON_SM, fg).flex_shrink_0())
-        .child(label);
-
-    if enabled {
-        btn = btn
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(move |_, window, cx| {
-                on_click(window, cx);
-            });
-    }
-
-    btn.into_any_element()
+    bar.child(Divider::horizontal(ct).margin(0.0))
+        .child(input_row)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -611,120 +640,117 @@ fn render_target_chip(
     selected: bool,
     multi_window: bool,
     is_current_window: bool,
-    theme: &ResolvedTheme,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let theme = *ct;
     let is_prod = is_prod_env_tag(target.env_tag.as_deref());
-    let bg = if selected {
-        if is_prod {
-            rgb_to_hsla(theme.palette.colors.danger, 0.16)
-        } else {
-            theme.accent_subtle_bg
-        }
+    let chip_tone = if is_prod { Tone::Danger } else { Tone::Accent };
+    let (active_bg, active_fg, active_border) = theme.tone_colors(chip_tone);
+    let inactive_bg = theme.control_bg;
+    let inactive_border = theme.border_subtle;
+    let hover_bg = if selected {
+        active_fg.alpha(if theme.is_light { 0.19 } else { 0.22 })
     } else {
-        theme.control_bg
+        theme.control_hover
     };
-    let border = if selected {
-        if is_prod { theme.danger } else { theme.accent }
+    let pressed_bg = if selected {
+        active_fg.alpha(if theme.is_light { 0.25 } else { 0.28 })
     } else {
-        theme.subtle_border
+        theme.control_active
     };
-    let dot_color = if target.connected {
-        theme.success
+    let dot_tone = if target.connected {
+        Tone::Success
     } else {
-        theme.text_muted
+        Tone::Neutral
     };
-    let label_fg = if selected {
-        theme.text
-    } else {
-        theme.text_muted
-    };
-    let hover_bg = theme.control_hover_bg;
+    let allow_detent = !motion.effective_reduced_motion();
 
     let display_label = if multi_window && !is_current_window {
         format!("{} · {}", target.window_title, target.label)
     } else {
         target.label.clone()
     };
+    let env_tag = target
+        .env_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
 
     let on_toggle = dispatch_msg(sink, BroadcastMessage::ToggleTarget(target.session_id));
-    let mut chip = div()
-        .id(SharedString::from(format!("broadcast-target-{idx}")))
-        .h(px(22.0))
-        .max_w(px(220.0))
-        .flex_shrink_0()
-        .overflow_hidden()
-        .px(px(7.0))
-        .rounded(px(6.0))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .text_size(px(11.0))
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(label_fg)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(move |_, window, cx| {
-            on_toggle(window, cx);
-        })
-        .child(
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(dot_color),
-        )
-        .child(
-            div()
-                .min_w(px(0.0))
-                .whitespace_nowrap()
-                .truncate()
-                .child(display_label),
-        );
+    let target_val = if selected { 1.0 } else { 0.0 };
 
-    if let Some(tag) = target.env_tag.as_deref()
-        && !tag.trim().is_empty()
-    {
-        let tag_rgb = if is_prod {
-            theme.palette.colors.danger
-        } else {
-            theme.palette.colors.warning
-        };
-        let tag_fg = if theme.palette.is_light {
-            rgb_to_hsla(tag_rgb.lerp(theme.palette.colors.text, 0.30), 1.0)
-        } else {
-            rgb_to_hsla(tag_rgb, 1.0)
-        };
-        chip = chip.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(4.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .bg(rgb_to_hsla(
-                    tag_rgb,
-                    if theme.palette.is_light { 0.16 } else { 0.20 },
-                ))
-                .text_size(px(9.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(tag_fg)
-                .child(tag.to_ascii_uppercase()),
-        );
-    }
+    with_motion_value(
+        ("broadcast-target-motion", idx),
+        div(),
+        target_val,
+        &motion,
+        SpringPreset::Snappy,
+        MotionTokens::DEFAULT.micro,
+        move |root, t| {
+            let t = t.clamp(0.0, 1.0);
+            let bg = lerp_hsla(inactive_bg, active_bg, t);
+            let border = lerp_hsla(inactive_border, active_border, t);
+            let label_fg = lerp_hsla(theme.text_muted, theme.text, t);
 
-    chip.into_any_element()
+            let mut chip = root
+                .id(("broadcast-target", idx))
+                .h(px(22.0))
+                .max_w(px(220.0))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .px(px(7.0))
+                .rounded(px(theme.radius_sm))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .text_size(px(11.0))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(label_fg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .active(move |s| {
+                    let styled = s.bg(pressed_bg);
+                    if allow_detent {
+                        styled.relative().top(px(0.5))
+                    } else {
+                        styled
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    on_toggle(window, cx);
+                })
+                .child(StatusDot::from_tone(dot_tone, &theme).size(6.0))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(display_label),
+                );
+
+            if let Some(tag) = env_tag {
+                let tag_tone = if is_prod { Tone::Danger } else { Tone::Warning };
+                chip = chip.child(Badge::new(tag, &theme).tone(tag_tone).size(ControlSize::Xs));
+            }
+
+            div().flex_shrink_0().child(chip)
+        },
+    )
+    .channel(MotionChannel::Control)
+    .into_any_element()
 }
 
 /// Renders a subtle non-interactive `"BROADCAST"` indicator pill on every pane currently selected
@@ -740,19 +766,15 @@ pub fn render_pane_broadcast_overlay(
     }
 
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = effective_motion(view);
     let is_prod = is_prod_env_tag(ctx.target.env_tag.as_deref());
+    let tone = if is_prod { Tone::Danger } else { Tone::Accent };
     let badge_rgb = if is_prod {
         theme.palette.colors.danger
     } else {
         theme.palette.colors.accent
     };
-    let badge_fg = if theme.palette.is_light {
-        rgb_to_hsla(badge_rgb.lerp(theme.palette.colors.text, 0.28), 1.0)
-    } else {
-        rgb_to_hsla(badge_rgb, 1.0)
-    };
-    let badge_bg = rgb_to_hsla(badge_rgb, if theme.palette.is_light { 0.15 } else { 0.20 });
-    let badge_border = rgb_to_hsla(badge_rgb, 0.55);
 
     vec![
         // Subtle top accent hairline marking active broadcast target
@@ -763,27 +785,54 @@ pub fn render_pane_broadcast_overlay(
             .right_0()
             .h(px(2.0))
             .bg(rgb_to_hsla(badge_rgb, 0.72))
-            .into_any_element(),
+            .motion_enter(
+                ("broadcast-pane-hairline", ctx.pane_id.as_u64()),
+                &motion,
+                TransitionPreset::Fade,
+            ),
         // Compact non-interactive top-left badge pill (clear of right scrollbar & command-block pills)
         div()
             .absolute()
             .top(px(6.0))
             .left(px(10.0))
-            .px(px(6.0))
-            .py(px(2.0))
-            .rounded(px(5.0))
-            .bg(badge_bg)
-            .border_1()
-            .border_color(badge_border)
-            .whitespace_nowrap()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .text_size(px(10.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(badge_fg)
-            .child(render_icon(IconName::Zap, ICON_SM - 3.0, badge_fg).flex_shrink_0())
-            .child(view.t("broadcast.overlay.badge").into_owned())
-            .into_any_element(),
+            .child(
+                Badge::new(view.t("broadcast.overlay.badge").into_owned(), ct)
+                    .tone(tone)
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::Zap),
+            )
+            .motion_enter(
+                ("broadcast-pane-badge", ctx.pane_id.as_u64()),
+                &motion,
+                TransitionPreset::Fade,
+            ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_bar_presence_snaps_on_low_end_and_off() {
+        for policy in [MotionPolicy::low_end(), MotionPolicy::instant()] {
+            let mut ctrl = PresenceController::new(false, &policy);
+            ctrl.set_open(true);
+            assert!(ctrl.is_visible());
+            assert!(!ctrl.is_animating());
+            assert_eq!(ctrl.phase(), PresencePhase::Entered);
+
+            ctrl.set_open(false);
+            assert!(!ctrl.is_visible());
+            assert_eq!(ctrl.phase(), PresencePhase::Hidden);
+        }
+
+        let balanced = MotionPolicy::balanced();
+        assert!(balanced.should_animate_panel());
+        let mut ctrl = PresenceController::new(false, &balanced);
+        ctrl.set_open(true);
+        assert!(ctrl.is_animating());
+        assert_eq!(ctrl.phase(), PresencePhase::Entering);
+    }
 }

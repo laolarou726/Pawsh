@@ -3,24 +3,54 @@
 use crate::engine::{CompletionItem, CompletionKind};
 use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui::{
-    AnyElement, Bounds, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, div, px,
+    AnimationExt, AnyElement, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, div, point, px, transparent_black,
 };
 use pawsh_plugin_api::HostAction;
+use pawsh_ui::components::Badge;
+use pawsh_ui::motion::{
+    MotionChannel, MotionPolicy, MotionTokens, PopoverEdge, PrepaintMotionElement, SpringPreset,
+    lerp_hsla, with_motion_value,
+};
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, IconName, PaneOverlayContext, ResolvedTheme,
-    WorkspaceRenderView, overlay_shadow, render_icon, rgb_to_hsla,
+    AcrylicBackdrop, AcrylicSurfaceKind, ControlSize, GlassTokens, HostActionSink, IconName,
+    PaneOverlayContext, ResolvedTheme, Tone, WhenExt, WorkspaceRenderView,
 };
 use std::rc::Rc;
 
 const POPUP_MAX_WIDTH: f32 = 396.0;
 const POPUP_MIN_WIDTH: f32 = 180.0;
+const POPUP_ENTER_TRAVEL_PX: f32 = 6.0;
 const ROW_HEIGHT: f32 = 26.0;
 const MAX_LIST_HEIGHT: f32 = 260.0;
 const FOOTER_HEIGHT: f32 = 24.0;
 const VERTICAL_PADDING: f32 = 10.0;
 const CURSOR_GAP: f32 = 4.0;
 const EDGE_MARGIN: f32 = 8.0;
+
+/// Maps `anchor.flipped_above` to the matching [`PopoverEdge`] so the popup slides downward from
+/// the cursor when anchored below (`Top`) and upward from the cursor when flipped above (`Bottom`).
+#[inline]
+#[must_use]
+pub const fn popup_popover_edge(flipped_above: bool) -> PopoverEdge {
+    if flipped_above {
+        PopoverEdge::Bottom
+    } else {
+        PopoverEdge::Top
+    }
+}
+
+/// Returns `true` when the cursor-anchored completion popup should animate its entrance
+/// (`Ultra` / `Balanced`); returns `false` (instant zero-frame reveal) on `LowEnd` / `Minimal` /
+/// `Off` or OS reduced motion.
+#[inline]
+#[must_use]
+pub fn popup_should_animate(policy: &MotionPolicy, reduce_motion: bool) -> bool {
+    !reduce_motion
+        && policy.should_animate_overlay()
+        && policy.should_animate_control()
+        && !policy.popover_duration.is_zero()
+}
 
 /// Computed pane-local anchor coordinates for the completion popup.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,12 +164,15 @@ pub fn split_highlight_runs<'a>(label: &'a str, match_indices: &[usize]) -> Vec<
 pub fn render_completion_popup(
     items: &[CompletionItem],
     selected: usize,
+    open_epoch: u64,
     show_descriptions: bool,
     ctx: &PaneOverlayContext<'_>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
     let glass = GlassTokens::from_theme(theme);
     let anchor = compute_popup_anchor(
         ctx.pane_bounds,
@@ -171,7 +204,6 @@ pub fn render_completion_popup(
             is_selected,
             show_desc_col,
             theme,
-            &glass,
             view,
             sink,
         ));
@@ -235,17 +267,15 @@ pub fn render_completion_popup(
                 .child(counter),
         );
 
-    div()
-        .id(("intellisense-popup", ctx.pane_id.as_u64()))
-        .absolute()
-        .left(px(anchor.left))
-        .top(px(anchor.top))
-        .w(px(anchor.width))
-        .rounded(px(8.0))
-        .bg(theme.popover_bg)
+    let surface = div()
+        .id(("intellisense-popup-surface", ctx.pane_id.as_u64()))
+        .relative()
+        .w_full()
+        .rounded(px(ct.radius_md))
+        .when(!ct.acrylic_blur, |d| d.bg(ct.popover_bg))
         .border_1()
-        .border_color(theme.overlay_border)
-        .shadow(overlay_shadow(theme))
+        .border_color(ct.border_overlay)
+        .shadow(ct.popover_shadow(&motion))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -256,8 +286,44 @@ pub fn render_completion_popup(
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
+        .child(
+            AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingPopover, ct.popover_bg, ct)
+                .radius(ct.radius_md),
+        )
         .child(rows)
-        .child(footer)
+        .child(footer);
+
+    let animated_surface: AnyElement = if popup_should_animate(&motion, view.reduce_motion) {
+        let edge = popup_popover_edge(anchor.flipped_above);
+        let travel = if motion.page_slide_motion {
+            POPUP_ENTER_TRAVEL_PX
+        } else {
+            0.0
+        };
+        let (dx, dy) = edge.enter_offset(travel);
+        let anim = motion.build_animation(motion.popover_duration, motion.panel_easing);
+        PrepaintMotionElement::new(surface, point(px(0.0), px(0.0)), false)
+            .with_animation(
+                ("intellisense-popup-enter", open_epoch),
+                anim,
+                move |el, t| {
+                    let inv = 1.0 - t;
+                    el.with_offset(point(px(dx * inv), px(dy * inv)))
+                        .map_element(|inner| inner.opacity(t.clamp(0.0, 1.0)))
+                },
+            )
+            .into_any_element()
+    } else {
+        surface.into_any_element()
+    };
+
+    div()
+        .id(("intellisense-popup", ctx.pane_id.as_u64()))
+        .absolute()
+        .left(px(anchor.left))
+        .top(px(anchor.top))
+        .w(px(anchor.width))
+        .child(animated_surface)
         .into_any_element()
 }
 
@@ -268,22 +334,13 @@ fn render_completion_row(
     is_selected: bool,
     show_descriptions: bool,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let (icon, badge_fg, badge_bg) = kind_visual_tokens(item.kind, theme);
+    let ct = theme.components;
+    let motion = *view.motion;
+    let (icon, badge_tone) = kind_visual_tokens(item.kind);
     let badge_text = view.t(item.kind.badge_i18n_key()).into_owned();
-    let row_bg = if is_selected {
-        glass.accent_tint
-    } else {
-        gpui::transparent_black()
-    };
-    let hover_bg = if is_selected {
-        glass.accent_tint
-    } else {
-        glass.control_hover_bg
-    };
 
     // Build label with contiguous bold/accent matched runs (strictly single-line)
     let mut label_el = div()
@@ -302,11 +359,9 @@ fn render_completion_row(
             .whitespace_nowrap()
             .child(slice.to_string());
         if matched {
-            span = span
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.accent);
+            span = span.font_weight(FontWeight::SEMIBOLD).text_color(ct.accent);
         } else {
-            span = span.text_color(theme.text);
+            span = span.text_color(ct.text);
         }
         label_el = label_el.child(span);
     }
@@ -319,28 +374,11 @@ fn render_completion_row(
         .items_center()
         .gap(px(6.0))
         .overflow_hidden()
-        // Kind icon + tiny semantic pill
         .child(
-            div()
-                .h(px(17.0))
-                .px(px(4.5))
-                .rounded(px(4.0))
-                .bg(badge_bg)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(3.0))
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(render_icon(icon, ICON_SM - 3.0, badge_fg).flex_shrink_0())
-                .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_size(px(9.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(badge_fg)
-                        .child(badge_text),
-                ),
+            Badge::new(badge_text, &ct)
+                .tone(badge_tone)
+                .icon(icon)
+                .size(ControlSize::Xs),
         )
         .child(label_el);
 
@@ -349,101 +387,108 @@ fn render_completion_row(
     {
         left_group = left_group.child(
             div()
-                .px(px(4.0))
-                .py(px(0.5))
-                .rounded(px(3.0))
-                .bg(glass.pill_bg)
-                .max_w(px(84.0))
-                .text_size(px(10.0))
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .truncate()
+                .max_w(px(88.0))
+                .overflow_hidden()
                 .flex_shrink_0()
-                .child(detail.to_string()),
+                .child(
+                    Badge::new(detail.to_string(), &ct)
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs),
+                ),
         );
     }
 
+    let description =
+        (show_descriptions && !item.description.is_empty()).then(|| item.description.clone());
     let click_sink = Rc::clone(sink);
-    let mut row = div()
-        .id(("intellisense-item", idx))
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .flex_shrink_0()
-        .px(px(6.0))
-        .rounded(px(5.0))
-        .overflow_hidden()
-        .bg(row_bg)
-        .hover(move |s| s.bg(hover_bg))
-        .cursor_pointer()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            click_sink(
-                HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::AcceptIndex(idx)),
-                window,
-                cx,
-            );
-        })
-        .child(left_group);
+    let allow_detent = !motion.effective_reduced_motion();
+    let target = if is_selected { 1.0 } else { 0.0 };
 
-    if show_descriptions && !item.description.is_empty() {
-        row = row.child(
-            div()
-                .min_w(px(0.0))
-                .max_w(px(140.0))
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .truncate()
-                .child(item.description.clone()),
-        );
-    }
+    with_motion_value(
+        ("intellisense-item", idx),
+        div(),
+        target,
+        &motion,
+        SpringPreset::Snappy,
+        MotionTokens::DEFAULT.micro,
+        move |root, t| {
+            let clamped = t.clamp(0.0, 1.0);
+            let row_bg = lerp_hsla(transparent_black(), ct.accent_subtle, clamped);
+            let hover_bg = if is_selected {
+                ct.accent_subtle_hover()
+            } else {
+                ct.control_hover
+            };
+            let active_bg = if is_selected {
+                ct.accent_subtle_pressed()
+            } else {
+                ct.control_active
+            };
 
-    row.into_any_element()
+            let mut row = root
+                .id("intellisense-item-body")
+                .h(px(ROW_HEIGHT))
+                .w_full()
+                .flex_shrink_0()
+                .px(px(6.0))
+                .rounded(px(ct.radius_sm))
+                .overflow_hidden()
+                .bg(row_bg)
+                .hover(move |s| s.bg(hover_bg))
+                .active(move |s| {
+                    let styled = s.bg(active_bg);
+                    if allow_detent {
+                        styled.relative().top(px(0.5))
+                    } else {
+                        styled
+                    }
+                })
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    click_sink(
+                        HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::AcceptIndex(idx)),
+                        window,
+                        cx,
+                    );
+                })
+                .child(left_group);
+
+            if let Some(desc) = description {
+                row = row.child(
+                    div()
+                        .min_w(px(0.0))
+                        .max_w(px(140.0))
+                        .text_size(px(10.5))
+                        .text_color(ct.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(desc),
+                );
+            }
+
+            div().w_full().child(row)
+        },
+    )
+    .channel(MotionChannel::Control)
+    .into_any_element()
 }
 
-fn kind_visual_tokens(kind: CompletionKind, theme: &ResolvedTheme) -> (IconName, Hsla, Hsla) {
-    let alpha = if theme.palette.is_light { 0.14 } else { 0.16 };
+fn kind_visual_tokens(kind: CompletionKind) -> (IconName, Tone) {
     match kind {
-        CompletionKind::Command => (
-            IconName::Terminal,
-            theme.accent,
-            rgb_to_hsla(theme.palette.colors.accent, alpha),
-        ),
-        CompletionKind::Subcommand => {
-            let sub_rgb = if theme.palette.is_light {
-                theme
-                    .palette
-                    .ansi
-                    .cyan
-                    .lerp(theme.palette.colors.text, 0.35)
-            } else {
-                theme.palette.ansi.cyan
-            };
-            (
-                IconName::ChevronRight,
-                rgb_to_hsla(sub_rgb, 1.0),
-                rgb_to_hsla(sub_rgb, alpha),
-            )
-        }
-        CompletionKind::Flag => (
-            IconName::Sliders,
-            theme.warning,
-            rgb_to_hsla(theme.palette.colors.warning, alpha),
-        ),
-        CompletionKind::History => (IconName::RotateCcw, theme.text_muted, theme.pill_bg),
-        CompletionKind::Path => (
-            IconName::Folder,
-            theme.success,
-            rgb_to_hsla(theme.palette.colors.success, alpha),
-        ),
+        CompletionKind::Command => (IconName::Terminal, Tone::Accent),
+        CompletionKind::Subcommand => (IconName::ChevronRight, Tone::Accent),
+        CompletionKind::Flag => (IconName::Sliders, Tone::Warning),
+        CompletionKind::History => (IconName::RotateCcw, Tone::Neutral),
+        CompletionKind::Path => (IconName::Folder, Tone::Success),
     }
 }
 
@@ -505,5 +550,26 @@ mod tests {
             split_highlight_runs("中文路径", &[0, 2]),
             vec![("中", true), ("文", false), ("路", true), ("径", false)]
         );
+    }
+
+    #[test]
+    fn popup_edge_and_motion_degradation_match_anchor_and_low_end_policy() {
+        assert_eq!(popup_popover_edge(false), PopoverEdge::Top);
+        assert_eq!(popup_popover_edge(true), PopoverEdge::Bottom);
+        assert_eq!(
+            popup_popover_edge(false).enter_offset(POPUP_ENTER_TRAVEL_PX),
+            (0.0, -6.0)
+        );
+        assert_eq!(
+            popup_popover_edge(true).enter_offset(POPUP_ENTER_TRAVEL_PX),
+            (0.0, 6.0)
+        );
+
+        assert!(popup_should_animate(&MotionPolicy::ultra(), false));
+        assert!(popup_should_animate(&MotionPolicy::balanced(), false));
+        assert!(!popup_should_animate(&MotionPolicy::ultra(), true));
+        assert!(!popup_should_animate(&MotionPolicy::low_end(), false));
+        assert!(!popup_should_animate(&MotionPolicy::minimal(), false));
+        assert!(!popup_should_animate(&MotionPolicy::instant(), false));
     }
 }

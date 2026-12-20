@@ -2,10 +2,10 @@
 //! connected to different environments (e.g. Prod next to Dev) are immediately distinguishable.
 
 use crate::rules::EnvIsolationConfig;
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use pawsh_ui::{
-    ICON_SM, IconName, PaneOverlayContext, WorkspaceRenderView, render_icon, rgb_to_hsla,
-};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use pawsh_ui::components::{Icon, StatusDot};
+use pawsh_ui::motion::{MotionExt, TransitionPreset};
+use pawsh_ui::{ICON_SM, IconName, PaneOverlayContext, WorkspaceRenderView, rgb_to_hsla};
 
 /// Renders per-pane environment isolation borders and corner environment badge via
 /// `UiPlugin::render_pane_overlay`.
@@ -29,6 +29,7 @@ pub fn render_env_pane_overlay(
     };
 
     let theme = view.theme.as_ref();
+    let motion = *view.motion;
     let mut elements = Vec::with_capacity(5);
 
     // 1. Highlighted per-pane perimeter border strips ONLY in multi-pane layouts
@@ -110,13 +111,10 @@ pub fn render_env_pane_overlay(
         let badge_border = rgb_to_hsla(accent_rgb, if ctx.is_focused { 0.52 } else { 0.32 });
 
         let mut badge = div()
-            .absolute()
-            .bottom(px(8.0))
-            .right(px(18.0))
             .max_w(px(160.0))
             .px(px(7.0))
             .py(px(2.0))
-            .rounded(px(5.0))
+            .rounded(px(theme.components.radius_xs + 1.0))
             .overflow_hidden()
             .whitespace_nowrap()
             .bg(badge_bg)
@@ -130,28 +128,30 @@ pub fn render_env_pane_overlay(
             .text_color(badge_fg);
 
         if style.require_broadcast_confirm {
-            badge = badge
-                .child(render_icon(IconName::ShieldAlert, ICON_SM - 3.0, badge_fg).flex_shrink_0());
+            badge = badge.child(Icon::new(IconName::ShieldAlert, ICON_SM - 3.0, badge_fg));
         } else {
-            badge = badge.child(
-                div()
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(badge_fg),
-            );
+            badge = badge.child(StatusDot::new(badge_fg).size(5.0));
         }
 
+        let enter_id = SharedString::from(format!(
+            "env-pane-badge-{}-{}",
+            ctx.pane_id.as_u64(),
+            style.id
+        ));
+        let badge = badge.child(
+            div()
+                .min_w(px(0.0))
+                .whitespace_nowrap()
+                .truncate()
+                .child(style.label),
+        );
+
         elements.push(
-            badge
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(style.label),
-                )
+            div()
+                .absolute()
+                .bottom(px(8.0))
+                .right(px(18.0))
+                .child(badge.motion_enter(enter_id, &motion, TransitionPreset::Fade))
                 .into_any_element(),
         );
     }

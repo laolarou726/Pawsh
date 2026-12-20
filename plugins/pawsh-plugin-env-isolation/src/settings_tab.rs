@@ -1,22 +1,26 @@
 //! Preferences tab for `pawsh.env_isolation`: master layer switches, watermark intensity
-//! slider/presets, ordered environment rule cards, inline rule editor, and custom rule CRUD.
+//! slider & segmented tier presets, ordered environment rule cards, inline rule editor, and
+//! custom rule CRUD.
 
 use crate::PLUGIN_ID;
 use crate::rules::{
     COLOR_SWATCHES, EditField, EnvIsolationConfig, EnvIsolationMessage, EnvIsolationState,
     EnvironmentRule, RuleEditorState,
 };
-use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
-};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
+    IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, Slider,
+    StatusDot, SwatchPill, Switch, TextInput, ToggleRow, Tone,
+};
+use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, ResolvedTheme, SliderPickHandler, WorkspaceRenderView,
-    continuous_fill_slider, icon_action_button, quiet_chip, render_icon, rgb_to_hsla,
-    section_divider, section_header, toggle_row,
+    HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView, rgb_to_hsla,
 };
 use std::rc::Rc;
+
+const WATERMARK_TIER_SCALES: [f32; 4] = [0.50, 1.00, 1.50, 2.00];
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -32,6 +36,18 @@ fn dispatch_msg(
     }
 }
 
+fn nearest_watermark_tier(scale: f32) -> usize {
+    if scale < 0.75 {
+        0
+    } else if scale < 1.25 {
+        1
+    } else if scale < 1.75 {
+        2
+    } else {
+        3
+    }
+}
+
 /// Renders the `Environment Isolation` Preferences tab.
 pub fn render_settings_tab(
     state: &EnvIsolationState,
@@ -39,9 +55,11 @@ pub fn render_settings_tab(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
     let cfg = &state.config;
 
-    // Watermark intensity slider + quick presets
+    // Watermark intensity slider + segmented tier presets
     let min_scale = EnvIsolationConfig::MIN_WATERMARK_SCALE;
     let max_scale = EnvIsolationConfig::MAX_WATERMARK_SCALE;
     let norm =
@@ -57,62 +75,61 @@ pub fn render_settings_tab(
         );
     });
 
-    let opacity_presets = [
-        (
-            "subtle",
-            0.50f32,
-            view.t("env_isolation.settings.opacity.subtle").into_owned(),
-        ),
-        (
-            "default",
-            1.00f32,
-            view.t("env_isolation.settings.opacity.default")
-                .into_owned(),
-        ),
-        (
-            "clear",
-            1.50f32,
-            view.t("env_isolation.settings.opacity.clear").into_owned(),
-        ),
-        (
-            "strong",
-            2.00f32,
-            view.t("env_isolation.settings.opacity.strong").into_owned(),
-        ),
-    ];
-    let mut preset_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
-    for (slug, scale, label) in opacity_presets {
-        let active = (cfg.watermark_opacity_scale - scale).abs() < 0.08;
-        preset_chips = preset_chips.child(quiet_chip(
-            format!("env-wm-preset-{slug}"),
-            label,
-            active,
-            !cfg.enable_watermark,
-            theme,
-            dispatch_msg(sink, EnvIsolationMessage::SetWatermarkScale(scale)),
-        ));
-    }
+    let tier_items = [
+        view.t("env_isolation.settings.opacity.subtle").into_owned(),
+        view.t("env_isolation.settings.opacity.default")
+            .into_owned(),
+        view.t("env_isolation.settings.opacity.clear").into_owned(),
+        view.t("env_isolation.settings.opacity.strong").into_owned(),
+    ]
+    .into_iter()
+    .map(|label| SegmentedItem::new(label).disabled(!cfg.enable_watermark))
+    .collect();
 
-    let watermark_slider_section = div()
-        .w_full()
-        .px(px(6.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(section_header(
-            view.t("env_isolation.settings.watermark_opacity")
-                .into_owned(),
-            Some(SharedString::from(pct_label)),
-            theme,
-        ))
-        .child(continuous_fill_slider(
-            "env-watermark-opacity-slider",
-            norm,
-            !cfg.enable_watermark,
-            theme,
-            on_pick,
-        ))
-        .child(preset_chips);
+    let tier_sink = Rc::clone(sink);
+    let tier_selector = SegmentedControl::new(
+        "env-wm-tier-seg",
+        tier_items,
+        nearest_watermark_tier(cfg.watermark_opacity_scale),
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        if let Some(&scale) = WATERMARK_TIER_SCALES.get(idx) {
+            tier_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    EnvIsolationMessage::SetWatermarkScale(scale),
+                ),
+                window,
+                cx,
+            );
+        }
+    });
+
+    let watermark_slider_section = Card::new(ct).padding(10.0).motion(motion).child(
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                SectionHeader::new(
+                    view.t("env_isolation.settings.watermark_opacity")
+                        .into_owned(),
+                    ct,
+                )
+                .trailing(pct_label),
+            )
+            .child(
+                Slider::new("env-watermark-opacity-slider", norm, ct, on_pick)
+                    .disabled(!cfg.enable_watermark)
+                    .motion(motion),
+            )
+            .child(tier_selector),
+    );
 
     // Rules header with Add + Reset actions
     let rules_header = div()
@@ -123,14 +140,13 @@ pub fn render_settings_tab(
         .flex_wrap()
         .gap(px(8.0))
         .child(
-            div()
-                .flex_1()
-                .min_w(px(100.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(view.t("env_isolation.settings.section.rules").into_owned()),
+            div().flex_1().min_w(px(100.0)).child(
+                SectionHeader::new(
+                    view.t("env_isolation.settings.section.rules").into_owned(),
+                    ct,
+                )
+                .icon(IconName::ShieldAlert),
+            ),
         )
         .child(
             div()
@@ -139,119 +155,196 @@ pub fn render_settings_tab(
                 .items_center()
                 .flex_wrap()
                 .gap(px(6.0))
-                .child(icon_action_button(
-                    "env-add-custom-rule",
-                    IconName::Plus,
-                    view.t("env_isolation.settings.add_rule").into_owned(),
-                    true,
-                    theme,
-                    dispatch_msg(sink, EnvIsolationMessage::AddCustomRule),
-                ))
-                .child(icon_action_button(
-                    "env-reset-presets",
-                    IconName::RotateCcw,
-                    view.t("env_isolation.settings.reset_presets").into_owned(),
-                    false,
-                    theme,
-                    dispatch_msg(sink, EnvIsolationMessage::ResetPresets),
-                )),
+                .child(
+                    Button::new(
+                        "env-add-custom-rule",
+                        view.t("env_isolation.settings.add_rule").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Plus)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, EnvIsolationMessage::AddCustomRule)),
+                )
+                .child(
+                    Button::new(
+                        "env-reset-presets",
+                        view.t("env_isolation.settings.reset_presets").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::RotateCcw)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, EnvIsolationMessage::ResetPresets)),
+                ),
         );
 
     let mut rules_list = div().w_full().flex().flex_col().gap(px(8.0));
-    for rule in &cfg.rules {
-        let active_editor = state.editor.as_ref().filter(|ed| ed.rule_id == rule.id);
-        rules_list = rules_list.child(render_rule_card(rule, active_editor, view, sink));
+    if cfg.rules.is_empty() {
+        rules_list = rules_list.child(
+            Card::new(ct).padding(4.0).motion(motion).child(
+                EmptyState::new(
+                    view.t("env_isolation.settings.rule.patterns_empty")
+                        .into_owned(),
+                    ct,
+                )
+                .icon(IconName::ShieldAlert)
+                .action(
+                    view.t("env_isolation.settings.add_rule").into_owned(),
+                    dispatch_msg(sink, EnvIsolationMessage::AddCustomRule),
+                )
+                .motion(motion),
+            ),
+        );
+    } else {
+        for rule in &cfg.rules {
+            let active_editor = state.editor.as_ref().filter(|ed| ed.rule_id == rule.id);
+            rules_list = rules_list.child(render_rule_card(rule, active_editor, view, sink));
+        }
     }
 
-    div()
+    let mut root = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .child(section_header(
-            view.t("env_isolation.settings.section.visuals")
-                .into_owned(),
-            None,
-            theme,
-        ))
-        .child(toggle_row(
-            "env-iso-enabled",
-            view.t("env_isolation.settings.enabled.title").into_owned(),
-            view.t("env_isolation.settings.enabled.subtitle")
-                .into_owned(),
-            cfg.enabled,
-            theme,
-            dispatch_msg(sink, EnvIsolationMessage::SetEnabled(!cfg.enabled)),
-        ))
-        .child(toggle_row(
+        .child(
+            SectionHeader::new(
+                view.t("env_isolation.settings.section.visuals")
+                    .into_owned(),
+                ct,
+            )
+            .icon(IconName::Layers),
+        )
+        .child(
+            ToggleRow::new(
+                "env-iso-enabled",
+                view.t("env_isolation.settings.enabled.title").into_owned(),
+                cfg.enabled,
+                ct,
+            )
+            .subtitle(
+                view.t("env_isolation.settings.enabled.subtitle")
+                    .into_owned(),
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetEnabled(!cfg.enabled),
+            )),
+        );
+
+    if !cfg.enabled {
+        root = root.child(
+            Banner::new(
+                "env-iso-disabled-banner",
+                view.t("env_isolation.settings.enabled.subtitle")
+                    .into_owned(),
+                ct,
+            )
+            .title(view.t("env_isolation.settings.rule.disabled").into_owned())
+            .tone(Tone::Warning)
+            .icon(IconName::ShieldAlert)
+            .motion(motion),
+        );
+    }
+
+    root.child(
+        ToggleRow::new(
             "env-iso-titlebar",
             view.t("env_isolation.settings.titlebar_tint.title")
                 .into_owned(),
+            cfg.enable_titlebar_tint,
+            ct,
+        )
+        .subtitle(
             view.t("env_isolation.settings.titlebar_tint.subtitle")
                 .into_owned(),
-            cfg.enable_titlebar_tint,
-            theme,
-            dispatch_msg(
-                sink,
-                EnvIsolationMessage::SetTitlebarTint(!cfg.enable_titlebar_tint),
-            ),
-        ))
-        .child(toggle_row(
+        )
+        .motion(motion)
+        .on_toggle(dispatch_msg(
+            sink,
+            EnvIsolationMessage::SetTitlebarTint(!cfg.enable_titlebar_tint),
+        )),
+    )
+    .child(
+        ToggleRow::new(
             "env-iso-border",
             view.t("env_isolation.settings.border.title").into_owned(),
+            cfg.enable_border_highlight,
+            ct,
+        )
+        .subtitle(
             view.t("env_isolation.settings.border.subtitle")
                 .into_owned(),
-            cfg.enable_border_highlight,
-            theme,
-            dispatch_msg(
-                sink,
-                EnvIsolationMessage::SetBorderHighlight(!cfg.enable_border_highlight),
-            ),
-        ))
-        .child(toggle_row(
+        )
+        .motion(motion)
+        .on_toggle(dispatch_msg(
+            sink,
+            EnvIsolationMessage::SetBorderHighlight(!cfg.enable_border_highlight),
+        )),
+    )
+    .child(
+        ToggleRow::new(
             "env-iso-watermark",
             view.t("env_isolation.settings.watermark.title")
                 .into_owned(),
+            cfg.enable_watermark,
+            ct,
+        )
+        .subtitle(
             view.t("env_isolation.settings.watermark.subtitle")
                 .into_owned(),
-            cfg.enable_watermark,
-            theme,
-            dispatch_msg(
-                sink,
-                EnvIsolationMessage::SetWatermark(!cfg.enable_watermark),
-            ),
-        ))
-        .child(watermark_slider_section)
-        .child(toggle_row(
+        )
+        .motion(motion)
+        .on_toggle(dispatch_msg(
+            sink,
+            EnvIsolationMessage::SetWatermark(!cfg.enable_watermark),
+        )),
+    )
+    .child(watermark_slider_section)
+    .child(
+        ToggleRow::new(
             "env-iso-tab-accent",
             view.t("env_isolation.settings.tab_accent.title")
                 .into_owned(),
+            cfg.enable_tab_accent,
+            ct,
+        )
+        .subtitle(
             view.t("env_isolation.settings.tab_accent.subtitle")
                 .into_owned(),
-            cfg.enable_tab_accent,
-            theme,
-            dispatch_msg(
-                sink,
-                EnvIsolationMessage::SetTabAccent(!cfg.enable_tab_accent),
-            ),
-        ))
-        .child(toggle_row(
+        )
+        .motion(motion)
+        .on_toggle(dispatch_msg(
+            sink,
+            EnvIsolationMessage::SetTabAccent(!cfg.enable_tab_accent),
+        )),
+    )
+    .child(
+        ToggleRow::new(
             "env-iso-pane-badge",
             view.t("env_isolation.settings.pane_badge.title")
                 .into_owned(),
+            cfg.enable_pane_badge,
+            ct,
+        )
+        .subtitle(
             view.t("env_isolation.settings.pane_badge.subtitle")
                 .into_owned(),
-            cfg.enable_pane_badge,
-            theme,
-            dispatch_msg(
-                sink,
-                EnvIsolationMessage::SetPaneBadge(!cfg.enable_pane_badge),
-            ),
-        ))
-        .child(section_divider(theme))
-        .child(rules_header)
-        .child(rules_list)
-        .into_any_element()
+        )
+        .motion(motion)
+        .on_toggle(dispatch_msg(
+            sink,
+            EnvIsolationMessage::SetPaneBadge(!cfg.enable_pane_badge),
+        )),
+    )
+    .child(Divider::horizontal(ct))
+    .child(rules_header)
+    .child(rules_list)
+    .into_any_element()
 }
 
 fn render_rule_card(
@@ -261,6 +354,8 @@ fn render_rule_card(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
     let accent_rgb = rule
         .style
         .border_color
@@ -283,23 +378,16 @@ fn render_rule_card(
         .items_center()
         .flex_wrap()
         .gap(px(6.0))
-        .child(
-            div()
-                .w(px(10.0))
-                .h(px(10.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(accent_hsla),
-        )
+        .child(StatusDot::new(accent_hsla).size(9.0))
         .child(
             div()
                 .min_w(px(0.0))
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if rule.enabled {
-                    theme.text
+                    ct.text
                 } else {
-                    theme.text_muted
+                    ct.disabled_text()
                 })
                 .truncate()
                 .child(rule.name.clone()),
@@ -310,7 +398,7 @@ fn render_rule_card(
                 .whitespace_nowrap()
                 .px(px(6.0))
                 .py(px(1.5))
-                .rounded(px(4.0))
+                .rounded(px(ct.radius_xs))
                 .bg(badge_bg)
                 .border_1()
                 .border_color(badge_border)
@@ -322,76 +410,82 @@ fn render_rule_card(
 
     if rule.style.require_broadcast_confirm {
         title_cluster = title_cluster.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(5.0))
-                .py(px(1.5))
-                .rounded(px(4.0))
-                .bg(rgb_to_hsla(theme.palette.colors.danger, 0.14))
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .text_size(px(9.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.danger)
-                .child(
-                    render_icon(IconName::ShieldAlert, ICON_SM - 3.0, theme.danger).flex_shrink_0(),
-                )
-                .child(
-                    view.t("env_isolation.settings.rule.guard_badge")
-                        .into_owned(),
-                ),
+            Badge::new(
+                view.t("env_isolation.settings.rule.guard_badge")
+                    .into_owned(),
+                ct,
+            )
+            .tone(Tone::Danger)
+            .icon(IconName::ShieldAlert)
+            .size(ControlSize::Xs),
         );
     }
+
+    let edit_btn = Button::new(
+        SharedString::from(format!("env-rule-edit-{}", rule.id)),
+        if is_editing {
+            view.t("env_isolation.settings.rule.done").into_owned()
+        } else {
+            view.t("env_isolation.settings.rule.edit").into_owned()
+        },
+        ct,
+    )
+    .variant(if is_editing {
+        ButtonVariant::Subtle
+    } else {
+        ButtonVariant::Secondary
+    })
+    .size(ControlSize::Xs)
+    .icon(if is_editing {
+        IconName::Check
+    } else {
+        IconName::Edit
+    })
+    .motion(motion)
+    .on_click(if is_editing {
+        dispatch_msg(sink, EnvIsolationMessage::FinishEditRule)
+    } else {
+        dispatch_msg(sink, EnvIsolationMessage::StartEditRule(rule.id.clone()))
+    });
 
     let mut actions = div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(4.0))
-        .child(quiet_chip(
-            format!("env-rule-toggle-{}", rule.id),
-            if rule.enabled {
-                view.t("env_isolation.settings.rule.enabled").into_owned()
-            } else {
-                view.t("env_isolation.settings.rule.disabled").into_owned()
-            },
-            rule.enabled,
-            false,
-            theme,
-            dispatch_msg(
+        .gap(px(5.0))
+        .child(
+            Switch::new(
+                SharedString::from(format!("env-rule-toggle-{}", rule.id)),
+                rule.enabled,
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
                 sink,
                 EnvIsolationMessage::ToggleRuleEnabled(rule.id.clone()),
-            ),
-        ))
-        .child(quiet_chip(
-            format!("env-rule-edit-{}", rule.id),
-            if is_editing {
-                view.t("env_isolation.settings.rule.done").into_owned()
-            } else {
-                view.t("env_isolation.settings.rule.edit").into_owned()
-            },
-            is_editing,
-            false,
-            theme,
-            if is_editing {
-                dispatch_msg(sink, EnvIsolationMessage::FinishEditRule)
-            } else {
-                dispatch_msg(sink, EnvIsolationMessage::StartEditRule(rule.id.clone()))
-            },
-        ));
+            )),
+        )
+        .child(edit_btn);
 
     if !rule.builtin {
-        actions = actions.child(quiet_chip(
-            format!("env-rule-del-{}", rule.id),
-            view.t("env_isolation.settings.rule.delete").into_owned(),
-            false,
-            false,
-            theme,
-            dispatch_msg(sink, EnvIsolationMessage::DeleteRule(rule.id.clone())),
-        ));
+        actions = actions.child(
+            IconButton::new(
+                SharedString::from(format!("env-rule-del-{}", rule.id)),
+                IconName::Trash,
+                ct,
+            )
+            .variant(ButtonVariant::DangerOutline)
+            .box_size(22.0)
+            .icon_size(ICON_SM - 1.0)
+            .tooltip(view.t("env_isolation.settings.rule.delete").into_owned())
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                EnvIsolationMessage::DeleteRule(rule.id.clone()),
+            )),
+        );
     }
 
     let pattern_summary = if rule.host_patterns.is_empty() {
@@ -401,18 +495,9 @@ fn render_rule_card(
         rule.host_patterns.join(", ")
     };
 
-    let mut card = div()
+    let mut inner = div()
         .w_full()
-        .p(px(9.0))
-        .rounded(px(8.0))
         .overflow_hidden()
-        .bg(theme.control_bg)
-        .border_1()
-        .border_color(if is_editing {
-            accent_hsla
-        } else {
-            theme.subtle_border
-        })
         .flex()
         .flex_col()
         .gap(px(7.0))
@@ -433,25 +518,42 @@ fn render_rule_card(
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .text_size(px(10.5))
-                .text_color(theme.text_muted)
+                .text_color(ct.text_muted)
                 .truncate()
                 .child(pattern_summary),
         );
 
     if let Some(ed) = editor {
-        card = card.child(render_inline_editor(rule, ed, view, theme, sink));
+        let editor_enter_id = SharedString::from(format!("env-rule-editor-{}", rule.id));
+        inner = inner.child(Divider::horizontal(ct).margin(0.0)).child(
+            div()
+                .w_full()
+                .child(render_inline_editor(rule, ed, view, sink))
+                .motion_enter(editor_enter_id, &motion, TransitionPreset::Fade),
+        );
     }
 
-    card.into_any_element()
+    Card::new(ct)
+        .padding(10.0)
+        .elevation(if is_editing {
+            Elevation::Control
+        } else {
+            Elevation::Flat
+        })
+        .motion(motion)
+        .child(inner)
+        .into_any_element()
 }
 
 fn render_inline_editor(
     rule: &EnvironmentRule,
     editor: &RuleEditorState,
     view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = *view.motion;
+
     let mut swatches_row = div().flex().items_center().flex_wrap().gap(px(5.0));
     for swatch in COLOR_SWATCHES {
         let selected = rule.style.border_color == Some(swatch.border_color);
@@ -463,54 +565,25 @@ fn render_inline_editor(
             },
         );
         swatches_row = swatches_row.child(
-            div()
-                .id(SharedString::from(format!(
-                    "env-swatch-{}-{}",
-                    rule.id, swatch.id
-                )))
-                .h(px(22.0))
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(7.0))
-                .rounded(px(6.0))
-                .bg(if selected {
-                    rgb_to_hsla(swatch.border_color, 0.20)
-                } else {
-                    theme.window_bg
-                })
-                .border_1()
-                .border_color(if selected {
-                    rgb_to_hsla(swatch.border_color, 0.90)
-                } else {
-                    theme.subtle_border
-                })
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .text_size(px(10.5))
-                .text_color(theme.text)
-                .cursor_pointer()
-                .on_click(move |_, window, cx| on_pick(window, cx))
-                .child(
-                    div()
-                        .w(px(8.0))
-                        .h(px(8.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(rgb_to_hsla(swatch.border_color, 1.0)),
-                )
-                .child(swatch.label),
+            SwatchPill::new(
+                SharedString::from(format!("env-swatch-{}-{}", rule.id, swatch.id)),
+                rgb_to_hsla(swatch.border_color, 1.0),
+                selected,
+                ct,
+            )
+            .label(swatch.label)
+            .check_icon(IconName::Check)
+            .motion(motion)
+            .on_click(on_pick),
         );
     }
 
     div()
         .w_full()
-        .pt(px(6.0))
-        .border_t_1()
-        .border_color(theme.divider_hairline)
+        .pt(px(2.0))
         .flex()
         .flex_col()
-        .gap(px(7.0))
+        .gap(px(8.0))
         .child(render_text_field(
             format!("env-edit-name-{}", rule.id),
             view.t("env_isolation.settings.rule.field_name")
@@ -518,7 +591,7 @@ fn render_inline_editor(
             &editor.name_buf,
             editor.focused_field == EditField::Name,
             EditField::Name,
-            theme,
+            view,
             sink,
         ))
         .child(render_text_field(
@@ -528,7 +601,7 @@ fn render_inline_editor(
             &editor.badge_buf,
             editor.focused_field == EditField::BadgeLabel,
             EditField::BadgeLabel,
-            theme,
+            view,
             sink,
         ))
         .child(render_text_field(
@@ -538,7 +611,7 @@ fn render_inline_editor(
             &editor.tags_buf,
             editor.focused_field == EditField::TagAliases,
             EditField::TagAliases,
-            theme,
+            view,
             sink,
         ))
         .child(render_text_field(
@@ -548,7 +621,7 @@ fn render_inline_editor(
             &editor.patterns_buf,
             editor.focused_field == EditField::HostPatterns,
             EditField::HostPatterns,
-            theme,
+            view,
             sink,
         ))
         .child(
@@ -560,7 +633,7 @@ fn render_inline_editor(
                     div()
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
+                        .text_color(ct.text_muted)
                         .child(
                             view.t("env_isolation.settings.rule.field_color")
                                 .into_owned(),
@@ -568,19 +641,24 @@ fn render_inline_editor(
                 )
                 .child(swatches_row),
         )
-        .child(toggle_row(
-            format!("env-edit-guard-{}", rule.id),
-            view.t("env_isolation.settings.rule.guard_badge")
-                .into_owned(),
-            view.t("env_isolation.settings.rule.guard_toggle")
-                .into_owned(),
-            rule.style.require_broadcast_confirm,
-            theme,
-            dispatch_msg(
+        .child(
+            ToggleRow::new(
+                SharedString::from(format!("env-edit-guard-{}", rule.id)),
+                view.t("env_isolation.settings.rule.guard_badge")
+                    .into_owned(),
+                rule.style.require_broadcast_confirm,
+                ct,
+            )
+            .subtitle(
+                view.t("env_isolation.settings.rule.guard_toggle")
+                    .into_owned(),
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
                 sink,
                 EnvIsolationMessage::ToggleRuleBroadcastGuard(rule.id.clone()),
-            ),
-        ))
+            )),
+        )
         .into_any_element()
 }
 
@@ -590,51 +668,12 @@ fn render_text_field(
     value: &str,
     focused: bool,
     field: EditField,
-    theme: &ResolvedTheme,
+    view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let on_focus = dispatch_msg(sink, EnvIsolationMessage::FocusEditField(field));
-    let mut input = div()
-        .id(SharedString::from(id))
-        .w_full()
-        .h(px(26.0))
-        .px(px(8.0))
-        .rounded(px(5.0))
-        .overflow_hidden()
-        .bg(theme.window_bg)
-        .border_1()
-        .border_color(if focused {
-            theme.accent
-        } else {
-            theme.subtle_border
-        })
-        .flex()
-        .items_center()
-        .text_size(px(11.5))
-        .text_color(theme.text)
-        .cursor_text()
-        .on_click(move |_, window, cx| on_focus(window, cx));
-
-    if !value.is_empty() {
-        input = input.child(
-            div()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(value.to_string()),
-        );
-    }
-
-    if focused {
-        input = input.child(
-            div()
-                .w(px(1.5))
-                .h(px(13.0))
-                .ml(px(1.0))
-                .flex_shrink_0()
-                .bg(theme.accent),
-        );
-    }
+    let ct = &view.theme.components;
+    let motion = *view.motion;
+    let monospace = matches!(field, EditField::TagAliases | EditField::HostPatterns);
 
     div()
         .w_full()
@@ -646,9 +685,19 @@ fn render_text_field(
             div()
                 .text_size(px(10.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
+                .text_color(ct.text_muted)
                 .child(label),
         )
-        .child(input)
+        .child(
+            TextInput::new(SharedString::from(id), value.to_string(), ct)
+                .focused(focused)
+                .monospace(monospace)
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_focus(dispatch_msg(
+                    sink,
+                    EnvIsolationMessage::FocusEditField(field),
+                )),
+        )
         .into_any_element()
 }

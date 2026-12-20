@@ -1,13 +1,13 @@
 //! `Output Highlighting` Preferences tab contributed by `pawsh.highlighter`.
 //!
 //! Provides:
-//! - Master enable toggle + live active-rule / regex-error counters
-//! - One-click built-in preset pack toggles (`Log Levels`, `HTTP Status`, `Network & IDs`,
+//! - Master enable toggle + live active-rule / regex-error badges
+//! - One-click built-in preset pack chips (`Log Levels`, `HTTP Status`, `Network & IDs`,
 //!   `Git Diff`, `Reset Defaults`)
 //! - Live highlighted terminal preview powered directly by [`HighlighterEngine`]
-//! - Interactive rule list with inline editor (name, pattern + live regex error feedback,
-//!   keyword/regex mode, case-insensitive/whole-word options, bold/italic/underline styles,
-//!   foreground/background color swatches + hex input, priority controls, add/delete)
+//! - Interactive rule list with inline editor (name, pattern + live regex error banner,
+//!   keyword/regex segmented switcher, case-insensitive/whole-word options, bold/italic/underline
+//!   styles, foreground/background color swatch pills + hex input, priority stepper, add/delete)
 
 use crate::engine::{
     CompileError, HighlightRule, HighlighterConfig, HighlighterEngine, PresetGroup, RuleKind,
@@ -20,9 +20,14 @@ use gpui::{
 };
 use pawsh_core::{HighlightSpan, RgbColor, RowHighlighter};
 use pawsh_plugin_api::HostAction;
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
+    IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
+    StatusDot, SwatchPill, Switch, TextInput, ToggleRow, Tone,
+};
+use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, ResolvedTheme, WhenExt, WorkspaceRenderView, quiet_chip,
-    quiet_icon_button, rgb_to_hsla, section_divider, section_header, segmented_option, toggle_row,
+    HostActionSink, ICON_SM, IconName, ResolvedTheme, WhenExt, WorkspaceRenderView, rgb_to_hsla,
 };
 use std::rc::Rc;
 
@@ -94,6 +99,8 @@ pub fn render_highlighter_tab(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
     let compiled = engine.snapshot();
     let errors = compiled.errors();
 
@@ -106,7 +113,7 @@ pub fn render_highlighter_tab(
         &[("active", &enabled_s), ("total", &total_s)],
     );
 
-    // 1. Master toggle + summary pills
+    // 1. Master toggle + summary badges
     let mut status_pills = div()
         .w_full()
         .flex()
@@ -114,33 +121,23 @@ pub fn render_highlighter_tab(
         .flex_wrap()
         .gap(px(6.0))
         .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(5.0))
-                .bg(theme.pill_bg)
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child(active_badge),
+            Badge::new(active_badge, ct)
+                .tone(if config.enabled {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                })
+                .size(ControlSize::Sm),
         );
     if !errors.is_empty() {
         let err_s = errors.len().to_string();
         let err_badge = view.t_args("highlighter.status.errors_count", &[("count", &err_s)]);
         status_pills = status_pills.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(5.0))
-                .bg(rgb_to_hsla(theme.palette.colors.danger, 0.16))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.danger)
-                .child(err_badge),
+            Badge::new(err_badge, ct)
+                .tone(Tone::Danger)
+                .bordered(true)
+                .icon(IconName::ShieldAlert)
+                .size(ControlSize::Sm),
         );
     }
 
@@ -149,92 +146,102 @@ pub fn render_highlighter_tab(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(toggle_row(
-            "hl-master-toggle",
-            view.t("highlighter.master.title").into_owned(),
-            view.t("highlighter.master.desc").into_owned(),
-            config.enabled,
-            theme,
-            dispatch_msg(sink, HighlighterMessage::SetMasterEnabled(!config.enabled)),
-        ))
+        .child(
+            ToggleRow::new(
+                "hl-master-toggle",
+                view.t("highlighter.master.title").into_owned(),
+                config.enabled,
+                ct,
+            )
+            .subtitle(view.t("highlighter.master.desc").into_owned())
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                HighlighterMessage::SetMasterEnabled(!config.enabled),
+            )),
+        )
         .child(status_pills);
 
-    // 2. Preset quick-action chips
+    // 2. Preset quick-action chips + reset button
     let mut preset_row = div().flex().items_center().flex_wrap().gap(px(6.0));
     for (idx, group) in PresetGroup::ALL.iter().copied().enumerate() {
         let active = is_preset_group_active(&config.rules, group);
-        preset_row = preset_row.child(quiet_chip(
-            format!("hl-preset-{idx}"),
-            view.t(group.i18n_key()).into_owned(),
-            active,
-            false,
-            theme,
-            dispatch_msg(sink, HighlighterMessage::TogglePreset(group)),
-        ));
+        preset_row = preset_row.child(
+            Chip::new(
+                SharedString::from(format!("hl-preset-{idx}")),
+                view.t(group.i18n_key()).into_owned(),
+                ct,
+            )
+            .active(active)
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, HighlighterMessage::TogglePreset(group))),
+        );
     }
-    preset_row = preset_row.child(quiet_chip(
-        "hl-preset-reset",
-        view.t("highlighter.preset.reset_defaults").into_owned(),
-        false,
-        false,
-        theme,
-        dispatch_msg(sink, HighlighterMessage::ResetDefaults),
-    ));
+    preset_row = preset_row.child(
+        Button::new(
+            "hl-preset-reset",
+            view.t("highlighter.preset.reset_defaults").into_owned(),
+            ct,
+        )
+        .variant(ButtonVariant::Secondary)
+        .size(ControlSize::Sm)
+        .icon(IconName::RotateCcw)
+        .motion(motion)
+        .on_click(dispatch_msg(sink, HighlighterMessage::ResetDefaults)),
+    );
 
     let presets_section = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(section_header(
-            view.t("highlighter.section.presets").into_owned(),
-            None,
-            theme,
-        ))
+        .child(
+            SectionHeader::new(view.t("highlighter.section.presets").into_owned(), ct)
+                .icon(IconName::Sparkles),
+        )
         .child(preset_row);
 
     // 3. Live highlighted terminal preview box
     let preview_section = render_live_preview(config.enabled, engine, view);
 
     // 4. Rules header + Add Rule button + interactive list
-    let add_btn = quiet_chip(
+    let add_btn = Button::new(
         "hl-add-rule",
-        format!("+ {}", view.t("highlighter.action.add_rule")),
-        true,
-        false,
-        theme,
-        dispatch_msg(sink, HighlighterMessage::AddRule),
-    );
+        view.t("highlighter.action.add_rule").into_owned(),
+        ct,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Sm)
+    .icon(IconName::Plus)
+    .motion(motion)
+    .on_click(dispatch_msg(sink, HighlighterMessage::AddRule));
+
     let rules_header = div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(view.t("highlighter.section.rules").into_owned()),
-        )
-        .child(div().flex_shrink_0().child(add_btn));
+        .child(div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
+            view.t("highlighter.section.rules").into_owned(),
+            ct,
+        )))
+        .child(add_btn);
 
     let mut rules_list = div().w_full().flex().flex_col().gap(px(6.0));
     if config.rules.is_empty() {
         rules_list = rules_list.child(
-            div()
-                .w_full()
-                .py(px(14.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .bg(theme.control_bg)
-                .text_size(px(11.5))
-                .text_color(theme.text_muted)
-                .child(view.t("highlighter.rule.empty").into_owned()),
+            Card::new(ct).padding(4.0).motion(motion).child(
+                EmptyState::new(view.t("highlighter.rule.empty").into_owned(), ct)
+                    .icon(IconName::Sparkles)
+                    .action(
+                        view.t("highlighter.action.add_rule").into_owned(),
+                        dispatch_msg(sink, HighlighterMessage::AddRule),
+                    )
+                    .motion(motion),
+            ),
         );
     } else {
         for (idx, rule) in config.rules.iter().enumerate() {
@@ -266,11 +273,11 @@ pub fn render_highlighter_tab(
         .flex_col()
         .gap(px(14.0))
         .child(master_section)
-        .child(section_divider(theme))
+        .child(Divider::horizontal(ct))
         .child(presets_section)
-        .child(section_divider(theme))
+        .child(Divider::horizontal(ct))
         .child(preview_section)
-        .child(section_divider(theme))
+        .child(Divider::horizontal(ct))
         .child(rules_section)
         .into_any_element()
 }
@@ -281,23 +288,26 @@ fn render_live_preview(
     view: &WorkspaceRenderView<'_>,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
-    let mono_font: SharedString = view.terminal_settings.font_family.clone().into();
-    let mut lines_col = div()
-        .id("hl-live-preview")
-        .w_full()
-        .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(theme.term_bg)
-        .border_1()
-        .border_color(theme.subtle_border)
-        .overflow_x_scroll()
-        .font_family(mono_font)
-        .text_size(px(11.0))
-        .flex()
-        .flex_col()
-        .gap(px(3.0));
+    let ct = &theme.components;
+    let motion = *view.motion;
 
-    if master_enabled {
+    let preview_body: AnyElement = if master_enabled {
+        let mono_font: SharedString = view.terminal_settings.font_family.clone().into();
+        let mut lines_col = div()
+            .id("hl-live-preview")
+            .w_full()
+            .p(px(10.0))
+            .rounded(px(ct.radius_md))
+            .bg(theme.term_bg)
+            .border_1()
+            .border_color(ct.border_subtle)
+            .overflow_x_scroll()
+            .font_family(mono_font)
+            .text_size(px(11.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0));
+
         let mut spans: Vec<HighlightSpan> = Vec::with_capacity(16);
         for &sample in PREVIEW_LINES {
             spans.clear();
@@ -309,26 +319,29 @@ fn render_live_preview(
             engine.highlight_row(sample, col_map.as_deref(), &mut spans);
             lines_col = lines_col.child(render_highlighted_line(sample, &spans, theme));
         }
+        lines_col.into_any_element()
     } else {
-        lines_col = lines_col.child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(view.t("highlighter.preview.disabled_hint").into_owned()),
-        );
-    }
+        Banner::new(
+            "hl-preview-disabled",
+            view.t("highlighter.preview.disabled_hint").into_owned(),
+            ct,
+        )
+        .tone(Tone::Neutral)
+        .icon(IconName::EyeOff)
+        .motion(motion)
+        .into_any_element()
+    };
 
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(section_header(
-            view.t("highlighter.section.preview").into_owned(),
-            None,
-            theme,
-        ))
-        .child(lines_col)
+        .child(
+            SectionHeader::new(view.t("highlighter.section.preview").into_owned(), ct)
+                .icon(IconName::Eye),
+        )
+        .child(preview_body)
         .into_any_element()
 }
 
@@ -404,6 +417,8 @@ fn render_rule_card(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
     let fg = rule.fg.map_or(theme.term_fg, |c| rgb_to_hsla(c, 1.0));
     let bg = rule.bg.map_or(theme.term_bg, |c| rgb_to_hsla(c, 1.0));
 
@@ -418,9 +433,9 @@ fn render_rule_card(
     );
     let delete_cb = dispatch_msg(sink, HighlighterMessage::DeleteRule(rule.id.clone()));
 
-    let kind_label = match rule.kind {
-        RuleKind::Keyword => "KW",
-        RuleKind::Regex => "RE",
+    let (kind_label, kind_tone) = match rule.kind {
+        RuleKind::Keyword => ("KW", Tone::Neutral),
+        RuleKind::Regex => ("RE", Tone::Accent),
     };
 
     let sample_badge = div()
@@ -428,10 +443,10 @@ fn render_rule_card(
         .max_w(px(120.0))
         .px(px(6.0))
         .py(px(2.0))
-        .rounded(px(4.0))
+        .rounded(px(ct.radius_xs))
         .bg(bg)
         .border_1()
-        .border_color(theme.subtle_border)
+        .border_color(ct.border_subtle)
         .text_size(px(11.0))
         .text_color(fg)
         .whitespace_nowrap()
@@ -452,7 +467,79 @@ fn render_rule_card(
         rule.pattern.clone()
     };
 
-    let mut summary_row = div()
+    let edit_cb = dispatch_msg(
+        sink,
+        HighlighterMessage::SelectRule(if is_selected {
+            None
+        } else {
+            Some(rule.id.clone())
+        }),
+    );
+
+    let mut right_meta = div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(4.0))
+        .child(
+            Badge::new(kind_label, ct)
+                .tone(kind_tone)
+                .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(format!("P{}", rule.priority), ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        );
+
+    if compile_err.is_some() {
+        right_meta = right_meta.child(
+            StatusDot::from_tone(Tone::Danger, ct)
+                .size(7.0)
+                .pulsing(("hl-rule-err-dot", idx), true)
+                .motion(motion),
+        );
+    }
+
+    right_meta = right_meta
+        .child(
+            IconButton::new(
+                SharedString::from(format!("hl-rule-edit-{idx}")),
+                IconName::ChevronRight,
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .box_size(22.0)
+            .icon_size(ICON_SM)
+            .rotate_deg(if is_selected { 90.0 } else { 0.0 })
+            .animate_rotation(true)
+            .active(is_selected)
+            .tooltip(
+                view.t(if is_selected {
+                    "highlighter.tooltip.collapse_rule"
+                } else {
+                    "highlighter.tooltip.expand_rule"
+                })
+                .into_owned(),
+            )
+            .motion(motion)
+            .on_click(edit_cb),
+        )
+        .child(
+            IconButton::new(
+                SharedString::from(format!("hl-rule-del-{idx}")),
+                IconName::Trash,
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .box_size(22.0)
+            .icon_size(ICON_SM)
+            .tooltip(view.t("highlighter.action.delete").into_owned())
+            .motion(motion)
+            .on_click(delete_cb),
+        );
+
+    let summary_row = div()
         .w_full()
         .px(px(8.0))
         .py(px(6.0))
@@ -467,32 +554,11 @@ fn render_rule_card(
                 .gap(px(7.0))
                 .min_w_0()
                 .flex_1()
-                // Rule enabled switch pill
                 .child(
-                    div()
-                        .id(("hl-rule-toggle", idx))
-                        .w(px(26.0))
-                        .h(px(15.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .p(px(2.0))
-                        .cursor_pointer()
-                        .bg(if rule.enabled {
-                            theme.accent
-                        } else {
-                            theme.control_active_bg
-                        })
-                        .flex()
-                        .items_center()
-                        .when(rule.enabled, Styled::justify_end)
-                        .on_click(move |_, window, cx| toggle_cb(window, cx))
-                        .child(
-                            div()
-                                .w(px(11.0))
-                                .h(px(11.0))
-                                .rounded_full()
-                                .bg(rgb_to_hsla(RgbColor::WHITE, 0.96)),
-                        ),
+                    Switch::new(("hl-rule-toggle", idx), rule.enabled, ct)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_toggle(toggle_cb),
                 )
                 .child(
                     div()
@@ -511,116 +577,47 @@ fn render_rule_card(
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(px(10.5))
-                                .text_color(theme.text_muted)
+                                .text_color(ct.text_muted)
                                 .whitespace_nowrap()
                                 .truncate()
                                 .child(pattern_preview),
                         ),
                 ),
-        );
-
-    let mut right_meta = div()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(5.0))
-                .py(px(1.5))
-                .rounded(px(4.0))
-                .bg(theme.pill_bg)
-                .text_size(px(9.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child(kind_label),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(5.0))
-                .py(px(1.5))
-                .rounded(px(4.0))
-                .bg(theme.pill_bg)
-                .text_size(px(9.5))
-                .text_color(theme.text_muted)
-                .child(format!("P{}", rule.priority)),
-        );
+        .child(right_meta);
 
-    if compile_err.is_some() {
-        right_meta = right_meta.child(
-            div()
-                .w(px(7.0))
-                .h(px(7.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(theme.danger),
-        );
-    }
-
-    let edit_cb = dispatch_msg(
-        sink,
-        HighlighterMessage::SelectRule(if is_selected {
-            None
-        } else {
-            Some(rule.id.clone())
-        }),
-    );
-    right_meta = right_meta
-        .child(quiet_icon_button(
-            format!("hl-rule-edit-{idx}"),
-            if is_selected {
-                IconName::ChevronUp
-            } else {
-                IconName::Edit
-            },
-            ICON_SM,
-            22.0,
-            false,
-            theme,
-            edit_cb,
-        ))
-        .child(quiet_icon_button(
-            format!("hl-rule-del-{idx}"),
-            IconName::Trash,
-            ICON_SM,
-            22.0,
-            false,
-            theme,
-            delete_cb,
-        ));
-
-    summary_row = summary_row.child(right_meta);
-
-    let mut card = div()
+    let mut inner = div()
         .w_full()
-        .rounded(px(8.0))
         .overflow_hidden()
-        .bg(if is_selected {
-            theme.elevated
-        } else {
-            theme.control_bg
-        })
-        .border_1()
-        .border_color(if compile_err.is_some() {
-            theme.danger
-        } else if is_selected {
-            theme.focus_ring
-        } else {
-            theme.subtle_border
-        })
         .flex()
         .flex_col()
         .child(summary_row);
 
     if is_selected {
-        card = card.child(render_rule_editor(rule, compile_err, ui, view, sink));
+        let editor_enter_id = SharedString::from(format!("hl-rule-editor-{}", rule.id));
+        inner = inner.child(Divider::horizontal(ct).margin(0.0)).child(
+            div()
+                .w_full()
+                .child(render_rule_editor(rule, compile_err, ui, view, sink))
+                .motion_enter(editor_enter_id, &motion, TransitionPreset::Fade),
+        );
     }
 
-    card.into_any_element()
+    Card::new(ct)
+        .padding(0.0)
+        .elevation(if is_selected {
+            Elevation::Control
+        } else {
+            Elevation::Flat
+        })
+        .tone(if compile_err.is_some() {
+            Tone::Danger
+        } else {
+            Tone::Neutral
+        })
+        .motion(motion)
+        .child(inner)
+        .into_any_element()
 }
 
 fn render_rule_editor(
@@ -631,6 +628,8 @@ fn render_rule_editor(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
     let live_err = compile_err.map(|e| e.message.clone()).or_else(|| {
         validate_rule_pattern(
             &rule.pattern,
@@ -647,142 +646,177 @@ fn render_rule_editor(
     let bg_hex_focused = ui.focused_field == Some(EditField::BgHex);
 
     // Name & Pattern text fields
-    let name_field = render_text_box(
-        "hl-edit-name",
+    let name_field = labeled_field(
         view.t("highlighter.field.name").into_owned(),
-        &rule.name,
-        view.t("highlighter.placeholder.name").into_owned(),
-        name_focused,
-        false,
         theme,
-        dispatch_msg(sink, HighlighterMessage::FocusField(Some(EditField::Name))),
+        TextInput::new("hl-edit-name", rule.name.clone(), ct)
+            .placeholder(view.t("highlighter.placeholder.name").into_owned())
+            .focused(name_focused)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_focus(dispatch_msg(
+                sink,
+                HighlighterMessage::FocusField(Some(EditField::Name)),
+            )),
     );
-    let pattern_field = render_text_box(
-        "hl-edit-pattern",
+    let pattern_field = labeled_field(
         view.t("highlighter.field.pattern").into_owned(),
-        &rule.pattern,
-        view.t("highlighter.placeholder.pattern").into_owned(),
-        pattern_focused,
-        live_err.is_some(),
         theme,
-        dispatch_msg(
-            sink,
-            HighlighterMessage::FocusField(Some(EditField::Pattern)),
-        ),
+        TextInput::new("hl-edit-pattern", rule.pattern.clone(), ct)
+            .placeholder(view.t("highlighter.placeholder.pattern").into_owned())
+            .focused(pattern_focused)
+            .invalid(live_err.is_some())
+            .monospace(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_focus(dispatch_msg(
+                sink,
+                HighlighterMessage::FocusField(Some(EditField::Pattern)),
+            )),
     );
 
     // Kind segmented control (Keyword vs Regex)
-    let kind_control = div()
-        .w_full()
-        .p(px(3.0))
-        .rounded(px(7.0))
-        .bg(theme.control_bg)
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .child(segmented_option(
-            "hl-kind-keyword",
-            view.t("highlighter.kind.keyword").into_owned(),
-            None,
-            rule.kind == RuleKind::Keyword,
-            theme,
-            dispatch_msg(
-                sink,
+    let kind_idx = match rule.kind {
+        RuleKind::Keyword => 0,
+        RuleKind::Regex => 1,
+    };
+    let rule_id_kind = rule.id.clone();
+    let sink_kind = Rc::clone(sink);
+    let kind_control = SegmentedControl::new(
+        SharedString::from(format!("hl-kind-seg-{}", rule.id)),
+        vec![
+            SegmentedItem::new(view.t("highlighter.kind.keyword").into_owned()),
+            SegmentedItem::new(view.t("highlighter.kind.regex").into_owned()),
+        ],
+        kind_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        let kind = if idx == 0 {
+            RuleKind::Keyword
+        } else {
+            RuleKind::Regex
+        };
+        sink_kind(
+            HostAction::plugin_message(
+                PLUGIN_ID,
                 HighlighterMessage::SetRuleKind {
-                    id: rule.id.clone(),
-                    kind: RuleKind::Keyword,
+                    id: rule_id_kind.clone(),
+                    kind,
                 },
             ),
-        ))
-        .child(segmented_option(
-            "hl-kind-regex",
-            view.t("highlighter.kind.regex").into_owned(),
-            None,
-            rule.kind == RuleKind::Regex,
-            theme,
-            dispatch_msg(
-                sink,
-                HighlighterMessage::SetRuleKind {
-                    id: rule.id.clone(),
-                    kind: RuleKind::Regex,
-                },
-            ),
-        ));
+            window,
+            cx,
+        );
+    });
 
-    // Match options & style toggles
+    // Match options & style toggle chips
     let options_row = div()
         .flex()
         .items_center()
         .flex_wrap()
         .gap(px(5.0))
-        .child(quiet_chip(
-            "hl-opt-ci",
-            view.t("highlighter.option.case_insensitive").into_owned(),
-            rule.case_insensitive,
-            false,
-            theme,
-            dispatch_msg(
+        .child(
+            Chip::new(
+                "hl-opt-ci",
+                view.t("highlighter.option.case_insensitive").into_owned(),
+                ct,
+            )
+            .active(rule.case_insensitive)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
                 sink,
                 HighlighterMessage::ToggleRuleCaseInsensitive(rule.id.clone()),
-            ),
-        ))
-        .child(quiet_chip(
-            "hl-opt-word",
-            view.t("highlighter.option.whole_word").into_owned(),
-            rule.whole_word,
-            false,
-            theme,
-            dispatch_msg(
+            )),
+        )
+        .child(
+            Chip::new(
+                "hl-opt-word",
+                view.t("highlighter.option.whole_word").into_owned(),
+                ct,
+            )
+            .active(rule.whole_word)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
                 sink,
                 HighlighterMessage::ToggleRuleWholeWord(rule.id.clone()),
-            ),
-        ));
+            )),
+        );
 
     let style_row = div()
         .flex()
         .items_center()
         .flex_wrap()
         .gap(px(5.0))
-        .child(quiet_chip(
-            "hl-style-bold",
-            view.t("highlighter.style.bold").into_owned(),
-            rule.bold,
-            false,
-            theme,
-            dispatch_msg(sink, HighlighterMessage::ToggleRuleBold(rule.id.clone())),
-        ))
-        .child(quiet_chip(
-            "hl-style-italic",
-            view.t("highlighter.style.italic").into_owned(),
-            rule.italic,
-            false,
-            theme,
-            dispatch_msg(sink, HighlighterMessage::ToggleRuleItalic(rule.id.clone())),
-        ))
-        .child(quiet_chip(
-            "hl-style-underline",
-            view.t("highlighter.style.underline").into_owned(),
-            rule.underline,
-            false,
-            theme,
-            dispatch_msg(
+        .child(
+            Chip::new(
+                "hl-style-bold",
+                view.t("highlighter.style.bold").into_owned(),
+                ct,
+            )
+            .active(rule.bold)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                HighlighterMessage::ToggleRuleBold(rule.id.clone()),
+            )),
+        )
+        .child(
+            Chip::new(
+                "hl-style-italic",
+                view.t("highlighter.style.italic").into_owned(),
+                ct,
+            )
+            .active(rule.italic)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                HighlighterMessage::ToggleRuleItalic(rule.id.clone()),
+            )),
+        )
+        .child(
+            Chip::new(
+                "hl-style-underline",
+                view.t("highlighter.style.underline").into_owned(),
+                ct,
+            )
+            .active(rule.underline)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
                 sink,
                 HighlighterMessage::ToggleRuleUnderline(rule.id.clone()),
-            ),
-        ));
+            )),
+        );
 
     // Foreground & Background color swatch rows + hex input
+    let hex_placeholder = view.t("highlighter.placeholder.hex").into_owned();
     let fg_section = render_color_picker_row(
-        "fg",
-        view.t("highlighter.field.fg").into_owned(),
-        view.t("highlighter.action.clear_color").into_owned(),
-        rule.fg,
-        &ui.fg_hex_input,
-        fg_hex_focused,
-        FG_SWATCHES,
-        theme,
-        &rule.id,
-        true,
+        ColorPickerArgs {
+            prefix: "fg",
+            label: view.t("highlighter.field.fg").into_owned(),
+            clear_label: view.t("highlighter.action.clear_color").into_owned(),
+            hex_placeholder: hex_placeholder.clone(),
+            current: rule.fg,
+            hex_buf: &ui.fg_hex_input,
+            hex_focused: fg_hex_focused,
+            swatches: FG_SWATCHES,
+            rule_id: &rule.id,
+            is_fg: true,
+        },
+        view,
         sink,
     );
     let bg_swatches = if theme.palette.is_light {
@@ -791,115 +825,121 @@ fn render_rule_editor(
         BG_SWATCHES_DARK
     };
     let bg_section = render_color_picker_row(
-        "bg",
-        view.t("highlighter.field.bg").into_owned(),
-        view.t("highlighter.action.clear_color").into_owned(),
-        rule.bg,
-        &ui.bg_hex_input,
-        bg_hex_focused,
-        bg_swatches,
-        theme,
-        &rule.id,
-        false,
+        ColorPickerArgs {
+            prefix: "bg",
+            label: view.t("highlighter.field.bg").into_owned(),
+            clear_label: view.t("highlighter.action.clear_color").into_owned(),
+            hex_placeholder,
+            current: rule.bg,
+            hex_buf: &ui.bg_hex_input,
+            hex_focused: bg_hex_focused,
+            swatches: bg_swatches,
+            rule_id: &rule.id,
+            is_fg: false,
+        },
+        view,
         sink,
     );
 
-    // Priority presets + stepper
+    // Priority stepper + preset chips
     let priority_row = div()
         .w_full()
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(5.0))
-        .child(quiet_chip(
-            "hl-prio-minus",
-            "-5",
-            false,
-            false,
-            theme,
-            dispatch_msg(
+        .gap(px(6.0))
+        .child(
+            NumericStepper::new(
+                SharedString::from(format!("hl-prio-stepper-{}", rule.id)),
+                rule.priority.to_string(),
+                IconName::Minimize,
+                IconName::Plus,
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .min_value_width(36.0)
+            .can_decrement(rule.priority > 0)
+            .can_increment(rule.priority < 999)
+            .tooltips(
+                view.t("highlighter.tooltip.decrease").into_owned(),
+                view.t("highlighter.tooltip.increase").into_owned(),
+            )
+            .motion(motion)
+            .on_decrement(dispatch_msg(
                 sink,
                 HighlighterMessage::AdjustRulePriority {
                     id: rule.id.clone(),
                     delta: -5,
                 },
-            ),
-        ))
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(5.0))
-                .bg(theme.pill_bg)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(rule.priority.to_string()),
-        )
-        .child(quiet_chip(
-            "hl-prio-plus",
-            "+5",
-            false,
-            false,
-            theme,
-            dispatch_msg(
+            ))
+            .on_increment(dispatch_msg(
                 sink,
                 HighlighterMessage::AdjustRulePriority {
                     id: rule.id.clone(),
                     delta: 5,
                 },
-            ),
-        ))
-        .child(quiet_chip(
-            "hl-prio-high",
-            view.t("highlighter.priority.high").into_owned(),
-            rule.priority == 10,
-            false,
-            theme,
-            dispatch_msg(
+            )),
+        )
+        .child(
+            Chip::new(
+                "hl-prio-high",
+                view.t("highlighter.priority.high").into_owned(),
+                ct,
+            )
+            .active(rule.priority == 10)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
                 sink,
                 HighlighterMessage::SetRulePriority {
                     id: rule.id.clone(),
                     priority: 10,
                 },
-            ),
-        ))
-        .child(quiet_chip(
-            "hl-prio-normal",
-            view.t("highlighter.priority.normal").into_owned(),
-            rule.priority == 50,
-            false,
-            theme,
-            dispatch_msg(
+            )),
+        )
+        .child(
+            Chip::new(
+                "hl-prio-normal",
+                view.t("highlighter.priority.normal").into_owned(),
+                ct,
+            )
+            .active(rule.priority == 50)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
                 sink,
                 HighlighterMessage::SetRulePriority {
                     id: rule.id.clone(),
                     priority: 50,
                 },
-            ),
-        ))
-        .child(quiet_chip(
-            "hl-prio-low",
-            view.t("highlighter.priority.low").into_owned(),
-            rule.priority == 100,
-            false,
-            theme,
-            dispatch_msg(
+            )),
+        )
+        .child(
+            Chip::new(
+                "hl-prio-low",
+                view.t("highlighter.priority.low").into_owned(),
+                ct,
+            )
+            .active(rule.priority == 100)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
                 sink,
                 HighlighterMessage::SetRulePriority {
                     id: rule.id.clone(),
                     priority: 100,
                 },
-            ),
-        ));
+            )),
+        );
 
     let mut editor = div()
         .w_full()
         .px(px(10.0))
         .pb(px(10.0))
-        .pt(px(6.0))
-        .border_t_1()
-        .border_color(theme.divider_hairline)
+        .pt(px(8.0))
         .flex()
         .flex_col()
         .gap(px(9.0))
@@ -913,67 +953,36 @@ fn render_rule_editor(
             view.t_args("highlighter.error.invalid_regex", &[("message", &err_msg)])
         };
         editor = editor.child(
-            div()
-                .w_full()
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .bg(rgb_to_hsla(theme.palette.colors.danger, 0.14))
-                .border_1()
-                .border_color(rgb_to_hsla(theme.palette.colors.danger, 0.40))
-                .text_size(px(10.5))
-                .text_color(theme.danger)
-                .child(banner_text),
+            Banner::new("hl-pattern-error", banner_text, ct)
+                .tone(Tone::Danger)
+                .icon(IconName::ShieldAlert)
+                .motion(motion),
         );
     }
 
     editor
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(field_label(
-                    view.t("highlighter.field.kind").into_owned(),
-                    theme,
-                ))
-                .child(kind_control),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(field_label(
-                    view.t("highlighter.field.options").into_owned(),
-                    theme,
-                ))
-                .child(options_row),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(field_label(
-                    view.t("highlighter.field.style").into_owned(),
-                    theme,
-                ))
-                .child(style_row),
-        )
+        .child(labeled_field(
+            view.t("highlighter.field.kind").into_owned(),
+            theme,
+            kind_control,
+        ))
+        .child(labeled_field(
+            view.t("highlighter.field.options").into_owned(),
+            theme,
+            options_row,
+        ))
+        .child(labeled_field(
+            view.t("highlighter.field.style").into_owned(),
+            theme,
+            style_row,
+        ))
         .child(fg_section)
         .child(bg_section)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(field_label(
-                    view.t("highlighter.field.priority").into_owned(),
-                    theme,
-                ))
-                .child(priority_row),
-        )
+        .child(labeled_field(
+            view.t("highlighter.field.priority").into_owned(),
+            theme,
+            priority_row,
+        ))
         .into_any_element()
 }
 
@@ -981,81 +990,12 @@ fn field_label(label: String, theme: &ResolvedTheme) -> AnyElement {
     div()
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text_muted)
+        .text_color(theme.components.text_muted)
         .child(label)
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_text_box(
-    id: &'static str,
-    label: String,
-    value: &str,
-    placeholder: String,
-    focused: bool,
-    has_error: bool,
-    theme: &ResolvedTheme,
-    on_focus: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let is_placeholder = value.is_empty() && !focused;
-    let mut input = div()
-        .id(id)
-        .w_full()
-        .h(px(28.0))
-        .px(px(8.0))
-        .rounded(px(6.0))
-        .overflow_hidden()
-        .cursor_text()
-        .bg(theme.surface)
-        .border_1()
-        .border_color(if has_error {
-            theme.danger
-        } else if focused {
-            theme.accent
-        } else {
-            theme.subtle_border
-        })
-        .flex()
-        .items_center()
-        .text_size(px(11.5))
-        .text_color(if is_placeholder {
-            theme.text_muted
-        } else {
-            theme.text
-        })
-        .on_click(move |_, window, cx| on_focus(window, cx));
-
-    if is_placeholder {
-        input = input.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .whitespace_nowrap()
-                .truncate()
-                .child(placeholder),
-        );
-    } else {
-        if !value.is_empty() {
-            input = input.child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(value.to_string()),
-            );
-        }
-        if focused {
-            input = input.child(
-                div()
-                    .w(px(1.5))
-                    .h(px(13.0))
-                    .ml(px(1.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent),
-            );
-        }
-    }
-
+fn labeled_field(label: String, theme: &ResolvedTheme, control: impl IntoElement) -> AnyElement {
     div()
         .w_full()
         .min_w_0()
@@ -1063,124 +1003,105 @@ fn render_text_box(
         .flex_col()
         .gap(px(4.0))
         .child(field_label(label, theme))
-        .child(input)
+        .child(control)
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_color_picker_row(
+struct ColorPickerArgs<'a> {
     prefix: &'static str,
     label: String,
     clear_label: String,
+    hex_placeholder: String,
     current: Option<RgbColor>,
-    hex_buf: &str,
+    hex_buf: &'a str,
     hex_focused: bool,
-    swatches: &[RgbColor],
-    theme: &ResolvedTheme,
-    rule_id: &str,
+    swatches: &'a [RgbColor],
+    rule_id: &'a str,
     is_fg: bool,
+}
+
+fn render_color_picker_row(
+    args: ColorPickerArgs<'_>,
+    view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
     let mut row = div().flex().items_center().flex_wrap().gap(px(5.0));
 
     // Clear ("None") chip
-    let clear_msg = if is_fg {
+    let clear_msg = if args.is_fg {
         HighlighterMessage::SetRuleFg {
-            id: rule_id.to_string(),
+            id: args.rule_id.to_string(),
             color: None,
         }
     } else {
         HighlighterMessage::SetRuleBg {
-            id: rule_id.to_string(),
+            id: args.rule_id.to_string(),
             color: None,
         }
     };
-    row = row.child(quiet_chip(
-        format!("hl-{prefix}-none"),
-        clear_label,
-        current.is_none(),
-        false,
-        theme,
-        dispatch_msg(sink, clear_msg),
-    ));
+    row = row.child(
+        Chip::new(
+            SharedString::from(format!("hl-{}-none", args.prefix)),
+            args.clear_label,
+            ct,
+        )
+        .active(args.current.is_none())
+        .bordered(true)
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_click(dispatch_msg(sink, clear_msg)),
+    );
 
     // Curated swatches
-    for (i, &swatch) in swatches.iter().enumerate() {
-        let selected = current == Some(swatch);
-        let msg = if is_fg {
+    for (i, &swatch) in args.swatches.iter().enumerate() {
+        let selected = args.current == Some(swatch);
+        let msg = if args.is_fg {
             HighlighterMessage::SetRuleFg {
-                id: rule_id.to_string(),
+                id: args.rule_id.to_string(),
                 color: Some(swatch),
             }
         } else {
             HighlighterMessage::SetRuleBg {
-                id: rule_id.to_string(),
+                id: args.rule_id.to_string(),
                 color: Some(swatch),
             }
         };
-        let cb = dispatch_msg(sink, msg);
         row = row.child(
-            div()
-                .id((prefix, i))
-                .w(px(18.0))
-                .h(px(18.0))
-                .flex_shrink_0()
-                .rounded(px(5.0))
-                .cursor_pointer()
-                .bg(rgb_to_hsla(swatch, 1.0))
-                .border_1()
-                .border_color(if selected {
-                    theme.accent
-                } else {
-                    theme.subtle_border
-                })
-                .on_click(move |_, window, cx| cb(window, cx)),
+            SwatchPill::new((args.prefix, i), rgb_to_hsla(swatch, 1.0), selected, ct)
+                .check_icon(IconName::Check)
+                .motion(motion)
+                .on_click(dispatch_msg(sink, msg)),
         );
     }
 
     // Inline hex input box
-    let focus_field = if is_fg {
+    let focus_field = if args.is_fg {
         EditField::FgHex
     } else {
         EditField::BgHex
     };
-    let focus_cb = dispatch_msg(sink, HighlighterMessage::FocusField(Some(focus_field)));
-    let hex_display = if hex_focused {
-        format!("{hex_buf}▏")
-    } else if !hex_buf.is_empty() {
-        hex_buf.to_string()
-    } else {
-        "#RRGGBB".to_string()
-    };
-
+    let hex_invalid = !args.hex_buf.trim().is_empty() && RgbColor::from_hex(args.hex_buf).is_err();
     row = row.child(
-        div()
-            .id(format!("hl-{prefix}-hex"))
-            .w(px(78.0))
-            .h(px(22.0))
-            .flex_shrink_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .px(px(6.0))
-            .rounded(px(5.0))
-            .cursor_text()
-            .bg(theme.surface)
-            .border_1()
-            .border_color(if hex_focused {
-                theme.accent
-            } else {
-                theme.subtle_border
-            })
-            .flex()
-            .items_center()
-            .text_size(px(10.5))
-            .text_color(if hex_buf.is_empty() && !hex_focused {
-                theme.text_muted
-            } else {
-                theme.text
-            })
-            .on_click(move |_, window, cx| focus_cb(window, cx))
-            .child(hex_display),
+        div().w(px(96.0)).flex_shrink_0().child(
+            TextInput::new(
+                SharedString::from(format!("hl-{}-hex", args.prefix)),
+                args.hex_buf.to_string(),
+                ct,
+            )
+            .placeholder(args.hex_placeholder)
+            .focused(args.hex_focused)
+            .invalid(hex_invalid)
+            .monospace(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_focus(dispatch_msg(
+                sink,
+                HighlighterMessage::FocusField(Some(focus_field)),
+            )),
+        ),
     );
 
     div()
@@ -1188,7 +1109,7 @@ fn render_color_picker_row(
         .flex()
         .flex_col()
         .gap(px(5.0))
-        .child(field_label(label, theme))
+        .child(field_label(args.label, theme))
         .child(row)
         .into_any_element()
 }

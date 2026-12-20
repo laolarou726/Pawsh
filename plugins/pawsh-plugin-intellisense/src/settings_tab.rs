@@ -4,10 +4,10 @@ use crate::engine::IntelliSenseConfig;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
-use pawsh_ui::{
-    HostActionSink, IconName, WorkspaceRenderView, icon_action_button, section_divider,
-    section_header, segmented_option, toggle_row,
+use pawsh_ui::components::{
+    Button, ButtonVariant, Divider, SectionHeader, SegmentedControl, SegmentedItem, ToggleRow,
 };
+use pawsh_ui::{ControlSize, HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
 /// Renders the IntelliSense tab inside Core's Preferences drawer.
@@ -18,6 +18,8 @@ pub fn render_intellisense_settings_tab(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
 
     let save_cfg = |updated: IntelliSenseConfig, sink: &HostActionSink| {
         let s = Rc::clone(sink);
@@ -38,14 +40,32 @@ pub fn render_intellisense_settings_tab(
     cfg_toggle.enabled = !config.enabled;
     let on_toggle_enabled = save_cfg(cfg_toggle, sink);
 
-    // Trigger mode segmented options
+    // Trigger mode segmented control
     let mut cfg_auto = config.clone();
     cfg_auto.auto_trigger = true;
-    let on_auto = save_cfg(cfg_auto, sink);
-
     let mut cfg_manual = config.clone();
     cfg_manual.auto_trigger = false;
-    let on_manual = save_cfg(cfg_manual, sink);
+    let trigger_seg = SegmentedControl::new(
+        "intellisense-trigger-mode-seg",
+        vec![
+            SegmentedItem::new(
+                view.t("intellisense.settings.trigger_mode.auto")
+                    .into_owned(),
+            )
+            .icon(IconName::Zap)
+            .on_select(save_cfg(cfg_auto, sink)),
+            SegmentedItem::new(
+                view.t("intellisense.settings.trigger_mode.manual")
+                    .into_owned(),
+            )
+            .icon(IconName::Command)
+            .on_select(save_cfg(cfg_manual, sink)),
+        ],
+        usize::from(!config.auto_trigger),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
 
     // Show descriptions toggle
     let mut cfg_desc = config.clone();
@@ -65,30 +85,28 @@ pub fn render_intellisense_settings_tab(
     cfg_paths.enable_paths = !config.enable_paths;
     let on_paths = save_cfg(cfg_paths, sink);
 
-    // Max visible items segmented track
-    let mut max_items_row = div()
-        .w_full()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0));
-    for count in [5usize, 8, 12, 16] {
-        let mut next = config.clone();
-        next.max_visible_items = count;
-        let on_pick = save_cfg(next, sink);
-        max_items_row = max_items_row.child(segmented_option(
-            format!("intellisense-max-items-{count}"),
-            count.to_string(),
-            None,
-            config.max_visible_items == count,
-            theme,
-            on_pick,
-        ));
-    }
+    // Max visible items segmented control
+    let counts = [5usize, 8, 12, 16];
+    let max_items_items: Vec<SegmentedItem> = counts
+        .iter()
+        .map(|&count| {
+            let mut next = config.clone();
+            next.max_visible_items = count;
+            SegmentedItem::new(count.to_string()).on_select(save_cfg(next, sink))
+        })
+        .collect();
+    let active_count_idx = counts
+        .iter()
+        .position(|&c| c == config.max_visible_items)
+        .unwrap_or(1);
+    let max_items_row = SegmentedControl::new(
+        "intellisense-max-items-seg",
+        max_items_items,
+        active_count_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
 
     let reload_sink = Rc::clone(sink);
     let clear_sink = Rc::clone(sink);
@@ -104,19 +122,21 @@ pub fn render_intellisense_settings_tab(
         .flex_col()
         .gap(px(14.0))
         // Section 1: General Behavior
-        .child(section_header(
+        .child(SectionHeader::new(
             view.t("intellisense.settings.section.general").into_owned(),
-            None,
-            theme,
+            ct,
         ))
-        .child(toggle_row(
-            "intellisense-enable-toggle",
-            view.t("intellisense.settings.enabled.label").into_owned(),
-            view.t("intellisense.settings.enabled.desc").into_owned(),
-            config.enabled,
-            theme,
-            on_toggle_enabled,
-        ))
+        .child(
+            ToggleRow::new(
+                "intellisense-enable-toggle",
+                view.t("intellisense.settings.enabled.label").into_owned(),
+                config.enabled,
+                ct,
+            )
+            .subtitle(view.t("intellisense.settings.enabled.desc").into_owned())
+            .motion(motion)
+            .on_toggle(on_toggle_enabled),
+        )
         .child(
             div()
                 .flex()
@@ -137,36 +157,7 @@ pub fn render_intellisense_settings_tab(
                                 .into_owned(),
                         ),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .p(px(3.0))
-                        .rounded(px(8.0))
-                        .bg(theme.control_bg)
-                        .overflow_hidden()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(segmented_option(
-                            "intellisense-trigger-auto",
-                            view.t("intellisense.settings.trigger_mode.auto")
-                                .into_owned(),
-                            Some(IconName::Zap),
-                            config.auto_trigger,
-                            theme,
-                            on_auto,
-                        ))
-                        .child(segmented_option(
-                            "intellisense-trigger-manual",
-                            view.t("intellisense.settings.trigger_mode.manual")
-                                .into_owned(),
-                            Some(IconName::Command),
-                            !config.auto_trigger,
-                            theme,
-                            on_manual,
-                        )),
-                ),
+                .child(trigger_seg),
         )
         .child(
             div()
@@ -187,55 +178,70 @@ pub fn render_intellisense_settings_tab(
                 )
                 .child(max_items_row),
         )
-        .child(toggle_row(
-            "intellisense-show-desc-toggle",
-            view.t("intellisense.settings.show_descriptions.label")
-                .into_owned(),
-            view.t("intellisense.settings.show_descriptions.desc")
-                .into_owned(),
-            config.show_descriptions,
-            theme,
-            on_desc,
-        ))
-        .child(section_divider(theme))
+        .child(
+            ToggleRow::new(
+                "intellisense-show-desc-toggle",
+                view.t("intellisense.settings.show_descriptions.label")
+                    .into_owned(),
+                config.show_descriptions,
+                ct,
+            )
+            .subtitle(
+                view.t("intellisense.settings.show_descriptions.desc")
+                    .into_owned(),
+            )
+            .motion(motion)
+            .on_toggle(on_desc),
+        )
+        .child(Divider::horizontal(ct))
         // Section 2: Suggestion Sources
-        .child(section_header(
+        .child(SectionHeader::new(
             view.t("intellisense.settings.section.sources").into_owned(),
-            None,
-            theme,
+            ct,
         ))
-        .child(toggle_row(
-            "intellisense-specs-toggle",
-            view.t("intellisense.settings.specs.label").into_owned(),
-            view.t("intellisense.settings.specs.desc").into_owned(),
-            config.enable_specs,
-            theme,
-            on_specs,
-        ))
-        .child(toggle_row(
-            "intellisense-history-toggle",
-            view.t("intellisense.settings.history.label").into_owned(),
-            view.t("intellisense.settings.history.desc").into_owned(),
-            config.enable_history,
-            theme,
-            on_hist,
-        ))
-        .child(toggle_row(
-            "intellisense-paths-toggle",
-            view.t("intellisense.settings.paths.label").into_owned(),
-            view.t("intellisense.settings.paths.desc").into_owned(),
-            config.enable_paths,
-            theme,
-            on_paths,
-        ))
-        .child(section_divider(theme))
+        .child(
+            ToggleRow::new(
+                "intellisense-specs-toggle",
+                view.t("intellisense.settings.specs.label").into_owned(),
+                config.enable_specs,
+                ct,
+            )
+            .subtitle(view.t("intellisense.settings.specs.desc").into_owned())
+            .motion(motion)
+            .on_toggle(on_specs),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-history-toggle",
+                view.t("intellisense.settings.history.label").into_owned(),
+                config.enable_history,
+                ct,
+            )
+            .subtitle(view.t("intellisense.settings.history.desc").into_owned())
+            .motion(motion)
+            .on_toggle(on_hist),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-paths-toggle",
+                view.t("intellisense.settings.paths.label").into_owned(),
+                config.enable_paths,
+                ct,
+            )
+            .subtitle(view.t("intellisense.settings.paths.desc").into_owned())
+            .motion(motion)
+            .on_toggle(on_paths),
+        )
+        .child(Divider::horizontal(ct))
         // Section 3: History Maintenance
-        .child(section_header(
-            view.t("intellisense.settings.section.maintenance")
-                .into_owned(),
-            Some(indexed_label.into()),
-            theme,
-        ))
+        .child(
+            SectionHeader::new(
+                view.t("intellisense.settings.section.maintenance")
+                    .into_owned(),
+                ct,
+            )
+            .trailing(indexed_label),
+        )
         .child(
             div()
                 .w_full()
@@ -244,36 +250,44 @@ pub fn render_intellisense_settings_tab(
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
-                .child(icon_action_button(
-                    "intellisense-reload-history",
-                    IconName::RotateCcw,
-                    view.t("intellisense.settings.action.reload_history")
-                        .into_owned(),
-                    true,
-                    theme,
-                    move |window, cx| {
+                .child(
+                    Button::new(
+                        "intellisense-reload-history",
+                        view.t("intellisense.settings.action.reload_history")
+                            .into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::RotateCcw)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
                         reload_sink(
                             HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::ReloadHistory),
                             window,
                             cx,
                         );
-                    },
-                ))
-                .child(icon_action_button(
-                    "intellisense-clear-history",
-                    IconName::Trash,
-                    view.t("intellisense.settings.action.clear_history")
-                        .into_owned(),
-                    false,
-                    theme,
-                    move |window, cx| {
+                    }),
+                )
+                .child(
+                    Button::new(
+                        "intellisense-clear-history",
+                        view.t("intellisense.settings.action.clear_history")
+                            .into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::DangerOutline)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Trash)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
                         clear_sink(
                             HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::ClearHistory),
                             window,
                             cx,
                         );
-                    },
-                )),
+                    }),
+                ),
         )
         .into_any_element()
 }

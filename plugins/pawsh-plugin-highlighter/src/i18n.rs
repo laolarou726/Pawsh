@@ -70,6 +70,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("placeholder.name", "Rule name…"),
         ("placeholder.pattern", "Keyword or regex pattern…"),
         ("placeholder.hex", "#RRGGBB"),
+        ("tooltip.expand_rule", "Edit Rule"),
+        ("tooltip.collapse_rule", "Collapse Editor"),
+        ("tooltip.decrease", "Decrease"),
+        ("tooltip.increase", "Increase"),
     ],
 );
 
@@ -135,6 +139,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("placeholder.name", "规则名称…"),
         ("placeholder.pattern", "输入关键字或正则表达式…"),
         ("placeholder.hex", "#RRGGBB"),
+        ("tooltip.expand_rule", "编辑规则"),
+        ("tooltip.collapse_rule", "收起编辑"),
+        ("tooltip.decrease", "减少"),
+        ("tooltip.increase", "增加"),
     ],
 );
 

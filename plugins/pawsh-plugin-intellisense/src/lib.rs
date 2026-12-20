@@ -209,6 +209,7 @@ fn apply_replacement_bytes(line: &str, bytes: &[u8]) -> String {
 #[derive(Clone, Debug, Default)]
 struct PopupState {
     visible: bool,
+    open_epoch: u64,
     manual_triggered: bool,
     dismissed_line: Option<String>,
     pending_accept_source: Option<String>,
@@ -321,11 +322,15 @@ impl IntelliSenseUiPlugin {
             popup.manual_triggered || force_manual,
         );
 
+        let was_visible = popup.visible;
         popup.last_line.clone_from(&cur.line_before_cursor);
         popup.last_pane = Some(cur.pane_id);
         popup.last_session = Some(cur.session_id);
         popup.selected = 0;
         popup.visible = !items.is_empty();
+        if !was_visible && popup.visible {
+            popup.open_epoch = popup.open_epoch.wrapping_add(1);
+        }
         popup.items = items;
     }
 
@@ -698,6 +703,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         vec![popup::render_completion_popup(
             &popup.items,
             popup.selected,
+            popup.open_epoch,
             show_descriptions,
             ctx,
             view,
