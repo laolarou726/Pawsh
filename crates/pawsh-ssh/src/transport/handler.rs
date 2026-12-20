@@ -1,8 +1,12 @@
 //! `russh::client::Handler` implementation for host-key verification, auth banners,
-//! agent forwarding, and disconnect reporting.
+//! cross-platform agent forwarding, incoming `-R` remote port forwarding, and disconnect reporting.
 
+use crate::agent::{SshAgentPreference, connect_forward_agent_stream};
 use crate::known_hosts::{HostKeyVerification, KnownHostsStore};
 use crate::prompts::SshPromptBroker;
+use crate::session::RemoteForwardRegistry;
+use crate::transport::proxy::format_socket_addr;
+use crate::tunnels::CountingIo;
 use crate::types::{HostKeyDecision, HostKeyStatus};
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -12,12 +16,13 @@ use russh::keys::PublicKeyOrCertificate;
 use russh::{Channel, ChannelOpenFailure};
 use std::sync::Arc;
 use thiserror::Error;
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 /// Custom error type for [`PawshClientHandler`] so host-key rejection and user cancellation
 /// propagate cleanly out of `russh::client::connect_stream`.
 #[derive(Debug, Error)]
-pub(super) enum SshHandlerError {
+pub(crate) enum SshHandlerError {
     #[error(transparent)]
     Russh(#[from] russh::Error),
     #[error("host key rejected: {0}")]
@@ -39,23 +44,27 @@ impl From<SshHandlerError> for TransportError {
     }
 }
 
-pub(super) struct PawshClientHandler {
-    pub(super) session_id: SessionId,
-    pub(super) host: String,
-    pub(super) port: u16,
-    pub(super) forward_agent: bool,
-    pub(super) known_hosts: KnownHostsStore,
-    pub(super) prompts: Arc<SshPromptBroker>,
-    pub(super) output_tx: mpsc::Sender<Bytes>,
-    pub(super) control_tx: mpsc::UnboundedSender<SessionControlEvent>,
-    pub(super) disconnect_reason: Arc<Mutex<Option<String>>>,
+pub(crate) struct PawshClientHandler {
+    pub(crate) session_id: SessionId,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) forward_agent: bool,
+    pub(crate) agent_preference: SshAgentPreference,
+    pub(crate) known_hosts: KnownHostsStore,
+    pub(crate) prompts: Arc<SshPromptBroker>,
+    pub(crate) output_tx: mpsc::Sender<Bytes>,
+    pub(crate) control_tx: mpsc::UnboundedSender<SessionControlEvent>,
+    pub(crate) disconnect_reason: Arc<Mutex<Option<String>>>,
+    pub(crate) remote_forwards: Arc<RemoteForwardRegistry>,
+    /// When `true` (silent reconnect), suppress auth banners to avoid cluttering terminal scrollback.
+    pub(crate) silent_banner: bool,
 }
 
 impl Handler for PawshClientHandler {
     type Error = SshHandlerError;
 
     async fn auth_banner(&mut self, banner: &str, _session: &mut Session) -> Result<(), Self::Error> {
-        if !banner.is_empty() {
+        if !self.silent_banner && !banner.is_empty() {
             let normalized = banner.replace("\r\n", "\n").replace('\n', "\r\n");
             let _ = self.output_tx.send(Bytes::from(normalized)).await;
         }
@@ -168,30 +177,88 @@ impl Handler for PawshClientHandler {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if !self.forward_agent {
-            reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+        if !self.forward_agent || matches!(self.agent_preference, SshAgentPreference::Disabled) {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
             return Ok(());
         }
 
-        #[cfg(unix)]
-        {
-            if let Ok(sock_path) = std::env::var("SSH_AUTH_SOCK")
-                && let Ok(mut agent_stream) = tokio::net::UnixStream::connect(&sock_path).await
-            {
-                reply.accept().await;
-                let mut channel_stream = channel.into_stream();
-                tokio::spawn(async move {
-                    let _ = tokio::io::copy_bidirectional(&mut channel_stream, &mut agent_stream)
-                        .await;
-                });
-                return Ok(());
-            }
+        if let Some(mut agent_stream) = connect_forward_agent_stream(&self.agent_preference).await {
+            reply.accept().await;
+            let mut channel_stream = channel.into_stream();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut channel_stream, &mut agent_stream).await;
+            });
+            return Ok(());
         }
 
-        #[cfg(not(unix))]
-        let _ = channel;
-
         reply.reject(ChannelOpenFailure::ConnectFailed).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(target) = self
+            .remote_forwards
+            .lookup(connected_address, connected_port as u16)
+        else {
+            tracing::debug!(
+                connected_address,
+                connected_port,
+                "rejecting unmapped forwarded-tcpip channel"
+            );
+            reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            return Ok(());
+        };
+
+        if *target.cancel_rx.borrow() {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        }
+
+        let addr = format_socket_addr(&target.local_host, target.local_port);
+        match TcpStream::connect(&addr).await {
+            Ok(local_stream) => {
+                let _ = local_stream.set_nodelay(true);
+                reply.accept().await;
+                let counters = Arc::clone(&target.counters);
+                let mut cancel_rx = target.cancel_rx.clone();
+                tokio::spawn(async move {
+                    let _guard = counters.enter_connection();
+                    let mut counted_local = CountingIo::wrap_local(local_stream, Arc::clone(&counters));
+                    let mut remote_stream = channel.into_stream();
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut counted_local, &mut remote_stream) => {}
+                        () = async {
+                            if *cancel_rx.borrow() {
+                                return;
+                            }
+                            while cancel_rx.changed().await.is_ok() {
+                                if *cancel_rx.borrow() {
+                                    break;
+                                }
+                            }
+                        } => {}
+                    }
+                });
+            }
+            Err(err) => {
+                target.counters.record_failed();
+                tracing::debug!(%addr, %err, "remote forward local dial failed");
+                reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            }
+        }
         Ok(())
     }
 

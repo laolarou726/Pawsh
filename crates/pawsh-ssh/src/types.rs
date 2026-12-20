@@ -2,6 +2,9 @@
 //! [`pawsh_core::SessionTarget`] / [`pawsh_core::TransportControl`] / [`pawsh_core::TransportPluginEvent`]
 //! conversion helpers owned exclusively by `pawsh-ssh`.
 
+use crate::agent::SshAgentPreference;
+use crate::reconnect::{ReconnectNotice, ReconnectPolicy};
+use crate::tunnels::TunnelConfig;
 use pawsh_core::{
     SessionId, SessionTarget, TransportControl, TransportError, TransportPluginEvent,
 };
@@ -19,11 +22,26 @@ pub const SSH_EVENT_HOST_KEY_CHALLENGE: &str = "ssh.host_key_challenge";
 /// [`TransportPluginEvent::kind`] emitted when an SSH server requests interactive credentials.
 pub const SSH_EVENT_AUTH_CHALLENGE: &str = "ssh.auth_challenge";
 
+/// [`TransportPluginEvent::kind`] emitted when a FIDO2/hardware security key requires physical touch or PIN.
+pub const SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED: &str = "ssh.hardware_key_touch_required";
+
+/// [`TransportPluginEvent::kind`] emitted once a FIDO2/hardware security key touch interaction completes.
+pub const SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED: &str = "ssh.hardware_key_touch_cleared";
+
+/// [`TransportPluginEvent::kind`] emitted during seamless reconnect transitions.
+pub const SSH_EVENT_RECONNECT_NOTICE: &str = "ssh.reconnect_notice";
+
 /// [`TransportControl::kind`] sent back to resolve an active [`HostKeyPrompt`].
 pub const SSH_CONTROL_HOST_KEY_RESPONSE: &str = "ssh.host_key_response";
 
 /// [`TransportControl::kind`] sent back to resolve an active [`AuthPrompt`].
 pub const SSH_CONTROL_AUTH_RESPONSE: &str = "ssh.auth_response";
+
+/// [`TransportControl::kind`] instructing a live SSH transport to trigger an immediate reconnect attempt.
+pub const SSH_CONTROL_RECONNECT_NOW: &str = "ssh.reconnect_now";
+
+/// [`TransportControl::kind`] cancelling an in-progress seamless reconnect loop.
+pub const SSH_CONTROL_CANCEL_RECONNECT: &str = "ssh.cancel_reconnect";
 
 /// Stable identifier for a saved or imported SSH profile (slug or UUID string).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -68,20 +86,201 @@ impl fmt::Display for ProfileId {
     }
 }
 
+/// Network proxy protocol used to tunnel the outer SSH TCP connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyKind {
+    HttpConnect,
+    Socks5,
+}
+
+/// Optional HTTP CONNECT or SOCKS5 proxy configuration for an [`SshProfile`].
+///
+/// Proxy passwords are NEVER stored in plaintext config — when `auth_required` is `true`,
+/// they are resolved from [`crate::CredentialStore`] via [`crate::CredentialKey::proxy_password`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyConfig {
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub auth_required: bool,
+}
+
+/// Semantic environment tier for visual isolation (preventing Prod vs Dev operational errors).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentPreset {
+    Production,
+    Staging,
+    #[default]
+    Development,
+    Testing,
+    Sandbox,
+    Custom(String),
+}
+
+impl EnvironmentPreset {
+    /// Canonical lowercase environment slug (matches `pawsh-core` preset IDs).
+    pub fn slug(&self) -> &str {
+        match self {
+            Self::Production => "prod",
+            Self::Staging => "staging",
+            Self::Development => "dev",
+            Self::Testing => "testing",
+            Self::Sandbox => "sandbox",
+            Self::Custom(name) => name.as_str(),
+        }
+    }
+
+    pub fn default_label(&self) -> &str {
+        match self {
+            Self::Production => "PROD",
+            Self::Staging => "STAGING",
+            Self::Development => "DEV",
+            Self::Testing => "TEST",
+            Self::Sandbox => "SANDBOX",
+            Self::Custom(name) => name.as_str(),
+        }
+    }
+
+    pub fn default_color(&self) -> Option<&'static str> {
+        match self {
+            Self::Production => Some("#E5484D"),
+            Self::Staging => Some("#F5A623"),
+            Self::Development => Some("#30A46C"),
+            Self::Testing => Some("#3B82F6"),
+            Self::Sandbox => Some("#A855F7"),
+            Self::Custom(_) => None,
+        }
+    }
+}
+
+/// Visual environment isolation metadata stored on an [`SshProfile`].
+///
+/// Uses integer `watermark_opacity_pct` (`0..=35`) so `SshEnvironmentTag` and `SshProfile`
+/// remain strictly `Eq` and serialize deterministically without floating-point noise.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshEnvironmentTag {
+    pub preset: EnvironmentPreset,
+    pub label: Option<String>,
+    pub top_bar_color: Option<String>,
+    pub border_accent_color: Option<String>,
+    pub watermark_text: Option<String>,
+    /// Watermark opacity percentage clamped to `0..=35` (default `6` => `0.06`).
+    pub watermark_opacity_pct: u8,
+    pub enabled: bool,
+}
+
+impl Default for SshEnvironmentTag {
+    fn default() -> Self {
+        Self::from_preset(EnvironmentPreset::Development)
+    }
+}
+
+impl SshEnvironmentTag {
+    pub fn from_preset(preset: EnvironmentPreset) -> Self {
+        let color = preset.default_color().map(str::to_string);
+        let (watermark, opacity_pct) = match &preset {
+            EnvironmentPreset::Production => (Some("PRODUCTION".to_string()), 6),
+            EnvironmentPreset::Staging => (Some("STAGING".to_string()), 5),
+            EnvironmentPreset::Development => (Some("DEV".to_string()), 4),
+            EnvironmentPreset::Testing => (Some("TESTING".to_string()), 4),
+            EnvironmentPreset::Sandbox => (Some("SANDBOX".to_string()), 4),
+            EnvironmentPreset::Custom(name) => (Some(name.to_ascii_uppercase()), 5),
+        };
+        Self {
+            label: Some(preset.default_label().to_string()),
+            top_bar_color: color.clone(),
+            border_accent_color: color,
+            watermark_text: watermark,
+            watermark_opacity_pct: opacity_pct,
+            enabled: true,
+            preset,
+        }
+    }
+
+    #[inline]
+    pub fn watermark_opacity(&self) -> f32 {
+        f32::from(self.watermark_opacity_pct.min(35)) / 100.0
+    }
+
+    pub fn effective_label(&self) -> &str {
+        self.label
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.preset.default_label())
+    }
+
+    pub fn effective_top_bar_color(&self) -> Option<&str> {
+        self.top_bar_color
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.preset.default_color())
+    }
+
+    pub fn effective_border_color(&self) -> Option<&str> {
+        self.border_accent_color
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.effective_top_bar_color())
+    }
+
+    /// Converts this SSH profile environment tag into a clamped [`pawsh_core::EnvironmentVisualStyle`]
+    /// for UI chrome/border/watermark rendering.
+    pub fn to_visual_style(&self) -> pawsh_core::EnvironmentVisualStyle {
+        let mut style = pawsh_core::EnvironmentVisualStyle::preset(self.preset.slug())
+            .unwrap_or_else(|| pawsh_core::EnvironmentVisualStyle {
+                id: self.preset.slug().to_ascii_lowercase(),
+                label: self.effective_label().to_ascii_uppercase(),
+                ..pawsh_core::EnvironmentVisualStyle::dev()
+            });
+        style.label = self.effective_label().to_string();
+        if let Some(hex) = self.effective_top_bar_color()
+            && let Ok(rgb) = pawsh_core::parse_hex_color(hex)
+        {
+            style.titlebar_tint = Some(rgb);
+            style.tab_accent = Some(rgb);
+        }
+        if let Some(hex) = self.effective_border_color()
+            && let Ok(rgb) = pawsh_core::parse_hex_color(hex)
+        {
+            style.border_color = Some(rgb);
+        }
+        if let Some(ref wm) = self.watermark_text {
+            let trimmed = wm.trim();
+            style.watermark_text = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        style.watermark_opacity = self.watermark_opacity();
+        style.clamped()
+    }
+}
+
 /// Authentication strategy for an SSH session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SshAuthMethod {
-    /// Try SSH agent, then configured/default private keys, then interactive password/KBI.
+    /// Try SSH agent, then configured/default private keys (incl. FIDO2 `*_sk`), then interactive password/KBI.
     #[default]
     Auto,
-    /// Authenticate via the platform SSH agent (`SSH_AUTH_SOCK` / Windows OpenSSH agent / Pageant).
+    /// Authenticate via the platform/1Password SSH agent (`SSH_AUTH_SOCK` / Windows OpenSSH agent / Pageant).
     Agent,
-    /// Authenticate using a private key file on disk.
+    /// Authenticate using a private key file on disk (supports software keys and OpenSSH FIDO2 `sk-*` key handles).
     PrivateKey {
         path: PathBuf,
         #[serde(default)]
         passphrase_protected: bool,
+    },
+    /// Authenticate using a FIDO2/YubiKey hardware security key (`sk-ssh-ed25519` / `sk-ecdsa-sha2-nistp256`),
+    /// either via an explicit key-handle file (`id_ed25519_sk` / `id_ecdsa_sk`) or resident key via agent.
+    HardwareKey {
+        #[serde(default)]
+        key_path: Option<PathBuf>,
+        #[serde(default)]
+        resident: bool,
     },
     /// Prompt interactively for a password (never persisted in plaintext config).
     Password,
@@ -113,12 +312,33 @@ pub struct SshProfile {
     pub auth: SshAuthMethod,
     #[serde(default)]
     pub identity_file: Option<PathBuf>,
+    /// Additional ordered OpenSSH `IdentityFile` candidates (supplementing `identity_file`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity_files: Vec<PathBuf>,
     #[serde(default)]
     pub jump_host: Option<String>,
+    /// Optional HTTP CONNECT or SOCKS5 proxy for the outer TCP connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<ProxyConfig>,
+    /// SSH agent preference (Auto / System / 1Password / custom `IdentityAgent` / Disabled).
+    #[serde(default)]
+    pub agent: SshAgentPreference,
     #[serde(default)]
     pub forward_agent: bool,
     #[serde(default = "default_keepalive_secs")]
     pub keepalive_interval_secs: Option<u64>,
+    /// Maximum unanswered keepalives before declaring connection dead (`ServerAliveCountMax`, default `3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keepalive_max: Option<usize>,
+    /// Optional per-host seamless reconnect policy override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect: Option<ReconnectPolicy>,
+    /// Optional visual environment isolation metadata (Prod / Staging / Dev / Custom).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<SshEnvironmentTag>,
+    /// Optional host-attached port forwarding tunnels (`-L`, `-R`, `-D`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tunnels: Vec<TunnelConfig>,
     #[serde(default)]
     pub group: Option<String>,
     #[serde(default)]
@@ -133,12 +353,23 @@ pub struct SshProfile {
     pub notes: Option<String>,
     #[serde(default)]
     pub source: SshProfileSource,
+    /// OpenSSH `Host` alias linked to this profile when synced with `~/.ssh/config` or an `Include` file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_config_alias: Option<String>,
+    /// Source OpenSSH config file backing this profile (e.g. `~/.ssh/config` or `config.d/work.conf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_config_file: Option<PathBuf>,
+    /// When `true`, Pawsh edits/deletions write back to the linked OpenSSH hosts file and external
+    /// file changes reconcile back into this profile.
+    #[serde(default)]
+    pub sync_with_ssh_config: bool,
 }
 
 fn default_ssh_port() -> u16 {
     22
 }
 
+#[allow(clippy::unnecessary_wraps)] // Required by serde `default = "..."` for Option<u64>
 fn default_keepalive_secs() -> Option<u64> {
     Some(30)
 }
@@ -157,9 +388,16 @@ impl SshProfile {
             username: username.into(),
             auth: SshAuthMethod::Auto,
             identity_file: None,
+            identity_files: Vec::new(),
             jump_host: None,
+            proxy: None,
+            agent: SshAgentPreference::Auto,
             forward_agent: false,
             keepalive_interval_secs: default_keepalive_secs(),
+            keepalive_max: None,
+            reconnect: None,
+            environment: None,
+            tunnels: Vec::new(),
             group: None,
             favorite: false,
             tags: Vec::new(),
@@ -167,6 +405,9 @@ impl SshProfile {
             startup_command: None,
             notes: None,
             source: SshProfileSource::UserSaved,
+            ssh_config_alias: None,
+            ssh_config_file: None,
+            sync_with_ssh_config: false,
         }
     }
 
@@ -196,13 +437,26 @@ impl SshProfile {
         } else {
             self.name.clone()
         };
+        let color_tag = self.color_tag.clone().or_else(|| {
+            self.environment
+                .as_ref()
+                .filter(|e| e.enabled)
+                .and_then(|e| e.effective_top_bar_color().map(str::to_string))
+        });
+        let env_tag = self
+            .environment
+            .as_ref()
+            .filter(|e| e.enabled)
+            .map(|e| e.preset.slug().trim().to_string())
+            .filter(|s| !s.is_empty());
         let payload = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
         SessionTarget {
             transport_id: SSH_TRANSPORT_ID.to_string(),
             label,
             subtitle: Some(addr),
             icon_path: Some("icons/server.svg".to_string()),
-            color_tag: self.color_tag.clone(),
+            color_tag,
+            env_tag,
             payload,
         }
     }
@@ -282,15 +536,46 @@ pub struct AuthPrompt {
     pub request_id: u64,
     pub session_id: SessionId,
     pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
     pub username: String,
     pub kind: AuthPromptKind,
+    #[serde(default)]
+    pub can_save: bool,
+    #[serde(default)]
+    pub status_hint: Option<String>,
 }
 
 /// User response to an [`AuthPrompt`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum AuthResponse {
     Submit(String),
+    SubmitAndSave(String),
     Cancel,
+}
+
+impl AuthResponse {
+    /// Extracts the submitted secret wrapped in a zeroizing [`crate::SecretString`]
+    /// alongside whether the user requested saving it to the OS credential store.
+    pub fn into_secret_and_save(self) -> Option<(crate::credentials::SecretString, bool)> {
+        match self {
+            Self::Submit(secret) => Some((crate::credentials::SecretString::new(secret), false)),
+            Self::SubmitAndSave(secret) => {
+                Some((crate::credentials::SecretString::new(secret), true))
+            }
+            Self::Cancel => None,
+        }
+    }
+}
+
+impl fmt::Debug for AuthResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Submit(_) => f.write_str("AuthResponse::Submit([REDACTED])"),
+            Self::SubmitAndSave(_) => f.write_str("AuthResponse::SubmitAndSave([REDACTED])"),
+            Self::Cancel => f.write_str("AuthResponse::Cancel"),
+        }
+    }
 }
 
 /// Typed SSH control commands sent from the UI plugin to a running [`crate::SshTransport`]
@@ -305,6 +590,10 @@ pub enum SshTransportControl {
         request_id: u64,
         response: AuthResponse,
     },
+    /// Triggers an immediate reconnect attempt (skipping backoff wait if currently reconnecting).
+    ReconnectNow,
+    /// Cancels an active seamless reconnect retry loop.
+    CancelReconnect,
 }
 
 impl SshTransportControl {
@@ -313,6 +602,8 @@ impl SshTransportControl {
         let kind = match &self {
             Self::HostKeyResponse { .. } => SSH_CONTROL_HOST_KEY_RESPONSE,
             Self::AuthResponse { .. } => SSH_CONTROL_AUTH_RESPONSE,
+            Self::ReconnectNow => SSH_CONTROL_RECONNECT_NOW,
+            Self::CancelReconnect => SSH_CONTROL_CANCEL_RECONNECT,
         };
         TransportControl::new(kind, self)
     }
@@ -329,14 +620,28 @@ impl SshTransportControl {
 pub enum SshPluginEvent {
     HostKeyChallenge(HostKeyPrompt),
     AuthChallenge(AuthPrompt),
+    HardwareKeyTouchRequired {
+        session_id: SessionId,
+        host: String,
+        key_type: String,
+        application: String,
+        fingerprint: String,
+    },
+    HardwareKeyTouchCleared {
+        session_id: SessionId,
+    },
+    ReconnectNotice(ReconnectNotice),
 }
 
 impl SshPluginEvent {
-    /// Wraps this SSH challenge into a transport-agnostic [`TransportPluginEvent`].
+    /// Wraps this SSH event into a transport-agnostic [`TransportPluginEvent`].
     pub fn into_plugin_event(self, session_id: SessionId) -> TransportPluginEvent {
         let kind = match &self {
             Self::HostKeyChallenge(_) => SSH_EVENT_HOST_KEY_CHALLENGE,
             Self::AuthChallenge(_) => SSH_EVENT_AUTH_CHALLENGE,
+            Self::HardwareKeyTouchRequired { .. } => SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED,
+            Self::HardwareKeyTouchCleared { .. } => SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED,
+            Self::ReconnectNotice(_) => SSH_EVENT_RECONNECT_NOTICE,
         };
         TransportPluginEvent::new(SSH_TRANSPORT_ID, session_id, kind, self)
     }
@@ -354,6 +659,9 @@ impl SshPluginEvent {
         }
         if let Some(prompt) = event.downcast_ref::<AuthPrompt>() {
             return Some(Self::AuthChallenge(prompt.clone()));
+        }
+        if let Some(notice) = event.downcast_ref::<ReconnectNotice>() {
+            return Some(Self::ReconnectNotice(notice.clone()));
         }
         None
     }
@@ -412,8 +720,11 @@ mod tests {
             request_id: 9,
             session_id: sid,
             host: "bastion.local".into(),
+            port: 22,
             username: "ops".into(),
             kind: AuthPromptKind::Password,
+            can_save: true,
+            status_hint: None,
         };
         let ev = SshPluginEvent::AuthChallenge(auth_prompt.clone()).into_plugin_event(sid);
         assert_eq!(ev.transport_id, SSH_TRANSPORT_ID);
@@ -438,5 +749,24 @@ mod tests {
         assert_eq!(profile.keepalive_interval_secs, Some(30));
         assert_eq!(profile.source, SshProfileSource::UserSaved);
         assert_eq!(profile.auth, SshAuthMethod::Auto);
+    }
+
+    #[test]
+    fn ssh_environment_tag_populates_session_target_env_tag_and_visual_style() {
+        let mut profile = SshProfile::new("prod-db", "10.0.0.5", "admin");
+        let mut env = SshEnvironmentTag::from_preset(EnvironmentPreset::Production);
+        env.top_bar_color = Some("#DC2626".into());
+        env.watermark_opacity_pct = 8;
+        profile.environment = Some(env.clone());
+
+        let target = profile.to_session_target();
+        assert_eq!(target.env_tag.as_deref(), Some("prod"));
+        assert_eq!(target.color_tag.as_deref(), Some("#DC2626"));
+
+        let style = env.to_visual_style();
+        assert_eq!(style.id, "prod");
+        assert!(style.require_broadcast_confirm);
+        assert_eq!(style.watermark_text.as_deref(), Some("PRODUCTION"));
+        assert!((style.watermark_opacity - 0.08).abs() < 1e-6);
     }
 }

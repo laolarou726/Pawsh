@@ -119,6 +119,33 @@ impl SshPromptBroker {
         username: String,
         kind: AuthPromptKind,
     ) -> Result<AuthResponse, TransportError> {
+        self.request_auth_with_options(
+            control_tx,
+            session_id,
+            host,
+            22,
+            username,
+            kind,
+            false,
+            None,
+        )
+        .await
+    }
+
+    /// Emits an [`SshPluginEvent::AuthChallenge`] carrying port, save capability, and optional
+    /// status hint, then asynchronously awaits the user's credentials.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_auth_with_options(
+        &self,
+        control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+        session_id: SessionId,
+        host: String,
+        port: u16,
+        username: String,
+        kind: AuthPromptKind,
+        can_save: bool,
+        status_hint: Option<String>,
+    ) -> Result<AuthResponse, TransportError> {
         let (request_id, rx) = self.register_auth();
         let _guard = AuthDropGuard {
             broker: self,
@@ -129,8 +156,11 @@ impl SshPromptBroker {
             request_id,
             session_id,
             host,
+            port,
             username,
             kind,
+            can_save,
+            status_hint,
         };
 
         let plugin_event = SshPluginEvent::AuthChallenge(prompt).into_plugin_event(session_id);

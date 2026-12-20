@@ -598,8 +598,8 @@ mod tests {
         assert_eq!(
             store.verify_public_key("server.example.com", 22, &key_b).unwrap(),
             HostKeyVerification::Mismatch {
-                expected_fingerprint: fp_a.clone(),
-                actual_fingerprint: fp_b.clone(),
+                expected_fingerprint: fp_a,
+                actual_fingerprint: fp_b,
                 key_type: "ssh-ed25519".to_string(),
             }
         );
@@ -736,7 +736,10 @@ mod tests {
     fn rfc2202_hmac_sha1_vector() {
         // RFC 2202 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
         let digest = hmac_sha1(b"Jefe", b"what do ya want for nothing?");
-        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = digest.iter().fold(String::new(), |mut acc, b| {
+            let _ = std::fmt::Write::write_fmt(&mut acc, format_args!("{b:02x}"));
+            acc
+        });
         assert_eq!(hex, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
     }
 }

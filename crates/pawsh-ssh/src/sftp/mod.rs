@@ -1,0 +1,186 @@
+//! Pure-Rust pipelined SFTP v3 client supporting both live-session sharing (`from_live_session`)
+//! and standalone connections (`connect_standalone`) over `russh` channels.
+
+pub mod client;
+pub mod protocol;
+
+pub use client::{SftpClient, validate_sftp_entry_name};
+pub use protocol::{FileAttributes, SFTP_PROTOCOL_VERSION, ServerVersion};
+
+use pawsh_core::{SessionId, TransportError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use thiserror::Error;
+
+/// Error returned by SFTP filesystem and transfer operations.
+#[derive(Debug, Error)]
+pub enum SftpError {
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("SFTP server status {code}: {message}")]
+    Status { code: u32, message: String },
+    #[error("SFTP protocol error: {0}")]
+    Protocol(String),
+    #[error("transfer cancelled")]
+    Cancelled,
+    #[error("SFTP session is closed")]
+    Closed,
+}
+
+impl SftpError {
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Status { code, .. } if *code == protocol::SSH_FX_NO_SUCH_FILE)
+    }
+
+    pub fn is_permission_denied(&self) -> bool {
+        matches!(self, Self::Status { code, .. } if *code == protocol::SSH_FX_PERMISSION_DENIED)
+    }
+}
+
+/// High-level file entry kind decoded from POSIX mode bits (`S_IFMT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SftpFileKind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+impl SftpFileKind {
+    pub fn from_mode(mode: u32) -> Self {
+        match mode & 0o170000 {
+            0o040000 => Self::Directory,
+            0o100000 => Self::File,
+            0o120000 => Self::Symlink,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Normalized remote file/directory metadata returned by `stat` / `lstat` / `ls`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SftpMetadata {
+    pub kind: SftpFileKind,
+    pub size: u64,
+    pub permissions: u32,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub mtime: Option<u64>,
+    pub atime: Option<u64>,
+}
+
+impl SftpMetadata {
+    pub fn from_attrs(attrs: &FileAttributes, longname: Option<&str>) -> Self {
+        let permissions = attrs.permissions.unwrap_or(0);
+        let kind = if permissions & 0o170000 != 0 {
+            SftpFileKind::from_mode(permissions)
+        } else if let Some(ln) = longname {
+            match ln.as_bytes().first() {
+                Some(b'd') => SftpFileKind::Directory,
+                Some(b'l') => SftpFileKind::Symlink,
+                Some(b'-') => SftpFileKind::File,
+                _ => SftpFileKind::Other,
+            }
+        } else {
+            SftpFileKind::Other
+        };
+        Self {
+            kind,
+            size: attrs.size.unwrap_or(0),
+            permissions: permissions & 0o7777,
+            uid: attrs.uid,
+            gid: attrs.gid,
+            mtime: attrs.mtime.map(u64::from),
+            atime: attrs.atime.map(u64::from),
+        }
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.kind == SftpFileKind::Directory
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.kind == SftpFileKind::File
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.kind == SftpFileKind::Symlink
+    }
+}
+
+/// Single entry returned by [`SftpClient::ls`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SftpDirEntry {
+    pub name: String,
+    pub path: String,
+    pub longname: String,
+    pub metadata: SftpMetadata,
+}
+
+/// Whether an [`SftpClient`] shares an active terminal's SSH session or owns a standalone connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SftpBinding {
+    BoundToSession(SessionId),
+    Standalone,
+}
+
+/// Progress update emitted during SFTP/SCP file upload or download.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+    pub current_item: String,
+    pub items_completed: usize,
+    pub items_total: usize,
+}
+
+impl TransferProgress {
+    pub fn fraction(&self) -> f32 {
+        if self.total_bytes == 0 {
+            if self.items_total > 0 {
+                (self.items_completed as f32 / self.items_total as f32).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        } else {
+            (self.bytes_transferred as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+}
+
+/// Cheaply cloneable cooperative cancellation token shared by SFTP & SCP transfers.
+#[derive(Clone, Debug, Default)]
+pub struct TransferCancelToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl TransferCancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+/// Joins a remote POSIX parent directory and entry name without producing duplicate slashes.
+pub fn join_remote_path(parent: &str, name: &str) -> String {
+    if name.starts_with('/') {
+        return name.to_string();
+    }
+    let trimmed = parent.trim_end_matches('/');
+    if trimmed.is_empty() {
+        format!("/{name}")
+    } else {
+        format!("{trimmed}/{name}")
+    }
+}

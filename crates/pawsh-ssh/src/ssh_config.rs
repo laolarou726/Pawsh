@@ -1,6 +1,9 @@
+use crate::agent::SshAgentPreference;
+use crate::tunnels::{TunnelConfig, TunnelId, TunnelSpec};
 use crate::types::{ProfileId, SshAuthMethod, SshProfile, SshProfileSource};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 use thiserror::Error;
 
 /// Maximum depth for nested OpenSSH `Include` directives to prevent runaway recursion.
@@ -15,6 +18,62 @@ pub enum SshConfigError {
         #[source]
         source: std::io::Error,
     },
+}
+
+/// Result of loading `~/.ssh/config` (and any `Include`d files) with watch metadata.
+#[derive(Clone, Debug)]
+pub struct SshConfigLoadResult {
+    pub main_path: PathBuf,
+    pub profiles: Vec<SshProfile>,
+    pub watched_files: Vec<PathBuf>,
+    pub watched_dirs: Vec<PathBuf>,
+}
+
+/// Lightweight metadata snapshot of `~/.ssh/config`, `Include`d files, and watched `Include`
+/// directories used to detect external changes without rereading full file contents.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshConfigWatchSnapshot {
+    pub entries: Vec<(PathBuf, Option<(u64, u64, u32)>)>,
+}
+
+impl SshConfigWatchSnapshot {
+    /// Captures file length and modification timestamps for `main_path`, `watched_files`, and
+    /// all regular file entries inside `watched_dirs`.
+    pub fn capture(main_path: &Path, watched_files: &[PathBuf], watched_dirs: &[PathBuf]) -> Self {
+        let mut candidates: BTreeSet<PathBuf> = BTreeSet::new();
+        candidates.insert(main_path.to_path_buf());
+        for f in watched_files {
+            candidates.insert(f.clone());
+        }
+        for dir in watched_dirs {
+            if let Ok(read_dir) = std::fs::read_dir(dir) {
+                for entry in read_dir.filter_map(Result::ok) {
+                    let path = entry.path();
+                    if path.is_file() {
+                        candidates.insert(path);
+                    }
+                }
+            }
+        }
+        let entries = candidates
+            .into_iter()
+            .map(|p| {
+                let stamp = file_stamp(&p);
+                (p, stamp)
+            })
+            .collect();
+        Self { entries }
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u64, u32)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+    Some((meta.len(), modified.0, modified.1))
 }
 
 /// Parses OpenSSH client config files (`~/.ssh/config`) into Pawsh [`SshProfile`] entries.
@@ -34,9 +93,22 @@ impl SshConfigLoader {
         }
     }
 
+    /// Loads profiles and watch metadata from the default `~/.ssh/config` path, if available.
+    pub fn load_default_with_metadata() -> Result<Option<SshConfigLoadResult>, SshConfigError> {
+        let Some(path) = Self::default_path() else {
+            return Ok(None);
+        };
+        Self::load_with_metadata_if_exists(&path).map(Some)
+    }
+
     /// Loads profiles from an explicit OpenSSH config file path, resolving `Include` directives
     /// relative to the file's parent directory (with a safe recursion depth cap).
     pub fn load_from_path(path: &Path) -> Result<Vec<SshProfile>, SshConfigError> {
+        Self::load_with_metadata(path).map(|r| r.profiles)
+    }
+
+    /// Loads profiles and `Include` watch metadata from an explicit OpenSSH config file path.
+    pub fn load_with_metadata(path: &Path) -> Result<SshConfigLoadResult, SshConfigError> {
         let contents = std::fs::read_to_string(path).map_err(|source| SshConfigError::Io {
             path: path.to_path_buf(),
             source,
@@ -47,17 +119,56 @@ impl SshConfigLoader {
         if let Ok(canon) = std::fs::canonicalize(path) {
             active_files.insert(canon);
         }
+        let mut watched_files: Vec<PathBuf> = vec![path.to_path_buf()];
+        let mut watched_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(parent) = base_dir {
+            watched_dirs.push(parent.to_path_buf());
+        }
         let mut blocks = Vec::new();
         parse_blocks(
             &contents,
             base_dir,
             home_dir.as_deref(),
+            Some(path),
             0,
             &mut active_files,
             &[],
+            &mut watched_files,
+            &mut watched_dirs,
             &mut blocks,
         );
-        Ok(build_profiles(&blocks, home_dir.as_deref()))
+        dedup_paths(&mut watched_files);
+        dedup_paths(&mut watched_dirs);
+        Ok(SshConfigLoadResult {
+            main_path: path.to_path_buf(),
+            profiles: build_profiles(&blocks, home_dir.as_deref()),
+            watched_files,
+            watched_dirs,
+        })
+    }
+
+    /// Loads profiles and watch metadata if `path` exists; returns an empty result ONLY on
+    /// `ErrorKind::NotFound`, propagating permission/UTF-8/other I/O errors so reconciliation
+    /// never mistakes an unreadable file for deleted hosts.
+    pub fn load_with_metadata_if_exists(path: &Path) -> Result<SshConfigLoadResult, SshConfigError> {
+        match Self::load_with_metadata(path) {
+            Ok(res) => Ok(res),
+            Err(SshConfigError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                let mut watched_dirs = Vec::new();
+                if let Some(parent) = path.parent() {
+                    watched_dirs.push(parent.to_path_buf());
+                }
+                Ok(SshConfigLoadResult {
+                    main_path: path.to_path_buf(),
+                    profiles: Vec::new(),
+                    watched_files: vec![path.to_path_buf()],
+                    watched_dirs,
+                })
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Parses raw OpenSSH config text into [`SshProfile`] records without reading external
@@ -71,18 +182,28 @@ impl SshConfigLoader {
     /// (useful for deterministic unit testing).
     pub fn parse_str_with_home(contents: &str, home_dir: Option<&Path>) -> Vec<SshProfile> {
         let mut active_files = HashSet::new();
+        let mut watched_files = Vec::new();
+        let mut watched_dirs = Vec::new();
         let mut blocks = Vec::new();
         parse_blocks(
             contents,
             None,
             home_dir,
+            None,
             0,
             &mut active_files,
             &[],
+            &mut watched_files,
+            &mut watched_dirs,
             &mut blocks,
         );
         build_profiles(&blocks, home_dir)
     }
+}
+
+fn dedup_paths(paths: &mut Vec<PathBuf>) {
+    let mut seen = HashSet::new();
+    paths.retain(|p| seen.insert(p.clone()));
 }
 
 /// A parsed `Host` (or implicit global) configuration block.
@@ -93,46 +214,64 @@ struct HostBlock {
     patterns: Vec<String>,
     /// Optional enclosing `Host` pattern groups inherited from a conditional `Include`.
     enclosing_guards: Vec<Vec<String>>,
+    /// Source OpenSSH config file where this block originated.
+    source_file: Option<PathBuf>,
     /// Directives inside this block that should be ignored (e.g. non-`all` `Match` block).
     disabled: bool,
     host_name: Option<String>,
     user: Option<String>,
     port: Option<u16>,
     identity_files: Vec<String>,
+    identity_agent: Option<String>,
     identities_only: Option<bool>,
     forward_agent: Option<bool>,
+    #[allow(clippy::option_option)] // Tri-state: unset / explicitly `none` / jump spec
     proxy_jump: Option<Option<String>>,
     server_alive_interval: Option<u64>,
+    server_alive_count_max: Option<usize>,
+    local_forwards: Vec<String>,
+    remote_forwards: Vec<String>,
+    dynamic_forwards: Vec<String>,
 }
 
 impl HostBlock {
-    fn global(enclosing_guards: Vec<Vec<String>>) -> Self {
+    fn global(enclosing_guards: Vec<Vec<String>>, source_file: Option<PathBuf>) -> Self {
         Self {
             patterns: Vec::new(),
             enclosing_guards,
+            source_file,
             disabled: false,
             host_name: None,
             user: None,
             port: None,
             identity_files: Vec::new(),
+            identity_agent: None,
             identities_only: None,
             forward_agent: None,
             proxy_jump: None,
             server_alive_interval: None,
+            server_alive_count_max: None,
+            local_forwards: Vec::new(),
+            remote_forwards: Vec::new(),
+            dynamic_forwards: Vec::new(),
         }
     }
 
-    fn with_patterns(patterns: Vec<String>, enclosing_guards: Vec<Vec<String>>) -> Self {
+    fn with_patterns(
+        patterns: Vec<String>,
+        enclosing_guards: Vec<Vec<String>>,
+        source_file: Option<PathBuf>,
+    ) -> Self {
         Self {
             patterns,
-            ..Self::global(enclosing_guards)
+            ..Self::global(enclosing_guards, source_file)
         }
     }
 
-    fn disabled(enclosing_guards: Vec<Vec<String>>) -> Self {
+    fn disabled(enclosing_guards: Vec<Vec<String>>, source_file: Option<PathBuf>) -> Self {
         Self {
             disabled: true,
-            ..Self::global(enclosing_guards)
+            ..Self::global(enclosing_guards, source_file)
         }
     }
 
@@ -152,16 +291,21 @@ impl HostBlock {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_blocks(
     contents: &str,
     base_dir: Option<&Path>,
     home_dir: Option<&Path>,
+    current_file: Option<&Path>,
     depth: usize,
     active_files: &mut HashSet<PathBuf>,
     enclosing_guards: &[Vec<String>],
+    watched_files: &mut Vec<PathBuf>,
+    watched_dirs: &mut Vec<PathBuf>,
     out: &mut Vec<HostBlock>,
 ) {
-    let mut current = HostBlock::global(enclosing_guards.to_vec());
+    let source_file = current_file.map(Path::to_path_buf);
+    let mut current = HostBlock::global(enclosing_guards.to_vec(), source_file.clone());
 
     for raw_line in contents.lines() {
         let Some((keyword, value)) = parse_config_line(raw_line) else {
@@ -174,20 +318,23 @@ fn parse_blocks(
                 out.push(current);
                 let patterns = split_shell_tokens(&value);
                 current = if patterns.is_empty() {
-                    HostBlock::disabled(enclosing_guards.to_vec())
+                    HostBlock::disabled(enclosing_guards.to_vec(), source_file.clone())
                 } else {
-                    HostBlock::with_patterns(patterns, enclosing_guards.to_vec())
+                    HostBlock::with_patterns(patterns, enclosing_guards.to_vec(), source_file.clone())
                 };
             }
             "match" => {
                 out.push(current);
                 let tokens = split_shell_tokens(&value);
                 if tokens.len() == 1 && tokens[0].eq_ignore_ascii_case("all") {
-                    current =
-                        HostBlock::with_patterns(vec!["*".to_string()], enclosing_guards.to_vec());
+                    current = HostBlock::with_patterns(
+                        vec!["*".to_string()],
+                        enclosing_guards.to_vec(),
+                        source_file.clone(),
+                    );
                 } else {
                     // Unsupported conditional Match blocks do not bleed into previous Host blocks.
-                    current = HostBlock::disabled(enclosing_guards.to_vec());
+                    current = HostBlock::disabled(enclosing_guards.to_vec(), source_file.clone());
                 }
             }
             "include" => {
@@ -208,6 +355,15 @@ fn parse_blocks(
                 out.push(current);
 
                 for pattern in split_shell_tokens(&value) {
+                    let expanded = expand_tilde(&pattern, home_dir);
+                    let full_pattern = if expanded.is_absolute() {
+                        expanded
+                    } else {
+                        base.join(expanded)
+                    };
+                    if let Some(inc_parent) = full_pattern.parent() {
+                        watched_dirs.push(inc_parent.to_path_buf());
+                    }
                     for inc_path in resolve_include_paths(&pattern, base, home_dir) {
                         let Ok(canon) = std::fs::canonicalize(&inc_path) else {
                             continue;
@@ -215,15 +371,19 @@ fn parse_blocks(
                         if !active_files.insert(canon.clone()) {
                             continue; // Cycle detected — skip safely.
                         }
+                        watched_files.push(canon.clone());
                         if let Ok(inc_contents) = std::fs::read_to_string(&canon) {
                             let inc_base = canon.parent().or(Some(base));
                             parse_blocks(
                                 &inc_contents,
                                 inc_base,
                                 home_dir,
+                                Some(canon.as_path()),
                                 depth + 1,
                                 active_files,
                                 &child_guards,
+                                watched_files,
+                                watched_dirs,
                                 out,
                             );
                         }
@@ -233,9 +393,13 @@ fn parse_blocks(
 
                 // Resume a fresh continuation block with the same enclosing patterns.
                 current = if resume_disabled {
-                    HostBlock::disabled(enclosing_guards.to_vec())
+                    HostBlock::disabled(enclosing_guards.to_vec(), source_file.clone())
                 } else {
-                    HostBlock::with_patterns(resume_patterns, enclosing_guards.to_vec())
+                    HostBlock::with_patterns(
+                        resume_patterns,
+                        enclosing_guards.to_vec(),
+                        source_file.clone(),
+                    )
                 };
             }
             _ => {
@@ -278,6 +442,11 @@ fn apply_directive(block: &mut HostBlock, kw: &str, raw_value: &str) {
         "identityfile" => {
             block.identity_files.push(val);
         }
+        "identityagent" => {
+            if block.identity_agent.is_none() {
+                block.identity_agent = Some(val);
+            }
+        }
         "identitiesonly" => {
             if block.identities_only.is_none() {
                 block.identities_only = parse_ssh_bool(&val);
@@ -304,13 +473,30 @@ fn apply_directive(block: &mut HostBlock, kw: &str, raw_value: &str) {
                 block.server_alive_interval = Some(secs);
             }
         }
+        "serveralivecountmax" => {
+            if block.server_alive_count_max.is_none()
+                && let Ok(count) = val.parse::<usize>()
+                && count > 0
+            {
+                block.server_alive_count_max = Some(count);
+            }
+        }
+        "localforward" => {
+            block.local_forwards.push(raw_value.trim().to_string());
+        }
+        "remoteforward" => {
+            block.remote_forwards.push(raw_value.trim().to_string());
+        }
+        "dynamicforward" => {
+            block.dynamic_forwards.push(val);
+        }
         _ => {}
     }
 }
 
 fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfile> {
     // Collect unique concrete host aliases in order of first appearance.
-    let mut concrete_hosts: Vec<String> = Vec::new();
+    let mut concrete_hosts: Vec<(String, Option<PathBuf>)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for block in blocks {
@@ -319,7 +505,7 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
         }
         for pat in &block.patterns {
             if is_concrete_host_alias(pat) && seen.insert(pat.clone()) {
-                concrete_hosts.push(pat.clone());
+                concrete_hosts.push((pat.clone(), block.source_file.clone()));
             }
         }
     }
@@ -328,15 +514,20 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
     let mut profiles = Vec::with_capacity(concrete_hosts.len());
     let mut id_counts: HashMap<String, usize> = HashMap::new();
 
-    for alias in concrete_hosts {
+    for (alias, source_file) in concrete_hosts {
         let mut host_name: Option<String> = None;
         let mut user: Option<String> = None;
         let mut port: Option<u16> = None;
-        let mut identity_file: Option<String> = None;
+        let mut identity_files_raw: Vec<String> = Vec::new();
+        let mut identity_agent: Option<String> = None;
         let mut identities_only: Option<bool> = None;
         let mut forward_agent: Option<bool> = None;
         let mut proxy_jump: Option<Option<String>> = None;
         let mut server_alive_interval: Option<u64> = None;
+        let mut server_alive_count_max: Option<usize> = None;
+        let mut local_forwards: Vec<String> = Vec::new();
+        let mut remote_forwards: Vec<String> = Vec::new();
+        let mut dynamic_forwards: Vec<String> = Vec::new();
 
         for block in blocks {
             if !block.matches(&alias) {
@@ -351,10 +542,13 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
             if port.is_none() {
                 port = block.port;
             }
-            if identity_file.is_none()
-                && let Some(first_id) = block.identity_files.first()
-            {
-                identity_file = Some(first_id.clone());
+            for id_file in &block.identity_files {
+                if !identity_files_raw.contains(id_file) {
+                    identity_files_raw.push(id_file.clone());
+                }
+            }
+            if identity_agent.is_none() {
+                identity_agent.clone_from(&block.identity_agent);
             }
             if identities_only.is_none() {
                 identities_only = block.identities_only;
@@ -368,6 +562,12 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
             if server_alive_interval.is_none() {
                 server_alive_interval = block.server_alive_interval;
             }
+            if server_alive_count_max.is_none() {
+                server_alive_count_max = block.server_alive_count_max;
+            }
+            local_forwards.extend(block.local_forwards.iter().cloned());
+            remote_forwards.extend(block.remote_forwards.iter().cloned());
+            dynamic_forwards.extend(block.dynamic_forwards.iter().cloned());
         }
 
         let resolved_host = match host_name {
@@ -377,17 +577,31 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
         let resolved_port = port.unwrap_or(22);
         let resolved_user = user.unwrap_or_else(|| default_user.clone());
 
-        let expanded_identity = identity_file.map(|raw| {
-            let tokenized = expand_path_tokens(
-                &raw,
-                &alias,
-                &resolved_host,
-                resolved_port,
-                &resolved_user,
-                home_dir,
-            );
-            expand_tilde(&tokenized, home_dir)
-        });
+        let expanded_identities: Vec<PathBuf> = identity_files_raw
+            .into_iter()
+            .map(|raw| {
+                let tokenized = expand_path_tokens(
+                    &raw,
+                    &alias,
+                    &resolved_host,
+                    resolved_port,
+                    &resolved_user,
+                    home_dir,
+                );
+                expand_tilde(&tokenized, home_dir)
+            })
+            .collect();
+        let expanded_identity = expanded_identities.first().cloned();
+
+        let agent = match identity_agent {
+            None => SshAgentPreference::Auto,
+            Some(raw) if raw.eq_ignore_ascii_case("none") => SshAgentPreference::Disabled,
+            Some(raw) if raw.eq_ignore_ascii_case("ssh_auth_sock") => SshAgentPreference::System,
+            Some(raw) => {
+                let expanded = expand_tilde(&raw, home_dir);
+                SshAgentPreference::CustomPath { path: expanded }
+            }
+        };
 
         let auth = if identities_only == Some(true)
             && let Some(ref path) = expanded_identity
@@ -415,22 +629,67 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
             ProfileId::from_slug(format!("{slug_base}-{}", *count))
         };
 
-        let mut profile = SshProfile::new(alias, resolved_host, resolved_user);
+        let mut tunnels = Vec::new();
+        for (idx, raw) in local_forwards.iter().enumerate() {
+            if let Some(spec) = parse_local_or_remote_forward(raw, true) {
+                tunnels.push(TunnelConfig {
+                    id: TunnelId::from_slug(format!("{}:L:{idx}", profile_id.as_str())),
+                    name: format!("{alias} {}", spec.summary()),
+                    profile_id: profile_id.clone(),
+                    spec,
+                    auto_start: false,
+                    notes: None,
+                });
+            }
+        }
+        for (idx, raw) in remote_forwards.iter().enumerate() {
+            if let Some(spec) = parse_local_or_remote_forward(raw, false) {
+                tunnels.push(TunnelConfig {
+                    id: TunnelId::from_slug(format!("{}:R:{idx}", profile_id.as_str())),
+                    name: format!("{alias} {}", spec.summary()),
+                    profile_id: profile_id.clone(),
+                    spec,
+                    auto_start: false,
+                    notes: None,
+                });
+            }
+        }
+        for (idx, raw) in dynamic_forwards.iter().enumerate() {
+            if let Some(spec) = parse_dynamic_forward(raw) {
+                tunnels.push(TunnelConfig {
+                    id: TunnelId::from_slug(format!("{}:D:{idx}", profile_id.as_str())),
+                    name: format!("{alias} {}", spec.summary()),
+                    profile_id: profile_id.clone(),
+                    spec,
+                    auto_start: false,
+                    notes: None,
+                });
+            }
+        }
+
+        let mut profile = SshProfile::new(alias.clone(), resolved_host, resolved_user);
         profile.id = profile_id;
         profile.port = resolved_port;
         profile.auth = auth;
         profile.identity_file = expanded_identity;
+        profile.identity_files = expanded_identities;
+        profile.agent = agent;
         profile.jump_host = proxy_jump.flatten();
         profile.forward_agent = forward_agent.unwrap_or(false);
         profile.keepalive_interval_secs = keepalive_interval_secs;
+        profile.keepalive_max = server_alive_count_max;
+        profile.tunnels = tunnels;
         profile.source = SshProfileSource::ImportedSshConfig;
+        profile.ssh_config_alias = Some(alias);
+        profile.ssh_config_file = source_file;
+        profile.sync_with_ssh_config = true;
         profiles.push(profile);
     }
 
     profiles
 }
 
-fn is_concrete_host_alias(pattern: &str) -> bool {
+pub(crate) fn is_concrete_host_alias(pattern: &str) -> bool {
     !pattern.is_empty()
         && !pattern.starts_with('!')
         && !pattern.contains('*')
@@ -497,7 +756,7 @@ fn glob_match_chars(p: &[char], t: &[char]) -> bool {
 
 /// Parses a single OpenSSH config line into `(keyword, raw_value)` handling comments, `=` separators,
 /// and quoted tokens.
-fn parse_config_line(raw_line: &str) -> Option<(String, String)> {
+pub(crate) fn parse_config_line(raw_line: &str) -> Option<(String, String)> {
     let line = strip_comments(raw_line).trim();
     if line.is_empty() {
         return None;
@@ -524,7 +783,7 @@ fn parse_config_line(raw_line: &str) -> Option<(String, String)> {
 }
 
 /// Strips `#` full-line comments and unquoted inline comments preceded by whitespace.
-fn strip_comments(line: &str) -> &str {
+pub(crate) fn strip_comments(line: &str) -> &str {
     let trimmed = line.trim_start();
     if trimmed.starts_with('#') {
         return "";
@@ -558,7 +817,7 @@ fn strip_comments(line: &str) -> &str {
 }
 
 /// Splits a directive value into whitespace-separated tokens, honoring `"..."` and `'...'` quotes.
-fn split_shell_tokens(input: &str) -> Vec<String> {
+pub(crate) fn split_shell_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_single = false;
@@ -593,7 +852,7 @@ fn split_shell_tokens(input: &str) -> Vec<String> {
     tokens
 }
 
-fn unquote_single_value(raw: &str) -> String {
+pub(crate) fn unquote_single_value(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.len() >= 2
         && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
@@ -618,7 +877,7 @@ fn expand_hostname_tokens(raw: &str, alias: &str) -> String {
     while let Some(c) = chars.next() {
         if c == '%' {
             match chars.peek().copied() {
-                Some('h') | Some('n') => {
+                Some('h' | 'n') => {
                     chars.next();
                     out.push_str(alias);
                 }
@@ -727,7 +986,7 @@ fn resolve_include_paths(pattern: &str, base_dir: &Path, home_dir: Option<&Path>
     };
 
     let mut matched: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
@@ -738,6 +997,78 @@ fn resolve_include_paths(pattern: &str, base_dir: &Path, home_dir: Option<&Path>
         .collect();
     matched.sort();
     matched
+}
+
+fn parse_bind_and_port(token: &str) -> Option<(String, u16)> {
+    let trimmed = token.trim();
+    if let Ok(port) = trimmed.parse::<u16>() {
+        return Some(("127.0.0.1".to_string(), port));
+    }
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((ipv6, after)) = rest.split_once(']')
+    {
+        let port = after.strip_prefix(':')?.parse::<u16>().ok()?;
+        return Some((ipv6.to_string(), port));
+    }
+    if let Some((host, port_str)) = trimmed.rsplit_once(':')
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        let normalized_host = if host.is_empty() || host == "*" {
+            "0.0.0.0".to_string()
+        } else {
+            host.to_string()
+        };
+        return Some((normalized_host, port));
+    }
+    None
+}
+
+fn parse_host_and_port(token: &str) -> Option<(String, u16)> {
+    let trimmed = token.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some((ipv6, after)) = rest.split_once(']')
+    {
+        let port = after.strip_prefix(':')?.parse::<u16>().ok()?;
+        return Some((ipv6.to_string(), port));
+    }
+    let (host, port_str) = trimmed.rsplit_once(':')?;
+    if host.is_empty() || host.contains(':') {
+        return None;
+    }
+    let port = port_str.parse::<u16>().ok()?;
+    Some((host.to_string(), port))
+}
+
+fn parse_local_or_remote_forward(raw: &str, is_local: bool) -> Option<TunnelSpec> {
+    let tokens = split_shell_tokens(raw);
+    if tokens.len() < 2 {
+        return None;
+    }
+    let (bind_host, bind_port) = parse_bind_and_port(&tokens[0])?;
+    let (target_host, target_port) = parse_host_and_port(&tokens[1])?;
+    if is_local {
+        Some(TunnelSpec::Local {
+            bind_host,
+            local_port: bind_port,
+            remote_host: target_host,
+            remote_port: target_port,
+        })
+    } else {
+        Some(TunnelSpec::Remote {
+            remote_bind_host: bind_host,
+            remote_port: bind_port,
+            local_host: target_host,
+            local_port: target_port,
+        })
+    }
+}
+
+fn parse_dynamic_forward(raw: &str) -> Option<TunnelSpec> {
+    let (bind_host, local_port) = parse_bind_and_port(raw)?;
+    Some(TunnelSpec::Dynamic {
+        bind_host,
+        local_port,
+    })
 }
 
 fn default_os_username() -> String {
@@ -767,7 +1098,7 @@ mod tests {
 
     #[test]
     fn parses_multiple_hosts_and_wildcard_inheritance() {
-        let cfg = r#"
+        let cfg = r"
 # Top-level comment
 Host prod-api
     HostName 10.0.1.50
@@ -794,7 +1125,7 @@ Host *
     IdentityFile ~/.ssh/id_default
     ServerAliveInterval 45
     ForwardAgent no
-"#;
+";
         let fake_home = Path::new("/Users/tester");
         let profiles = SshConfigLoader::parse_str_with_home(cfg, Some(fake_home));
 

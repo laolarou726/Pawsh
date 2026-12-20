@@ -1,64 +1,212 @@
-//! Async SSH connection lifecycle, single-hop `ProxyJump` tunneling, PTY/shell channel
-//! I/O pump with bounded flow-control backpressure, and graceful shutdown.
+//! Async SSH connection lifecycle, multi-hop `ProxyJump` + HTTP CONNECT / SOCKS5 proxy
+//! establishment, PTY/shell channel I/O pump with bounded flow-control backpressure,
+//! live session registration, and in-place seamless reconnect across sleep/network drops.
 
+use crate::agent::Fido2Provider;
+use crate::credentials::{
+    CredentialKey, CredentialPolicy, CredentialReadOptions, CredentialStore, SecretString,
+};
 use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
-use crate::transport::SshTransport;
-use crate::transport::auth::authenticate_handle;
+use crate::reconnect::{
+    ReconnectNotice, ReconnectNoticeState, ReconnectPolicy, SystemLifecycleMonitor,
+    SystemResumeEvent,
+};
+use crate::session::{
+    LiveSshSession, RemoteForwardRegistry, SshHandleGeneration, SshSessionRegistry,
+};
+use crate::transport::auth::{SessionAuthCache, authenticate_handle};
 use crate::transport::handler::PawshClientHandler;
-use crate::types::{SshAuthMethod, SshProfile};
+use crate::transport::jump::{JumpHostResolver, resolve_jump_chain};
+use crate::transport::proxy::{SshByteStream, dial_with_proxy};
+use crate::types::{AuthPromptKind, AuthResponse, ProxyConfig, SshPluginEvent, SshProfile};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
-    ConnectionState, SessionControlEvent, SessionId, TerminalSize, TransportError,
+    ConnectionState, SessionControlEvent, SessionId, SessionNotice, TerminalSize, TransportError,
 };
 use russh::client::{self, Config as RusshConfig, Handle};
 use russh::{ChannelMsg, Disconnect, SshId};
 use std::borrow::Cow;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, mpsc, watch};
 
-/// Internal command channel sent from [`SshTransport`] methods to the active Tokio driver task.
-pub(super) enum TransportCommand {
+/// Maximum input bytes buffered while an SSH session is silently reconnecting (4 KiB).
+const MAX_RECONNECT_INPUT_BUFFER: usize = 4 * 1024;
+
+/// Internal command channel sent from [`crate::SshTransport`] methods to the active Tokio driver task.
+pub(crate) enum TransportCommand {
     Write(Vec<u8>),
     Resize(TerminalSize),
+    ReconnectNow,
+    CancelReconnect,
+    TriggerWakeProbe,
+    TriggerNetworkProbe,
     Close,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn run_ssh_session(
-    session_id: SessionId,
-    profile: SshProfile,
-    initial_size: TerminalSize,
-    known_hosts: KnownHostsStore,
-    prompts: Arc<SshPromptBroker>,
-    connect_timeout: Duration,
-    output_tx: mpsc::Sender<Bytes>,
-    control_tx: mpsc::UnboundedSender<SessionControlEvent>,
-    mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
-    mut cancel_rx: watch::Receiver<bool>,
-    last_error: Arc<Mutex<Option<String>>>,
-) {
-    let disconnect_reason = Arc::new(Mutex::new(None));
-    let mut current_size = initial_size;
+/// Parameters required to establish and authenticate a full SSH handle generation
+/// (outer proxy + optional multi-hop `ProxyJump` chain + target host).
+pub(crate) struct EstablishParams<'a> {
+    pub session_id: SessionId,
+    pub profile: &'a SshProfile,
+    pub known_hosts: &'a KnownHostsStore,
+    pub credential_store: &'a Arc<dyn CredentialStore>,
+    pub credential_policy: CredentialPolicy,
+    pub prompts: &'a Arc<SshPromptBroker>,
+    pub jump_resolver: &'a Arc<dyn JumpHostResolver>,
+    pub fido2_provider: &'a Arc<dyn Fido2Provider>,
+    pub connect_timeout: Duration,
+    pub output_tx: &'a mpsc::Sender<Bytes>,
+    pub control_tx: &'a mpsc::UnboundedSender<SessionControlEvent>,
+    pub disconnect_reason: Arc<Mutex<Option<String>>>,
+    pub remote_forwards: Arc<RemoteForwardRegistry>,
+    pub auth_cache: &'a mut SessionAuthCache,
+    pub silent_mode: bool,
+    pub epoch: u64,
+}
 
-    let connect_result = establish_and_authenticate(
+/// Runtime parameters passed from [`crate::SshTransport::start`] to [`run_ssh_session`].
+pub(crate) struct SessionDriverConfig {
+    pub session_id: SessionId,
+    pub profile: SshProfile,
+    pub initial_size: TerminalSize,
+    pub known_hosts: KnownHostsStore,
+    pub credential_store: Arc<dyn CredentialStore>,
+    pub credential_policy: CredentialPolicy,
+    pub prompts: Arc<SshPromptBroker>,
+    pub session_registry: Arc<SshSessionRegistry>,
+    pub jump_resolver: Arc<dyn JumpHostResolver>,
+    pub fido2_provider: Arc<dyn Fido2Provider>,
+    pub reconnect_policy: ReconnectPolicy,
+    pub lifecycle_monitor: Option<SystemLifecycleMonitor>,
+    pub live_session_slot: Arc<Mutex<Option<LiveSshSession>>>,
+    pub connect_timeout: Duration,
+    pub output_tx: mpsc::Sender<Bytes>,
+    pub control_tx: mpsc::UnboundedSender<SessionControlEvent>,
+    pub cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
+    pub cancel_rx: watch::Receiver<bool>,
+    pub last_error: Arc<Mutex<Option<String>>>,
+}
+
+enum PtyLoopOutcome {
+    UserClosed,
+    CleanExit(Option<i32>),
+    ExitedBySignal(String),
+    Dropped { reason: Option<String> },
+    ManualReconnect,
+}
+
+/// Ensures `LiveSshSession` and `SshSessionRegistry` are always cleaned up on exit.
+struct LiveSessionGuard {
+    session_id: SessionId,
+    registry: Arc<SshSessionRegistry>,
+    slot: Arc<Mutex<Option<LiveSshSession>>>,
+    live: Option<LiveSshSession>,
+    registered: bool,
+}
+
+impl LiveSessionGuard {
+    fn new(
+        session_id: SessionId,
+        registry: Arc<SshSessionRegistry>,
+        slot: Arc<Mutex<Option<LiveSshSession>>>,
+    ) -> Self {
+        Self {
+            session_id,
+            registry,
+            slot,
+            live: None,
+            registered: false,
+        }
+    }
+
+    fn attach(&mut self, live: LiveSshSession) {
+        *self.slot.lock() = Some(live.clone());
+        self.registry.register(live.clone());
+        self.live = Some(live);
+        self.registered = true;
+    }
+
+    fn take_live(&mut self) -> Option<LiveSshSession> {
+        self.slot.lock().take();
+        if self.registered {
+            self.registry.unregister(self.session_id);
+            self.registered = false;
+        }
+        self.live.take()
+    }
+}
+
+impl Drop for LiveSessionGuard {
+    fn drop(&mut self) {
+        self.slot.lock().take();
+        if self.registered {
+            self.registry.unregister(self.session_id);
+            self.registered = false;
+        }
+        if let Some(live) = self.live.take() {
+            let _ = live.mark_closed();
+        }
+    }
+}
+
+pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
+    let SessionDriverConfig {
         session_id,
-        &profile,
-        &known_hosts,
-        &prompts,
+        profile,
+        initial_size,
+        known_hosts,
+        credential_store,
+        credential_policy,
+        prompts,
+        session_registry,
+        jump_resolver,
+        fido2_provider,
+        reconnect_policy,
+        lifecycle_monitor,
+        live_session_slot,
         connect_timeout,
-        &output_tx,
-        &control_tx,
-        Arc::clone(&disconnect_reason),
+        output_tx,
+        control_tx,
+        mut cmd_rx,
+        mut cancel_rx,
+        last_error,
+    } = cfg;
+
+    let disconnect_reason = Arc::new(Mutex::new(None));
+    let remote_forwards = Arc::new(RemoteForwardRegistry::new());
+    let mut auth_cache = SessionAuthCache::default();
+    let mut current_size = initial_size;
+    let mut epoch: u64 = 1;
+
+    let initial_gen = match establish_authenticated_generation(
+        EstablishParams {
+            session_id,
+            profile: &profile,
+            known_hosts: &known_hosts,
+            credential_store: &credential_store,
+            credential_policy,
+            prompts: &prompts,
+            jump_resolver: &jump_resolver,
+            fido2_provider: &fido2_provider,
+            connect_timeout,
+            output_tx: &output_tx,
+            control_tx: &control_tx,
+            disconnect_reason: Arc::clone(&disconnect_reason),
+            remote_forwards: Arc::clone(&remote_forwards),
+            auth_cache: &mut auth_cache,
+            silent_mode: false,
+            epoch,
+        },
         &mut cancel_rx,
     )
-    .await;
-
-    let (handle, _jump_handle) = match connect_result {
-        Ok(pair) => pair,
+    .await
+    {
+        Ok(generation) => Arc::new(generation),
         Err(TransportError::Closed) => {
+            auth_cache.clear();
             let _ = control_tx.send(SessionControlEvent::StateChanged(
                 ConnectionState::Disconnected {
                     reason: Some("cancelled".to_string()),
@@ -67,6 +215,7 @@ pub(super) async fn run_ssh_session(
             return;
         }
         Err(err) => {
+            auth_cache.clear();
             let msg = err.to_string();
             *last_error.lock() = Some(msg.clone());
             let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
@@ -77,84 +226,347 @@ pub(super) async fn run_ssh_session(
         }
     };
 
-    // Apply any Resize commands that arrived while connecting/authenticating.
-    while let Ok(cmd) = cmd_rx.try_recv() {
-        match cmd {
-            TransportCommand::Resize(sz) => current_size = sz,
-            TransportCommand::Close => {
-                let _ = handle
-                    .disconnect(Disconnect::ByApplication, "closed by user", "en")
-                    .await;
-                let _ = control_tx.send(SessionControlEvent::StateChanged(
-                    ConnectionState::Disconnected {
-                        reason: Some("closed by user".to_string()),
-                    },
-                ));
-                return;
-            }
-            TransportCommand::Write(_) => {}
-        }
-    }
+    let live = LiveSshSession::new(
+        session_id,
+        Arc::new(profile.clone()),
+        Arc::clone(&remote_forwards),
+    );
+    live.set_generation(Arc::clone(&initial_gen));
 
-    // Open session channel, request PTY, and launch interactive shell.
-    let channel = match handle.channel_open_session().await {
-        Ok(ch) => ch,
-        Err(err) => {
-            let msg = format!("failed to open SSH session channel: {err}");
-            *last_error.lock() = Some(msg.clone());
-            let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
-            let _ = control_tx.send(SessionControlEvent::StateChanged(
-                ConnectionState::Failed { error: msg },
-            ));
-            let _ = handle
-                .disconnect(Disconnect::ByApplication, "channel open failed", "en")
+    let mut live_guard = LiveSessionGuard::new(
+        session_id,
+        Arc::clone(&session_registry),
+        Arc::clone(&live_session_slot),
+    );
+    live_guard.attach(live.clone());
+
+    // Subscribe to OS sleep/wake and network-change notifications when monitoring is enabled.
+    let mut lifecycle_rx: Option<broadcast::Receiver<SystemResumeEvent>> = if reconnect_policy
+        .enabled
+        && (reconnect_policy.reconnect_on_wake || reconnect_policy.reconnect_on_network_change)
+    {
+        Some(
+            lifecycle_monitor
+                .unwrap_or_else(|| SystemLifecycleMonitor::global().clone())
+                .subscribe(),
+        )
+    } else {
+        None
+    };
+
+    let mut pending_writes: Vec<u8> = Vec::new();
+    let mut active_gen = initial_gen;
+    let mut is_first_connect = true;
+
+    let final_reason: Option<String> = loop {
+        // Apply any queued resize/close commands accumulated while connecting.
+        let mut user_closed_before_shell = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                TransportCommand::Resize(sz) => current_size = sz,
+                TransportCommand::Write(bytes) => {
+                    if !is_first_connect {
+                        append_bounded(&mut pending_writes, &bytes, MAX_RECONNECT_INPUT_BUFFER);
+                    }
+                }
+                TransportCommand::Close | TransportCommand::CancelReconnect => {
+                    user_closed_before_shell = true;
+                    break;
+                }
+                TransportCommand::ReconnectNow
+                | TransportCommand::TriggerWakeProbe
+                | TransportCommand::TriggerNetworkProbe => {}
+            }
+        }
+        if user_closed_before_shell || *cancel_rx.borrow() {
+            active_gen.disconnect_lifo("closed by user").await;
+            break Some("closed by user".to_string());
+        }
+
+        // Open interactive PTY + shell channel on the active generation.
+        let channel = match open_interactive_shell(
+            &active_gen.handle,
+            &profile,
+            current_size,
+            is_first_connect,
+        )
+        .await
+        {
+            Ok(ch) => ch,
+            Err(err) => {
+                if is_first_connect {
+                    let msg = err.to_string();
+                    *last_error.lock() = Some(msg.clone());
+                    let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
+                    let _ = control_tx.send(SessionControlEvent::StateChanged(
+                        ConnectionState::Failed { error: msg },
+                    ));
+                    active_gen.disconnect_lifo("channel open failed").await;
+                    let _ = live_guard.take_live();
+                    auth_cache.clear();
+                    return;
+                }
+                // Channel setup failed immediately after a silent reconnect; fall through to retry.
+                tracing::warn!(%session_id, %err, "reconnected shell open failed; retrying");
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    active_gen.disconnect_lifo("shell open failed"),
+                )
                 .await;
-            return;
+                let _ = live.clear_generation();
+                match run_reconnect_loop(
+                    session_id,
+                    &profile,
+                    &known_hosts,
+                    &credential_store,
+                    credential_policy,
+                    &prompts,
+                    &jump_resolver,
+                    &fido2_provider,
+                    &reconnect_policy,
+                    connect_timeout,
+                    &output_tx,
+                    &control_tx,
+                    &disconnect_reason,
+                    &remote_forwards,
+                    &mut auth_cache,
+                    &mut cmd_rx,
+                    &mut cancel_rx,
+                    &mut current_size,
+                    &mut pending_writes,
+                    &mut epoch,
+                    Some(err.to_string()),
+                )
+                .await
+                {
+                    ReconnectOutcome::Reconnected {
+                        generation,
+                        downtime_ms,
+                        attempts,
+                    } => {
+                        active_gen = Arc::new(generation);
+                        live.set_generation(Arc::clone(&active_gen));
+                        session_registry.notify_reconnected(session_id, epoch);
+                        emit_reconnected_notice(
+                            &control_tx,
+                            session_id,
+                            &profile.host,
+                            downtime_ms,
+                            attempts,
+                        );
+                        continue;
+                    }
+                    ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
+                    ReconnectOutcome::Failed(reason) => break Some(reason),
+                }
+            }
+        };
+
+        is_first_connect = false;
+
+        // Flush any buffered input typed during a silent reconnect.
+        if !pending_writes.is_empty() {
+            let drained = std::mem::take(&mut pending_writes);
+            let _ = channel.data_bytes(drained).await;
+        }
+
+        let _ = control_tx.send(SessionControlEvent::StateChanged(
+            ConnectionState::Connected,
+        ));
+
+        let outcome = run_pty_io_loop(
+            session_id,
+            channel,
+            &live,
+            &reconnect_policy,
+            &output_tx,
+            &control_tx,
+            &disconnect_reason,
+            &mut cmd_rx,
+            &mut cancel_rx,
+            &mut lifecycle_rx,
+            &mut current_size,
+        )
+        .await;
+
+        match outcome {
+            PtyLoopOutcome::UserClosed => {
+                active_gen.disconnect_lifo("closed by user").await;
+                break Some("closed by user".to_string());
+            }
+            PtyLoopOutcome::CleanExit(code) => {
+                active_gen.disconnect_lifo("session closed").await;
+                let reason = disconnect_reason
+                    .lock()
+                    .clone()
+                    .or_else(|| code.map(|c| format!("exited with status {c}")));
+                break reason;
+            }
+            PtyLoopOutcome::ExitedBySignal(reason) => {
+                active_gen.disconnect_lifo("session closed").await;
+                break Some(reason);
+            }
+            PtyLoopOutcome::Dropped { reason } => {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    active_gen.disconnect_lifo("connection lost"),
+                )
+                .await;
+                let _ = live.clear_generation();
+
+                if !reconnect_policy.enabled {
+                    break reason.or_else(|| disconnect_reason.lock().clone());
+                }
+
+                match run_reconnect_loop(
+                    session_id,
+                    &profile,
+                    &known_hosts,
+                    &credential_store,
+                    credential_policy,
+                    &prompts,
+                    &jump_resolver,
+                    &fido2_provider,
+                    &reconnect_policy,
+                    connect_timeout,
+                    &output_tx,
+                    &control_tx,
+                    &disconnect_reason,
+                    &remote_forwards,
+                    &mut auth_cache,
+                    &mut cmd_rx,
+                    &mut cancel_rx,
+                    &mut current_size,
+                    &mut pending_writes,
+                    &mut epoch,
+                    reason,
+                )
+                .await
+                {
+                    ReconnectOutcome::Reconnected {
+                        generation,
+                        downtime_ms,
+                        attempts,
+                    } => {
+                        active_gen = Arc::new(generation);
+                        live.set_generation(Arc::clone(&active_gen));
+                        session_registry.notify_reconnected(session_id, epoch);
+                        emit_reconnected_notice(
+                            &control_tx,
+                            session_id,
+                            &profile.host,
+                            downtime_ms,
+                            attempts,
+                        );
+                    }
+                    ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
+                    ReconnectOutcome::Failed(err_msg) => break Some(err_msg),
+                }
+            }
+            PtyLoopOutcome::ManualReconnect => {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    active_gen.disconnect_lifo("manual reconnect"),
+                )
+                .await;
+                let _ = live.clear_generation();
+
+                match run_reconnect_loop(
+                    session_id,
+                    &profile,
+                    &known_hosts,
+                    &credential_store,
+                    credential_policy,
+                    &prompts,
+                    &jump_resolver,
+                    &fido2_provider,
+                    &reconnect_policy,
+                    connect_timeout,
+                    &output_tx,
+                    &control_tx,
+                    &disconnect_reason,
+                    &remote_forwards,
+                    &mut auth_cache,
+                    &mut cmd_rx,
+                    &mut cancel_rx,
+                    &mut current_size,
+                    &mut pending_writes,
+                    &mut epoch,
+                    Some("manual reconnect requested".to_string()),
+                )
+                .await
+                {
+                    ReconnectOutcome::Reconnected {
+                        generation,
+                        downtime_ms,
+                        attempts,
+                    } => {
+                        active_gen = Arc::new(generation);
+                        live.set_generation(Arc::clone(&active_gen));
+                        session_registry.notify_reconnected(session_id, epoch);
+                        emit_reconnected_notice(
+                            &control_tx,
+                            session_id,
+                            &profile.host,
+                            downtime_ms,
+                            attempts,
+                        );
+                    }
+                    ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
+                    ReconnectOutcome::Failed(err_msg) => break Some(err_msg),
+                }
+            }
         }
     };
+
+    if let Some(live) = live_guard.take_live() {
+        let _ = live.mark_closed();
+    }
+    auth_cache.clear();
+
+    let _ = control_tx.send(SessionControlEvent::StateChanged(
+        ConnectionState::Disconnected {
+            reason: final_reason,
+        },
+    ));
+}
+
+async fn open_interactive_shell(
+    handle: &Handle<PawshClientHandler>,
+    profile: &SshProfile,
+    size: TerminalSize,
+    run_startup_command: bool,
+) -> Result<russh::Channel<client::Msg>, TransportError> {
+    let channel = handle.channel_open_session().await.map_err(|err| {
+        TransportError::ConnectionFailed(format!("failed to open SSH session channel: {err}"))
+    })?;
 
     if profile.forward_agent {
         let _ = channel.agent_forward(false).await;
     }
 
-    if let Err(err) = channel
+    channel
         .request_pty(
             true,
             "xterm-256color",
-            current_size.cols.max(1) as u32,
-            current_size.rows.max(1) as u32,
+            size.cols.max(1) as u32,
+            size.rows.max(1) as u32,
             0,
             0,
             &[],
         )
         .await
+        .map_err(|err| {
+            TransportError::ConnectionFailed(format!("failed to allocate remote PTY: {err}"))
+        })?;
+
+    channel.request_shell(true).await.map_err(|err| {
+        TransportError::ConnectionFailed(format!("failed to start remote shell: {err}"))
+    })?;
+
+    if run_startup_command
+        && let Some(ref startup_cmd) = profile.startup_command
     {
-        let msg = format!("failed to allocate remote PTY: {err}");
-        *last_error.lock() = Some(msg.clone());
-        let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
-        let _ = control_tx.send(SessionControlEvent::StateChanged(
-            ConnectionState::Failed { error: msg },
-        ));
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "pty request failed", "en")
-            .await;
-        return;
-    }
-
-    if let Err(err) = channel.request_shell(true).await {
-        let msg = format!("failed to start remote shell: {err}");
-        *last_error.lock() = Some(msg.clone());
-        let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
-        let _ = control_tx.send(SessionControlEvent::StateChanged(
-            ConnectionState::Failed { error: msg },
-        ));
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "shell request failed", "en")
-            .await;
-        return;
-    }
-
-    if let Some(ref startup_cmd) = profile.startup_command {
         let trimmed = startup_cmd.trim();
         if !trimmed.is_empty() {
             let payload = format!("{trimmed}\n").into_bytes();
@@ -162,32 +574,37 @@ pub(super) async fn run_ssh_session(
         }
     }
 
-    let _ = control_tx.send(SessionControlEvent::StateChanged(
-        ConnectionState::Connected,
-    ));
+    Ok(channel)
+}
 
+#[allow(clippy::too_many_arguments)]
+async fn run_pty_io_loop(
+    session_id: SessionId,
+    channel: russh::Channel<client::Msg>,
+    live: &LiveSshSession,
+    reconnect_policy: &ReconnectPolicy,
+    output_tx: &mpsc::Sender<Bytes>,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+    disconnect_reason: &Arc<Mutex<Option<String>>>,
+    cmd_rx: &mut mpsc::UnboundedReceiver<TransportCommand>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    lifecycle_rx: &mut Option<broadcast::Receiver<SystemResumeEvent>>,
+    current_size: &mut TerminalSize,
+) -> PtyLoopOutcome {
     let (mut read_half, write_half) = channel.split();
-    let mut user_closed = false;
     let mut exit_code: Option<i32> = None;
+    let mut exit_signal_reason: Option<String> = None;
 
     loop {
         tokio::select! {
             msg = read_half.wait() => {
                 match msg {
-                    Some(ChannelMsg::Data { data }) => {
+                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                         let chunk = Bytes::copy_from_slice(&data);
-                        // Bounded `output_tx.send` naturally applies SSH flow-control backpressure
-                        // when the terminal worker falls behind, while staying cancel-safe on close.
-                        if !send_output_or_cancel(&output_tx, chunk, &mut cancel_rx).await {
-                            user_closed = true;
-                            break;
-                        }
-                    }
-                    Some(ChannelMsg::ExtendedData { data, ext: _ }) => {
-                        let chunk = Bytes::copy_from_slice(&data);
-                        if !send_output_or_cancel(&output_tx, chunk, &mut cancel_rx).await {
-                            user_closed = true;
-                            break;
+                        if !send_output_or_cancel(output_tx, chunk, cancel_rx).await {
+                            let _ = write_half.eof().await;
+                            let _ = write_half.close().await;
+                            return PtyLoopOutcome::UserClosed;
                         }
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
@@ -200,14 +617,23 @@ pub(super) async fn run_ssh_session(
                         } else {
                             format!("terminated by signal {signal_name:?}: {error_message}")
                         };
-                        *disconnect_reason.lock() = Some(reason);
+                        *disconnect_reason.lock() = Some(reason.clone());
+                        exit_signal_reason = Some(reason);
                         let _ = control_tx.send(SessionControlEvent::Exited { code: None });
                     }
                     Some(ChannelMsg::Eof) => {
                         tracing::debug!(%session_id, "SSH channel received EOF");
                     }
                     Some(ChannelMsg::Close) | None => {
-                        break;
+                        if let Some(reason) = exit_signal_reason {
+                            return PtyLoopOutcome::ExitedBySignal(reason);
+                        }
+                        if exit_code.is_some() {
+                            return PtyLoopOutcome::CleanExit(exit_code);
+                        }
+                        return PtyLoopOutcome::Dropped {
+                            reason: disconnect_reason.lock().clone(),
+                        };
                     }
                     Some(ChannelMsg::Failure) => {
                         tracing::warn!(%session_id, "SSH channel request failed");
@@ -220,11 +646,13 @@ pub(super) async fn run_ssh_session(
                     Some(TransportCommand::Write(bytes)) => {
                         if let Err(err) = write_half.data_bytes(bytes).await {
                             tracing::debug!(?err, "SSH channel write failed");
-                            *disconnect_reason.lock() = Some(format!("write failed: {err}"));
-                            break;
+                            let reason = format!("write failed: {err}");
+                            *disconnect_reason.lock() = Some(reason.clone());
+                            return PtyLoopOutcome::Dropped { reason: Some(reason) };
                         }
                     }
                     Some(TransportCommand::Resize(new_size)) => {
+                        *current_size = new_size;
                         if let Err(err) = write_half
                             .window_change(
                                 new_size.cols.max(1) as u32,
@@ -237,49 +665,380 @@ pub(super) async fn run_ssh_session(
                             tracing::debug!(?err, "SSH window_change failed");
                         }
                     }
+                    Some(TransportCommand::ReconnectNow) => {
+                        return PtyLoopOutcome::ManualReconnect;
+                    }
+                    Some(TransportCommand::TriggerWakeProbe) => {
+                        if should_probe_on_wake(reconnect_policy)
+                            && !probe_connection_liveness(
+                                session_id,
+                                live,
+                                reconnect_policy,
+                                control_tx,
+                                "system wake",
+                            )
+                            .await
+                        {
+                            return PtyLoopOutcome::Dropped {
+                                reason: Some("connection unresponsive after system wake".to_string()),
+                            };
+                        }
+                    }
+                    Some(TransportCommand::TriggerNetworkProbe) => {
+                        if should_probe_on_network_change(reconnect_policy)
+                            && !probe_connection_liveness(
+                                session_id,
+                                live,
+                                reconnect_policy,
+                                control_tx,
+                                "network change",
+                            )
+                            .await
+                        {
+                            return PtyLoopOutcome::Dropped {
+                                reason: Some(
+                                    "connection unresponsive after network change".to_string(),
+                                ),
+                            };
+                        }
+                    }
+                    Some(TransportCommand::CancelReconnect) => {}
                     Some(TransportCommand::Close) | None => {
-                        user_closed = true;
-                        break;
+                        let _ = write_half.eof().await;
+                        let _ = write_half.close().await;
+                        return PtyLoopOutcome::UserClosed;
                     }
                 }
             }
-            _ = wait_cancelled(&mut cancel_rx) => {
-                user_closed = true;
-                break;
+            ev = recv_lifecycle_event(lifecycle_rx) => {
+                let Some(event) = ev else {
+                    continue;
+                };
+                let should_probe = match event {
+                    SystemResumeEvent::SystemWake { .. } => should_probe_on_wake(reconnect_policy),
+                    SystemResumeEvent::NetworkChanged => {
+                        should_probe_on_network_change(reconnect_policy)
+                    }
+                };
+                if should_probe {
+                    let label = match event {
+                        SystemResumeEvent::SystemWake { .. } => "system wake",
+                        SystemResumeEvent::NetworkChanged => "network change",
+                    };
+                    if !probe_connection_liveness(
+                        session_id,
+                        live,
+                        reconnect_policy,
+                        control_tx,
+                        label,
+                    )
+                    .await
+                    {
+                        return PtyLoopOutcome::Dropped {
+                            reason: Some(format!("connection unresponsive after {label}")),
+                        };
+                    }
+                }
+            }
+            () = wait_cancelled(cancel_rx) => {
+                let _ = write_half.eof().await;
+                let _ = write_half.close().await;
+                return PtyLoopOutcome::UserClosed;
             }
         }
     }
+}
 
-    if user_closed {
-        let _ = write_half.eof().await;
-        let _ = write_half.close().await;
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "closed by user", "en")
-            .await;
-    } else {
-        let _ = handle
-            .disconnect(Disconnect::ByApplication, "session closed", "en")
-            .await;
-    }
-
-    if let Some(jump) = _jump_handle {
-        let _ = jump
-            .disconnect(Disconnect::ByApplication, "session closed", "en")
-            .await;
-    }
-
-    let reason = if user_closed {
-        Some("closed by user".to_string())
-    } else {
-        disconnect_reason
-            .lock()
-            .clone()
-            .or_else(|| exit_code.map(|c| format!("exited with status {c}")))
+async fn recv_lifecycle_event(
+    rx: &mut Option<broadcast::Receiver<SystemResumeEvent>>,
+) -> Option<SystemResumeEvent> {
+    let Some(receiver) = rx.as_mut() else {
+        std::future::pending::<()>().await;
+        return None;
     };
+    match receiver.recv().await {
+        Ok(ev) => Some(ev),
+        Err(broadcast::error::RecvError::Lagged(_)) => Some(SystemResumeEvent::NetworkChanged),
+        Err(broadcast::error::RecvError::Closed) => {
+            *rx = None;
+            None
+        }
+    }
+}
 
-    let _ = control_tx.send(SessionControlEvent::StateChanged(
-        ConnectionState::Disconnected { reason },
+async fn probe_connection_liveness(
+    session_id: SessionId,
+    live: &LiveSshSession,
+    policy: &ReconnectPolicy,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+    trigger: &str,
+) -> bool {
+    let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::info(
+        format!("Checking SSH connection after {trigger}…"),
+        1_500,
+    )));
+
+    match live.ping(policy.probe_timeout()).await {
+        Ok(rtt) => {
+            tracing::debug!(%session_id, ?rtt, trigger, "SSH connection survived lifecycle event");
+            true
+        }
+        Err(err) => {
+            tracing::info!(%session_id, %err, trigger, "SSH liveness probe failed; entering silent reconnect");
+            false
+        }
+    }
+}
+
+enum ReconnectOutcome {
+    Reconnected {
+        generation: SshHandleGeneration,
+        downtime_ms: u64,
+        attempts: u32,
+    },
+    Cancelled,
+    Failed(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_reconnect_loop(
+    session_id: SessionId,
+    profile: &SshProfile,
+    known_hosts: &KnownHostsStore,
+    credential_store: &Arc<dyn CredentialStore>,
+    credential_policy: CredentialPolicy,
+    prompts: &Arc<SshPromptBroker>,
+    jump_resolver: &Arc<dyn JumpHostResolver>,
+    fido2_provider: &Arc<dyn Fido2Provider>,
+    policy: &ReconnectPolicy,
+    connect_timeout: Duration,
+    output_tx: &mpsc::Sender<Bytes>,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+    disconnect_reason: &Arc<Mutex<Option<String>>>,
+    remote_forwards: &Arc<RemoteForwardRegistry>,
+    auth_cache: &mut SessionAuthCache,
+    cmd_rx: &mut mpsc::UnboundedReceiver<TransportCommand>,
+    cancel_rx: &mut watch::Receiver<bool>,
+    current_size: &mut TerminalSize,
+    pending_writes: &mut Vec<u8>,
+    epoch: &mut u64,
+    initial_detail: Option<String>,
+) -> ReconnectOutcome {
+    let downtime_start = Instant::now();
+    let mut attempt: u32 = 0;
+    let mut last_detail = initial_detail;
+
+    loop {
+        attempt = attempt.saturating_add(1);
+        if !policy.allows_attempt(attempt) {
+            let reason = last_detail.unwrap_or_else(|| {
+                format!("reconnect exhausted after {} attempts", policy.max_attempts)
+            });
+            emit_reconnect_failed(control_tx, session_id, &profile.host, &reason);
+            return ReconnectOutcome::Failed(reason);
+        }
+
+        let backoff = if attempt == 1 {
+            Duration::from_millis(0)
+        } else {
+            policy.backoff_for_attempt(attempt.saturating_sub(1))
+        };
+
+        let reason_text = last_detail
+            .clone()
+            .unwrap_or_else(|| "connection interrupted".to_string());
+        let notice = ReconnectNotice {
+            session_id,
+            host: profile.host.clone(),
+            state: ReconnectNoticeState::Reconnecting {
+                attempt,
+                next_retry_ms: backoff.as_millis() as u64,
+                reason: reason_text,
+            },
+        };
+        let notice_msg = notice.summary_message();
+        let _ = control_tx.send(SessionControlEvent::StateChanged(
+            ConnectionState::Reconnecting { attempt },
+        ));
+        let _ = control_tx.send(SessionControlEvent::PluginEvent(
+            SshPluginEvent::ReconnectNotice(notice).into_plugin_event(session_id),
+        ));
+        let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::info(
+            notice_msg, 0,
+        )));
+
+        // Sleep with backoff while buffering terminal input, tracking resize, and honoring ReconnectNow/Cancel.
+        if !backoff.is_zero() {
+            let sleep = tokio::time::sleep(backoff);
+            tokio::pin!(sleep);
+            let mut skip_sleep = false;
+            loop {
+                tokio::select! {
+                    () = &mut sleep => break,
+                    cmd = cmd_rx.recv() => {
+                        match cmd {
+                            Some(TransportCommand::Write(bytes)) => {
+                                append_bounded(pending_writes, &bytes, MAX_RECONNECT_INPUT_BUFFER);
+                            }
+                            Some(TransportCommand::Resize(sz)) => {
+                                *current_size = sz;
+                            }
+                            Some(TransportCommand::ReconnectNow) => {
+                                skip_sleep = true;
+                                break;
+                            }
+                            Some(TransportCommand::CancelReconnect) => {
+                                emit_reconnect_cancelled(control_tx, session_id, &profile.host);
+                                return ReconnectOutcome::Failed("reconnect cancelled by user".to_string());
+                            }
+                            Some(TransportCommand::Close) | None => {
+                                return ReconnectOutcome::Cancelled;
+                            }
+                            Some(TransportCommand::TriggerWakeProbe | TransportCommand::TriggerNetworkProbe) => {
+                                // Network just came back up; accelerate retry immediately!
+                                skip_sleep = true;
+                                break;
+                            }
+                        }
+                    }
+                    () = wait_cancelled(cancel_rx) => {
+                        return ReconnectOutcome::Cancelled;
+                    }
+                }
+            }
+            if skip_sleep {
+                tracing::debug!(%session_id, attempt, "accelerating SSH reconnect retry");
+            }
+        }
+
+        if *cancel_rx.borrow() {
+            return ReconnectOutcome::Cancelled;
+        }
+
+        *disconnect_reason.lock() = None;
+        let next_epoch = epoch.saturating_add(1);
+        let attempt_timeout = connect_timeout.min(Duration::from_secs(10));
+
+        let attempt_result = establish_authenticated_generation(
+            EstablishParams {
+                session_id,
+                profile,
+                known_hosts,
+                credential_store,
+                credential_policy,
+                prompts,
+                jump_resolver,
+                fido2_provider,
+                connect_timeout: attempt_timeout,
+                output_tx,
+                control_tx,
+                disconnect_reason: Arc::clone(disconnect_reason),
+                remote_forwards: Arc::clone(remote_forwards),
+                auth_cache,
+                silent_mode: true,
+                epoch: next_epoch,
+            },
+            cancel_rx,
+        )
+        .await;
+
+        match attempt_result {
+            Ok(generation) => {
+                *epoch = next_epoch;
+                let downtime_ms = downtime_start.elapsed().as_millis() as u64;
+                return ReconnectOutcome::Reconnected {
+                    generation,
+                    downtime_ms,
+                    attempts: attempt,
+                };
+            }
+            Err(TransportError::Closed) => {
+                return ReconnectOutcome::Cancelled;
+            }
+            Err(err @
+(TransportError::HostKeyRejected(_) | TransportError::AuthFailed(_))) => {
+                // Non-recoverable without user intervention — avoid lockout loops.
+                let reason = err.to_string();
+                emit_reconnect_failed(control_tx, session_id, &profile.host, &reason);
+                return ReconnectOutcome::Failed(reason);
+            }
+            Err(err) => {
+                tracing::debug!(%session_id, attempt, %err, "SSH reconnect attempt failed");
+                last_detail = Some(err.to_string());
+            }
+        }
+    }
+}
+
+fn emit_reconnected_notice(
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+    session_id: SessionId,
+    host: &str,
+    downtime_ms: u64,
+    attempts: u32,
+) {
+    let notice = ReconnectNotice {
+        session_id,
+        host: host.to_string(),
+        state: ReconnectNoticeState::Reconnected {
+            downtime_ms,
+            attempts,
+        },
+    };
+    let msg = notice.summary_message();
+    let _ = control_tx.send(SessionControlEvent::PluginEvent(
+        SshPluginEvent::ReconnectNotice(notice).into_plugin_event(session_id),
     ));
+    let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::success(
+        msg, 3_000,
+    )));
+}
+
+fn emit_reconnect_cancelled(
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+    session_id: SessionId,
+    host: &str,
+) {
+    let notice = ReconnectNotice {
+        session_id,
+        host: host.to_string(),
+        state: ReconnectNoticeState::Cancelled,
+    };
+    let msg = notice.summary_message();
+    let _ = control_tx.send(SessionControlEvent::PluginEvent(
+        SshPluginEvent::ReconnectNotice(notice).into_plugin_event(session_id),
+    ));
+    let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::info(msg, 3_000)));
+}
+
+fn emit_reconnect_failed(
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+    session_id: SessionId,
+    host: &str,
+    reason: &str,
+) {
+    let notice = ReconnectNotice {
+        session_id,
+        host: host.to_string(),
+        state: ReconnectNoticeState::GaveUp {
+            error: reason.to_string(),
+        },
+    };
+    let msg = notice.summary_message();
+    let _ = control_tx.send(SessionControlEvent::PluginEvent(
+        SshPluginEvent::ReconnectNotice(notice).into_plugin_event(session_id),
+    ));
+    let _ = control_tx.send(SessionControlEvent::Notice(SessionNotice::warning(
+        msg, 5_000,
+    )));
+}
+
+fn append_bounded(buf: &mut Vec<u8>, data: &[u8], cap: usize) {
+    if buf.len() >= cap {
+        return;
+    }
+    let avail = cap - buf.len();
+    buf.extend_from_slice(&data[..data.len().min(avail)]);
 }
 
 async fn send_output_or_cancel(
@@ -289,143 +1048,384 @@ async fn send_output_or_cancel(
 ) -> bool {
     tokio::select! {
         biased;
-        _ = wait_cancelled(cancel_rx) => false,
+        () = wait_cancelled(cancel_rx) => false,
         res = output_tx.send(chunk) => res.is_ok(),
     }
 }
 
+#[inline]
+fn should_probe_on_wake(policy: &ReconnectPolicy) -> bool {
+    policy.enabled && policy.reconnect_on_wake
+}
+
+#[inline]
+fn should_probe_on_network_change(policy: &ReconnectPolicy) -> bool {
+    policy.enabled && policy.reconnect_on_network_change
+}
+
+/// Resolves an optional proxy password from the zeroized in-session cache, OS credential store,
+/// or interactive prompt (caching interactive answers in `auth_cache` for silent reconnects).
 #[allow(clippy::too_many_arguments)]
-async fn establish_and_authenticate(
+async fn resolve_proxy_password(
+    proxy: &ProxyConfig,
     session_id: SessionId,
-    profile: &SshProfile,
-    known_hosts: &KnownHostsStore,
+    credential_store: &Arc<dyn CredentialStore>,
+    credential_policy: CredentialPolicy,
     prompts: &Arc<SshPromptBroker>,
-    connect_timeout: Duration,
-    output_tx: &mpsc::Sender<Bytes>,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
-    disconnect_reason: Arc<Mutex<Option<String>>>,
-    cancel_rx: &mut watch::Receiver<bool>,
-) -> Result<
-    (
-        Handle<PawshClientHandler>,
-        Option<Handle<PawshClientHandler>>,
-    ),
-    TransportError,
-> {
-    let config = build_russh_config(profile);
+    auth_cache: &mut SessionAuthCache,
+    silent_mode: bool,
+) -> Result<Option<SecretString>, TransportError> {
+    if !proxy.auth_required {
+        return Ok(None);
+    }
+    let Some(username) = proxy.username.as_deref().filter(|u| !u.trim().is_empty()) else {
+        return Ok(None);
+    };
 
-    // Optional single-hop ProxyJump tunnel via direct-tcpip.
-    let (mut handle, jump_handle) = if let Some(ref jump_spec) = profile.jump_host
-        && !jump_spec.trim().is_empty()
-        && !jump_spec.trim().eq_ignore_ascii_case("none")
-    {
-        let (jump_user, jump_host, jump_port) = parse_jump_spec(jump_spec, &profile.username);
-        let jump_profile = {
-            let mut p = SshProfile::new(jump_host.clone(), jump_host.clone(), jump_user);
-            p.port = jump_port;
-            p.auth = SshAuthMethod::Auto;
-            p.identity_file = profile.identity_file.clone();
-            p.keepalive_interval_secs = profile.keepalive_interval_secs;
-            p
-        };
+    if let Some(cached) = auth_cache.get_proxy_password(proxy) {
+        return Ok(Some(cached.clone()));
+    }
 
-        let jump_tcp = tokio::select! {
-            res = SshTransport::dial_tcp(&jump_profile.host, jump_profile.port, connect_timeout) => res?,
-            _ = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
-        };
-        let jump_handler = PawshClientHandler {
+    let cred_key = CredentialKey::proxy_password(&proxy.host, proxy.port, username);
+    if credential_policy.enabled {
+        let opts = CredentialReadOptions::for_key(
+            &cred_key,
+            !silent_mode && credential_policy.require_os_verification,
+        );
+        if let Ok(Some(secret)) = credential_store.get(&cred_key, &opts).await {
+            auth_cache.set_proxy_password(proxy, secret.clone());
+            return Ok(Some(secret));
+        }
+    }
+
+    if silent_mode {
+        return Ok(None);
+    }
+
+    let can_save = credential_policy.enabled && credential_store.probe_status().await.available;
+    let resp = prompts
+        .request_auth_with_options(
+            control_tx,
             session_id,
-            host: jump_profile.host.clone(),
-            port: jump_profile.port,
+            proxy.host.clone(),
+            proxy.port,
+            username.to_string(),
+            AuthPromptKind::Password,
+            can_save,
+            Some(format!("Proxy authentication ({:?})", proxy.kind)),
+        )
+        .await?;
+
+    match resp {
+        AuthResponse::Cancel => Err(TransportError::Closed),
+        AuthResponse::Submit(pw) => {
+            let secret = SecretString::new(pw);
+            auth_cache.set_proxy_password(proxy, secret.clone());
+            Ok(Some(secret))
+        }
+        AuthResponse::SubmitAndSave(pw) => {
+            let secret = SecretString::new(pw);
+            if can_save {
+                let _ = credential_store.store(&cred_key, &secret).await;
+            }
+            auth_cache.set_proxy_password(proxy, secret.clone());
+            Ok(Some(secret))
+        }
+    }
+}
+
+/// Establishes and authenticates a complete SSH generation (outer TCP/HTTP CONNECT/SOCKS5 proxy
+/// -> 0..N chained `ProxyJump` hops via `direct-tcpip` -> target host).
+///
+/// Any intermediate handles opened before a failure or cancellation are cleanly disconnected in
+/// LIFO order.
+pub(crate) async fn establish_authenticated_generation(
+    params: EstablishParams<'_>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<SshHandleGeneration, TransportError> {
+    let EstablishParams {
+        session_id,
+        profile,
+        known_hosts,
+        credential_store,
+        credential_policy,
+        prompts,
+        jump_resolver,
+        fido2_provider,
+        connect_timeout,
+        output_tx,
+        control_tx,
+        disconnect_reason,
+        remote_forwards,
+        auth_cache,
+        silent_mode,
+        epoch,
+    } = params;
+
+    let jump_profiles = resolve_jump_chain(profile, jump_resolver.as_ref())?;
+    let mut jump_handles: Vec<Handle<PawshClientHandler>> = Vec::with_capacity(jump_profiles.len());
+
+    // Step 1: Dial & authenticate each jump hop in outer-to-inner order.
+    for (idx, hop_profile) in jump_profiles.iter().enumerate() {
+        let stream: SshByteStream = if idx == 0 {
+            let proxy_cfg = hop_profile.proxy.as_ref().or(profile.proxy.as_ref());
+            let proxy_pw = if let Some(pc) = proxy_cfg {
+                resolve_proxy_password(
+                    pc,
+                    session_id,
+                    credential_store,
+                    credential_policy,
+                    prompts,
+                    control_tx,
+                    auth_cache,
+                    silent_mode,
+                )
+                .await?
+            } else {
+                None
+            };
+            tokio::select! {
+                res = dial_with_proxy(
+                    &hop_profile.host,
+                    hop_profile.port,
+                    proxy_cfg,
+                    proxy_pw.as_ref(),
+                    connect_timeout,
+                ) => match res {
+                    Ok(s) => s,
+                    Err(e) => {
+                        disconnect_handles_lifo(&jump_handles).await;
+                        return Err(e);
+                    }
+                },
+                () = wait_cancelled(cancel_rx) => {
+                    disconnect_handles_lifo(&jump_handles).await;
+                    return Err(TransportError::Closed);
+                }
+            }
+        } else {
+            let prev = jump_handles.last().expect("previous jump handle exists");
+            let direct = tokio::select! {
+                res = prev.channel_open_direct_tcpip(
+                    &hop_profile.host,
+                    u32::from(hop_profile.port),
+                    "127.0.0.1",
+                    0,
+                ) => match res {
+                    Ok(ch) => ch,
+                    Err(err) => {
+                        disconnect_handles_lifo(&jump_handles).await;
+                        return Err(TransportError::ConnectionFailed(format!(
+                            "ProxyJump direct-tcpip to {}:{} failed: {err}",
+                            hop_profile.host, hop_profile.port
+                        )));
+                    }
+                },
+                () = wait_cancelled(cancel_rx) => {
+                    disconnect_handles_lifo(&jump_handles).await;
+                    return Err(TransportError::Closed);
+                }
+            };
+            SshByteStream::Channel(direct.into_stream())
+        };
+
+        let hop_handler = PawshClientHandler {
+            session_id,
+            host: hop_profile.host.clone(),
+            port: hop_profile.port,
             forward_agent: false,
+            agent_preference: hop_profile.agent.clone(),
             known_hosts: known_hosts.clone(),
             prompts: Arc::clone(prompts),
             output_tx: output_tx.clone(),
             control_tx: control_tx.clone(),
             disconnect_reason: Arc::new(Mutex::new(None)),
+            remote_forwards: Arc::new(RemoteForwardRegistry::new()),
+            silent_banner: true,
         };
-        let mut jump_handle = tokio::select! {
-            res = client::connect_stream(build_russh_config(&jump_profile), jump_tcp, jump_handler) => {
-                res.map_err(TransportError::from)?
+
+        let mut hop_handle = tokio::select! {
+            res = client::connect_stream(build_russh_config(hop_profile), stream, hop_handler) => {
+                match res {
+                    Ok(h) => h,
+                    Err(err) => {
+                        disconnect_handles_lifo(&jump_handles).await;
+                        return Err(TransportError::from(err));
+                    }
+                }
             }
-            _ = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
-        };
-
-        let _ = control_tx.send(SessionControlEvent::StateChanged(
-            ConnectionState::Authenticating,
-        ));
-        tokio::select! {
-            res = authenticate_handle(&mut jump_handle, session_id, &jump_profile, prompts, control_tx) => res?,
-            _ = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
-        };
-
-        let direct_channel = jump_handle
-            .channel_open_direct_tcpip(&profile.host, profile.port as u32, "127.0.0.1", 0)
-            .await
-            .map_err(|err| {
-                TransportError::ConnectionFailed(format!(
-                    "ProxyJump direct-tcpip to {}:{} failed: {err}",
-                    profile.host, profile.port
-                ))
-            })?;
-
-        let target_handler = PawshClientHandler {
-            session_id,
-            host: profile.host.clone(),
-            port: profile.port,
-            forward_agent: profile.forward_agent,
-            known_hosts: known_hosts.clone(),
-            prompts: Arc::clone(prompts),
-            output_tx: output_tx.clone(),
-            control_tx: control_tx.clone(),
-            disconnect_reason,
-        };
-
-        let target_handle = tokio::select! {
-            res = client::connect_stream(config, direct_channel.into_stream(), target_handler) => {
-                res.map_err(TransportError::from)?
+            () = wait_cancelled(cancel_rx) => {
+                disconnect_handles_lifo(&jump_handles).await;
+                return Err(TransportError::Closed);
             }
-            _ = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
         };
-        (target_handle, Some(jump_handle))
+
+        if !silent_mode {
+            let _ = control_tx.send(SessionControlEvent::StateChanged(
+                ConnectionState::Authenticating,
+            ));
+        }
+
+        let auth_res = tokio::select! {
+            res = authenticate_handle(
+                &mut hop_handle,
+                session_id,
+                hop_profile,
+                credential_store,
+                credential_policy,
+                prompts,
+                fido2_provider,
+                auth_cache,
+                silent_mode,
+                control_tx,
+            ) => res,
+            () = wait_cancelled(cancel_rx) => {
+                let _ = hop_handle
+                    .disconnect(Disconnect::AuthCancelledByUser, "cancelled", "en")
+                    .await;
+                disconnect_handles_lifo(&jump_handles).await;
+                return Err(TransportError::Closed);
+            }
+        };
+        if let Err(err) = auth_res {
+            let _ = hop_handle
+                .disconnect(Disconnect::AuthCancelledByUser, "auth failed", "en")
+                .await;
+            disconnect_handles_lifo(&jump_handles).await;
+            return Err(err);
+        }
+
+        jump_handles.push(hop_handle);
+    }
+
+    // Step 2: Dial target host (either through the innermost jump handle or via direct/proxy TCP).
+    let target_stream: SshByteStream = if let Some(last_jump) = jump_handles.last() {
+        let direct = tokio::select! {
+            res = last_jump.channel_open_direct_tcpip(
+                &profile.host,
+                u32::from(profile.port),
+                "127.0.0.1",
+                0,
+            ) => match res {
+                Ok(ch) => ch,
+                Err(err) => {
+                    disconnect_handles_lifo(&jump_handles).await;
+                    return Err(TransportError::ConnectionFailed(format!(
+                        "ProxyJump direct-tcpip to {}:{} failed: {err}",
+                        profile.host, profile.port
+                    )));
+                }
+            },
+            () = wait_cancelled(cancel_rx) => {
+                disconnect_handles_lifo(&jump_handles).await;
+                return Err(TransportError::Closed);
+            }
+        };
+        SshByteStream::Channel(direct.into_stream())
     } else {
-        let tcp_stream = tokio::select! {
-            res = SshTransport::dial_tcp(&profile.host, profile.port, connect_timeout) => res?,
-            _ = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
+        let proxy_pw = if let Some(ref pc) = profile.proxy {
+            resolve_proxy_password(
+                pc,
+                session_id,
+                credential_store,
+                credential_policy,
+                prompts,
+                control_tx,
+                auth_cache,
+                silent_mode,
+            )
+            .await?
+        } else {
+            None
         };
-        let handler = PawshClientHandler {
-            session_id,
-            host: profile.host.clone(),
-            port: profile.port,
-            forward_agent: profile.forward_agent,
-            known_hosts: known_hosts.clone(),
-            prompts: Arc::clone(prompts),
-            output_tx: output_tx.clone(),
-            control_tx: control_tx.clone(),
-            disconnect_reason,
-        };
-        let target_handle = tokio::select! {
-            res = client::connect_stream(config, tcp_stream, handler) => {
-                res.map_err(TransportError::from)?
-            }
-            _ = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
-        };
-        (target_handle, None)
+        tokio::select! {
+            res = dial_with_proxy(
+                &profile.host,
+                profile.port,
+                profile.proxy.as_ref(),
+                proxy_pw.as_ref(),
+                connect_timeout,
+            ) => res?,
+            () = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
+        }
     };
 
-    let _ = control_tx.send(SessionControlEvent::StateChanged(
-        ConnectionState::Authenticating,
-    ));
+    let target_handler = PawshClientHandler {
+        session_id,
+        host: profile.host.clone(),
+        port: profile.port,
+        forward_agent: profile.forward_agent,
+        agent_preference: profile.agent.clone(),
+        known_hosts: known_hosts.clone(),
+        prompts: Arc::clone(prompts),
+        output_tx: output_tx.clone(),
+        control_tx: control_tx.clone(),
+        disconnect_reason,
+        remote_forwards,
+        silent_banner: silent_mode,
+    };
 
-    tokio::select! {
-        res = authenticate_handle(&mut handle, session_id, profile, prompts, control_tx) => res?,
-        _ = wait_cancelled(cancel_rx) => {
-            let _ = handle.disconnect(Disconnect::AuthCancelledByUser, "cancelled", "en").await;
+    let mut target_handle = tokio::select! {
+        res = client::connect_stream(build_russh_config(profile), target_stream, target_handler) => {
+            match res {
+                Ok(h) => h,
+                Err(err) => {
+                    disconnect_handles_lifo(&jump_handles).await;
+                    return Err(TransportError::from(err));
+                }
+            }
+        }
+        () = wait_cancelled(cancel_rx) => {
+            disconnect_handles_lifo(&jump_handles).await;
             return Err(TransportError::Closed);
         }
     };
 
-    Ok((handle, jump_handle))
+    if !silent_mode {
+        let _ = control_tx.send(SessionControlEvent::StateChanged(
+            ConnectionState::Authenticating,
+        ));
+    }
+
+    let auth_res = tokio::select! {
+        res = authenticate_handle(
+            &mut target_handle,
+            session_id,
+            profile,
+            credential_store,
+            credential_policy,
+            prompts,
+            fido2_provider,
+            auth_cache,
+            silent_mode,
+            control_tx,
+        ) => res,
+        () = wait_cancelled(cancel_rx) => {
+            let _ = target_handle
+                .disconnect(Disconnect::AuthCancelledByUser, "cancelled", "en")
+                .await;
+            disconnect_handles_lifo(&jump_handles).await;
+            return Err(TransportError::Closed);
+        }
+    };
+    if let Err(err) = auth_res {
+        let _ = target_handle
+            .disconnect(Disconnect::AuthCancelledByUser, "auth failed", "en")
+            .await;
+        disconnect_handles_lifo(&jump_handles).await;
+        return Err(err);
+    }
+
+    Ok(SshHandleGeneration::new(epoch, target_handle, jump_handles))
+}
+
+async fn disconnect_handles_lifo(handles: &[Handle<PawshClientHandler>]) {
+    for h in handles.iter().rev() {
+        let _ = h
+            .disconnect(Disconnect::ByApplication, "connection aborted", "en")
+            .await;
+    }
 }
 
 fn build_russh_config(profile: &SshProfile) -> Arc<RusshConfig> {
@@ -433,11 +1433,12 @@ fn build_russh_config(profile: &SshProfile) -> Arc<RusshConfig> {
         .keepalive_interval_secs
         .filter(|&secs| secs > 0)
         .map(Duration::from_secs);
+    let keepalive_max = profile.keepalive_max.unwrap_or(3).max(1);
 
     Arc::new(RusshConfig {
         client_id: SshId::Standard(Cow::Borrowed("SSH-2.0-Pawsh_0.1.0")),
         keepalive_interval,
-        keepalive_max: 3,
+        keepalive_max,
         nodelay: true,
         ..Default::default()
     })
@@ -454,33 +1455,21 @@ async fn wait_cancelled(cancel_rx: &mut watch::Receiver<bool>) {
     }
 }
 
-/// Parses an OpenSSH `ProxyJump` target (`[user@]host[:port]` or `[user@][ipv6]:port`).
+/// Parses the first hop of an OpenSSH `ProxyJump` target (`[user@]host[:port]` or `[user@][ipv6]:port`).
+#[cfg(test)]
 pub(super) fn parse_jump_spec(spec: &str, default_user: &str) -> (String, String, u16) {
-    // If comma-separated jump chain is given, connect to the first hop.
-    let first_hop = spec.split(',').next().unwrap_or(spec).trim();
-    let (user, host_port) = match first_hop.split_once('@') {
-        Some((u, rest)) if !u.is_empty() => (u.to_string(), rest),
-        _ => (default_user.to_string(), first_hop),
-    };
-
-    if let Some(rest) = host_port.strip_prefix('[')
-        && let Some((ipv6, after)) = rest.split_once(']')
-    {
-        let port = after
-            .strip_prefix(':')
-            .and_then(|p| p.parse::<u16>().ok())
-            .unwrap_or(22);
-        return (user, ipv6.to_string(), port);
+    let hops = crate::transport::jump::parse_jump_chain(spec).unwrap_or_default();
+    if let Some(first) = hops.first() {
+        return (
+            first
+                .explicit_user
+                .clone()
+                .unwrap_or_else(|| default_user.to_string()),
+            first.raw_host.clone(),
+            first.explicit_port.unwrap_or(22),
+        );
     }
-
-    if let Some((host, port_str)) = host_port.rsplit_once(':')
-        && !host.contains(':')
-        && let Ok(port) = port_str.parse::<u16>()
-    {
-        return (user, host.to_string(), port);
-    }
-
-    (user, host_port.to_string(), 22)
+    (default_user.to_string(), spec.to_string(), 22)
 }
 
 #[cfg(test)]
@@ -508,7 +1497,6 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<Bytes>(1);
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
 
-        // Fill the bounded channel to capacity.
         assert!(send_output_or_cancel(&tx, Bytes::from_static(b"first"), &mut cancel_rx).await);
 
         let blocked = tokio::spawn(async move {
@@ -516,7 +1504,10 @@ mod tests {
         });
 
         tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!blocked.is_finished(), "bounded channel should apply backpressure");
+        assert!(
+            !blocked.is_finished(),
+            "bounded channel should apply backpressure"
+        );
 
         cancel_tx.send(true).unwrap();
         let sent = tokio::time::timeout(Duration::from_secs(1), blocked)
@@ -524,5 +1515,96 @@ mod tests {
             .expect("cancel must unblock backpressured send")
             .unwrap();
         assert!(!sent);
+    }
+
+    #[test]
+    fn wake_and_network_probe_guards_respect_reconnect_policy() {
+        let disabled = ReconnectPolicy::disabled();
+        assert!(!should_probe_on_wake(&disabled));
+        assert!(!should_probe_on_network_change(&disabled));
+
+        let enabled_no_wake = ReconnectPolicy {
+            enabled: true,
+            reconnect_on_wake: false,
+            reconnect_on_network_change: true,
+            ..ReconnectPolicy::default()
+        };
+        assert!(!should_probe_on_wake(&enabled_no_wake));
+        assert!(should_probe_on_network_change(&enabled_no_wake));
+
+        let enabled_no_net = ReconnectPolicy {
+            enabled: true,
+            reconnect_on_wake: true,
+            reconnect_on_network_change: false,
+            ..ReconnectPolicy::default()
+        };
+        assert!(should_probe_on_wake(&enabled_no_net));
+        assert!(!should_probe_on_network_change(&enabled_no_net));
+    }
+
+    #[tokio::test]
+    async fn resolve_proxy_password_caches_unsaved_interactive_secret_for_silent_reconnect() {
+        let proxy = ProxyConfig {
+            kind: crate::types::ProxyKind::Socks5,
+            host: "proxy.corp.local".into(),
+            port: 1080,
+            username: Some("puser".into()),
+            auth_required: true,
+        };
+        let sid = SessionId::new();
+        let store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredentialStore::new());
+        let prompts = Arc::new(SshPromptBroker::new());
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        let mut cache = SessionAuthCache::default();
+        let disabled_cred = CredentialPolicy {
+            enabled: false,
+            require_os_verification: false,
+        };
+
+        // Respond to interactive prompt with unsaved Submit("proxy-pw-1").
+        let prompts_clone = Arc::clone(&prompts);
+        let responder = tokio::spawn(async move {
+            if let Some(SessionControlEvent::PluginEvent(ev)) = ctrl_rx.recv().await
+                && let Some(SshPluginEvent::AuthChallenge(prompt)) =
+                    SshPluginEvent::from_plugin_event(&ev)
+            {
+                prompts_clone
+                    .resolve_auth(prompt.request_id, AuthResponse::Submit("proxy-pw-1".into()))
+                    .unwrap();
+            }
+        });
+
+        let first = resolve_proxy_password(
+            &proxy,
+            sid,
+            &store,
+            disabled_cred,
+            &prompts,
+            &ctrl_tx,
+            &mut cache,
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("interactive proxy password returned");
+        responder.await.unwrap();
+        assert_eq!(first.expose(), "proxy-pw-1");
+
+        // Silent reconnect reuses the cached proxy password without prompting.
+        let silent = resolve_proxy_password(
+            &proxy,
+            sid,
+            &store,
+            disabled_cred,
+            &prompts,
+            &ctrl_tx,
+            &mut cache,
+            true,
+        )
+        .await
+        .unwrap()
+        .expect("silent reconnect must retrieve cached proxy password");
+        assert_eq!(silent.expose(), "proxy-pw-1");
     }
 }

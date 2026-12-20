@@ -1,26 +1,48 @@
 //! Pure-Rust asynchronous SSH transport (`russh` + `tokio`) adapting SSH sessions to
 //! [`pawsh_core::SessionTransport`] with bounded output streams and generic [`TransportControl`].
 
-mod auth;
-mod channel;
-mod handler;
+pub(crate) mod auth;
+pub(crate) mod channel;
+pub(crate) mod handler;
+pub(crate) mod jump;
+pub(crate) mod proxy;
 
+use crate::agent::{Fido2Provider, SystemFido2Provider};
+use crate::credentials::{CredentialPolicy, CredentialStore, SystemCredentialStore};
 use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
-use crate::transport::channel::{TransportCommand, run_ssh_session};
+use crate::reconnect::{ReconnectPolicy, SystemLifecycleMonitor};
+use crate::session::{LiveSshSession, SshSessionRegistry};
+use crate::transport::channel::{SessionDriverConfig, TransportCommand, run_ssh_session};
+use crate::transport::jump::{JumpHostResolver, ProfileJumpHostResolver};
+use crate::transport::proxy::dial_tcp_raw;
 use crate::types::{AuthResponse, HostKeyDecision, SshProfile, SshTransportControl};
 use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId,
-    SessionTarget, SessionTransport, TerminalSize, TransportControl, TransportError,
-    TransportStreams,
+    CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
+    DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId, SessionTarget,
+    SessionTransport, TerminalSize, TransportControl, TransportError, TransportStreams,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
+
+/// Lazily loads `~/.ssh/config` only when a `ProxyJump` hop actually queries an alias.
+#[derive(Default)]
+struct LazySshConfigJumpResolver {
+    inner: OnceLock<ProfileJumpHostResolver>,
+}
+
+impl JumpHostResolver for LazySshConfigJumpResolver {
+    fn resolve_alias(&self, alias: &str) -> Option<SshProfile> {
+        self.inner
+            .get_or_init(ProfileJumpHostResolver::from_default_ssh_config)
+            .resolve_alias(alias)
+    }
+}
 
 /// Default TCP/handshake connect timeout for SSH sessions.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -37,9 +59,17 @@ pub struct SshTransport {
     profile: SshProfile,
     target: SessionTarget,
     known_hosts: KnownHostsStore,
+    credential_store: Arc<dyn CredentialStore>,
+    credential_policy: CredentialPolicy,
     prompts: Arc<SshPromptBroker>,
+    session_registry: Arc<SshSessionRegistry>,
+    jump_resolver: Arc<dyn JumpHostResolver>,
+    fido2_provider: Arc<dyn Fido2Provider>,
+    reconnect_policy: ReconnectPolicy,
+    lifecycle_monitor: Option<SystemLifecycleMonitor>,
     connect_timeout: Duration,
     active: Mutex<Option<ActiveSession>>,
+    live_session: Arc<Mutex<Option<LiveSshSession>>>,
     last_error: Arc<Mutex<Option<String>>>,
 }
 
@@ -60,14 +90,23 @@ impl SshTransport {
         known_hosts: KnownHostsStore,
     ) -> Self {
         let target = profile.to_session_target();
+        let reconnect_policy = profile.reconnect.unwrap_or_default();
         Self {
             session_id,
             profile,
             target,
             known_hosts,
+            credential_store: SystemCredentialStore::default_store(),
+            credential_policy: CredentialPolicy::default(),
             prompts: Arc::new(SshPromptBroker::new()),
+            session_registry: Arc::clone(SshSessionRegistry::global()),
+            jump_resolver: Arc::new(LazySshConfigJumpResolver::default()),
+            fido2_provider: SystemFido2Provider::default_provider(),
+            reconnect_policy,
+            lifecycle_monitor: None,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             active: Mutex::new(None),
+            live_session: Arc::new(Mutex::new(None)),
             last_error: Arc::new(Mutex::new(None)),
         }
     }
@@ -76,6 +115,61 @@ impl SshTransport {
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
+    }
+
+    /// Overrides the OS credential store backend (e.g. `InMemoryCredentialStore` for tests).
+    pub fn with_credential_store(mut self, store: Arc<dyn CredentialStore>) -> Self {
+        self.credential_store = store;
+        self
+    }
+
+    /// Configures whether and how this session reads/writes the credential store.
+    pub fn with_credential_policy(mut self, policy: CredentialPolicy) -> Self {
+        self.credential_policy = policy;
+        self
+    }
+
+    /// Overrides the [`SshSessionRegistry`] where this session publishes its [`LiveSshSession`].
+    pub fn with_session_registry(mut self, registry: Arc<SshSessionRegistry>) -> Self {
+        self.session_registry = registry;
+        self
+    }
+
+    /// Overrides the `ProxyJump` alias resolver (e.g. saved profiles + `~/.ssh/config`).
+    pub fn with_jump_resolver(mut self, resolver: Arc<dyn JumpHostResolver>) -> Self {
+        self.jump_resolver = resolver;
+        self
+    }
+
+    /// Overrides the FIDO2 hardware security key provider (e.g. `MockFido2Provider` in tests).
+    pub fn with_fido2_provider(mut self, provider: Arc<dyn Fido2Provider>) -> Self {
+        self.fido2_provider = provider;
+        self
+    }
+
+    /// Overrides the seamless reconnect policy for this session.
+    pub fn with_reconnect_policy(mut self, policy: ReconnectPolicy) -> Self {
+        self.reconnect_policy = policy;
+        self
+    }
+
+    /// Overrides the OS wake/network-change lifecycle monitor (useful for deterministic tests).
+    pub fn with_lifecycle_monitor(mut self, monitor: SystemLifecycleMonitor) -> Self {
+        self.lifecycle_monitor = Some(monitor);
+        self
+    }
+
+    /// Returns the active shareable [`LiveSshSession`] handle once connected, if still alive.
+    pub fn live_session(&self) -> Option<LiveSshSession> {
+        self.live_session.lock().clone()
+    }
+
+    pub fn credential_store(&self) -> &Arc<dyn CredentialStore> {
+        &self.credential_store
+    }
+
+    pub fn credential_policy(&self) -> CredentialPolicy {
+        self.credential_policy
     }
 
     pub fn profile(&self) -> &SshProfile {
@@ -97,6 +191,30 @@ impl SshTransport {
     /// Returns the most recent fatal connection/authentication error, if any.
     pub fn last_error(&self) -> Option<String> {
         self.last_error.lock().clone()
+    }
+
+    /// Requests an immediate silent reconnect (or skips backoff wait if already reconnecting).
+    pub fn reconnect_now(&self) -> Result<(), TransportError> {
+        self.send_control(SshTransportControl::ReconnectNow.into_transport_control())
+    }
+
+    /// Cancels an active seamless reconnect loop.
+    pub fn cancel_reconnect(&self) -> Result<(), TransportError> {
+        self.send_control(SshTransportControl::CancelReconnect.into_transport_control())
+    }
+
+    fn send_command(&self, cmd: TransportCommand) -> Result<(), TransportError> {
+        let sender = self
+            .active
+            .lock()
+            .as_ref()
+            .map(|active| active.cmd_tx.clone());
+        let Some(cmd_tx) = sender else {
+            return Err(self.closed_or_failed_error());
+        };
+        cmd_tx
+            .send(cmd)
+            .map_err(|_| self.closed_or_failed_error())
     }
 
     /// Convenience helper resolving an active host-key prompt via [`SessionTransport::send_control`].
@@ -135,20 +253,7 @@ impl SshTransport {
         port: u16,
         timeout: Duration,
     ) -> Result<TcpStream, TransportError> {
-        let addr = format_socket_addr(host, port);
-        let stream = tokio::time::timeout(timeout, TcpStream::connect(&addr))
-            .await
-            .map_err(|_| {
-                TransportError::ConnectionFailed(format!(
-                    "connection to {addr} timed out after {}s",
-                    timeout.as_secs()
-                ))
-            })?
-            .map_err(|err| {
-                TransportError::ConnectionFailed(format!("failed to connect to {addr}: {err}"))
-            })?;
-        let _ = stream.set_nodelay(true);
-        Ok(stream)
+        dial_tcp_raw(host, port, timeout).await
     }
 
     fn closed_or_failed_error(&self) -> TransportError {
@@ -217,27 +322,30 @@ impl SessionTransport for SshTransport {
             ConnectionState::Connecting,
         ));
 
-        let session_id = self.session_id;
-        let known_hosts = self.known_hosts.clone();
-        let prompts = Arc::clone(&self.prompts);
-        let connect_timeout = self.connect_timeout;
-        let last_error = Arc::clone(&self.last_error);
+        let driver_cfg = SessionDriverConfig {
+            session_id: self.session_id,
+            profile,
+            initial_size,
+            known_hosts: self.known_hosts.clone(),
+            credential_store: Arc::clone(&self.credential_store),
+            credential_policy: self.credential_policy,
+            prompts: Arc::clone(&self.prompts),
+            session_registry: Arc::clone(&self.session_registry),
+            jump_resolver: Arc::clone(&self.jump_resolver),
+            fido2_provider: Arc::clone(&self.fido2_provider),
+            reconnect_policy: self.reconnect_policy,
+            lifecycle_monitor: self.lifecycle_monitor.clone(),
+            live_session_slot: Arc::clone(&self.live_session),
+            connect_timeout: self.connect_timeout,
+            output_tx,
+            control_tx,
+            cmd_rx,
+            cancel_rx,
+            last_error: Arc::clone(&self.last_error),
+        };
 
         tokio::spawn(async move {
-            run_ssh_session(
-                session_id,
-                profile,
-                initial_size,
-                known_hosts,
-                prompts,
-                connect_timeout,
-                output_tx,
-                control_tx,
-                cmd_rx,
-                cancel_rx,
-                last_error,
-            )
-            .await;
+            run_ssh_session(driver_cfg).await;
             let _ = done_tx.send(true);
         });
 
@@ -292,6 +400,24 @@ impl SessionTransport for SshTransport {
     }
 
     fn send_control(&self, control: TransportControl) -> Result<(), TransportError> {
+        match control.kind {
+            CONTROL_SYSTEM_WAKE => {
+                return self.send_command(TransportCommand::TriggerWakeProbe);
+            }
+            CONTROL_NETWORK_CHANGED => {
+                if is_network_offline_control(&control) {
+                    // Never proactively probe/kill sessions on transient `"offline"` transitions;
+                    // wait for `"online"` (or actual socket error) before probing liveness.
+                    return Ok(());
+                }
+                return self.send_command(TransportCommand::TriggerNetworkProbe);
+            }
+            CONTROL_SILENT_RECONNECT => {
+                return self.send_command(TransportCommand::ReconnectNow);
+            }
+            _ => {}
+        }
+
         match SshTransportControl::from_transport_control(&control) {
             Some(SshTransportControl::HostKeyResponse {
                 request_id,
@@ -301,6 +427,12 @@ impl SessionTransport for SshTransport {
                 request_id,
                 response,
             }) => self.prompts.resolve_auth(request_id, response),
+            Some(SshTransportControl::ReconnectNow) => {
+                self.send_command(TransportCommand::ReconnectNow)
+            }
+            Some(SshTransportControl::CancelReconnect) => {
+                self.send_command(TransportCommand::CancelReconnect)
+            }
             None => Err(TransportError::Unsupported(format!(
                 "unsupported SSH transport control kind '{}'",
                 control.kind
@@ -309,17 +441,29 @@ impl SessionTransport for SshTransport {
     }
 }
 
-fn format_socket_addr(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
+fn is_network_offline_control(control: &TransportControl) -> bool {
+    if control
+        .downcast_ref::<&str>()
+        .is_some_and(|s| s.eq_ignore_ascii_case("offline"))
+    {
+        return true;
     }
+    if control
+        .downcast_ref::<String>()
+        .is_some_and(|s| s.eq_ignore_ascii_case("offline"))
+    {
+        return true;
+    }
+    if control.downcast_ref::<bool>().is_some_and(|online| !*online) {
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::{CredentialKey, InMemoryCredentialStore};
     use crate::known_hosts::HostKeyVerification;
     use crate::types::{AuthPromptKind, HostKeyStatus, SshAuthMethod, SshPluginEvent};
     use russh::server::{self, Auth, Msg as ServerMsg, Server as _, Session as ServerSession};
@@ -382,8 +526,15 @@ mod tests {
             if user == "tester" && self.cfg.expected_password.as_deref() == Some(password) {
                 Ok(Auth::Accept)
             } else {
+                let mut proceed = MethodSet::empty();
+                if self.cfg.expected_password.is_some() {
+                    proceed.push(MethodKind::Password);
+                }
+                if self.cfg.kbi_answer.is_some() {
+                    proceed.push(MethodKind::KeyboardInteractive);
+                }
                 Ok(Auth::Reject {
-                    proceed_with_methods: None,
+                    proceed_with_methods: Some(proceed),
                     partial_success: false,
                 })
             }
@@ -562,6 +713,7 @@ mod tests {
         let dir = unique_temp_dir("refused");
         let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
         let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+            .with_credential_store(Arc::new(InMemoryCredentialStore::new()))
             .with_connect_timeout(Duration::from_secs(2));
 
         let mut streams = transport.start(TerminalSize::new(80, 24)).await.unwrap();
@@ -575,7 +727,7 @@ mod tests {
         {
             match ev {
                 SessionControlEvent::StateChanged(ConnectionState::Connecting) => {
-                    saw_connecting = true
+                    saw_connecting = true;
                 }
                 SessionControlEvent::Error(_) => saw_error = true,
                 SessionControlEvent::StateChanged(ConnectionState::Failed { .. }) => {
@@ -620,7 +772,8 @@ mod tests {
         profile.auth = SshAuthMethod::Password;
         profile.keepalive_interval_secs = Some(30);
 
-        let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh.clone());
+        let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh.clone())
+            .with_credential_store(Arc::new(InMemoryCredentialStore::new()));
         let mut streams = transport.start(TerminalSize::new(100, 30)).await.unwrap();
         let transport: Arc<dyn SessionTransport> = Arc::new(transport);
 
@@ -662,6 +815,7 @@ mod tests {
                                     )
                                     .unwrap();
                             }
+                            Some(_) => {}
                             None => panic!("unexpected plugin event: {pe:?}"),
                         },
                         SessionControlEvent::StateChanged(ConnectionState::Connected) => {
@@ -769,7 +923,8 @@ mod tests {
         };
 
         let mut mismatch_transport =
-            SshTransport::with_known_hosts(SessionId::new(), profile.clone(), kh.clone());
+            SshTransport::with_known_hosts(SessionId::new(), profile.clone(), kh.clone())
+                .with_credential_store(Arc::new(InMemoryCredentialStore::new()));
         let mut streams = mismatch_transport
             .start(TerminalSize::new(80, 24))
             .await
@@ -806,7 +961,8 @@ mod tests {
         kh.replace_host_key("127.0.0.1", port, server_key.public_key())
             .unwrap();
 
-        let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh);
+        let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+            .with_credential_store(Arc::new(InMemoryCredentialStore::new()));
         let mut streams2 = transport.start(TerminalSize::new(80, 24)).await.unwrap();
         let transport = Arc::new(transport);
 
@@ -872,7 +1028,8 @@ mod tests {
         profile.port = port;
         profile.auth = SshAuthMethod::KeyboardInteractive;
 
-        let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh);
+        let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+            .with_credential_store(Arc::new(InMemoryCredentialStore::new()));
         let mut streams = transport.start(TerminalSize::new(80, 24)).await.unwrap();
         let transport = Arc::new(transport);
 
@@ -963,5 +1120,624 @@ mod tests {
             transport.send_control(bogus),
             Err(TransportError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn auth_response_debug_is_redacted() {
+        let r1 = AuthResponse::Submit("my-secret-pw".into());
+        let r2 = AuthResponse::SubmitAndSave("my-saved-pw".into());
+        assert!(!format!("{r1:?}").contains("my-secret-pw"));
+        assert!(!format!("{r2:?}").contains("my-saved-pw"));
+        assert!(format!("{r1:?}").contains("REDACTED"));
+        assert!(format!("{r2:?}").contains("REDACTED"));
+    }
+
+    #[test]
+    fn kbi_password_classifier_excludes_otp_and_echo_prompts() {
+        use crate::transport::auth::is_password_like_kbi_prompt;
+        assert!(is_password_like_kbi_prompt("Password: ", false));
+        assert!(is_password_like_kbi_prompt("tester@host's password:", false));
+        assert!(!is_password_like_kbi_prompt("Password: ", true));
+        assert!(!is_password_like_kbi_prompt("One-time password (OTP): ", false));
+        assert!(!is_password_like_kbi_prompt("Verification code: ", false));
+        assert!(!is_password_like_kbi_prompt("Authenticator token: ", false));
+        assert!(!is_password_like_kbi_prompt("Enter password + 2FA code: ", false));
+        assert!(!is_password_like_kbi_prompt("PIN: ", false));
+    }
+
+    #[derive(Clone)]
+    struct MockPamPasswordKbiServer {
+        expected_password: String,
+    }
+
+    struct MockPamPasswordKbiConn {
+        expected: String,
+    }
+
+    impl server::Server for MockPamPasswordKbiServer {
+        type Handler = MockPamPasswordKbiConn;
+        fn new_client(&mut self, _peer_addr: Option<SocketAddr>) -> Self::Handler {
+            MockPamPasswordKbiConn {
+                expected: self.expected_password.clone(),
+            }
+        }
+    }
+
+    impl server::Handler for MockPamPasswordKbiConn {
+        type Error = russh::Error;
+
+        async fn auth_keyboard_interactive<'a>(
+            &'a mut self,
+            user: &str,
+            _submethods: &str,
+            response: Option<server::Response<'a>>,
+        ) -> Result<Auth, Self::Error> {
+            if user != "tester" {
+                return Ok(Auth::Reject {
+                    proceed_with_methods: None,
+                    partial_success: false,
+                });
+            }
+            match response {
+                None => Ok(Auth::Partial {
+                    name: Cow::Borrowed(""),
+                    instructions: Cow::Borrowed(""),
+                    prompts: Cow::Borrowed(&[(Cow::Borrowed("Password: "), false)]),
+                }),
+                Some(mut resp) => {
+                    let answer = resp
+                        .next()
+                        .and_then(|b| std::str::from_utf8(&b).ok().map(ToOwned::to_owned));
+                    if answer.as_deref() == Some(self.expected.as_str()) {
+                        Ok(Auth::Accept)
+                    } else {
+                        Ok(Auth::Reject {
+                            proceed_with_methods: None,
+                            partial_success: false,
+                        })
+                    }
+                }
+            }
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: Channel<ServerMsg>,
+            reply: server::ChannelOpenHandle,
+            _session: &mut ServerSession,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn pty_request(
+            &mut self,
+            channel: ChannelId,
+            _term: &str,
+            _col_width: u32,
+            _row_height: u32,
+            _pix_width: u32,
+            _pix_height: u32,
+            _modes: &[(russh::Pty, u32)],
+            session: &mut ServerSession,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)?;
+            Ok(())
+        }
+
+        async fn shell_request(
+            &mut self,
+            channel: ChannelId,
+            session: &mut ServerSession,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)?;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn password_auth_saves_to_credential_store_and_reuses_silently() {
+        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+            .unwrap();
+        let mock = MockSshServer {
+            expected_password: Some("vault-pass-1!".into()),
+            allowed_pubkey: None,
+            kbi_answer: None,
+            observed_resizes: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (port, srv_handle) = spawn_mock_server(server_key.clone(), mock).await;
+
+        let dir = unique_temp_dir("cred-save");
+        let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
+        kh.trust_and_append("127.0.0.1", port, server_key.public_key())
+            .unwrap();
+
+        let store = Arc::new(InMemoryCredentialStore::new());
+        let mut profile = SshProfile::new("pw-save", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::Password;
+
+        // 1st connect: prompt appears with can_save=true; submit & save.
+        let mut t1 = SshTransport::with_known_hosts(SessionId::new(), profile.clone(), kh.clone())
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut streams1 = t1.start(TerminalSize::new(80, 24)).await.unwrap();
+        let t1 = Arc::new(t1);
+        let mut prompted1 = false;
+        let mut connected1 = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), streams1.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SshPluginEvent::AuthChallenge(prompt)) =
+                        SshPluginEvent::from_plugin_event(&pe)
+                    {
+                        assert!(prompt.can_save);
+                        assert_eq!(prompt.port, port);
+                        prompted1 = true;
+                        t1.respond_auth(
+                            prompt.request_id,
+                            AuthResponse::SubmitAndSave("vault-pass-1!".into()),
+                        )
+                        .unwrap();
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => {
+                    connected1 = true;
+                    break;
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("first connect failed: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(prompted1 && connected1);
+        t1.close().await.unwrap();
+        assert_eq!(store.store_calls(), 1);
+
+        // 2nd connect: reuses stored password with ZERO prompt.
+        let mut t2 = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut streams2 = t2.start(TerminalSize::new(80, 24)).await.unwrap();
+        let mut prompted2 = false;
+        let mut connected2 = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), streams2.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if matches!(
+                        SshPluginEvent::from_plugin_event(&pe),
+                        Some(SshPluginEvent::AuthChallenge(_))
+                    ) {
+                        prompted2 = true;
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => {
+                    connected2 = true;
+                    break;
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("second connect failed: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(!prompted2, "second connect must not prompt when credential is saved");
+        assert!(connected2);
+        assert_eq!(store.verification_calls(), 1);
+        t2.close().await.unwrap();
+
+        srv_handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stale_saved_password_falls_back_to_prompt_and_updates_store() {
+        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+            .unwrap();
+        let mock = MockSshServer {
+            expected_password: Some("new-pw!".into()),
+            allowed_pubkey: None,
+            kbi_answer: None,
+            observed_resizes: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (port, srv_handle) = spawn_mock_server(server_key.clone(), mock).await;
+
+        let dir = unique_temp_dir("cred-stale");
+        let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
+        kh.trust_and_append("127.0.0.1", port, server_key.public_key())
+            .unwrap();
+
+        let cred_key = CredentialKey::password("127.0.0.1", port, "tester");
+        let store = Arc::new(InMemoryCredentialStore::new());
+        store.insert_sync(&cred_key, "old-wrong-pw");
+
+        let mut profile = SshProfile::new("pw-stale", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::Password;
+
+        let mut t1 = SshTransport::with_known_hosts(SessionId::new(), profile.clone(), kh.clone())
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut streams1 = t1.start(TerminalSize::new(80, 24)).await.unwrap();
+        let t1 = Arc::new(t1);
+        let mut saw_hint = false;
+        let mut connected = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), streams1.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SshPluginEvent::AuthChallenge(prompt)) =
+                        SshPluginEvent::from_plugin_event(&pe)
+                    {
+                        assert!(prompt.status_hint.is_some());
+                        saw_hint = true;
+                        t1.respond_auth(
+                            prompt.request_id,
+                            AuthResponse::SubmitAndSave("new-pw!".into()),
+                        )
+                        .unwrap();
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => {
+                    connected = true;
+                    break;
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("unexpected failure: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_hint && connected);
+        assert_eq!(store.peek_sync(&cred_key).unwrap().expose(), "new-pw!");
+        t1.close().await.unwrap();
+
+        srv_handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn canceled_os_verification_fails_closed_and_prompts_interactively() {
+        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+            .unwrap();
+        let mock = MockSshServer {
+            expected_password: Some("good-pw".into()),
+            allowed_pubkey: None,
+            kbi_answer: None,
+            observed_resizes: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (port, srv_handle) = spawn_mock_server(server_key.clone(), mock).await;
+
+        let dir = unique_temp_dir("cred-cancel");
+        let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
+        kh.trust_and_append("127.0.0.1", port, server_key.public_key())
+            .unwrap();
+
+        let cred_key = CredentialKey::password("127.0.0.1", port, "tester");
+        let store = Arc::new(InMemoryCredentialStore::new());
+        store.insert_sync(&cred_key, "good-pw");
+        store.set_force_cancel(true);
+
+        let mut profile = SshProfile::new("pw-cancel", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::Password;
+
+        let mut t1 = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut streams = t1.start(TerminalSize::new(80, 24)).await.unwrap();
+        let t1 = Arc::new(t1);
+        let mut saw_cancel_hint = false;
+        let mut connected = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), streams.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SshPluginEvent::AuthChallenge(prompt)) =
+                        SshPluginEvent::from_plugin_event(&pe)
+                    {
+                        let hint = prompt.status_hint.unwrap_or_default();
+                        assert!(hint.to_ascii_lowercase().contains("canceled"));
+                        saw_cancel_hint = true;
+                        t1.respond_auth(prompt.request_id, AuthResponse::Submit("good-pw".into()))
+                            .unwrap();
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => {
+                    connected = true;
+                    break;
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("unexpected failure: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_cancel_hint && connected);
+        assert_eq!(store.store_calls(), 0);
+        t1.close().await.unwrap();
+
+        srv_handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn encrypted_key_passphrase_saves_and_unlocks_automatically() {
+        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+            .unwrap();
+        let client_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+            .unwrap();
+        let client_pub = client_key.public_key().clone();
+
+        let dir = unique_temp_dir("cred-key");
+        let enc_key_path = dir.join("id_ed25519_enc");
+        let encrypted_pem = client_key
+            .encrypt(&mut russh::keys::key::safe_rng(), "keypass-vault")
+            .unwrap()
+            .to_openssh(LineEnding::LF)
+            .unwrap();
+        fs::write(&enc_key_path, encrypted_pem.as_str()).unwrap();
+
+        let mock = MockSshServer {
+            expected_password: None,
+            allowed_pubkey: Some(client_pub),
+            kbi_answer: None,
+            observed_resizes: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (port, srv_handle) = spawn_mock_server(server_key.clone(), mock).await;
+
+        let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
+        kh.trust_and_append("127.0.0.1", port, server_key.public_key())
+            .unwrap();
+
+        let store = Arc::new(InMemoryCredentialStore::new());
+        let mut profile = SshProfile::new("key-vault", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::PrivateKey {
+            path: enc_key_path.clone(),
+            passphrase_protected: true,
+        };
+
+        // 1st connect: unlock & save passphrase.
+        let mut t1 = SshTransport::with_known_hosts(SessionId::new(), profile.clone(), kh.clone())
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut s1 = t1.start(TerminalSize::new(80, 24)).await.unwrap();
+        let t1 = Arc::new(t1);
+        let mut prompted1 = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), s1.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SshPluginEvent::AuthChallenge(prompt)) =
+                        SshPluginEvent::from_plugin_event(&pe)
+                    {
+                        assert!(prompt.can_save);
+                        assert!(matches!(prompt.kind, AuthPromptKind::KeyPassphrase { .. }));
+                        prompted1 = true;
+                        t1.respond_auth(
+                            prompt.request_id,
+                            AuthResponse::SubmitAndSave("keypass-vault".into()),
+                        )
+                        .unwrap();
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => break,
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("1st key connect failed: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(prompted1);
+        t1.close().await.unwrap();
+        assert_eq!(store.store_calls(), 1);
+
+        // 2nd connect: unlocks silently using saved passphrase.
+        let mut t2 = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut s2 = t2.start(TerminalSize::new(80, 24)).await.unwrap();
+        let mut prompted2 = false;
+        let mut connected2 = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), s2.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if matches!(
+                        SshPluginEvent::from_plugin_event(&pe),
+                        Some(SshPluginEvent::AuthChallenge(_))
+                    ) {
+                        prompted2 = true;
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => {
+                    connected2 = true;
+                    break;
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("2nd key connect failed: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(!prompted2 && connected2);
+        t2.close().await.unwrap();
+
+        srv_handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn kbi_password_prompt_uses_store_while_otp_never_saves() {
+        // Part A: 2FA/OTP KBI prompt has can_save=false and never reads/writes store.
+        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+            .unwrap();
+        let otp_mock = MockSshServer {
+            expected_password: None,
+            allowed_pubkey: None,
+            kbi_answer: Some("123456".into()),
+            observed_resizes: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (otp_port, otp_handle) = spawn_mock_server(server_key.clone(), otp_mock).await;
+        let dir = unique_temp_dir("cred-kbi");
+        let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
+        kh.trust_and_append("127.0.0.1", otp_port, server_key.public_key())
+            .unwrap();
+
+        let store = Arc::new(InMemoryCredentialStore::new());
+        let mut otp_profile = SshProfile::new("otp-test", "127.0.0.1", "tester");
+        otp_profile.port = otp_port;
+        otp_profile.auth = SshAuthMethod::KeyboardInteractive;
+
+        let mut t_otp = SshTransport::with_known_hosts(SessionId::new(), otp_profile, kh.clone())
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut s_otp = t_otp.start(TerminalSize::new(80, 24)).await.unwrap();
+        let t_otp = Arc::new(t_otp);
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), s_otp.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SshPluginEvent::AuthChallenge(prompt)) =
+                        SshPluginEvent::from_plugin_event(&pe)
+                    {
+                        assert!(!prompt.can_save, "OTP KBI prompt must never allow saving");
+                        t_otp
+                            .respond_auth(
+                                prompt.request_id,
+                                AuthResponse::SubmitAndSave("123456".into()),
+                            )
+                            .unwrap();
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => break,
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("otp connect failed: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(store.store_calls(), 0);
+        assert_eq!(store.get_calls(), 0);
+        t_otp.close().await.unwrap();
+        otp_handle.abort();
+
+        // Part B: PAM-style single "Password: " KBI prompt allows saving & auto-fills on reconnect.
+        let mut methods = MethodSet::empty();
+        methods.push(MethodKind::KeyboardInteractive);
+        let config = Arc::new(server::Config {
+            keys: vec![server_key.clone()],
+            methods,
+            auth_rejection_time: Duration::from_millis(10),
+            ..Default::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pam_port = listener.local_addr().unwrap().port();
+        let pam_handle = tokio::spawn(async move {
+            let mut srv = MockPamPasswordKbiServer {
+                expected_password: "pam-secret".into(),
+            };
+            let _ = srv.run_on_socket(config, &listener).await;
+        });
+
+        kh.trust_and_append("127.0.0.1", pam_port, server_key.public_key())
+            .unwrap();
+        let mut pam_profile = SshProfile::new("pam-test", "127.0.0.1", "tester");
+        pam_profile.port = pam_port;
+        pam_profile.auth = SshAuthMethod::KeyboardInteractive;
+
+        let mut t1 = SshTransport::with_known_hosts(SessionId::new(), pam_profile.clone(), kh.clone())
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut s1 = t1.start(TerminalSize::new(80, 24)).await.unwrap();
+        let t1 = Arc::new(t1);
+        let mut prompted1 = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), s1.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SshPluginEvent::AuthChallenge(prompt)) =
+                        SshPluginEvent::from_plugin_event(&pe)
+                    {
+                        assert!(prompt.can_save);
+                        prompted1 = true;
+                        t1.respond_auth(
+                            prompt.request_id,
+                            AuthResponse::SubmitAndSave("pam-secret".into()),
+                        )
+                        .unwrap();
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => break,
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("pam 1st connect failed: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(prompted1);
+        assert_eq!(store.store_calls(), 1);
+        t1.close().await.unwrap();
+
+        let mut t2 = SshTransport::with_known_hosts(SessionId::new(), pam_profile, kh)
+            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut s2 = t2.start(TerminalSize::new(80, 24)).await.unwrap();
+        let mut prompted2 = false;
+        let mut connected2 = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), s2.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if matches!(
+                        SshPluginEvent::from_plugin_event(&pe),
+                        Some(SshPluginEvent::AuthChallenge(_))
+                    ) {
+                        prompted2 = true;
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => {
+                    connected2 = true;
+                    break;
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("pam 2nd connect failed: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(!prompted2 && connected2);
+        t2.close().await.unwrap();
+
+        pam_handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn network_changed_offline_control_is_ignored_without_probing() {
+        assert!(is_network_offline_control(&TransportControl::new(
+            CONTROL_NETWORK_CHANGED,
+            "offline",
+        )));
+        assert!(is_network_offline_control(&TransportControl::new(
+            CONTROL_NETWORK_CHANGED,
+            "offline".to_string(),
+        )));
+        assert!(is_network_offline_control(&TransportControl::new(
+            CONTROL_NETWORK_CHANGED,
+            false,
+        )));
+        assert!(!is_network_offline_control(&TransportControl::new(
+            CONTROL_NETWORK_CHANGED,
+            "online",
+        )));
+        assert!(!is_network_offline_control(&TransportControl::new(
+            CONTROL_NETWORK_CHANGED,
+            true,
+        )));
     }
 }

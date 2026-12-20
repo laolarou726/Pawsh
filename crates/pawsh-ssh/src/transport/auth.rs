@@ -1,16 +1,29 @@
-//! SSH authentication flow supporting SSH Agent (Unix `SSH_AUTH_SOCK`, Windows OpenSSH pipe
-//! & Pageant), encrypted/unencrypted private keys, password, keyboard-interactive (2FA),
-//! and partial-success multi-factor chains.
+//! SSH authentication flow supporting:
+//! - Multi-agent discovery (Unix `SSH_AUTH_SOCK`, Windows OpenSSH named pipe, Pageant, 1Password, custom `IdentityAgent`)
+//! - YubiKey / FIDO2 hardware security keys (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com`)
+//!   via agent AND direct `HardwareKeySigner` + `Fido2Provider`
+//! - Encrypted/unencrypted private keys with OS credential vault auto-unlock
+//! - Password, keyboard-interactive (2FA), and partial-success multi-factor chains
+//! - Zeroized in-session credential cache (`SessionAuthCache`) enabling silent reconnects without re-prompting.
 
+use crate::agent::{
+    AgentDiscovery, Fido2Provider, HardwareKeySigner, SecurityKeyHandle, connect_agent_client,
+    fido2::is_security_key_algorithm,
+};
+use crate::credentials::{
+    CredentialError, CredentialKey, CredentialPolicy, CredentialReadOptions, CredentialStore,
+    SecretString,
+};
+use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
 use crate::ssh_config::expand_tilde;
 use crate::transport::handler::PawshClientHandler;
-use crate::types::{AuthPromptKind, AuthResponse, SshAuthMethod, SshProfile};
+use crate::types::{AuthPromptKind, SshAuthMethod, SshPluginEvent, SshProfile};
 use pawsh_core::{SessionControlEvent, SessionId, TransportError};
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg};
 use russh::{MethodKind, MethodSet};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -22,6 +35,76 @@ const MAX_INTERACTIVE_AUTH_ATTEMPTS: usize = 3;
 
 /// Maximum recursive partial-success multi-factor authentication steps.
 const MAX_PARTIAL_AUTH_DEPTH: usize = 4;
+
+/// Zeroized in-memory authentication cache scoped strictly to a single live [`crate::SshTransport`].
+///
+/// Populated only after an initial successful authentication so seamless post-sleep/network-change
+/// reconnects complete silently without re-triggering OS biometric or password dialogs.
+/// Automatically zeroized on drop when the session closes.
+#[derive(Default)]
+pub(crate) struct SessionAuthCache {
+    passwords: HashMap<String, SecretString>,
+    passphrases: HashMap<PathBuf, SecretString>,
+    proxy_passwords: HashMap<String, SecretString>,
+}
+
+impl SessionAuthCache {
+    fn password_key(profile: &SshProfile) -> String {
+        format!(
+            "{}@{}:{}",
+            profile.username,
+            profile.host.to_ascii_lowercase(),
+            profile.port
+        )
+    }
+
+    fn proxy_password_key(proxy: &crate::types::ProxyConfig) -> String {
+        format!(
+            "{}@{}:{}",
+            proxy.username.as_deref().unwrap_or_default(),
+            proxy.host.to_ascii_lowercase(),
+            proxy.port
+        )
+    }
+
+    pub(crate) fn get_password(&self, profile: &SshProfile) -> Option<&SecretString> {
+        self.passwords.get(&Self::password_key(profile))
+    }
+
+    pub(crate) fn set_password(&mut self, profile: &SshProfile, secret: SecretString) {
+        self.passwords.insert(Self::password_key(profile), secret);
+    }
+
+    pub(crate) fn get_passphrase(&self, key_path: &Path) -> Option<&SecretString> {
+        self.passphrases.get(key_path)
+    }
+
+    pub(crate) fn set_passphrase(&mut self, key_path: PathBuf, secret: SecretString) {
+        self.passphrases.insert(key_path, secret);
+    }
+
+    pub(crate) fn get_proxy_password(
+        &self,
+        proxy: &crate::types::ProxyConfig,
+    ) -> Option<&SecretString> {
+        self.proxy_passwords.get(&Self::proxy_password_key(proxy))
+    }
+
+    pub(crate) fn set_proxy_password(
+        &mut self,
+        proxy: &crate::types::ProxyConfig,
+        secret: SecretString,
+    ) {
+        self.proxy_passwords
+            .insert(Self::proxy_password_key(proxy), secret);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.passwords.clear();
+        self.passphrases.clear();
+        self.proxy_passwords.clear();
+    }
+}
 
 /// Cached lazy query for `Handle::best_supported_rsa_hash`.
 struct RsaHashCache {
@@ -55,25 +138,43 @@ enum AuthAttemptOutcome {
     Failed(Option<MethodSet>),
 }
 
-pub(super) async fn authenticate_handle(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn authenticate_handle(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,
     profile: &SshProfile,
+    credential_store: &Arc<dyn CredentialStore>,
+    credential_policy: CredentialPolicy,
     prompts: &Arc<SshPromptBroker>,
+    fido2_provider: &Arc<dyn Fido2Provider>,
+    auth_cache: &mut SessionAuthCache,
+    silent_mode: bool,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<(), TransportError> {
     let mut rsa_cache = RsaHashCache::new();
 
     match &profile.auth {
         SshAuthMethod::Agent => {
-            match try_agent_auth(handle, &profile.username, &mut rsa_cache).await? {
+            match try_agents_auth(
+                handle,
+                session_id,
+                profile,
+                &mut rsa_cache,
+                control_tx,
+            )
+            .await?
+            {
                 AuthAttemptOutcome::Authenticated => Ok(()),
                 AuthAttemptOutcome::PartialSuccess(remaining) => {
                     complete_partial_auth(
                         handle,
                         session_id,
                         profile,
+                        credential_store,
+                        credential_policy,
                         prompts,
+                        auth_cache,
+                        silent_mode,
                         control_tx,
                         &remaining,
                         0,
@@ -96,7 +197,11 @@ pub(super) async fn authenticate_handle(
                 true,
                 session_id,
                 profile,
+                credential_store,
+                credential_policy,
                 prompts,
+                auth_cache,
+                silent_mode,
                 control_tx,
             )
             .await?
@@ -107,8 +212,16 @@ pub(super) async fn authenticate_handle(
                 ))
             })?;
 
-            match authenticate_with_private_key(handle, &profile.username, key, &mut rsa_cache)
-                .await?
+            match authenticate_with_loaded_key(
+                handle,
+                session_id,
+                profile,
+                key,
+                fido2_provider,
+                &mut rsa_cache,
+                control_tx,
+            )
+            .await?
             {
                 AuthAttemptOutcome::Authenticated => Ok(()),
                 AuthAttemptOutcome::PartialSuccess(remaining) => {
@@ -116,7 +229,11 @@ pub(super) async fn authenticate_handle(
                         handle,
                         session_id,
                         profile,
+                        credential_store,
+                        credential_policy,
                         prompts,
+                        auth_cache,
+                        silent_mode,
                         control_tx,
                         &remaining,
                         0,
@@ -129,12 +246,118 @@ pub(super) async fn authenticate_handle(
                 ))),
             }
         }
+        SshAuthMethod::HardwareKey { key_path, resident } => {
+            // 1. If resident or no key path given, try SSH agents first (filters/prefers sk-* keys too).
+            if *resident || key_path.is_none() {
+                match try_agents_auth(handle, session_id, profile, &mut rsa_cache, control_tx).await
+                {
+                    Ok(AuthAttemptOutcome::Authenticated) => return Ok(()),
+                    Ok(AuthAttemptOutcome::PartialSuccess(rem)) => {
+                        return complete_partial_auth(
+                            handle,
+                            session_id,
+                            profile,
+                            credential_store,
+                            credential_policy,
+                            prompts,
+                            auth_cache,
+                            silent_mode,
+                            control_tx,
+                            &rem,
+                            0,
+                        )
+                        .await;
+                    }
+                    Ok(AuthAttemptOutcome::Failed(_)) | Err(_) => {}
+                }
+            }
+
+            // 2. Try explicit or default `id_ed25519_sk` / `id_ecdsa_sk` key-handle files directly via Fido2Provider.
+            let mut sk_paths = Vec::new();
+            if let Some(p) = key_path {
+                sk_paths.push(expand_tilde(&p.to_string_lossy(), dirs::home_dir().as_deref()));
+            } else if let Some(home) = dirs::home_dir() {
+                let ssh_dir = home.join(".ssh");
+                sk_paths.push(ssh_dir.join("id_ed25519_sk"));
+                sk_paths.push(ssh_dir.join("id_ecdsa_sk"));
+            }
+
+            let mut last_err: Option<TransportError> = None;
+            for p in sk_paths {
+                if !p.is_file() {
+                    continue;
+                }
+                let key = match load_private_key_with_prompt(
+                    &p,
+                    false,
+                    true,
+                    session_id,
+                    profile,
+                    credential_store,
+                    credential_policy,
+                    prompts,
+                    auth_cache,
+                    silent_mode,
+                    control_tx,
+                )
+                .await
+                {
+                    Ok(Some(k)) => k,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        last_err = Some(e);
+                        continue;
+                    }
+                };
+                match authenticate_with_loaded_key(
+                    handle,
+                    session_id,
+                    profile,
+                    key,
+                    fido2_provider,
+                    &mut rsa_cache,
+                    control_tx,
+                )
+                .await
+                {
+                    Ok(AuthAttemptOutcome::Authenticated) => return Ok(()),
+                    Ok(AuthAttemptOutcome::PartialSuccess(rem)) => {
+                        return complete_partial_auth(
+                            handle,
+                            session_id,
+                            profile,
+                            credential_store,
+                            credential_policy,
+                            prompts,
+                            auth_cache,
+                            silent_mode,
+                            control_tx,
+                            &rem,
+                            0,
+                        )
+                        .await;
+                    }
+                    Ok(AuthAttemptOutcome::Failed(_)) => {}
+                    Err(e) => last_err = Some(e),
+                }
+            }
+
+            Err(last_err.unwrap_or_else(|| {
+                TransportError::AuthFailed(
+                    "hardware security key (FIDO2/YubiKey) authentication failed".to_string(),
+                )
+            }))
+        }
         SshAuthMethod::Password => {
             authenticate_password_or_kbi(
                 handle,
                 session_id,
                 profile,
+                credential_store,
+                credential_policy,
                 prompts,
+                auth_cache,
+                silent_mode,
                 control_tx,
                 true,
                 true,
@@ -143,18 +366,40 @@ pub(super) async fn authenticate_handle(
             .await
         }
         SshAuthMethod::KeyboardInteractive => {
-            authenticate_keyboard_interactive(handle, session_id, profile, prompts, control_tx, 0)
-                .await
+            authenticate_keyboard_interactive(
+                handle,
+                session_id,
+                profile,
+                credential_store,
+                credential_policy,
+                prompts,
+                auth_cache,
+                silent_mode,
+                control_tx,
+                0,
+                false,
+            )
+            .await
         }
         SshAuthMethod::Auto => {
             let mut remaining: Option<MethodSet> = None;
 
-            // 1. Try SSH Agent (gracefully skipped if unavailable).
-            match try_agent_auth(handle, &profile.username, &mut rsa_cache).await {
+            // 1. Try all discovered SSH Agents (System / 1Password / Pageant / IdentityAgent).
+            match try_agents_auth(handle, session_id, profile, &mut rsa_cache, control_tx).await {
                 Ok(AuthAttemptOutcome::Authenticated) => return Ok(()),
                 Ok(AuthAttemptOutcome::PartialSuccess(rem)) => {
                     return complete_partial_auth(
-                        handle, session_id, profile, prompts, control_tx, &rem, 0,
+                        handle,
+                        session_id,
+                        profile,
+                        credential_store,
+                        credential_policy,
+                        prompts,
+                        auth_cache,
+                        silent_mode,
+                        control_tx,
+                        &rem,
+                        0,
                     )
                     .await;
                 }
@@ -168,14 +413,24 @@ pub(super) async fn authenticate_handle(
                 }
             }
 
-            // 2. Try configured IdentityFile and default private keys in ~/.ssh/.
+            // 2. Try configured IdentityFile(s) and default private keys (including `*_sk` FIDO2 keys) in ~/.ssh/.
             if method_allowed(remaining.as_ref(), MethodKind::PublicKey) {
                 for key_path in candidate_key_paths(profile) {
                     if !key_path.is_file() {
                         continue;
                     }
                     let maybe_key = match load_private_key_with_prompt(
-                        &key_path, false, false, session_id, profile, prompts, control_tx,
+                        &key_path,
+                        false,
+                        false,
+                        session_id,
+                        profile,
+                        credential_store,
+                        credential_policy,
+                        prompts,
+                        auth_cache,
+                        silent_mode,
+                        control_tx,
                     )
                     .await
                     {
@@ -189,28 +444,44 @@ pub(super) async fn authenticate_handle(
                     let Some(key) = maybe_key else {
                         continue;
                     };
-                    match authenticate_with_private_key(
+                    match authenticate_with_loaded_key(
                         handle,
-                        &profile.username,
+                        session_id,
+                        profile,
                         key,
+                        fido2_provider,
                         &mut rsa_cache,
+                        control_tx,
                     )
-                    .await?
+                    .await
                     {
-                        AuthAttemptOutcome::Authenticated => return Ok(()),
-                        AuthAttemptOutcome::PartialSuccess(rem) => {
+                        Ok(AuthAttemptOutcome::Authenticated) => return Ok(()),
+                        Ok(AuthAttemptOutcome::PartialSuccess(rem)) => {
                             return complete_partial_auth(
-                                handle, session_id, profile, prompts, control_tx, &rem, 0,
+                                handle,
+                                session_id,
+                                profile,
+                                credential_store,
+                                credential_policy,
+                                prompts,
+                                auth_cache,
+                                silent_mode,
+                                control_tx,
+                                &rem,
+                                0,
                             )
                             .await;
                         }
-                        AuthAttemptOutcome::Failed(rem) => {
+                        Ok(AuthAttemptOutcome::Failed(rem)) => {
                             if let Some(r) = rem {
                                 remaining = Some(r);
                                 if !method_allowed(remaining.as_ref(), MethodKind::PublicKey) {
                                     break;
                                 }
                             }
+                        }
+                        Err(err) => {
+                            tracing::debug!(path = %key_path.display(), ?err, "publickey attempt failed; trying next");
                         }
                     }
                 }
@@ -229,7 +500,11 @@ pub(super) async fn authenticate_handle(
                 handle,
                 session_id,
                 profile,
+                credential_store,
+                credential_policy,
                 prompts,
+                auth_cache,
+                silent_mode,
                 control_tx,
                 allow_password,
                 allow_kbi,
@@ -247,11 +522,16 @@ fn method_allowed(remaining: Option<&MethodSet>, kind: MethodKind) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn complete_partial_auth<'a>(
     handle: &'a mut Handle<PawshClientHandler>,
     session_id: SessionId,
     profile: &'a SshProfile,
+    credential_store: &'a Arc<dyn CredentialStore>,
+    credential_policy: CredentialPolicy,
     prompts: &'a Arc<SshPromptBroker>,
+    auth_cache: &'a mut SessionAuthCache,
+    silent_mode: bool,
     control_tx: &'a mpsc::UnboundedSender<SessionControlEvent>,
     remaining: &'a MethodSet,
     depth: usize,
@@ -269,9 +549,14 @@ fn complete_partial_auth<'a>(
                 handle,
                 session_id,
                 profile,
+                credential_store,
+                credential_policy,
                 prompts,
+                auth_cache,
+                silent_mode,
                 control_tx,
                 depth + 1,
+                false,
             )
             .await
         } else if allow_password {
@@ -279,7 +564,11 @@ fn complete_partial_auth<'a>(
                 handle,
                 session_id,
                 profile,
+                credential_store,
+                credential_policy,
                 prompts,
+                auth_cache,
+                silent_mode,
                 control_tx,
                 true,
                 false,
@@ -294,12 +583,34 @@ fn complete_partial_auth<'a>(
     })
 }
 
-async fn authenticate_with_private_key(
+#[allow(clippy::too_many_arguments)]
+async fn authenticate_with_loaded_key(
     handle: &mut Handle<PawshClientHandler>,
-    username: &str,
+    session_id: SessionId,
+    profile: &SshProfile,
     key: PrivateKey,
+    fido2_provider: &Arc<dyn Fido2Provider>,
     rsa_cache: &mut RsaHashCache,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<AuthAttemptOutcome, TransportError> {
+    if let Some(sk_handle) = SecurityKeyHandle::from_private_key(&key) {
+        let pubkey = sk_handle.public_key.clone();
+        let mut signer = HardwareKeySigner::new(
+            Arc::clone(fido2_provider),
+            sk_handle,
+            session_id,
+            profile.host.clone(),
+            None,
+            None,
+            control_tx.clone(),
+        );
+        let res = handle
+            .authenticate_publickey_with(&profile.username, pubkey, None, &mut signer)
+            .await
+            .map_err(|err| TransportError::AuthFailed(format!("FIDO2 hardware key auth error: {err}")))?;
+        return Ok(map_auth_result(res));
+    }
+
     let hash_alg = if key.algorithm().is_rsa() {
         rsa_cache.get(handle).await
     } else {
@@ -307,11 +618,15 @@ async fn authenticate_with_private_key(
     };
     let key_with_hash = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
     let res = handle
-        .authenticate_publickey(username, key_with_hash)
+        .authenticate_publickey(&profile.username, key_with_hash)
         .await
         .map_err(|err| TransportError::AuthFailed(format!("publickey auth error: {err}")))?;
 
-    Ok(match res {
+    Ok(map_auth_result(res))
+}
+
+fn map_auth_result(res: AuthResult) -> AuthAttemptOutcome {
+    match res {
         AuthResult::Success => AuthAttemptOutcome::Authenticated,
         AuthResult::Failure {
             remaining_methods,
@@ -321,7 +636,22 @@ async fn authenticate_with_private_key(
             remaining_methods,
             partial_success: false,
         } => AuthAttemptOutcome::Failed(Some(remaining_methods)),
-    })
+    }
+}
+
+async fn try_store_credential(
+    credential_store: &Arc<dyn CredentialStore>,
+    key: &CredentialKey,
+    secret: &SecretString,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
+) {
+    if let Err(err) = credential_store.store(key, secret).await {
+        tracing::warn!(backend = credential_store.backend_name(), %err, "failed to save SSH credential to OS store");
+        let _ = control_tx.send(SessionControlEvent::Error(format!(
+            "Warning: could not save credential to {}: {err}",
+            credential_store.backend_name()
+        )));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -331,7 +661,11 @@ async fn load_private_key_with_prompt(
     fail_on_cancel: bool,
     session_id: SessionId,
     profile: &SshProfile,
+    credential_store: &Arc<dyn CredentialStore>,
+    credential_policy: CredentialPolicy,
     prompts: &Arc<SshPromptBroker>,
+    auth_cache: &mut SessionAuthCache,
+    silent_mode: bool,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<Option<PrivateKey>, TransportError> {
     if !prompt_immediately {
@@ -347,34 +681,89 @@ async fn load_private_key_with_prompt(
         }
     }
 
+    // 0. Check in-session zeroized passphrase cache first (enables zero-prompt silent reconnect!).
+    if let Some(cached) = auth_cache.get_passphrase(path)
+        && let Ok(key) = russh::keys::load_secret_key(path, Some(cached.expose()))
+    {
+        return Ok(Some(key));
+    }
+
+    let cred_key = CredentialKey::key_passphrase(path);
+    let mut status_hint: Option<String> = None;
+
+    if credential_policy.enabled {
+        // During silent reconnect, avoid triggering interactive OS biometric prompts unless needed.
+        let read_opts = CredentialReadOptions::for_key(
+            &cred_key,
+            credential_policy.require_os_verification && !silent_mode,
+        );
+        match credential_store.get(&cred_key, &read_opts).await {
+            Ok(Some(saved_pass)) => {
+                match russh::keys::load_secret_key(path, Some(saved_pass.expose())) {
+                    Ok(key) => {
+                        auth_cache.set_passphrase(path.to_path_buf(), saved_pass);
+                        return Ok(Some(key));
+                    }
+                    Err(err) => {
+                        tracing::debug!(?err, path = %path.display(), "saved key passphrase failed to decrypt key");
+                        status_hint = Some(format!(
+                            "Saved passphrase in {} did not unlock this key. Enter a new passphrase to update it.",
+                            credential_store.backend_name()
+                        ));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(CredentialError::UserCanceled) => {
+                status_hint = Some(
+                    "System credential verification was canceled. Enter passphrase manually."
+                        .to_string(),
+                );
+            }
+            Err(err) => {
+                tracing::warn!(?err, path = %path.display(), "failed to read saved key passphrase");
+                status_hint = Some(format!(
+                    "Could not read saved passphrase ({err}). Enter passphrase manually."
+                ));
+            }
+        }
+    }
+
     for attempt in 0..MAX_INTERACTIVE_AUTH_ATTEMPTS {
         let response = prompts
-            .request_auth(
+            .request_auth_with_options(
                 control_tx,
                 session_id,
                 profile.host.clone(),
+                profile.port,
                 profile.username.clone(),
                 AuthPromptKind::KeyPassphrase {
                     key_path: path.to_path_buf(),
                 },
+                credential_policy.enabled,
+                status_hint.take(),
             )
             .await?;
 
-        let passphrase = match response {
-            AuthResponse::Submit(pass) => pass,
-            AuthResponse::Cancel => {
-                return if fail_on_cancel {
-                    Err(TransportError::AuthFailed(
-                        "key passphrase prompt cancelled by user".to_string(),
-                    ))
-                } else {
-                    Ok(None)
-                };
-            }
+        let Some((passphrase, should_save)) = response.into_secret_and_save() else {
+            return if fail_on_cancel {
+                Err(TransportError::AuthFailed(
+                    "key passphrase prompt cancelled by user".to_string(),
+                ))
+            } else {
+                Ok(None)
+            };
         };
 
-        match russh::keys::load_secret_key(path, Some(&passphrase)) {
-            Ok(key) => return Ok(Some(key)),
+        match russh::keys::load_secret_key(path, Some(passphrase.expose())) {
+            Ok(key) => {
+                if should_save && credential_policy.enabled {
+                    try_store_credential(credential_store, &cred_key, &passphrase, control_tx)
+                        .await;
+                }
+                auth_cache.set_passphrase(path.to_path_buf(), passphrase);
+                return Ok(Some(key));
+            }
             Err(err) => {
                 tracing::debug!(attempt, ?err, path = %path.display(), "passphrase decrypt failed");
                 if attempt + 1 < MAX_INTERACTIVE_AUTH_ATTEMPTS {
@@ -396,50 +785,64 @@ async fn load_private_key_with_prompt(
     Ok(None)
 }
 
-async fn try_agent_auth(
+async fn try_agents_auth(
     handle: &mut Handle<PawshClientHandler>,
-    username: &str,
+    session_id: SessionId,
+    profile: &SshProfile,
     rsa_cache: &mut RsaHashCache,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<AuthAttemptOutcome, TransportError> {
-    #[cfg(unix)]
-    {
-        use russh::keys::agent::client::AgentClient;
-        let mut agent = match AgentClient::connect_env().await {
+    let candidates = AgentDiscovery::discover(&profile.agent);
+    let mut last_remaining: Option<MethodSet> = None;
+
+    for agent_info in candidates {
+        if !agent_info.available {
+            continue;
+        }
+        let mut agent = match connect_agent_client(&agent_info.endpoint).await {
             Ok(client) => client,
             Err(err) => {
-                tracing::debug!(?err, "SSH_AUTH_SOCK agent unavailable");
-                return Ok(AuthAttemptOutcome::Failed(None));
+                tracing::debug!(agent = %agent_info.display_name, ?err, "SSH agent unavailable");
+                continue;
             }
         };
-        authenticate_with_agent_client(handle, username, &mut agent, rsa_cache).await
-    }
 
-    #[cfg(windows)]
-    {
-        use russh::keys::agent::client::AgentClient;
-        if let Ok(mut agent) = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await
+        match authenticate_with_agent_client(
+            handle,
+            session_id,
+            profile,
+            &mut agent,
+            rsa_cache,
+            control_tx,
+        )
+        .await?
         {
-            return authenticate_with_agent_client(handle, username, &mut agent, rsa_cache).await;
+            AuthAttemptOutcome::Authenticated => return Ok(AuthAttemptOutcome::Authenticated),
+            AuthAttemptOutcome::PartialSuccess(rem) => {
+                return Ok(AuthAttemptOutcome::PartialSuccess(rem));
+            }
+            AuthAttemptOutcome::Failed(rem) => {
+                if let Some(r) = rem {
+                    let still_pubkey = r.contains(&MethodKind::PublicKey);
+                    last_remaining = Some(r);
+                    if !still_pubkey {
+                        break;
+                    }
+                }
+            }
         }
-        if let Ok(mut agent) = AgentClient::connect_pageant().await {
-            return authenticate_with_agent_client(handle, username, &mut agent, rsa_cache).await;
-        }
-        Ok(AuthAttemptOutcome::Failed(None))
     }
 
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (handle, username, rsa_cache);
-        Ok(AuthAttemptOutcome::Failed(None))
-    }
+    Ok(AuthAttemptOutcome::Failed(last_remaining))
 }
 
-#[cfg(any(unix, windows))]
 async fn authenticate_with_agent_client<S>(
     handle: &mut Handle<PawshClientHandler>,
-    username: &str,
+    session_id: SessionId,
+    profile: &SshProfile,
     agent: &mut russh::keys::agent::client::AgentClient<S>,
     rsa_cache: &mut RsaHashCache,
+    control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<AuthAttemptOutcome, TransportError>
 where
     S: russh::keys::agent::client::AgentStream + Send + Unpin + 'static,
@@ -461,6 +864,39 @@ where
     let mut last_remaining: Option<MethodSet> = None;
 
     for identity in identities {
+        let is_sk = match &identity {
+            AgentIdentity::PublicKey { key, .. } => is_security_key_algorithm(&key.algorithm()),
+            AgentIdentity::Certificate { certificate, .. } => {
+                is_security_key_algorithm(&certificate.algorithm())
+            }
+        };
+
+        if is_sk {
+            let (key_type, fp) = match &identity {
+                AgentIdentity::PublicKey { key, .. } => (
+                    key.algorithm().as_str().to_string(),
+                    KnownHostsStore::fingerprint_sha256(key),
+                ),
+                AgentIdentity::Certificate { certificate, .. } => (
+                    certificate.algorithm().as_str().to_string(),
+                    certificate
+                        .public_key()
+                        .fingerprint(HashAlg::Sha256)
+                        .to_string(),
+                ),
+            };
+            let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                SshPluginEvent::HardwareKeyTouchRequired {
+                    session_id,
+                    host: profile.host.clone(),
+                    key_type,
+                    application: "ssh:".to_string(),
+                    fingerprint: fp,
+                }
+                .into_plugin_event(session_id),
+            ));
+        }
+
         let auth_res = match identity {
             AgentIdentity::PublicKey { key, .. } => {
                 let hash_alg = if key.algorithm().is_rsa() {
@@ -469,7 +905,7 @@ where
                     None
                 };
                 handle
-                    .authenticate_publickey_with(username, key, hash_alg, agent)
+                    .authenticate_publickey_with(&profile.username, key, hash_alg, agent)
                     .await
             }
             AgentIdentity::Certificate { certificate, .. } => {
@@ -479,10 +915,17 @@ where
                     None
                 };
                 handle
-                    .authenticate_certificate_with(username, certificate, hash_alg, agent)
+                    .authenticate_certificate_with(&profile.username, certificate, hash_alg, agent)
                     .await
             }
         };
+
+        if is_sk {
+            let _ = control_tx.send(SessionControlEvent::PluginEvent(
+                SshPluginEvent::HardwareKeyTouchCleared { session_id }
+                    .into_plugin_event(session_id),
+            ));
+        }
 
         match auth_res {
             Ok(AuthResult::Success) => return Ok(AuthAttemptOutcome::Authenticated),
@@ -509,12 +952,40 @@ where
     Ok(AuthAttemptOutcome::Failed(last_remaining))
 }
 
+/// Returns `true` strictly for non-echoed, password-style PAM keyboard-interactive prompts
+/// (excluding 2FA/OTP/token/PIN challenges which must never be stored or auto-filled).
+pub(crate) fn is_password_like_kbi_prompt(prompt: &str, echo: bool) -> bool {
+    const NON_PASSWORD_MARKERS: [&str; 9] = [
+        "otp",
+        "code",
+        "token",
+        "verification",
+        "passcode",
+        "authenticator",
+        "2fa",
+        "duo",
+        "pin",
+    ];
+    if echo {
+        return false;
+    }
+    let lower = prompt.to_ascii_lowercase();
+    if !lower.contains("password") {
+        return false;
+    }
+    !NON_PASSWORD_MARKERS.iter().any(|m| lower.contains(m))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn authenticate_password_or_kbi(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,
     profile: &SshProfile,
+    credential_store: &Arc<dyn CredentialStore>,
+    credential_policy: CredentialPolicy,
     prompts: &Arc<SshPromptBroker>,
+    auth_cache: &mut SessionAuthCache,
+    silent_mode: bool,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
     allow_password: bool,
     allow_kbi: bool,
@@ -525,38 +996,31 @@ async fn authenticate_password_or_kbi(
             handle,
             session_id,
             profile,
+            credential_store,
+            credential_policy,
             prompts,
+            auth_cache,
+            silent_mode,
             control_tx,
             partial_depth,
+            false,
         )
         .await;
     }
 
-    for attempt in 0..MAX_INTERACTIVE_AUTH_ATTEMPTS {
-        let response = prompts
-            .request_auth(
-                control_tx,
-                session_id,
-                profile.host.clone(),
-                profile.username.clone(),
-                AuthPromptKind::Password,
-            )
-            .await?;
+    let cred_key = CredentialKey::password(&profile.host, profile.port, &profile.username);
+    let mut tried_stored_password = false;
+    let mut status_hint: Option<String> = None;
 
-        let password = match response {
-            AuthResponse::Submit(pw) => pw,
-            AuthResponse::Cancel => {
-                return Err(TransportError::AuthFailed(
-                    "authentication cancelled by user".to_string(),
-                ));
-            }
-        };
-
+    // 0. Try in-session zeroized password cache first (prompt-free silent reconnect!).
+    if allow_password
+        && let Some(cached_pw) = auth_cache.get_password(profile).cloned()
+    {
+        tried_stored_password = true;
         let result = handle
-            .authenticate_password(&profile.username, password)
+            .authenticate_password(&profile.username, cached_pw.expose())
             .await
             .map_err(|err| TransportError::AuthFailed(format!("password auth error: {err}")))?;
-
         match result {
             AuthResult::Success => return Ok(()),
             AuthResult::Failure {
@@ -567,7 +1031,188 @@ async fn authenticate_password_or_kbi(
                     handle,
                     session_id,
                     profile,
+                    credential_store,
+                    credential_policy,
                     prompts,
+                    auth_cache,
+                    silent_mode,
+                    control_tx,
+                    &remaining_methods,
+                    partial_depth,
+                )
+                .await;
+            }
+            AuthResult::Failure {
+                remaining_methods,
+                partial_success: false,
+            } => {
+                let server_allows_pw = remaining_methods.is_empty()
+                    || remaining_methods.contains(&MethodKind::Password);
+                let server_allows_kbi =
+                    remaining_methods.contains(&MethodKind::KeyboardInteractive);
+                if !server_allows_pw && allow_kbi && server_allows_kbi {
+                    return authenticate_keyboard_interactive(
+                        handle,
+                        session_id,
+                        profile,
+                        credential_store,
+                        credential_policy,
+                        prompts,
+                        auth_cache,
+                        silent_mode,
+                        control_tx,
+                        partial_depth,
+                        true,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    if allow_password && !tried_stored_password && credential_policy.enabled {
+        let read_opts = CredentialReadOptions::for_key(
+            &cred_key,
+            credential_policy.require_os_verification && !silent_mode,
+        );
+        match credential_store.get(&cred_key, &read_opts).await {
+            Ok(Some(saved_pw)) => {
+                tried_stored_password = true;
+                let result = handle
+                    .authenticate_password(&profile.username, saved_pw.expose())
+                    .await
+                    .map_err(|err| {
+                        TransportError::AuthFailed(format!("password auth error: {err}"))
+                    })?;
+                match result {
+                    AuthResult::Success => {
+                        auth_cache.set_password(profile, saved_pw);
+                        return Ok(());
+                    }
+                    AuthResult::Failure {
+                        remaining_methods,
+                        partial_success: true,
+                    } => {
+                        auth_cache.set_password(profile, saved_pw);
+                        return complete_partial_auth(
+                            handle,
+                            session_id,
+                            profile,
+                            credential_store,
+                            credential_policy,
+                            prompts,
+                            auth_cache,
+                            silent_mode,
+                            control_tx,
+                            &remaining_methods,
+                            partial_depth,
+                        )
+                        .await;
+                    }
+                    AuthResult::Failure {
+                        remaining_methods,
+                        partial_success: false,
+                    } => {
+                        let server_allows_pw = remaining_methods.is_empty()
+                            || remaining_methods.contains(&MethodKind::Password);
+                        let server_allows_kbi =
+                            remaining_methods.contains(&MethodKind::KeyboardInteractive);
+                        if !server_allows_pw && allow_kbi && server_allows_kbi {
+                            return authenticate_keyboard_interactive(
+                                handle,
+                                session_id,
+                                profile,
+                                credential_store,
+                                credential_policy,
+                                prompts,
+                                auth_cache,
+                                silent_mode,
+                                control_tx,
+                                partial_depth,
+                                tried_stored_password,
+                            )
+                            .await;
+                        }
+                        if !server_allows_pw {
+                            return Err(TransportError::AuthFailed(format!(
+                                "password authentication failed for {}@{}",
+                                profile.username, profile.host
+                            )));
+                        }
+                        status_hint = Some(format!(
+                            "Saved password in {} was rejected by the server. Enter the updated password.",
+                            credential_store.backend_name()
+                        ));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(CredentialError::UserCanceled) => {
+                tried_stored_password = true;
+                status_hint = Some(
+                    "System credential verification was canceled. Enter password manually."
+                        .to_string(),
+                );
+            }
+            Err(err) => {
+                tracing::warn!(?err, "failed to read saved SSH password");
+                status_hint = Some(format!(
+                    "Could not read saved password ({err}). Enter password manually."
+                ));
+            }
+        }
+    }
+
+    for attempt in 0..MAX_INTERACTIVE_AUTH_ATTEMPTS {
+        let response = prompts
+            .request_auth_with_options(
+                control_tx,
+                session_id,
+                profile.host.clone(),
+                profile.port,
+                profile.username.clone(),
+                AuthPromptKind::Password,
+                credential_policy.enabled,
+                status_hint.take(),
+            )
+            .await?;
+
+        let Some((password, should_save)) = response.into_secret_and_save() else {
+            return Err(TransportError::AuthFailed(
+                "authentication cancelled by user".to_string(),
+            ));
+        };
+
+        let result = handle
+            .authenticate_password(&profile.username, password.expose())
+            .await
+            .map_err(|err| TransportError::AuthFailed(format!("password auth error: {err}")))?;
+
+        match result {
+            AuthResult::Success => {
+                if should_save && credential_policy.enabled {
+                    try_store_credential(credential_store, &cred_key, &password, control_tx).await;
+                }
+                auth_cache.set_password(profile, password);
+                return Ok(());
+            }
+            AuthResult::Failure {
+                remaining_methods,
+                partial_success: true,
+            } => {
+                if should_save && credential_policy.enabled {
+                    try_store_credential(credential_store, &cred_key, &password, control_tx).await;
+                }
+                auth_cache.set_password(profile, password);
+                return complete_partial_auth(
+                    handle,
+                    session_id,
+                    profile,
+                    credential_store,
+                    credential_policy,
+                    prompts,
+                    auth_cache,
+                    silent_mode,
                     control_tx,
                     &remaining_methods,
                     partial_depth,
@@ -588,9 +1233,14 @@ async fn authenticate_password_or_kbi(
                         handle,
                         session_id,
                         profile,
+                        credential_store,
+                        credential_policy,
                         prompts,
+                        auth_cache,
+                        silent_mode,
                         control_tx,
                         partial_depth,
+                        tried_stored_password,
                     )
                     .await;
                 }
@@ -604,9 +1254,14 @@ async fn authenticate_password_or_kbi(
                         handle,
                         session_id,
                         profile,
+                        credential_store,
+                        credential_policy,
                         prompts,
+                        auth_cache,
+                        silent_mode,
                         control_tx,
                         partial_depth,
+                        tried_stored_password,
                     )
                     .await;
                 } else {
@@ -625,14 +1280,23 @@ async fn authenticate_password_or_kbi(
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn authenticate_keyboard_interactive(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,
     profile: &SshProfile,
+    credential_store: &Arc<dyn CredentialStore>,
+    credential_policy: CredentialPolicy,
     prompts: &Arc<SshPromptBroker>,
+    auth_cache: &mut SessionAuthCache,
+    silent_mode: bool,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
     partial_depth: usize,
+    mut tried_stored_password: bool,
 ) -> Result<(), TransportError> {
+    let cred_key = CredentialKey::password(&profile.host, profile.port, &profile.username);
+    let mut status_hint: Option<String> = None;
+
     for attempt in 0..MAX_INTERACTIVE_AUTH_ATTEMPTS {
         let mut response = handle
             .authenticate_keyboard_interactive_start(&profile.username, None)
@@ -641,19 +1305,46 @@ async fn authenticate_keyboard_interactive(
                 TransportError::AuthFailed(format!("keyboard-interactive auth error: {err}"))
             })?;
 
+        let mut pending_save: Option<SecretString> = None;
+        let mut pending_cache: Option<SecretString> = None;
+
         loop {
             match response {
-                KeyboardInteractiveAuthResponse::Success => return Ok(()),
+                KeyboardInteractiveAuthResponse::Success => {
+                    if let Some(secret) = pending_save.take()
+                        && credential_policy.enabled
+                    {
+                        try_store_credential(credential_store, &cred_key, &secret, control_tx)
+                            .await;
+                    }
+                    if let Some(secret) = pending_cache.take() {
+                        auth_cache.set_password(profile, secret);
+                    }
+                    return Ok(());
+                }
                 KeyboardInteractiveAuthResponse::Failure {
                     remaining_methods,
                     partial_success,
                 } => {
                     if partial_success {
+                        if let Some(secret) = pending_save.take()
+                            && credential_policy.enabled
+                        {
+                            try_store_credential(credential_store, &cred_key, &secret, control_tx)
+                                .await;
+                        }
+                        if let Some(secret) = pending_cache.take() {
+                            auth_cache.set_password(profile, secret);
+                        }
                         return complete_partial_auth(
                             handle,
                             session_id,
                             profile,
+                            credential_store,
+                            credential_policy,
                             prompts,
+                            auth_cache,
+                            silent_mode,
                             control_tx,
                             &remaining_methods,
                             partial_depth,
@@ -663,6 +1354,16 @@ async fn authenticate_keyboard_interactive(
                     let can_retry = remaining_methods.is_empty()
                         || remaining_methods.contains(&MethodKind::KeyboardInteractive);
                     if attempt + 1 < MAX_INTERACTIVE_AUTH_ATTEMPTS && can_retry {
+                        if pending_save.is_none()
+                            && status_hint.is_none()
+                            && attempt == 0
+                            && tried_stored_password
+                        {
+                            status_hint = Some(format!(
+                                "Saved password in {} was rejected by the server. Enter the updated password.",
+                                credential_store.backend_name()
+                            ));
+                        }
                         let _ = control_tx.send(SessionControlEvent::Error(
                             "Authentication failed. Check credentials and try again.".to_string(),
                         ));
@@ -685,31 +1386,99 @@ async fn authenticate_keyboard_interactive(
                         (n, i) => format!("{n}\n{i}"),
                     };
 
+                    let is_single_pw_prompt = kbi_prompts.len() == 1
+                        && is_password_like_kbi_prompt(
+                            &kbi_prompts[0].prompt,
+                            kbi_prompts[0].echo,
+                        );
+
+                    if is_single_pw_prompt && attempt == 0 && !tried_stored_password {
+                        if let Some(cached_pw) = auth_cache.get_password(profile).cloned() {
+                            tried_stored_password = true;
+                            response = handle
+                                .authenticate_keyboard_interactive_respond(vec![
+                                    cached_pw.expose().to_string(),
+                                ])
+                                .await
+                                .map_err(|err| {
+                                    TransportError::AuthFailed(format!(
+                                        "keyboard-interactive response error: {err}"
+                                    ))
+                                })?;
+                            continue;
+                        }
+                        if credential_policy.enabled {
+                            let read_opts = CredentialReadOptions::for_key(
+                                &cred_key,
+                                credential_policy.require_os_verification && !silent_mode,
+                            );
+                            match credential_store.get(&cred_key, &read_opts).await {
+                                Ok(Some(saved_pw)) => {
+                                    tried_stored_password = true;
+                                    pending_cache = Some(saved_pw.clone());
+                                    response = handle
+                                        .authenticate_keyboard_interactive_respond(vec![
+                                            saved_pw.expose().to_string(),
+                                        ])
+                                        .await
+                                        .map_err(|err| {
+                                            TransportError::AuthFailed(format!(
+                                                "keyboard-interactive response error: {err}"
+                                            ))
+                                        })?;
+                                    continue;
+                                }
+                                Ok(None) => {}
+                                Err(CredentialError::UserCanceled) => {
+                                    tried_stored_password = true;
+                                    status_hint = Some(
+                                        "System credential verification was canceled. Enter password manually."
+                                            .to_string(),
+                                    );
+                                }
+                                Err(err) => {
+                                    tracing::warn!(?err, "failed to read saved password for KBI prompt");
+                                    status_hint = Some(format!(
+                                        "Could not read saved password ({err}). Enter password manually."
+                                    ));
+                                }
+                            }
+                        }
+                    }
+
                     let mut answers = Vec::with_capacity(kbi_prompts.len());
                     for kbi_prompt in kbi_prompts {
+                        let can_save = is_single_pw_prompt && credential_policy.enabled;
+                        let hint = if can_save { status_hint.take() } else { None };
                         let user_reply = prompts
-                            .request_auth(
+                            .request_auth_with_options(
                                 control_tx,
                                 session_id,
                                 profile.host.clone(),
+                                profile.port,
                                 profile.username.clone(),
                                 AuthPromptKind::KeyboardInteractive {
                                     instruction: combined_instruction.clone(),
                                     prompt: kbi_prompt.prompt,
                                     echo: kbi_prompt.echo,
                                 },
+                                can_save,
+                                hint,
                             )
                             .await?;
 
-                        match user_reply {
-                            AuthResponse::Submit(val) => answers.push(val),
-                            AuthResponse::Cancel => {
-                                return Err(TransportError::AuthFailed(
-                                    "keyboard-interactive authentication cancelled by user"
-                                        .to_string(),
-                                ));
-                            }
+                        let Some((secret, should_save)) = user_reply.into_secret_and_save() else {
+                            return Err(TransportError::AuthFailed(
+                                "keyboard-interactive authentication cancelled by user".to_string(),
+                            ));
+                        };
+                        if is_single_pw_prompt {
+                            pending_cache = Some(secret.clone());
                         }
+                        if can_save && should_save {
+                            pending_save = Some(secret.clone());
+                        }
+                        answers.push(secret.expose().to_string());
                     }
 
                     response = handle
@@ -743,9 +1512,22 @@ fn candidate_key_paths(profile: &SshProfile) -> Vec<PathBuf> {
         }
     }
 
+    for id_file in &profile.identity_files {
+        let expanded = expand_tilde(&id_file.to_string_lossy(), home.as_deref());
+        if seen.insert(expanded.clone()) {
+            paths.push(expanded);
+        }
+    }
+
     if let Some(ref home_dir) = home {
         let ssh_dir = home_dir.join(".ssh");
-        for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+        for name in [
+            "id_ed25519",
+            "id_ed25519_sk",
+            "id_ecdsa",
+            "id_ecdsa_sk",
+            "id_rsa",
+        ] {
             let p = ssh_dir.join(name);
             if seen.insert(p.clone()) {
                 paths.push(p);
