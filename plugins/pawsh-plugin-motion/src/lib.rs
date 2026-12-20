@@ -1,120 +1,166 @@
-//! Toggleable smooth GPU-frame-paced animation & breathing cursor plugin (`pawsh.motion`).
+//! Toggleable smooth GPU-frame-paced animation & low-end PC performance plugin (`pawsh.motion`).
 //!
-//! When enabled, supplies a smooth [`MotionPolicy`] with cubic/quintic easing curves and
-//! a 30fps sine-breathing cursor (respecting both OS and config `reduce_motion`).
+//! Contributes:
+//! - [`MotionPolicy`] provider (`provide_motion_policy` & `provide_motion_policy_for(os_reduce_motion)`)
+//! - `Motion` Preferences tab (`Appearance` group, priority `35`) with 5 presets
+//!   (`Ultra`, `Balanced`, `Low-End PC`, `Minimal`, `Off`), live interactive preview sandbox,
+//!   OS reduced-motion mode, speed multiplier, FPS cap, and granular low-end toggles
+//! - Command Palette actions (`Cycle Motion Preset`, `Toggle Low-End PC Motion Mode`,
+//!   `Toggle Reduce Motion`, `Toggle Breathing Cursor`, `Open Motion Settings`)
+//! - `--reduce-motion` and `--motion-preset` startup CLI flags
+//!
 //! When disabled, Core automatically falls back to [`MotionPolicy::instant()`] (0ms snaps,
 //! zero animation-frame requests, low-power `530ms` binary cursor blink).
 
-pub mod curves;
 pub mod i18n;
+pub mod settings_tab;
 
-pub use curves::{
-    CURSOR_BINARY_TICK, CURSOR_BREATHING_TICK, DURATION_FAST, DURATION_MODAL, DURATION_PANEL,
-    DURATION_POPOVER, animate_fade_in, animate_modal_enter, animate_popover_enter,
-    animate_tab_enter, binary_cursor_blink, cursor_opacity, ease_in_out_cubic, ease_out_cubic,
-    ease_out_quint, spring_soft,
+pub use pawsh_motion::{
+    CURSOR_BINARY_TICK, CURSOR_BREATHING_TICK, EasingCurve, MotionPolicy, MotionPreset,
+    MotionSettings, ReducedMotionMode, binary_cursor_blink, cursor_breathing_opacity,
+    detect_os_reduce_motion, ease_in_out_cubic, ease_out_cubic, ease_out_quint,
 };
 
-use gpui::{App, Window};
+use gpui::{AnyElement, App, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HostAction, PawshPlugin, PluginActivateContext, PluginCapabilities,
-    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    CommandId, CommandSpec, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
+    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
+    PluginResult, SettingsTabDescriptor,
 };
-use pawsh_ui::{IconName, MotionPolicy, UiPlugin, WorkspaceRenderView};
-use serde::{Deserialize, Serialize};
+use pawsh_ui::{IconName, UiPlugin, WorkspaceRenderView};
+use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 /// Canonical plugin identifier for Pawsh's Motion plugin.
 pub const PLUGIN_ID: &str = "pawsh.motion";
 
-/// Command ID toggling `reduce_motion` inside `[plugins.settings."pawsh.motion"]`.
+/// Preferences tab slug contributed to Core's Appearance section.
+pub const TAB_MOTION: &str = "motion";
+
+/// Command ID cycling through `Ultra -> Balanced -> Low-End -> Minimal -> Off`.
+pub const CMD_CYCLE_PRESET: &str = "pawsh.motion.cycle_preset";
+
+/// Command ID toggling directly between `Low-End PC` and the previous preset.
+pub const CMD_TOGGLE_LOW_END: &str = "pawsh.motion.toggle_low_end";
+
+/// Command ID toggling `AlwaysReduce` vs `FollowSystem` inside `[plugins.settings."pawsh.motion"]`.
 pub const CMD_TOGGLE_REDUCE_MOTION: &str = "pawsh.motion.toggle_reduce_motion";
 
-/// Command ID toggling smooth sine-breathing cursor vs binary blink.
+/// Command ID toggling smooth sine-breathing cursor vs low-power binary blink.
 pub const CMD_TOGGLE_CURSOR_BREATHING: &str = "pawsh.motion.toggle_cursor_breathing";
 
-/// Persisted plugin configuration stored under `[plugins.settings."pawsh.motion"]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MotionConfig {
-    /// When `true`, forces instant 0ms transitions and solid/static cursor even while active.
-    pub reduce_motion: bool,
-    /// When `true` (default), uses smooth 30fps sine-breathing cursor opacity (`0.20..=1.0`).
-    /// When `false`, uses low-power `530ms` binary blink while keeping panel/modal transitions.
-    pub smooth_cursor_breathing: bool,
-}
+/// Command ID opening Preferences directly on the `Motion` tab.
+pub const CMD_OPEN_SETTINGS: &str = "pawsh.motion.open_settings";
 
-impl Default for MotionConfig {
-    fn default() -> Self {
-        Self {
-            reduce_motion: false,
-            smooth_cursor_breathing: true,
+/// Backward-compatible alias for [`MotionSettings`].
+pub type MotionConfig = MotionSettings;
+
+/// Deserializes [`MotionSettings`] from a raw plugin TOML table, normalizing legacy v1
+/// `reduce_motion = true` configs and clamping out-of-range values cleanly.
+#[must_use]
+pub fn motion_settings_from_toml(raw: Option<&toml::Value>) -> MotionSettings {
+    let Some(value) = raw else {
+        return MotionSettings::default();
+    };
+    match value.clone().try_into::<MotionSettings>() {
+        Ok(cfg) => cfg.clamped(),
+        Err(err) => {
+            tracing::warn!(?err, "invalid pawsh.motion config; using defaults");
+            MotionSettings::default()
         }
     }
 }
 
-impl MotionConfig {
-    /// Deserializes [`MotionConfig`] from a raw plugin TOML table, falling back to defaults on error.
-    pub fn from_toml(raw: Option<&toml::Value>) -> Self {
-        let Some(value) = raw else {
-            return Self::default();
-        };
-        match value.clone().try_into::<Self>() {
-            Ok(cfg) => cfg,
-            Err(err) => {
-                tracing::warn!(?err, "invalid pawsh.motion config; using defaults");
-                Self::default()
-            }
-        }
-    }
+/// Serializes [`MotionSettings`] into a [`toml::Value`] for [`HostAction::SavePluginConfig`].
+#[must_use]
+pub fn motion_settings_to_toml(settings: &MotionSettings) -> toml::Value {
+    let normalized = settings.clamped();
+    toml::Value::try_from(&normalized).unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
+}
 
-    /// Serializes this configuration into a [`toml::Value`] for [`HostAction::SavePluginConfig`].
-    pub fn to_toml(&self) -> toml::Value {
-        toml::Value::try_from(self).unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
-    }
-
-    /// Builds the active [`MotionPolicy`] respecting `reduce_motion` and cursor breathing settings.
-    pub fn to_motion_policy(&self) -> MotionPolicy {
-        if self.reduce_motion {
-            return MotionPolicy::instant();
-        }
-        let (cursor_tick_interval, cursor_curve): (_, fn(f32) -> f32) =
-            if self.smooth_cursor_breathing {
-                (CURSOR_BREATHING_TICK, cursor_opacity)
-            } else {
-                (CURSOR_BINARY_TICK, binary_cursor_blink)
-            };
-        MotionPolicy {
-            enabled: true,
-            fast_duration: DURATION_FAST,
-            popover_duration: DURATION_POPOVER,
-            modal_duration: DURATION_MODAL,
-            panel_duration: DURATION_PANEL,
-            smooth_cursor_breathing: self.smooth_cursor_breathing,
-            cursor_tick_interval,
-            panel_easing: ease_out_cubic,
-            modal_easing: ease_out_quint,
-            cursor_curve,
-        }
+/// Resolves the effective [`MotionPolicy`] displayed by the `Motion` Preferences tab,
+/// respecting host-level Core overrides (such as `[ui].reduce_motion = true`) when the
+/// workbench has disabled motion globally.
+#[must_use]
+pub fn resolve_settings_tab_policy(
+    settings: &MotionSettings,
+    os_reduce_motion: bool,
+    host_motion: &MotionPolicy,
+    host_reduce_motion: bool,
+) -> MotionPolicy {
+    if host_reduce_motion && !host_motion.enabled {
+        *host_motion
+    } else {
+        MotionPolicy::from_settings(settings, os_reduce_motion)
     }
 }
 
 /// Returns the default smooth [`MotionPolicy`] supplied when `pawsh.motion` is active.
+#[must_use]
 pub fn smooth_motion_policy() -> MotionPolicy {
-    MotionConfig::default().to_motion_policy()
+    MotionPolicy::from_settings(&MotionSettings::default(), false)
 }
 
-#[derive(Default)]
+/// Transient interactive state driving the Live Preview Sandbox inside the `Motion` tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MotionPreviewState {
+    pub toggle_on: bool,
+    pub segment_idx: usize,
+    pub replay_epoch: u64,
+}
+
+/// Plugin-private UI messages dispatched via [`HostAction::plugin_message`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MotionMessage {
+    ApplyPreset(MotionPreset),
+    ResetDefaults,
+    SetReducedMotionMode(ReducedMotionMode),
+    SetDurationScale(f32),
+    SetMaxFps(Option<u16>),
+    SetSpringsEnabled(bool),
+    SetControlTransitions(bool),
+    SetPageTransitions(bool),
+    SetPageSlideMotion(bool),
+    SetStaggerEnabled(bool),
+    SetPanelAnimations(bool),
+    SetOverlayAnimations(bool),
+    SetOobeSimplified(bool),
+    SetAnimatedShadows(bool),
+    SetSmoothCursorBreathing(bool),
+    PreviewToggleSwitch,
+    PreviewSelectSegment(usize),
+    PreviewReplay,
+}
+
 struct MotionSharedState {
     active: bool,
-    config: MotionConfig,
+    settings: MotionSettings,
+    last_non_low_end_preset: MotionPreset,
+    os_reduce_motion: bool,
+    preview: MotionPreviewState,
+}
+
+impl Default for MotionSharedState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            settings: MotionSettings::default(),
+            last_non_low_end_preset: MotionPreset::Balanced,
+            os_reduce_motion: false,
+            preview: MotionPreviewState::default(),
+        }
+    }
 }
 
 impl MotionSharedState {
     fn activate_with(&mut self, raw: Option<&toml::Value>) {
-        self.config = MotionConfig::from_toml(raw);
+        self.settings = motion_settings_from_toml(raw);
+        if self.settings.preset != MotionPreset::LowEnd {
+            self.last_non_low_end_preset = self.settings.preset;
+        }
+        self.os_reduce_motion = detect_os_reduce_motion();
         self.active = true;
     }
 
@@ -122,15 +168,157 @@ impl MotionSharedState {
         self.active = false;
     }
 
-    fn policy(&self) -> Option<MotionPolicy> {
-        self.active.then(|| self.config.to_motion_policy())
+    fn policy_for(&self, os_reduce_motion: bool) -> Option<MotionPolicy> {
+        self.active
+            .then(|| MotionPolicy::from_settings(&self.settings, os_reduce_motion))
+    }
+
+    fn apply_cli_flag(&mut self, flag: &str, value: Option<&str>) -> bool {
+        match flag {
+            "--reduce-motion" => {
+                self.settings.reduced_motion_mode = ReducedMotionMode::AlwaysReduce;
+                true
+            }
+            "--motion-preset" => {
+                if let Some(raw) = value
+                    && let Some(preset) = MotionPreset::from_slug(raw)
+                {
+                    if preset != MotionPreset::LowEnd {
+                        self.last_non_low_end_preset = preset;
+                    }
+                    self.settings.apply_preset(preset);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn apply_message(&mut self, msg: MotionMessage) -> (bool, bool) {
+        let mut persist = false;
+        let mut appearance_changed = false;
+
+        match msg {
+            MotionMessage::ApplyPreset(preset) => {
+                if preset != MotionPreset::LowEnd {
+                    self.last_non_low_end_preset = preset;
+                }
+                self.settings.apply_preset(preset);
+                self.preview.replay_epoch = self.preview.replay_epoch.saturating_add(1);
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::ResetDefaults => {
+                self.settings = MotionSettings::default();
+                self.last_non_low_end_preset = MotionPreset::Balanced;
+                self.preview.replay_epoch = self.preview.replay_epoch.saturating_add(1);
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetReducedMotionMode(mode) => {
+                if self.settings.reduced_motion_mode != mode {
+                    self.settings.reduced_motion_mode = mode;
+                    persist = true;
+                    appearance_changed = true;
+                }
+            }
+            MotionMessage::SetDurationScale(scale) => {
+                let mut next = self.settings.clone();
+                if next.preset == MotionPreset::Off {
+                    next.preset = MotionPreset::Balanced;
+                }
+                next.duration_scale = scale;
+                let clamped = next.clamped();
+                if (self.settings.duration_scale - clamped.duration_scale).abs() > 1e-3
+                    || self.settings.preset != clamped.preset
+                {
+                    self.settings = clamped;
+                    persist = true;
+                    appearance_changed = true;
+                }
+            }
+            MotionMessage::SetMaxFps(cap) => {
+                let mut next = self.settings.clone();
+                next.max_fps = cap;
+                let clamped = next.clamped();
+                if self.settings.max_fps != clamped.max_fps {
+                    self.settings = clamped;
+                    persist = true;
+                    appearance_changed = true;
+                }
+            }
+            MotionMessage::SetSpringsEnabled(v) => {
+                self.settings.springs_enabled = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetControlTransitions(v) => {
+                self.settings.control_transitions = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetPageTransitions(v) => {
+                self.settings.page_transitions = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetPageSlideMotion(v) => {
+                self.settings.page_slide_motion = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetStaggerEnabled(v) => {
+                self.settings.stagger_enabled = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetPanelAnimations(v) => {
+                self.settings.panel_animations = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetOverlayAnimations(v) => {
+                self.settings.overlay_animations = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetOobeSimplified(v) => {
+                self.settings.oobe_simplified = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetAnimatedShadows(v) => {
+                self.settings.animated_shadows = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetSmoothCursorBreathing(v) => {
+                self.settings.smooth_cursor_breathing = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::PreviewToggleSwitch => {
+                self.preview.toggle_on = !self.preview.toggle_on;
+            }
+            MotionMessage::PreviewSelectSegment(idx) => {
+                self.preview.segment_idx = idx.min(2);
+            }
+            MotionMessage::PreviewReplay => {
+                self.preview.replay_epoch = self.preview.replay_epoch.saturating_add(1);
+            }
+        }
+
+        (persist, appearance_changed)
     }
 }
 
 fn plugin_capabilities() -> PluginCapabilities {
     PluginCapabilities::MOTION_EFFECTS
+        | PluginCapabilities::SETTINGS_UI
         | PluginCapabilities::COMMANDS
         | PluginCapabilities::CONFIG_STORAGE
+        | PluginCapabilities::CLI_FLAGS
 }
 
 /// Creates a paired `(Box<dyn PawshPlugin>, Box<dyn UiPlugin>)` for `pawsh.motion`
@@ -145,7 +333,7 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
     )
 }
 
-/// Zero-UI lifecycle plugin owning manifest, commands, and persisted config for `pawsh.motion`.
+/// Zero-UI lifecycle plugin owning manifest, CLI flags, commands, and persisted config for `pawsh.motion`.
 pub struct MotionPlugin {
     shared: Arc<RwLock<MotionSharedState>>,
 }
@@ -156,7 +344,7 @@ impl PawshPlugin for MotionPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Smooth Motion",
             version: env!("CARGO_PKG_VERSION"),
-            description: "GPU-frame-paced drawer/modal easing curves and sine-breathing cursor animations.",
+            description: "GPU-frame-paced animations, spring physics, and low-end PC performance presets.",
             author: "Pawsh",
             category: PluginCategory::Appearance,
             capabilities: plugin_capabilities(),
@@ -167,6 +355,16 @@ impl PawshPlugin for MotionPlugin {
 
     fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
         ctx.register_translations(i18n::BUNDLES);
+        ctx.register_cli_flag(
+            "--reduce-motion",
+            false,
+            "Force reduced motion (instant 0ms transitions) for this session",
+        )?;
+        ctx.register_cli_flag(
+            "--motion-preset",
+            true,
+            "Override animation preset (ultra | balanced | low_end | minimal | off)",
+        )?;
         Ok(())
     }
 
@@ -174,6 +372,26 @@ impl PawshPlugin for MotionPlugin {
         if let Ok(mut guard) = self.shared.write() {
             guard.activate_with(ctx.raw_config());
         }
+        ctx.register_command(
+            CommandSpec::new(CMD_CYCLE_PRESET, PLUGIN_ID, "Cycle Motion Preset")
+                .with_description(
+                    "Cycle animation performance preset (Ultra -> Balanced -> Low-End -> Minimal -> Off)",
+                )
+                .with_category("Appearance")
+                .with_icon(IconName::Sparkles.asset_path()),
+        )?;
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_TOGGLE_LOW_END,
+                PLUGIN_ID,
+                "Toggle Low-End PC Motion Mode",
+            )
+            .with_description(
+                "Quickly switch between Low-End PC (30 FPS fade-only) and your previous preset",
+            )
+            .with_category("Appearance")
+            .with_icon(IconName::Sparkles.asset_path()),
+        )?;
         ctx.register_command(
             CommandSpec::new(CMD_TOGGLE_REDUCE_MOTION, PLUGIN_ID, "Toggle Reduce Motion")
                 .with_description("Switch between smooth animations and instant 0ms transitions")
@@ -190,6 +408,14 @@ impl PawshPlugin for MotionPlugin {
             .with_category("Appearance")
             .with_icon(IconName::Sparkles.asset_path()),
         )?;
+        ctx.register_command(
+            CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Motion Settings")
+                .with_description(
+                    "Open Preferences directly to the Motion & Low-End PC Performance tab",
+                )
+                .with_category("Appearance")
+                .with_icon(IconName::Sparkles.asset_path()),
+        )?;
         Ok(())
     }
 
@@ -202,14 +428,37 @@ impl PawshPlugin for MotionPlugin {
 
     fn on_config_changed(&mut self, config: &toml::Value) {
         if let Ok(mut guard) = self.shared.write() {
-            guard.config = MotionConfig::from_toml(Some(config));
+            guard.settings = motion_settings_from_toml(Some(config));
+            if guard.settings.preset != MotionPreset::LowEnd {
+                guard.last_non_low_end_preset = guard.settings.preset;
+            }
         }
+    }
+
+    fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+        if let HostEvent::CliFlag { flag, value } = event
+            && let Ok(mut guard) = self.shared.write()
+            && guard.apply_cli_flag(flag, value.as_deref())
+        {
+            return vec![HostAction::NotifyAppearanceChanged];
+        }
+        Vec::new()
     }
 }
 
-/// GPUI 0.3 UI companion plugin providing [`MotionPolicy`] and motion commands.
+/// GPUI 0.3 UI companion plugin providing [`MotionPolicy`], the `Motion` Settings tab,
+/// live preview sandbox, CLI override support, and motion commands.
 pub struct MotionUiPlugin {
     shared: Arc<RwLock<MotionSharedState>>,
+}
+
+impl MotionUiPlugin {
+    fn save_config_action(settings: &MotionSettings) -> HostAction {
+        HostAction::SavePluginConfig {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            config: motion_settings_to_toml(settings),
+        }
+    }
 }
 
 impl UiPlugin for MotionUiPlugin {
@@ -221,6 +470,10 @@ impl UiPlugin for MotionUiPlugin {
         plugin_capabilities()
     }
 
+    fn priority(&self) -> i32 {
+        35
+    }
+
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
@@ -228,7 +481,9 @@ impl UiPlugin for MotionUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
-        if let Ok(mut guard) = self.shared.write() {
+        if let Ok(mut guard) = self.shared.write()
+            && !guard.active
+        {
             guard.activate_with(config);
         }
         vec![HostAction::NotifyAppearanceChanged]
@@ -241,8 +496,79 @@ impl UiPlugin for MotionUiPlugin {
         vec![HostAction::NotifyAppearanceChanged]
     }
 
+    fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+        vec![SettingsTabDescriptor {
+            id: TAB_MOTION.to_string(),
+            owner: PluginId::from(PLUGIN_ID),
+            label: pawsh_core::t("motion.tab.title").into_owned(),
+            icon_path: Some(IconName::Sparkles.asset_path().to_string()),
+            priority: 35,
+        }]
+    }
+
+    fn render_settings_tab(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &pawsh_ui::HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_MOTION {
+            return None;
+        }
+        let guard = self.shared.read().ok()?;
+        let settings = guard.settings.clone();
+        let preview = guard.preview.clone();
+        let os_reduce_motion = guard.os_reduce_motion;
+        drop(guard);
+
+        let effective_policy = resolve_settings_tab_policy(
+            &settings,
+            os_reduce_motion,
+            view.motion,
+            view.reduce_motion,
+        );
+        Some(settings_tab::render_motion_tab(
+            &settings,
+            &preview,
+            effective_policy,
+            os_reduce_motion,
+            view.i18n.as_ref(),
+            view.theme.as_ref(),
+            sink,
+        ))
+    }
+
     fn provide_motion_policy(&self) -> Option<MotionPolicy> {
-        self.shared.read().ok().and_then(|g| g.policy())
+        self.shared
+            .read()
+            .ok()
+            .and_then(|g| g.policy_for(g.os_reduce_motion))
+    }
+
+    fn provide_motion_policy_for(&self, os_reduce_motion: bool) -> Option<MotionPolicy> {
+        if let Ok(mut guard) = self.shared.write() {
+            guard.os_reduce_motion = os_reduce_motion;
+            return guard.policy_for(os_reduce_motion);
+        }
+        self.shared
+            .read()
+            .ok()
+            .and_then(|g| g.policy_for(os_reduce_motion))
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        if let HostEvent::CliFlag { flag, value } = event
+            && let Ok(mut guard) = self.shared.write()
+            && guard.apply_cli_flag(flag, value.as_deref())
+        {
+            return vec![HostAction::NotifyAppearanceChanged];
+        }
+        Vec::new()
     }
 
     fn handle_command(
@@ -252,34 +578,95 @@ impl UiPlugin for MotionUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
+        if command_id.as_str() == CMD_OPEN_SETTINGS {
+            return vec![
+                HostAction::ClosePopover,
+                HostAction::OpenSettingsTab(TAB_MOTION.to_string()),
+            ];
+        }
+
         let Ok(mut guard) = self.shared.write() else {
             return Vec::new();
         };
+
         match command_id.as_str() {
-            CMD_TOGGLE_REDUCE_MOTION => {
-                guard.config.reduce_motion = !guard.config.reduce_motion;
-                let config = guard.config.to_toml();
+            CMD_CYCLE_PRESET => {
+                let next = guard.settings.preset.next();
+                if next != MotionPreset::LowEnd {
+                    guard.last_non_low_end_preset = next;
+                }
+                guard.settings.apply_preset(next);
                 vec![
-                    HostAction::SavePluginConfig {
-                        plugin_id: PluginId::from(PLUGIN_ID),
-                        config,
-                    },
+                    Self::save_config_action(&guard.settings),
+                    HostAction::NotifyAppearanceChanged,
+                ]
+            }
+            CMD_TOGGLE_LOW_END => {
+                if guard.settings.matched_preset() == Some(MotionPreset::LowEnd) {
+                    let restore = if guard.last_non_low_end_preset == MotionPreset::LowEnd {
+                        MotionPreset::Balanced
+                    } else {
+                        guard.last_non_low_end_preset
+                    };
+                    guard.settings.apply_preset(restore);
+                } else {
+                    if guard.settings.preset != MotionPreset::LowEnd {
+                        guard.last_non_low_end_preset = guard.settings.preset;
+                    }
+                    guard.settings.apply_preset(MotionPreset::LowEnd);
+                }
+                vec![
+                    Self::save_config_action(&guard.settings),
+                    HostAction::NotifyAppearanceChanged,
+                ]
+            }
+            CMD_TOGGLE_REDUCE_MOTION => {
+                let next_mode =
+                    if guard.settings.reduced_motion_mode == ReducedMotionMode::AlwaysReduce {
+                        ReducedMotionMode::FollowSystem
+                    } else {
+                        ReducedMotionMode::AlwaysReduce
+                    };
+                guard.settings.reduced_motion_mode = next_mode;
+                vec![
+                    Self::save_config_action(&guard.settings),
                     HostAction::NotifyAppearanceChanged,
                 ]
             }
             CMD_TOGGLE_CURSOR_BREATHING => {
-                guard.config.smooth_cursor_breathing = !guard.config.smooth_cursor_breathing;
-                let config = guard.config.to_toml();
+                guard.settings.smooth_cursor_breathing = !guard.settings.smooth_cursor_breathing;
                 vec![
-                    HostAction::SavePluginConfig {
-                        plugin_id: PluginId::from(PLUGIN_ID),
-                        config,
-                    },
+                    Self::save_config_action(&guard.settings),
                     HostAction::NotifyAppearanceChanged,
                 ]
             }
             _ => Vec::new(),
         }
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        let Ok(action) = msg.downcast::<MotionMessage>() else {
+            return Vec::new();
+        };
+        let Ok(mut guard) = self.shared.write() else {
+            return Vec::new();
+        };
+        let (persist, appearance_changed) = guard.apply_message(*action);
+        let mut actions = Vec::new();
+        if persist {
+            actions.push(Self::save_config_action(&guard.settings));
+        }
+        if appearance_changed {
+            actions.push(HostAction::NotifyAppearanceChanged);
+        } else {
+            actions.push(HostAction::NotifyPluginUi);
+        }
+        actions
     }
 }
 
@@ -291,66 +678,189 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn easing_curves_hit_exact_endpoints() {
-        for f in [
-            ease_out_cubic,
-            ease_out_quint,
-            ease_in_out_cubic,
-            spring_soft,
-        ] {
-            assert!((f(0.0) - 0.0).abs() < 1e-4);
-            assert!((f(1.0) - 1.0).abs() < 1e-4);
-            assert!(f(0.5) > 0.45 && f(0.5) <= 1.05);
-        }
-    }
+    fn presets_and_provide_motion_policy_for_honor_os_reduce_motion() {
+        let (domain, ui) = create_plugin();
+        let mut host = PluginHost::new();
+        let id = host.register(domain).unwrap();
 
-    #[test]
-    fn cursor_opacity_breathes_smoothly_and_starts_solid() {
-        assert!((cursor_opacity(0.0) - 1.0).abs() < 1e-4);
-        let trough = cursor_opacity(0.53);
-        assert!(
-            (0.19..=0.25).contains(&trough),
-            "unexpected trough {trough}"
+        // Inactive initially -> None (Core uses MotionPolicy::instant()).
+        assert!(ui.provide_motion_policy().is_none());
+        assert!(ui.provide_motion_policy_for(false).is_none());
+
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
         );
-        assert!((cursor_opacity(1.06) - 1.0).abs() < 1e-3);
+        assert!(host.is_active(&id));
+
+        // Normal OS -> Balanced preset enabled with springs.
+        let p_normal = ui.provide_motion_policy_for(false).expect("active policy");
+        assert!(p_normal.enabled);
+        assert!(p_normal.allows_springs());
+        assert!(!p_normal.effective_reduced_motion());
+
+        // OS reduce_motion == true with default FollowSystem -> instant policy.
+        let p_os_reduced = ui.provide_motion_policy_for(true).expect("active policy");
+        assert!(!p_os_reduced.enabled);
+        assert!(p_os_reduced.effective_reduced_motion());
+
+        // Switch to IgnoreSystem -> animations stay active even when OS reports reduced motion.
+        let mut ignore = MotionSettings::from_preset(MotionPreset::LowEnd);
+        ignore.reduced_motion_mode = ReducedMotionMode::IgnoreSystem;
+        host.notify_config_changed(&id, &motion_settings_to_toml(&ignore));
+
+        let p_low = ui.provide_motion_policy_for(true).expect("low-end policy");
+        assert!(p_low.enabled);
+        assert_eq!(p_low.max_fps(), Some(30.0));
+        assert!(!p_low.allows_springs());
+        assert!(!p_low.should_animate_oobe_slide());
+        assert!(!p_low.allows_smooth_cursor());
     }
 
     #[test]
-    fn motion_policy_respects_reduce_motion_and_breathing_toggle() {
-        let smooth = MotionConfig::default().to_motion_policy();
-        assert!(smooth.enabled);
-        assert!(smooth.smooth_cursor_breathing);
-        assert_eq!(smooth.panel_duration, DURATION_PANEL);
-        assert_eq!(smooth.modal_duration, DURATION_MODAL);
-        assert_eq!(smooth.popover_duration, DURATION_POPOVER);
-        assert_eq!(smooth.fast_duration, DURATION_FAST);
-        assert_eq!(smooth.cursor_tick_interval, CURSOR_BREATHING_TICK);
-        assert!((smooth.cursor_opacity_at(0.0, false) - 1.0).abs() < 1e-4);
-        assert!(smooth.cursor_opacity_at(0.53, false) > 0.18);
-        // OS reduce_motion always locks cursor solid at 1.0.
-        assert_eq!(smooth.cursor_opacity_at(0.53, true), 1.0);
+    fn legacy_v1_reduce_motion_config_migrates_seamlessly() {
+        let legacy: toml::Value = toml::from_str(
+            r"
+reduce_motion = true
+smooth_cursor_breathing = false
+",
+        )
+        .unwrap();
 
-        // Config-level reduce_motion produces instant policy (0ms, disabled).
-        let reduced = MotionConfig {
-            reduce_motion: true,
-            smooth_cursor_breathing: true,
-        }
-        .to_motion_policy();
-        assert!(!reduced.enabled);
-        assert!(reduced.panel_duration.is_zero());
-        assert_eq!(reduced.cursor_tick_interval, CURSOR_BINARY_TICK);
+        let parsed = motion_settings_from_toml(Some(&legacy));
+        assert_eq!(parsed.reduced_motion_mode, ReducedMotionMode::AlwaysReduce);
+        assert!(!parsed.smooth_cursor_breathing);
+        let policy = MotionPolicy::from_settings(&parsed, false);
+        assert!(!policy.enabled);
+        assert!(policy.effective_reduced_motion());
 
-        // Smooth transitions enabled, binary cursor blink chosen.
-        let binary_cursor = MotionConfig {
-            reduce_motion: false,
-            smooth_cursor_breathing: false,
+        let legacy_binary: toml::Value = toml::from_str(
+            r"
+reduce_motion = false
+smooth_cursor_breathing = false
+",
+        )
+        .unwrap();
+        let parsed_bin = motion_settings_from_toml(Some(&legacy_binary));
+        let bin_policy = MotionPolicy::from_settings(&parsed_bin, false);
+        assert!(bin_policy.enabled);
+        assert!(!bin_policy.allows_smooth_cursor());
+        assert_eq!(bin_policy.cursor_tick_interval, CURSOR_BINARY_TICK);
+    }
+
+    #[test]
+    fn cli_flags_register_and_apply_preset_and_reduce_motion_overrides() {
+        let (domain, _ui) = create_plugin();
+        let mut host = PluginHost::new();
+        let _ = host.register(domain).unwrap();
+
+        // Registered CLI flags at init()
+        let flags: Vec<&str> = host.cli_flags().iter().map(|f| f.flag).collect();
+        assert!(flags.contains(&"--reduce-motion"));
+        assert!(flags.contains(&"--motion-preset"));
+
+        // Direct domain plugin `on_host_event` handling for CLI flags.
+        let (mut domain2, ui2) = create_plugin();
+        {
+            let shared_state = &mut MotionSharedState::default();
+            shared_state.activate_with(None);
+            assert!(shared_state.apply_cli_flag("--motion-preset", Some("low-end")));
+            assert_eq!(shared_state.settings.preset, MotionPreset::LowEnd);
+            assert_eq!(shared_state.settings.max_fps, Some(30));
+            assert!(shared_state.apply_cli_flag("--reduce-motion", None));
+            assert_eq!(
+                shared_state.settings.reduced_motion_mode,
+                ReducedMotionMode::AlwaysReduce
+            );
+            assert!(!shared_state.apply_cli_flag("--unknown-flag", Some("x")));
         }
-        .to_motion_policy();
-        assert!(binary_cursor.enabled);
-        assert!(!binary_cursor.smooth_cursor_breathing);
-        assert_eq!(binary_cursor.cursor_tick_interval, CURSOR_BINARY_TICK);
-        assert_eq!(binary_cursor.cursor_opacity_at(0.0, false), 1.0);
-        assert_eq!(binary_cursor.cursor_opacity_at(0.60, false), 0.0);
+        let emitted = domain2.on_host_event(&HostEvent::CliFlag {
+            flag: "--motion-preset".to_string(),
+            value: Some("minimal".to_string()),
+        });
+        assert!(
+            emitted
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+        );
+        let _ = ui2;
+    }
+
+    #[test]
+    fn lifecycle_commands_and_settings_tab_metadata() {
+        let (domain, ui) = create_plugin();
+        let mut host = PluginHost::new();
+        let id = host.register(domain).unwrap();
+
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, TAB_MOTION);
+        assert_eq!(tabs[0].priority, 35);
+        assert_eq!(tabs[0].owner, id);
+        assert_eq!(
+            tabs[0].icon_path.as_deref(),
+            Some(IconName::Sparkles.asset_path())
+        );
+
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
+        for cmd in [
+            CMD_CYCLE_PRESET,
+            CMD_TOGGLE_LOW_END,
+            CMD_TOGGLE_REDUCE_MOTION,
+            CMD_TOGGLE_CURSOR_BREATHING,
+            CMD_OPEN_SETTINGS,
+        ] {
+            assert!(
+                host.commands().get(&CommandId::from(cmd)).is_some(),
+                "missing expected command {cmd}"
+            );
+        }
+
+        // Deactivate purges commands and drops motion policy back to None.
+        host.deactivate_plugin(&id).unwrap();
+        assert!(!host.is_active(&id));
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_CYCLE_PRESET))
+                .is_none()
+        );
+        assert!(ui.provide_motion_policy_for(false).is_none());
+    }
+
+    #[test]
+    fn shared_state_messages_update_settings_and_preview_cleanly() {
+        let mut state = MotionSharedState::default();
+        state.activate_with(None);
+
+        let (persist, changed) =
+            state.apply_message(MotionMessage::ApplyPreset(MotionPreset::LowEnd));
+        assert!(persist && changed);
+        assert_eq!(state.settings.matched_preset(), Some(MotionPreset::LowEnd));
+        assert_eq!(state.settings.max_fps, Some(30));
+
+        let (persist, changed) = state.apply_message(MotionMessage::SetDurationScale(1.25));
+        assert!(persist && changed);
+        assert_eq!(state.settings.matched_preset(), None); // Custom override
+
+        let (persist, changed) = state.apply_message(MotionMessage::PreviewToggleSwitch);
+        assert!(!persist && !changed);
+        assert!(state.preview.toggle_on);
+
+        let (persist, changed) = state.apply_message(MotionMessage::PreviewSelectSegment(2));
+        assert!(!persist && !changed);
+        assert_eq!(state.preview.segment_idx, 2);
+
+        let prev_epoch = state.preview.replay_epoch;
+        let (persist, changed) = state.apply_message(MotionMessage::PreviewReplay);
+        assert!(!persist && !changed);
+        assert_eq!(state.preview.replay_epoch, prev_epoch + 1);
+
+        let (persist, changed) = state.apply_message(MotionMessage::ResetDefaults);
+        assert!(persist && changed);
+        assert_eq!(state.settings, MotionSettings::default());
     }
 
     #[test]
@@ -369,56 +879,10 @@ mod tests {
         assert_eq!(p.lerp(420.0, 0.0), 0.0);
         assert!(!p.is_animating());
 
-        // Switching policy to instant snaps cleanly without animation.
         p.sync_policy(&MotionPolicy::instant());
         p.set_open(false);
         assert!(!p.is_visible());
         assert!(!p.is_animating());
-    }
-
-    #[test]
-    fn lifecycle_activate_deactivate_toggles_provided_policy_and_commands() {
-        let (domain, ui) = create_plugin();
-        let mut host = PluginHost::new();
-        let id = host.register(domain).unwrap();
-        assert_eq!(id.as_str(), PLUGIN_ID);
-
-        // Inactive initially -> provides None (Core uses MotionPolicy::instant()).
-        assert!(ui.provide_motion_policy().is_none());
-
-        host.activate_configured(
-            &pawsh_plugin_api::PluginsConfig::default(),
-            &PathBuf::from("/tmp"),
-        );
-        assert!(host.is_active(&id));
-        assert!(
-            host.commands()
-                .get(&CommandId::from(CMD_TOGGLE_REDUCE_MOTION))
-                .is_some()
-        );
-        let policy = ui.provide_motion_policy().expect("active motion policy");
-        assert!(policy.enabled);
-
-        // Config change to reduce_motion updates policy live.
-        host.notify_config_changed(
-            &id,
-            &MotionConfig {
-                reduce_motion: true,
-                smooth_cursor_breathing: true,
-            }
-            .to_toml(),
-        );
-        assert!(!ui.provide_motion_policy().unwrap().enabled);
-
-        // Deactivate purges commands and drops motion policy back to None.
-        host.deactivate_plugin(&id).unwrap();
-        assert!(!host.is_active(&id));
-        assert!(
-            host.commands()
-                .get(&CommandId::from(CMD_TOGGLE_REDUCE_MOTION))
-                .is_none()
-        );
-        assert!(ui.provide_motion_policy().is_none());
     }
 
     #[test]
@@ -445,7 +909,176 @@ mod tests {
         let mut host = PluginHost::new();
         host.register(domain).unwrap();
         assert_eq!(host.i18n().t("motion.plugin.name"), "Smooth Motion");
+        assert_eq!(host.i18n().t("motion.tab.title"), "Motion");
         host.i18n().set_locale(pawsh_core::Locale::ZhCn);
         assert_eq!(host.i18n().t("motion.plugin.name"), "平滑动效");
+        assert_eq!(host.i18n().t("motion.tab.title"), "动效");
+    }
+
+    struct MotionTabRenderHarness {
+        settings: MotionSettings,
+        preview: MotionPreviewState,
+        os_reduce_motion: bool,
+    }
+
+    impl gpui::Render for MotionTabRenderHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let reg = pawsh_core::I18nRegistry::new();
+            reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+            let i18n_snap = reg.snapshot();
+            let theme = pawsh_ui::ResolvedTheme::core_default();
+            let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+            let policy = MotionPolicy::from_settings(&self.settings, self.os_reduce_motion);
+            settings_tab::render_motion_tab(
+                &self.settings,
+                &self.preview,
+                policy,
+                self.os_reduce_motion,
+                &i18n_snap,
+                &theme,
+                &sink,
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn motion_settings_tab_renders_cleanly_across_presets_and_handles_messages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{px, size};
+
+        for (preset, os_reduced) in [
+            (MotionPreset::Ultra, false),
+            (MotionPreset::LowEnd, false),
+            (MotionPreset::Balanced, true),
+            (MotionPreset::Off, false),
+        ] {
+            let window = cx.open_window(size(px(620.0), px(900.0)), move |_, _| {
+                MotionTabRenderHarness {
+                    settings: MotionSettings::from_preset(preset),
+                    preview: MotionPreviewState::default(),
+                    os_reduce_motion: os_reduced,
+                }
+            });
+            cx.run_until_parked();
+
+            // Verify Off / OS-reduced states schedule zero animation frames.
+            if preset == MotionPreset::Off || os_reduced {
+                let frames = window
+                    .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                assert_eq!(
+                    frames, 0,
+                    "expected 0 frames for {preset:?} / os={os_reduced}"
+                );
+            }
+        }
+
+        // Verify UiPlugin::handle_message emits SavePluginConfig + NotifyAppearanceChanged
+        // for settings mutations and NotifyPluginUi-only for sandbox interactions.
+        let (_domain, mut ui) = create_plugin();
+        let window = cx.open_window(size(px(400.0), px(300.0)), |_, _| gpui::Empty);
+        let actions = window
+            .update(cx, |_, window, cx| {
+                let mut out = ui.on_activate(None, Path::new("/tmp"), window, cx);
+                out.extend(ui.handle_message(
+                    Box::new(MotionMessage::ApplyPreset(MotionPreset::LowEnd)),
+                    window,
+                    cx,
+                ));
+                out
+            })
+            .unwrap();
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+        );
+        assert_eq!(
+            ui.provide_motion_policy_for(false).unwrap().preset,
+            MotionPreset::LowEnd
+        );
+
+        let preview_actions = window
+            .update(cx, |_, window, cx| {
+                ui.handle_message(Box::new(MotionMessage::PreviewReplay), window, cx)
+            })
+            .unwrap();
+        assert!(
+            preview_actions
+                .iter()
+                .all(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+
+        // Verify UiPlugin::handle_event handles CLI flags live (the path workbench uses).
+        let cli_actions = window
+            .update(cx, |_, window, cx| {
+                ui.handle_event(
+                    &HostEvent::CliFlag {
+                        flag: "--motion-preset".to_string(),
+                        value: Some("minimal".to_string()),
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .unwrap();
+        assert!(
+            cli_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+        );
+        assert_eq!(
+            ui.provide_motion_policy_for(false).unwrap().preset,
+            MotionPreset::Minimal
+        );
+
+        let reduce_cli = window
+            .update(cx, |_, window, cx| {
+                ui.handle_event(
+                    &HostEvent::CliFlag {
+                        flag: "--reduce-motion".to_string(),
+                        value: None,
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .unwrap();
+        assert!(
+            reduce_cli
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+        );
+        assert!(!ui.provide_motion_policy_for(false).unwrap().enabled);
+    }
+
+    #[test]
+    fn settings_tab_policy_honors_core_reduce_motion_override() {
+        let ultra = MotionSettings::from_preset(MotionPreset::Ultra);
+
+        // Normal host motion -> resolves from plugin settings.
+        let active_host = MotionPolicy::ultra();
+        let resolved = resolve_settings_tab_policy(&ultra, false, &active_host, false);
+        assert!(resolved.enabled);
+        assert!(resolved.allows_springs());
+
+        // Core `[ui].reduce_motion = Some(true)` forces host `MotionPolicy::instant()` + `view.reduce_motion = true`
+        // even when plugin settings are `Ultra` and `os_reduce_motion == false` (or `IgnoreSystem`).
+        let mut ignore_os = ultra;
+        ignore_os.reduced_motion_mode = ReducedMotionMode::IgnoreSystem;
+        let instant_host = MotionPolicy::instant();
+        let overridden = resolve_settings_tab_policy(&ignore_os, false, &instant_host, true);
+        assert!(!overridden.enabled);
+        assert!(overridden.effective_reduced_motion());
     }
 }

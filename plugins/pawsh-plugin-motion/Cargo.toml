@@ -4,16 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Toggleable smooth GPU-frame-paced animations, easing curves, and sine-breathing cursor plugin for Pawsh"
+description = "Toggleable smooth GPU-frame-paced animations, low-end PC performance presets, and Motion Preferences tab plugin for Pawsh"
 
 [dependencies]
 gpui.workspace = true
 pawsh-core.workspace = true
+pawsh-motion.workspace = true
 pawsh-plugin-api.workspace = true
 pawsh-ui.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
