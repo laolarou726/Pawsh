@@ -1,9 +1,13 @@
 //! Configuration, runtime state, formatting helpers, and OSC 133 shell integration snippets
 //! for `pawsh.command_blocks`.
 
+use crate::shell_config::{
+    AutoConfigureReport, ProfileIntegrationStatus, ShellProfileEnv, ShellProfileTarget,
+    discover_all_targets,
+};
 use pawsh_core::{CommandBlockId, Osc133Marker, SessionId};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const fn default_true() -> bool {
     true
@@ -54,44 +58,109 @@ impl ShellKind {
     pub const fn integration_snippet(self) -> &'static str {
         match self {
             Self::Bash => {
-                r#"# Pawsh OSC 133 Command Blocks & OSC 7 CWD (Bash)
-__pawsh_preexec() { printf '\e]133;C\a'; }
-__pawsh_precmd() {
-  local ec=$?
-  printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;A\a' "$ec" "$HOSTNAME" "$PWD"
-}
-trap '__pawsh_preexec' DEBUG
-PROMPT_COMMAND="__pawsh_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
-PS1="${PS1}\[\e]133;B\a\]""#
+                r#"if [[ $- == *i* && -z "${__pawsh_osc133_loaded:-}" ]]; then
+  __pawsh_osc133_loaded=1
+  __pawsh_initialized=0
+  __pawsh_at_prompt=0
+  __pawsh_preexec() {
+    if [[ "$__pawsh_at_prompt" == "1" && "${BASH_COMMAND}" != *__pawsh_* ]]; then
+      __pawsh_at_prompt=0
+      printf '\e]133;C\a'
+    fi
+  }
+  __pawsh_precmd() {
+    local ec=$?
+    __pawsh_at_prompt=0
+    if [[ "$__pawsh_initialized" == "1" ]]; then
+      printf '\e]133;D;%s\a' "$ec"
+    fi
+    __pawsh_initialized=1
+    printf '\e]7;file://%s%s\a\e]133;A\a' "${HOSTNAME:-localhost}" "$PWD"
+  }
+  __pawsh_ready() { __pawsh_at_prompt=1; }
+  trap '__pawsh_preexec' DEBUG
+  __pawsh_pc="${PROMPT_COMMAND%;}"
+  __pawsh_pc="${__pawsh_pc#;}"
+  PROMPT_COMMAND="__pawsh_precmd${__pawsh_pc:+;$__pawsh_pc};__pawsh_ready"
+  unset __pawsh_pc
+  if [[ "$PS1" != *"133;B"* ]]; then
+    PS1="${PS1}\[\e]133;B\a\]"
+  fi
+fi"#
             }
             Self::Zsh => {
-                r#"# Pawsh OSC 133 Command Blocks & OSC 7 CWD (Zsh)
-__pawsh_precmd() {
-  local ec=$?
-  print -Pn "\e]133;D;${ec}\a\e]7;file://${HOST}${PWD}\a\e]133;A\a"
-}
-__pawsh_preexec() { print -Pn "\e]133;C\a"; }
-autoload -Uz add-zsh-hook
-add-zsh-hook precmd __pawsh_precmd
-add-zsh-hook preexec __pawsh_preexec
-PROMPT="${PROMPT}%{\e]133;B\a%}""#
+                r#"if [[ -o interactive && -z "${__pawsh_osc133_loaded:-}" ]]; then
+  __pawsh_osc133_loaded=1
+  __pawsh_initialized=0
+  __pawsh_precmd() {
+    local ec=$?
+    if [[ "$__pawsh_initialized" == "1" ]]; then
+      builtin printf '\e]133;D;%s\a' "$ec"
+    fi
+    __pawsh_initialized=1
+    builtin printf '\e]7;file://%s%s\a\e]133;A\a' "${HOST:-localhost}" "$PWD"
+  }
+  __pawsh_preexec() {
+    builtin printf '\e]133;C\a'
+  }
+  autoload -Uz add-zsh-hook
+  add-zsh-hook precmd __pawsh_precmd
+  add-zsh-hook preexec __pawsh_preexec
+  if [[ "$PROMPT" != *"133;B"* ]]; then
+    PROMPT="${PROMPT}%{\e]133;B\a%}"
+  fi
+fi"#
             }
             Self::Fish => {
-                r"# Pawsh OSC 133 Command Blocks & OSC 7 CWD (Fish)
-function __pawsh_prompt --on-event fish_prompt
-  printf '\e]133;D;%d\a\e]7;file://%s%s\a\e]133;A\a' $status (hostname) $PWD
-end
-function __pawsh_preexec --on-event fish_preexec
-  printf '\e]133;C\a'
+                r"if status is-interactive; and not set -q __pawsh_osc133_loaded
+  set -g __pawsh_osc133_loaded 1
+  function __pawsh_postexec --on-event fish_postexec
+    printf '\e]133;D;%d\a' $status
+  end
+  function __pawsh_prompt --on-event fish_prompt
+    printf '\e]7;file://%s%s\a\e]133;A\a' (hostname) $PWD
+  end
+  function __pawsh_preexec --on-event fish_preexec
+    printf '\e]133;C\a'
+  end
 end"
             }
             Self::PowerShell => {
-                r#"# Pawsh OSC 133 Command Blocks & OSC 7 CWD (PowerShell)
-function global:prompt {
-  $ec = if ($?) { 0 } else { if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 } }
-  $e = [char]27; $bel = [char]7
-  $loc = $executionContext.SessionState.Path.CurrentLocation.ProviderPath
-  "$e]133;D;$ec$bel$e]7;file:///$($loc -replace '\\','/')$bel$e]133;A$belPS $loc>$e]133;B$bel "
+                r#"if (-not $global:__pawshOsc133Loaded) {
+  $global:__pawshOsc133Loaded = $true
+  $global:__pawshOriginalPrompt = $function:prompt
+  $global:__pawshPromptReady = $false
+  function global:prompt {
+    $ok = $?
+    $lastCode = $global:LASTEXITCODE
+    $e = [char]27; $bel = [char]7
+    $osc = ""
+    if ($global:__pawshPromptReady) {
+      $ec = if ($ok) { 0 } elseif ($null -ne $lastCode -and $lastCode -ne 0) { $lastCode } else { 1 }
+      $osc += "$e]133;D;$ec$bel"
+    }
+    $global:__pawshPromptReady = $true
+    $loc = $executionContext.SessionState.Path.CurrentLocation
+    if ($loc.Provider.Name -eq "FileSystem") {
+      $osc += "$e]7;file:///$($loc.ProviderPath -replace '\\','/')$bel"
+    }
+    $osc += "$e]133;A$bel"
+    [Console]::Write($osc)
+    $global:LASTEXITCODE = $lastCode
+    $inner = if ($global:__pawshOriginalPrompt) { & $global:__pawshOriginalPrompt } else { "PS $($loc.Path)> " }
+    $global:LASTEXITCODE = $lastCode
+    "$inner$e]133;B$bel"
+  }
+  if (Test-Path Function:\PSConsoleHostReadLine) {
+    $global:__pawshOriginalReadLine = $function:PSConsoleHostReadLine
+    function global:PSConsoleHostReadLine {
+      $line = & $global:__pawshOriginalReadLine
+      if (-not [string]::IsNullOrWhiteSpace($line)) {
+        [Console]::Write("$([char]27)]133;C$([char]7)")
+      }
+      return $line
+    }
+  }
 }"#
             }
         }
@@ -144,6 +213,22 @@ impl CommandBlocksConfig {
     }
 }
 
+/// Semantic severity for the most recent shell auto-configure feedback banner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoConfigFeedbackKind {
+    Success,
+    Info,
+    Error,
+}
+
+/// Last auto-configure / remove action feedback displayed inside the settings tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoConfigFeedback {
+    pub kind: AutoConfigFeedbackKind,
+    pub report: AutoConfigureReport,
+    pub was_remove: bool,
+}
+
 /// Plugin-private UI messages routed through [`pawsh_plugin_api::HostAction::PluginMessage`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandBlocksMessage {
@@ -156,6 +241,11 @@ pub enum CommandBlocksMessage {
     SetShowRunningIndicator(bool),
     SelectShell(ShellKind),
     CopyShellSnippet(ShellKind),
+    AutoConfigureShell(ShellKind),
+    AutoConfigureAllDetected,
+    RemoveShellIntegration(ShellKind),
+    RefreshShellProfiles,
+    OpenNewLocalTab,
     ResetDefaults,
 }
 
@@ -166,6 +256,9 @@ pub struct CommandBlocksState {
     pub config: CommandBlocksConfig,
     pub selected_shell: ShellKind,
     pub last_copied_shell: Option<ShellKind>,
+    pub profiles_scanned: bool,
+    pub profile_targets: Vec<ShellProfileTarget>,
+    pub last_feedback: Option<AutoConfigFeedback>,
     pub latest_block_by_session: HashMap<SessionId, (CommandBlockId, Osc133Marker)>,
 }
 
@@ -176,6 +269,9 @@ impl Default for CommandBlocksState {
             config: CommandBlocksConfig::default(),
             selected_shell: default_platform_shell(),
             last_copied_shell: None,
+            profiles_scanned: false,
+            profile_targets: Vec::new(),
+            last_feedback: None,
             latest_block_by_session: HashMap::new(),
         }
     }
@@ -189,7 +285,75 @@ impl CommandBlocksState {
 
     pub fn deactivate(&mut self) {
         self.active = false;
+        self.profiles_scanned = false;
+        self.profile_targets.clear();
+        self.last_feedback = None;
         self.latest_block_by_session.clear();
+    }
+
+    pub fn refresh_profiles_with(&mut self, env: &ShellProfileEnv) {
+        self.profile_targets = discover_all_targets(env);
+        self.profiles_scanned = true;
+    }
+
+    pub fn targets_for_shell(&self, shell: ShellKind) -> Vec<&ShellProfileTarget> {
+        self.profile_targets
+            .iter()
+            .filter(|t| t.shell == shell)
+            .collect()
+    }
+
+    pub fn aggregate_shell_status(&self, shell: ShellKind) -> ProfileIntegrationStatus {
+        let targets = self.targets_for_shell(shell);
+        if targets.is_empty() {
+            return ProfileIntegrationStatus::FileMissing;
+        }
+        if targets
+            .iter()
+            .any(|t| t.status == ProfileIntegrationStatus::Outdated)
+        {
+            return ProfileIntegrationStatus::Outdated;
+        }
+        if targets
+            .iter()
+            .all(|t| t.status == ProfileIntegrationStatus::Configured)
+        {
+            return ProfileIntegrationStatus::Configured;
+        }
+        if targets.iter().all(|t| t.status.is_configured())
+            && targets
+                .iter()
+                .any(|t| t.status == ProfileIntegrationStatus::ManualDetected)
+        {
+            return ProfileIntegrationStatus::ManualDetected;
+        }
+        if targets
+            .iter()
+            .any(|t| t.status == ProfileIntegrationStatus::NotConfigured)
+        {
+            return ProfileIntegrationStatus::NotConfigured;
+        }
+        ProfileIntegrationStatus::FileMissing
+    }
+
+    /// Returns `(configured_shells, total_detected_shells)` counting unique detected [`ShellKind`]s.
+    pub fn detected_summary(&self) -> (usize, usize) {
+        let mut detected_shells = HashSet::new();
+        for target in &self.profile_targets {
+            if target.shell_detected {
+                detected_shells.insert(target.shell);
+            }
+        }
+        let configured = detected_shells
+            .iter()
+            .filter(|&&shell| {
+                self.profile_targets
+                    .iter()
+                    .filter(|t| t.shell == shell && t.shell_detected)
+                    .all(|t| t.status.is_configured())
+            })
+            .count();
+        (configured, detected_shells.len())
     }
 
     pub fn record_block_event(
@@ -207,7 +371,7 @@ impl CommandBlocksState {
     }
 }
 
-const fn default_platform_shell() -> ShellKind {
+pub(crate) const fn default_platform_shell() -> ShellKind {
     #[cfg(target_os = "windows")]
     {
         ShellKind::PowerShell

@@ -6,13 +6,17 @@
 
 pub mod i18n;
 pub mod overlay;
+pub mod shell_config;
 pub mod state;
 
 mod settings_tab;
 
+pub use shell_config::{
+    AutoConfigureReport, ProfileIntegrationStatus, ShellProfileEnv, ShellProfileTarget,
+};
 pub use state::{
-    CommandBlocksConfig, CommandBlocksMessage, CommandBlocksState, ShellKind, format_duration_ms,
-    format_utc_hms,
+    AutoConfigFeedback, AutoConfigFeedbackKind, CommandBlocksConfig, CommandBlocksMessage,
+    CommandBlocksState, ShellKind, format_duration_ms, format_utc_hms,
 };
 
 use gpui::{AnyElement, App, Window};
@@ -32,6 +36,7 @@ pub const PLUGIN_ID: &str = "pawsh.command_blocks";
 pub const TAB_COMMAND_BLOCKS: &str = "command_blocks";
 pub const CMD_TOGGLE_BLOCKS: &str = "command_blocks.toggle";
 pub const CMD_OPEN_SETTINGS: &str = "command_blocks.open_settings";
+pub const CMD_AUTO_CONFIGURE: &str = "command_blocks.auto_configure";
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::PANE_OVERLAY_UI
     .union(PluginCapabilities::SETTINGS_UI)
@@ -97,6 +102,18 @@ impl PawshPlugin for CommandBlocksPlugin {
                 .with_category("Terminal")
                 .with_icon(IconName::Terminal.asset_path()),
         )?;
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_AUTO_CONFIGURE,
+                PLUGIN_ID,
+                "Auto-Configure Shell Integration (OSC 133)",
+            )
+            .with_description(
+                "Detect local shells and install Pawsh's OSC 133 command block integration automatically",
+            )
+            .with_category("Terminal")
+            .with_icon(IconName::Sparkles.asset_path()),
+        )?;
         Ok(())
     }
 
@@ -144,8 +161,45 @@ impl CommandBlocksUiPlugin {
         }
     }
 
+    fn feedback_from_report(report: AutoConfigureReport, was_remove: bool) -> AutoConfigFeedback {
+        let kind = if report.error_count() > 0 {
+            AutoConfigFeedbackKind::Error
+        } else if report.any_changed() {
+            AutoConfigFeedbackKind::Success
+        } else {
+            AutoConfigFeedbackKind::Info
+        };
+        AutoConfigFeedback {
+            kind,
+            report,
+            was_remove,
+        }
+    }
+
     /// Pure message handler usable both from GPUI `handle_message` and headless unit tests.
     pub fn process_message(&self, msg: &CommandBlocksMessage) -> Vec<HostAction> {
+        let needs_env = matches!(
+            msg,
+            CommandBlocksMessage::AutoConfigureShell(_)
+                | CommandBlocksMessage::AutoConfigureAllDetected
+                | CommandBlocksMessage::RemoveShellIntegration(_)
+                | CommandBlocksMessage::RefreshShellProfiles
+        );
+        if needs_env {
+            let env = ShellProfileEnv::detect_host();
+            self.process_message_with_env(msg, &env)
+        } else {
+            let env = ShellProfileEnv::default();
+            self.process_message_with_env(msg, &env)
+        }
+    }
+
+    /// Testable message handler accepting an explicit [`ShellProfileEnv`].
+    pub fn process_message_with_env(
+        &self,
+        msg: &CommandBlocksMessage,
+        env: &ShellProfileEnv,
+    ) -> Vec<HostAction> {
         let mut guard = self.shared.write();
         match *msg {
             CommandBlocksMessage::SetEnabled(v) => guard.config.enabled = v,
@@ -172,6 +226,33 @@ impl CommandBlocksUiPlugin {
                     HostAction::NotifyPluginUi,
                 ];
             }
+            CommandBlocksMessage::AutoConfigureShell(shell) => {
+                guard.selected_shell = shell;
+                let report = shell_config::configure_shell(shell, env);
+                guard.last_feedback = Some(Self::feedback_from_report(report, false));
+                guard.refresh_profiles_with(env);
+                return vec![HostAction::NotifyPluginUi];
+            }
+            CommandBlocksMessage::AutoConfigureAllDetected => {
+                let report = shell_config::configure_all_detected(env);
+                guard.last_feedback = Some(Self::feedback_from_report(report, false));
+                guard.refresh_profiles_with(env);
+                return vec![HostAction::NotifyPluginUi];
+            }
+            CommandBlocksMessage::RemoveShellIntegration(shell) => {
+                guard.selected_shell = shell;
+                let report = shell_config::remove_shell(shell, env);
+                guard.last_feedback = Some(Self::feedback_from_report(report, true));
+                guard.refresh_profiles_with(env);
+                return vec![HostAction::NotifyPluginUi];
+            }
+            CommandBlocksMessage::RefreshShellProfiles => {
+                guard.refresh_profiles_with(env);
+                return vec![HostAction::NotifyPluginUi];
+            }
+            CommandBlocksMessage::OpenNewLocalTab => {
+                return vec![HostAction::CloseSettings, HostAction::OpenLocalTab];
+            }
             CommandBlocksMessage::ResetDefaults => {
                 guard.config = CommandBlocksConfig::default();
             }
@@ -182,12 +263,33 @@ impl CommandBlocksUiPlugin {
 
     /// Pure command handler usable without a live GPUI window.
     pub fn dispatch_command(&self, command_id: &CommandId) -> Vec<HostAction> {
+        if command_id.as_str() == CMD_AUTO_CONFIGURE {
+            let env = ShellProfileEnv::detect_host();
+            self.dispatch_command_with_env(command_id, &env)
+        } else {
+            let env = ShellProfileEnv::default();
+            self.dispatch_command_with_env(command_id, &env)
+        }
+    }
+
+    /// Testable command handler accepting an explicit [`ShellProfileEnv`].
+    pub fn dispatch_command_with_env(
+        &self,
+        command_id: &CommandId,
+        env: &ShellProfileEnv,
+    ) -> Vec<HostAction> {
         match command_id.as_str() {
             CMD_TOGGLE_BLOCKS => {
                 let next = !self.shared.read().config.enabled;
-                self.process_message(&CommandBlocksMessage::SetEnabled(next))
+                self.process_message_with_env(&CommandBlocksMessage::SetEnabled(next), env)
             }
             CMD_OPEN_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_COMMAND_BLOCKS.to_string())],
+            CMD_AUTO_CONFIGURE => {
+                let mut actions = self
+                    .process_message_with_env(&CommandBlocksMessage::AutoConfigureAllDetected, env);
+                actions.push(HostAction::OpenSettingsTab(TAB_COMMAND_BLOCKS.to_string()));
+                actions
+            }
             _ => Vec::new(),
         }
     }
@@ -292,7 +394,19 @@ impl UiPlugin for CommandBlocksUiPlugin {
         if tab_id != TAB_COMMAND_BLOCKS {
             return None;
         }
-        let snapshot = self.shared.read().clone();
+        let snapshot = {
+            let needs_scan = !self.shared.read().profiles_scanned;
+            if needs_scan {
+                let env = ShellProfileEnv::detect_host();
+                let mut guard = self.shared.write();
+                if !guard.profiles_scanned {
+                    guard.refresh_profiles_with(&env);
+                }
+                guard.clone()
+            } else {
+                self.shared.read().clone()
+            }
+        };
         Some(settings_tab::render_settings_tab(&snapshot, view, sink))
     }
 
@@ -384,8 +498,125 @@ mod tests {
         for shell in ShellKind::ALL {
             let snippet = shell.integration_snippet();
             assert!(snippet.contains("133;A"), "{} missing 133;A", shell.label());
+            assert!(snippet.contains("133;C"), "{} missing 133;C", shell.label());
             assert!(snippet.contains("133;D"), "{} missing 133;D", shell.label());
+            if shell != ShellKind::Fish {
+                assert!(snippet.contains("133;B"), "{} missing 133;B", shell.label());
+            }
         }
+    }
+
+    #[test]
+    fn activate_skips_eager_profile_scan_and_auto_configure_messages_work() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "pawsh-cmd-blocks-lib-{}-{nanos}",
+            std::process::id()
+        ));
+        let bin_dir = root.join("bin");
+        let home_dir = root.join("home");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&home_dir).unwrap();
+        std::fs::write(bin_dir.join("bash"), "").unwrap();
+
+        let env = ShellProfileEnv {
+            home_dir: Some(home_dir.clone()),
+            documents_dir: Some(root.join("docs")),
+            xdg_config_home: None,
+            zdotdir: None,
+            path_dirs: vec![bin_dir],
+            is_windows: false,
+            program_files: None,
+            program_files_x86: None,
+            local_app_data: None,
+            system_root: None,
+        };
+
+        let shared = Arc::new(RwLock::new(CommandBlocksState::default()));
+        let mut domain = CommandBlocksPlugin {
+            shared: Arc::clone(&shared),
+        };
+        let ui = CommandBlocksUiPlugin {
+            shared: Arc::clone(&shared),
+        };
+
+        let mut host = PluginHost::new();
+        host.register(Box::new(CommandBlocksPlugin {
+            shared: Arc::clone(&shared),
+        }))
+        .unwrap();
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
+
+        // Zero eager disk I/O on construction/activation.
+        assert!(!shared.read().profiles_scanned);
+        assert_eq!(shared.read().profile_targets, [] as [ShellProfileTarget; 0]);
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_AUTO_CONFIGURE))
+                .is_some()
+        );
+
+        // Refresh scans targets lazily.
+        let actions =
+            ui.process_message_with_env(&CommandBlocksMessage::RefreshShellProfiles, &env);
+        assert!(matches!(actions.as_slice(), [HostAction::NotifyPluginUi]));
+        assert!(shared.read().profiles_scanned);
+        assert_eq!(shared.read().detected_summary(), (0, 1));
+
+        // Command palette auto-configure installs Bash & opens Settings tab.
+        let cmd_actions = ui.dispatch_command_with_env(&CommandId::from(CMD_AUTO_CONFIGURE), &env);
+        assert_eq!(cmd_actions.len(), 2);
+        assert!(matches!(cmd_actions[0], HostAction::NotifyPluginUi));
+        assert!(matches!(
+            &cmd_actions[1],
+            HostAction::OpenSettingsTab(tab) if tab == TAB_COMMAND_BLOCKS
+        ));
+        assert_eq!(shared.read().detected_summary(), (1, 1));
+        assert_eq!(
+            shared.read().last_feedback.as_ref().map(|f| f.kind),
+            Some(AutoConfigFeedbackKind::Success)
+        );
+        assert!(home_dir.join(".bashrc").is_file());
+
+        // Per-shell remove cleans up the managed block.
+        let rm_actions = ui.process_message_with_env(
+            &CommandBlocksMessage::RemoveShellIntegration(ShellKind::Bash),
+            &env,
+        );
+        assert!(matches!(
+            rm_actions.as_slice(),
+            [HostAction::NotifyPluginUi]
+        ));
+        assert_eq!(shared.read().detected_summary(), (0, 1));
+        assert_eq!(
+            shared.read().aggregate_shell_status(ShellKind::Bash),
+            ProfileIntegrationStatus::NotConfigured
+        );
+
+        // OpenNewLocalTab closes settings and opens a local tab.
+        let open_actions =
+            ui.process_message_with_env(&CommandBlocksMessage::OpenNewLocalTab, &env);
+        assert!(matches!(
+            open_actions.as_slice(),
+            [HostAction::CloseSettings, HostAction::OpenLocalTab]
+        ));
+
+        // Deactivate resets scanned cache and feedback.
+        domain
+            .deactivate(&mut PluginDeactivateContext {
+                plugin_id: PluginId::from(PLUGIN_ID),
+            })
+            .unwrap();
+        assert!(!shared.read().profiles_scanned);
+        assert_eq!(shared.read().profile_targets, [] as [ShellProfileTarget; 0]);
+        assert!(shared.read().last_feedback.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

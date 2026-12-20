@@ -3,13 +3,17 @@
 use crate::state::{CommandBlocksConfig, format_duration_ms, format_utc_hms};
 use gpui::{
     AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    SharedString, Styled, div, px,
 };
 use pawsh_core::{CommandBlockState, CommandBlockVisualSpan};
 use pawsh_plugin_api::HostAction;
+use pawsh_ui::components::{
+    Badge, Button, ButtonVariant, ControlSize, Divider, IconButton, StatusDot, Tone,
+};
+use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, PaneOverlayContext, ResolvedTheme, WorkspaceRenderView,
-    render_icon, rgb_to_hsla,
+    rgb_to_hsla,
 };
 use std::rc::Rc;
 
@@ -41,7 +45,6 @@ pub fn render_command_blocks_overlay(
     let theme = view.theme.as_ref();
     let line_height = ctx.line_height.max(10.0);
     let padding = ctx.padding.max(0.0);
-    let pane_id_u64 = ctx.pane_id.as_u64();
     let mut elements = Vec::with_capacity(ctx.visible_blocks.len() * 2);
 
     for block in ctx.visible_blocks {
@@ -98,27 +101,16 @@ pub fn render_command_blocks_overlay(
         }
 
         elements.push(render_block_action_pill(
-            pane_id_u64,
-            block,
-            top_px,
-            padding,
-            accent,
-            config,
-            ctx,
-            view,
-            sink,
+            block, top_px, accent, config, ctx, view, sink,
         ));
     }
 
     elements
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_block_action_pill(
-    pane_id_u64: u64,
     block: &CommandBlockVisualSpan,
     top_px: f32,
-    padding: f32,
     accent: Hsla,
     config: &CommandBlocksConfig,
     ctx: &PaneOverlayContext<'_>,
@@ -126,6 +118,11 @@ fn render_block_action_pill(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = *view.motion;
+    let pane_id_u64 = ctx.pane_id.as_u64();
+    let padding = ctx.padding.max(0.0);
+
     let pill_bg = rgb_to_hsla(
         theme.palette.colors.elevated,
         if theme.palette.is_light { 0.94 } else { 0.90 },
@@ -133,11 +130,9 @@ fn render_block_action_pill(
     let pill_border = if block.collapsed {
         accent
     } else {
-        theme.subtle_border
+        ct.border_subtle
     };
-    let hover_bg = theme.control_hover_bg;
-    let text_color = theme.text;
-    let muted_color = theme.text_muted;
+    let muted_color = ct.text_muted;
 
     let pane_w = f32::from(ctx.pane_bounds.size.width);
     let show_action_labels = pane_w <= 1.0 || pane_w >= 560.0;
@@ -153,21 +148,19 @@ fn render_block_action_pill(
             "cmd-block-pill-{pane_id_u64}-{}",
             block.id.0
         )))
-        .absolute()
-        .top(px((top_px + 1.0).max(2.0)))
-        .right(px((padding + 10.0).max(18.0)))
         .max_w(px(max_pill_w))
-        .h(px(21.0))
+        .h(px(if show_action_labels { 24.0 } else { 22.0 }))
         .px(px(6.0))
-        .rounded(px(6.0))
+        .rounded(px(ct.radius_sm))
         .overflow_hidden()
         .whitespace_nowrap()
         .bg(pill_bg)
         .border_1()
         .border_color(pill_border)
+        .shadow(ct.control_shadow())
         .flex()
         .items_center()
-        .gap(px(5.0))
+        .gap(px(4.0))
         .text_size(px(10.5))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -187,33 +180,30 @@ fn render_block_action_pill(
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .text_color(theme.accent)
+                    .text_color(ct.accent)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(theme.accent),
+                        StatusDot::from_tone(Tone::Accent, ct)
+                            .size(6.0)
+                            .pulsing(
+                                SharedString::from(format!(
+                                    "cmd-block-run-dot-{pane_id_u64}-{}",
+                                    block.id.0
+                                )),
+                                true,
+                            )
+                            .motion(motion),
                     )
                     .child(view.t("command_blocks.badge.running").into_owned()),
             );
         }
         CommandBlockState::Finished { exit_code } if config.show_exit_code => {
-            let (badge_text, badge_color) = match exit_code {
-                Some(0) => ("✓ 0".to_string(), theme.success),
-                Some(code) => (format!("✗ {code}"), theme.danger),
-                None => ("✓".to_string(), theme.success),
+            let (badge_text, tone) = match exit_code {
+                Some(0) => ("✓ 0".to_string(), Tone::Success),
+                Some(code) => (format!("✗ {code}"), Tone::Danger),
+                None => ("✓".to_string(), Tone::Success),
             };
-            pill = pill.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(badge_color)
-                    .child(badge_text),
-            );
+            pill = pill.child(Badge::new(badge_text, ct).tone(tone).size(ControlSize::Xs));
         }
         _ => {}
     }
@@ -250,157 +240,154 @@ fn render_block_action_pill(
             &[("count", &count_str)],
         );
         pill = pill.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(4.0))
-                .rounded(px(4.0))
-                .bg(theme.pill_bg)
-                .text_color(text_color)
-                .font_weight(FontWeight::MEDIUM)
-                .child(collapsed_label),
+            Badge::new(collapsed_label, ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
         );
     }
 
     // Subtle divider before interactive buttons
     pill = pill.child(
         div()
-            .w(px(1.0))
             .h(px(11.0))
             .flex_shrink_0()
-            .bg(theme.divider_hairline),
+            .child(Divider::vertical(ct).margin(0.0)),
     );
 
     // Collapse / Expand toggle button
     let session_id = ctx.session_id;
     let block_id = block.id;
-    let collapse_icon = if block.collapsed {
-        IconName::ChevronRight
-    } else {
-        IconName::ChevronDown
-    };
     let collapse_label = if block.collapsed {
         view.t("command_blocks.action.expand").into_owned()
     } else {
         view.t("command_blocks.action.collapse").into_owned()
     };
+    let toggle_id = SharedString::from(format!("cmd-block-toggle-{pane_id_u64}-{}", block_id.0));
     let sink_toggle = Rc::clone(sink);
-    let mut toggle_btn = div()
-        .id(SharedString::from(format!(
-            "cmd-block-toggle-{pane_id_u64}-{}",
-            block_id.0
-        )))
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .px(px(4.0))
-        .h(px(16.0))
-        .rounded(px(4.0))
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .text_color(muted_color)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).text_color(text_color))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+    let on_toggle = move |window: &mut gpui::Window, cx: &mut gpui::App| {
+        cx.stop_propagation();
+        sink_toggle(
+            HostAction::ToggleCommandBlock {
+                session_id,
+                block_id,
+            },
+            window,
+            cx,
+        );
+    };
+    if show_action_labels {
+        let collapse_icon = if block.collapsed {
+            IconName::ChevronRight
+        } else {
+            IconName::ChevronDown
+        };
+        pill = pill.child(
+            Button::new(toggle_id, collapse_label, ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .icon(collapse_icon)
+                .motion(motion)
+                .on_click(on_toggle),
+        );
+    } else {
+        pill = pill.child(
+            IconButton::new(toggle_id, IconName::ChevronRight, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(18.0)
+                .icon_size(ICON_SM - 2.0)
+                .radius(ct.radius_xs)
+                .rotate_deg(if block.collapsed { 0.0 } else { 90.0 })
+                .animate_rotation(true)
+                .tooltip(collapse_label)
+                .motion(motion)
+                .on_click(on_toggle),
+        );
+    }
+
+    // Copy Cmd & Copy Output buttons
+    if config.show_copy_actions {
+        let copy_cmd_label = view.t("command_blocks.action.copy_cmd").into_owned();
+        let copy_cmd_id =
+            SharedString::from(format!("cmd-block-copy-cmd-{pane_id_u64}-{}", block_id.0));
+        let sink_cmd = Rc::clone(sink);
+        let on_copy_cmd = move |window: &mut gpui::Window, cx: &mut gpui::App| {
             cx.stop_propagation();
-        })
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            sink_toggle(
-                HostAction::ToggleCommandBlock {
+            sink_cmd(
+                HostAction::CopyCommandBlock {
                     session_id,
                     block_id,
+                    copy_output: false,
                 },
                 window,
                 cx,
             );
-        })
-        .child(render_icon(collapse_icon, ICON_SM - 2.0, muted_color).flex_shrink_0());
-    if show_action_labels {
-        toggle_btn = toggle_btn.child(collapse_label);
-    }
-    pill = pill.child(toggle_btn);
-
-    // Copy Cmd & Copy Output buttons
-    if config.show_copy_actions {
-        let sink_cmd = Rc::clone(sink);
-        let copy_cmd_label = view.t("command_blocks.action.copy_cmd").into_owned();
-        let mut copy_cmd_btn = div()
-            .id(SharedString::from(format!(
-                "cmd-block-copy-cmd-{pane_id_u64}-{}",
-                block_id.0
-            )))
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .px(px(4.0))
-            .h(px(16.0))
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .gap(px(3.0))
-            .text_color(muted_color)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg).text_color(text_color))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                sink_cmd(
-                    HostAction::CopyCommandBlock {
-                        session_id,
-                        block_id,
-                        copy_output: false,
-                    },
-                    window,
-                    cx,
-                );
-            })
-            .child(render_icon(IconName::Terminal, ICON_SM - 3.0, muted_color).flex_shrink_0());
+        };
         if show_action_labels {
-            copy_cmd_btn = copy_cmd_btn.child(copy_cmd_label);
+            pill = pill.child(
+                Button::new(copy_cmd_id, copy_cmd_label, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::Terminal)
+                    .motion(motion)
+                    .on_click(on_copy_cmd),
+            );
+        } else {
+            pill = pill.child(
+                IconButton::new(copy_cmd_id, IconName::Terminal, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(18.0)
+                    .icon_size(ICON_SM - 3.0)
+                    .radius(ct.radius_xs)
+                    .tooltip(copy_cmd_label)
+                    .motion(motion)
+                    .on_click(on_copy_cmd),
+            );
         }
-        pill = pill.child(copy_cmd_btn);
 
-        let sink_out = Rc::clone(sink);
         let copy_out_label = view.t("command_blocks.action.copy_output").into_owned();
-        let mut copy_out_btn = div()
-            .id(SharedString::from(format!(
-                "cmd-block-copy-out-{pane_id_u64}-{}",
-                block_id.0
-            )))
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .px(px(4.0))
-            .h(px(16.0))
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .gap(px(3.0))
-            .text_color(muted_color)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg).text_color(text_color))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                sink_out(
-                    HostAction::CopyCommandBlock {
-                        session_id,
-                        block_id,
-                        copy_output: true,
-                    },
-                    window,
-                    cx,
-                );
-            })
-            .child(render_icon(IconName::Copy, ICON_SM - 3.0, muted_color).flex_shrink_0());
+        let copy_out_id =
+            SharedString::from(format!("cmd-block-copy-out-{pane_id_u64}-{}", block_id.0));
+        let sink_out = Rc::clone(sink);
+        let on_copy_out = move |window: &mut gpui::Window, cx: &mut gpui::App| {
+            cx.stop_propagation();
+            sink_out(
+                HostAction::CopyCommandBlock {
+                    session_id,
+                    block_id,
+                    copy_output: true,
+                },
+                window,
+                cx,
+            );
+        };
         if show_action_labels {
-            copy_out_btn = copy_out_btn.child(copy_out_label);
+            pill = pill.child(
+                Button::new(copy_out_id, copy_out_label, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::Copy)
+                    .motion(motion)
+                    .on_click(on_copy_out),
+            );
+        } else {
+            pill = pill.child(
+                IconButton::new(copy_out_id, IconName::Copy, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(18.0)
+                    .icon_size(ICON_SM - 3.0)
+                    .radius(ct.radius_xs)
+                    .tooltip(copy_out_label)
+                    .motion(motion)
+                    .on_click(on_copy_out),
+            );
         }
-        pill = pill.child(copy_out_btn);
     }
 
-    pill.into_any_element()
+    let enter_id = SharedString::from(format!("cmd-block-pill-enter-{pane_id_u64}-{}", block.id.0));
+    div()
+        .absolute()
+        .top(px((top_px + 1.0).max(2.0)))
+        .right(px((padding + 10.0).max(18.0)))
+        .child(pill.motion_enter(enter_id, &motion, TransitionPreset::Fade))
+        .into_any_element()
 }

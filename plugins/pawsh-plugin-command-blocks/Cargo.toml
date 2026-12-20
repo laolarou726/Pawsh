@@ -7,6 +7,7 @@ authors.workspace = true
 description = "OSC 133 semantic command block gutter, collapse/expand, and copy controls plugin for Pawsh"
 
 [dependencies]
+dirs.workspace = true
 gpui.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true
