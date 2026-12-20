@@ -856,6 +856,14 @@ fn render_granular_toggles_section(
             MotionMessage::SetSpringsEnabled(!settings.springs_enabled),
         ))
         .child(make_toggle(
+            "motion-toggle-smooth-scroll",
+            "motion.toggle.smooth_scroll.title",
+            "motion.toggle.smooth_scroll.desc",
+            settings.smooth_scrolling,
+            animations_suppressed,
+            MotionMessage::SetSmoothScrolling(!settings.smooth_scrolling),
+        ))
+        .child(make_toggle(
             "motion-toggle-controls",
             "motion.toggle.controls.title",
             "motion.toggle.controls.desc",

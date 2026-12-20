@@ -45,6 +45,9 @@ pub const CMD_CYCLE_PRESET: &str = "pawsh.motion.cycle_preset";
 /// Command ID toggling directly between `Low-End PC` and the previous preset.
 pub const CMD_TOGGLE_LOW_END: &str = "pawsh.motion.toggle_low_end";
 
+/// Command ID toggling smooth scrolling across UI lists and terminal scrollback.
+pub const CMD_TOGGLE_SMOOTH_SCROLLING: &str = "pawsh.motion.toggle_smooth_scrolling";
+
 /// Command ID toggling `AlwaysReduce` vs `FollowSystem` inside `[plugins.settings."pawsh.motion"]`.
 pub const CMD_TOGGLE_REDUCE_MOTION: &str = "pawsh.motion.toggle_reduce_motion";
 
@@ -120,6 +123,7 @@ pub enum MotionMessage {
     SetDurationScale(f32),
     SetMaxFps(Option<u16>),
     SetSpringsEnabled(bool),
+    SetSmoothScrolling(bool),
     SetControlTransitions(bool),
     SetPageTransitions(bool),
     SetPageSlideMotion(bool),
@@ -250,6 +254,11 @@ impl MotionSharedState {
             }
             MotionMessage::SetSpringsEnabled(v) => {
                 self.settings.springs_enabled = v;
+                persist = true;
+                appearance_changed = true;
+            }
+            MotionMessage::SetSmoothScrolling(v) => {
+                self.settings.smooth_scrolling = v;
                 persist = true;
                 appearance_changed = true;
             }
@@ -388,6 +397,18 @@ impl PawshPlugin for MotionPlugin {
             )
             .with_description(
                 "Quickly switch between Low-End PC (30 FPS fade-only) and your previous preset",
+            )
+            .with_category("Appearance")
+            .with_icon(IconName::Sparkles.asset_path()),
+        )?;
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_TOGGLE_SMOOTH_SCROLLING,
+                PLUGIN_ID,
+                "Toggle Smooth Scrolling",
+            )
+            .with_description(
+                "Switch between smooth spring scrolling and instant step scrolling across the app",
             )
             .with_category("Appearance")
             .with_icon(IconName::Sparkles.asset_path()),
@@ -620,6 +641,13 @@ impl UiPlugin for MotionUiPlugin {
                     HostAction::NotifyAppearanceChanged,
                 ]
             }
+            CMD_TOGGLE_SMOOTH_SCROLLING => {
+                guard.settings.smooth_scrolling = !guard.settings.smooth_scrolling;
+                vec![
+                    Self::save_config_action(&guard.settings),
+                    HostAction::NotifyAppearanceChanged,
+                ]
+            }
             CMD_TOGGLE_REDUCE_MOTION => {
                 let next_mode =
                     if guard.settings.reduced_motion_mode == ReducedMotionMode::AlwaysReduce {
@@ -809,6 +837,7 @@ smooth_cursor_breathing = false
         for cmd in [
             CMD_CYCLE_PRESET,
             CMD_TOGGLE_LOW_END,
+            CMD_TOGGLE_SMOOTH_SCROLLING,
             CMD_TOGGLE_REDUCE_MOTION,
             CMD_TOGGLE_CURSOR_BREATHING,
             CMD_OPEN_SETTINGS,
@@ -844,6 +873,10 @@ smooth_cursor_breathing = false
         let (persist, changed) = state.apply_message(MotionMessage::SetDurationScale(1.25));
         assert!(persist && changed);
         assert_eq!(state.settings.matched_preset(), None); // Custom override
+
+        let (persist, changed) = state.apply_message(MotionMessage::SetSmoothScrolling(true));
+        assert!(persist && changed);
+        assert!(state.settings.smooth_scrolling);
 
         let (persist, changed) = state.apply_message(MotionMessage::PreviewToggleSwitch);
         assert!(!persist && !changed);

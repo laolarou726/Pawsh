@@ -98,6 +98,11 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "toggle.springs.desc",
             "Velocity-preserving damped springs instead of simple ease-out curves",
         ),
+        ("toggle.smooth_scroll.title", "Smooth Scrolling"),
+        (
+            "toggle.smooth_scroll.desc",
+            "Smoothly glide mouse-wheel scrolling across UI lists and terminal scrollback",
+        ),
         ("toggle.controls.title", "Control Micro-Animations"),
         (
             "toggle.controls.desc",
@@ -238,6 +243,11 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "toggle.springs.desc",
             "使用保留速度的阻尼弹簧，关闭后改用轻量缓动曲线",
         ),
+        ("toggle.smooth_scroll.title", "平滑滚动"),
+        (
+            "toggle.smooth_scroll.desc",
+            "为界面列表与终端回滚缓冲区启用顺滑的滚轮插值滚动",
+        ),
         ("toggle.controls.title", "控件微动效"),
         (
             "toggle.controls.desc",
@@ -309,6 +319,14 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "Quickly switch between Low-End PC (30 FPS fade-only) and your previous preset",
         ),
         (
+            "pawsh.motion.toggle_smooth_scrolling.title",
+            "Toggle Smooth Scrolling",
+        ),
+        (
+            "pawsh.motion.toggle_smooth_scrolling.desc",
+            "Switch between smooth spring scrolling and instant step scrolling across the app",
+        ),
+        (
             "pawsh.motion.toggle_reduce_motion.title",
             "Toggle Reduce Motion",
         ),
@@ -345,6 +363,11 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "pawsh.motion.toggle_low_end.desc",
             "在低配优化模式（30 FPS 纯淡变）与先前预设之间快速切换",
+        ),
+        ("pawsh.motion.toggle_smooth_scrolling.title", "切换平滑滚动"),
+        (
+            "pawsh.motion.toggle_smooth_scrolling.desc",
+            "在平滑插值滚动与即时步进滚动之间切换",
         ),
         (
             "pawsh.motion.toggle_reduce_motion.title",
