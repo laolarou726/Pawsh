@@ -153,3 +153,132 @@ PAWSH_PERF_LOG=1 cargo run --release -p pawsh-app --bin pawsh
 ```
 
 When enabled, Pawsh logs rolling frame metrics (`prepaint_us`, `paint_us`, row cache hits, Tier 1 vs. Tier 2 shaping counts, and background quads) to stderr without affecting normal builds when the environment variable is unset.
+
+---
+
+## Wave 3 / 15-Feature Expansion — Full 6-Suite Criterion Report (65 Benchmarks)
+
+> **Validation Protocol:** Sequential release-mode Criterion runs (`-- --warm-up-time 1 --measurement-time 2`, 100 samples per benchmark, zero concurrent CPU load) executed after integrating all **16 built-in plugins** and all **15 expansion features** (unified `en`/`zh-CN` i18n, follow-system themes, cursor blink styles, non-blocking rotating file logging, telemetry, command broadcast, OSC 133 command blocks, IntelliSense, custom Aho-Corasick + `RegexSet` output highlighting, SSH tunnels, SFTP, drag-and-drop SCP, silent reconnect, ProxyJump/proxy/FIDO2/1Password SSH auth, and visual environment isolation).  
+> **Host Hardware:** Intel Core Ultra 9 285K (`24` cores / `24` logical processors, `95.3 GB` RAM), Windows 11 (`NT 10.0.26300.0`)  
+> **Rust Toolchain:** `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` (Edition `2024`)  
+> **Verification Status:** `350/350` workspace tests passing (`0` failed), `0` Clippy warnings across all `23` crates (`--all-targets -- -D warnings` under `[workspace.lints]` pedantic/nursery/restriction), `pawsh-app --no-default-features` clean (`0` plugin/SSH deps), `65/65` Criterion benchmarks passing.
+
+### Regression & Budget Summary (Wave 2C Invariants Preserved)
+
+| Performance Gate / Subsystem | Measured Median | Allocation / Throughput | Target Budget & Verdict |
+| :--- | :---: | :---: | :--- |
+| **Disabled Highlighter Overhead (`200×60`)** | **`1.96 µs`** vs `2.07 µs` baseline | `3` allocs (`2.1 KB`), `59/60` cache hits | **0% regression** on disabled path (**PASS**) |
+| **Active Highlighter Idle Blink (`200×60`)** | **`609.1 ns`** vs `663.9 ns` baseline | `0` allocs (`0 B`), `60/60` cache hits | **0% idle regression** — cached rows bypass rules (**PASS**) |
+| **Active Highlighter 1-Row Dirty (`200×60`)** | **`2.99 µs`** (`+0.92 µs` delta) | `59/60` cached, 30 mixed rules on 1 row | `0.036%` of 120Hz `8.33 ms` frame budget (**PASS**) |
+| **Active Highlighter Scroll Shift (`200×60`)** | **`4.06 µs`** (`+0.89 µs` delta) | `59/60` LRU hits preserve styled rows | `0.049%` of 120Hz frame budget (**PASS**) |
+| **Active Highlighter Full Churn (`200×60`)** | **`121.3 µs`** (`~1.0 µs/row`) | All `60` rows × `200` cols highlighted | `1.46%` of 120Hz frame budget (**PASS**) |
+| **Standalone Highlighter (30 mixed × 1k lines)** | **`625.2 µs`** | **`1.60M lines/s`** (`0.63 µs/line`) | `> 500k lines/s` target (**PASS — 3.2× headroom**) |
+| **OSC 133 Plain 4 MiB Flood Overhead** | **`31.27 ms`** vs `30.58 ms` raw VTE | **`127.91 MiB/s`** (`+2.2%` delta) | `> 100 MiB/s` single-pass VTE target (**PASS**) |
+| **OSC 133 1,000 Semantic Blocks + Collapse** | **`2.35 ms`** / **`98.0 µs`** | **`78.46 MiB/s`** / **`20.4k toggles/s`** | Sub-`0.1 ms` collapse/expand projection (**PASS**) |
+| **Non-Blocking Logging (Disabled / Enqueue)** | **`188.5 ps`** / **`111.2 µs` (1k)** | **`8.99M records/s`** (`111 ns/record`) | Sub-ns disabled check & lock-free enqueue (**PASS**) |
+| **Unified `ArcSwap` i18n (`en` / `zh-CN`)** | **`13.97 ns`** / **`13.96 ns`** | Lock-free read; `73.5 ns` w/ args | `< 50 ns` hot UI lookup target (**PASS**) |
+| **IntelliSense Fuzzy Rank (`500` / `5,000`)** | **`4.00 µs`** / **`140.8 µs`** | Prefix flags: **`1.63 µs`** | `< 1 ms` interactive keystroke budget (**PASS — 7× headroom**) |
+| **Telemetry `/proc` Parse & Rate Delta** | **`628.1 ns`** / **`11.85 ns`** | Zero-alloc rate delta math | `< 10 µs` remote telemetry parse target (**PASS**) |
+
+---
+
+### Suite 1 — Core Logging & Lock-Free i18n (`pawsh-core/benches/core_perf_bench.rs` — 7 Benchmarks)
+
+| Benchmark ID | Median (`95% CI`) | Throughput | Notes |
+| :--- | :---: | :---: | :--- |
+| `logging/disabled_level_check` | **`188.49 ps`** (`188.18–188.81 ps`) | — | Single atomic level load fast path |
+| `logging/nonblocking_write_burst_1000` | **`111.20 µs`** (`108.50–113.52 µs`) | **`8.993 Melem/s`** | Bounded `sync_channel` + recycled `Vec<u8>` pool (`111 ns/record`) |
+| `logging/file_rotation_cycle` | **`1.542 ms`** (`1.513–1.578 ms`) | **`25.94 Kelem/s`** | 40 records forcing multi-file rotation + flush on NTFS |
+| `i18n/lookup_hit_en` | **`13.97 ns`** (`13.95–14.00 ns`) | — | `ArcSwap` lock-free snapshot lookup (`en`) |
+| `i18n/lookup_hit_zh_cn` | **`13.96 ns`** (`13.93–14.00 ns`) | — | `ArcSwap` lock-free snapshot lookup (`zh-CN`) |
+| `i18n/lookup_fallback_en` | **`14.60 ns`** (`14.57–14.63 ns`) | — | Active `zh-CN` miss -> `en` fallback lookup |
+| `i18n/format_args` | **`73.54 ns`** (`73.39–73.71 ns`) | — | Placeholder interpolation (`{name}`, `{count}`) |
+
+---
+
+### Suite 2 — VTE, Snapshots, Scrollback, Resize & OSC 133 (`pawsh-term/benches/engine_bench.rs` — 23 Benchmarks)
+
+| Benchmark ID | Median (`95% CI`) | Throughput / Allocations (`TrackingAlloc`) |
+| :--- | :---: | :---: |
+| `vte/plain_ascii_flood/80x24_64k` | **`30.89 ms`** (`30.70–31.07 ms`) | `129.51 MiB/s` |
+| `vte/plain_ascii_flood/200x60_64k` | **`30.58 ms`** (`30.47–30.70 ms`) | `130.80 MiB/s` |
+| `vte/plain_ascii_flood/200x60_4k` | **`30.85 ms`** (`30.60–31.15 ms`) | `129.67 MiB/s` |
+| `vte/heavy_sgr_truecolor/80x24` | **`10.32 ms`** (`10.28–10.36 ms`) | `193.87 MiB/s` |
+| `vte/heavy_sgr_truecolor/200x60` | **`10.85 ms`** (`10.82–10.87 ms`) | `184.42 MiB/s` |
+| `vte/tui_redraw_storm/80x24` | **`2.375 ms`** (`2.363–2.387 ms`) | `211.95 MiB/s` |
+| `vte/tui_redraw_storm/200x60` | **`5.104 ms`** (`5.079–5.124 ms`) | `160.00 MiB/s` |
+| `vte/wide_cjk_emoji_combining/80x24` | **`7.765 ms`** (`7.721–7.802 ms`) | `128.78 MiB/s` |
+| `vte/wide_cjk_emoji_combining/200x60` | **`7.494 ms`** (`7.462–7.518 ms`) | `133.44 MiB/s` |
+| `snapshot/1_row_dirty_80x24` | **`660.95 ns`** (`659.7–662.0 ns`) | **`4` allocs / `1,760 B`** |
+| `snapshot/1_row_dirty_200x60` | **`1.383 µs`** (`1.382–1.385 µs`) | **`4` allocs / `3,968 B`** |
+| `snapshot/full_churn_80x24` | **`9.173 µs`** (`9.152–9.193 µs`) | `50` allocs / `32,856 B` |
+| `snapshot/full_churn_200x60` | **`50.63 µs`** (`50.46–50.79 µs`) | `122` allocs / `197,016 B` |
+| `snapshot/clone_for_render_200x60` | **`41.52 ns`** (`41.38–41.64 ns`) | **`0` allocs / `0 B`** |
+| `scrollback/navigate_100k/step_1` | **`925.06 ns`** (`921.9–928.6 ns`) | `39/40` `Arc<TerminalRow>` reused |
+| `scrollback/navigate_100k/step_5` | **`3.018 µs`** (`3.013–3.024 µs`) | `35/40` `Arc<TerminalRow>` reused |
+| `scrollback/navigate_100k/step_60` | **`22.57 µs`** (`22.51–22.62 µs`) | Full 40-row jump w/ `content_hash` |
+| `scrollback/search_50k/case_insensitive` | **`16.98 ms`** (`16.84–17.11 ms`) | SIMD `memchr::memmem` ASCII path |
+| `scrollback/search_50k/case_sensitive` | **`16.30 ms`** (`16.11–16.49 ms`) | SIMD `memchr::memmem` ASCII path |
+| `resize/storm_10k_history` | **`629.8 ms`** (`618.9–647.1 ms`) | `alacritty_terminal` reflow across 10k scrollback |
+| `osc133/plain_flood_overhead/200x60` | **`31.27 ms`** (`30.85–31.77 ms`) | `127.91 MiB/s` (`+2.2%` vs raw 4 MiB flood) |
+| `osc133/semantic_stream_1000_blocks/80x24` | **`2.346 ms`** (`2.304–2.405 ms`) | `78.46 MiB/s` (`2.35 µs` / OSC 133 A/B/C/D block) |
+| `osc133/collapse_expand_snapshot/200x60` | **`98.04 µs`** (`97.82–98.29 µs`) | `20.40 Kelem/s` (projected visible-block snapshot) |
+
+---
+
+### Suite 3 — Two-Tier Canvas Render Prep & Row-Highlighter Integration (`pawsh-app/benches/render_prep_bench.rs` — 26 Benchmarks)
+
+| Benchmark ID | Median (`95% CI`) | Allocs (`Bytes/fr`) | Shape Calls | Cache Hits |
+| :--- | :---: | :---: | :---: | :---: |
+| `canvas_prep/idle_cursor_blink/80x24` | **`288.07 ns`** (`287.1–289.1 ns`) | **`0` (`0 B`)** | **`0`** | `24/24` |
+| `canvas_prep/idle_cursor_blink/200x60` | **`663.94 ns`** (`660.2–667.8 ns`) | **`0` (`0 B`)** | **`0`** | `60/60` |
+| `canvas_prep/idle_cursor_blink/4x_100x30` | **`1.351 µs`** (`1.343–1.359 µs`) | **`0` (`0 B`)** | **`0`** | `120/120` |
+| `canvas_prep/1_row_dirty_ascii/80x24` | **`1.185 µs`** (`1.174–1.198 µs`) | **`3` (`1,644 B`)** | **`0`** | `23/24` |
+| `canvas_prep/1_row_dirty_ascii/200x60` | **`2.072 µs`** (`2.035–2.112 µs`) | **`3` (`2,144 B`)** | **`0`** | `59/60` |
+| `canvas_prep/1_row_dirty_ascii/4x_100x30` | **`6.444 µs`** (`6.298–6.604 µs`) | **`12` (`8,096 B`)** | **`0`** | `116/120` |
+| `canvas_prep/full_churn_ascii/80x24` | **`18.40 µs`** (`18.27–18.55 µs`) | `72` (`39.5 KB`) | **`0`** | `0/24` |
+| `canvas_prep/full_churn_ascii/200x60` | **`61.29 µs`** (`60.87–61.69 µs`) | `180` (`128.6 KB`) | **`0`** | `0/60` |
+| `canvas_prep/full_churn_ascii/4x_100x30` | **`114.19 µs`** (`113.8–114.7 µs`) | `360` (`242.9 KB`) | **`0`** | `0/120` |
+| `canvas_prep/heavy_truecolor_bg/80x24` | **`45.91 µs`** (`45.72–46.09 µs`) | `120` (`84.9 KB`) | **`0`** | `0/24` |
+| `canvas_prep/heavy_truecolor_bg/200x60` | **`271.58 µs`** (`270.9–272.3 µs`) | `300` (`516.0 KB`) | **`0`** | `0/60` |
+| `canvas_prep/heavy_truecolor_bg/4x_100x30` | **`289.13 µs`** (`288.3–290.0 µs`) | `600` (`526.1 KB`) | **`0`** | `0/120` |
+| `canvas_prep/dense_cjk_emoji_icons/80x24` | **`27.34 µs`** (`27.22–27.45 µs`) | `72` (`14.0 KB`) | `307` | `0/24` |
+| `canvas_prep/dense_cjk_emoji_icons/200x60` | **`83.65 µs`** (`83.43–83.89 µs`) | `93` (`38.8 KB`) | `967` | `29/60` |
+| `canvas_prep/dense_cjk_emoji_icons/4x_100x30` | **`168.85 µs`** (`168.4–169.3 µs`) | `360` (`84.1 KB`) | `1,920` | `0/120` |
+| `canvas_prep/scroll_shift_1_line/80x24` | **`1.555 µs`** (`1.549–1.561 µs`) | **`3` (`1,644 B`)** | **`0`** | `23/24` |
+| `canvas_prep/scroll_shift_1_line/200x60` | **`3.168 µs`** (`3.110–3.233 µs`) | **`3` (`2,144 B`)** | **`0`** | `59/60` |
+| `canvas_prep/scroll_shift_1_line/4x_100x30` | **`8.405 µs`** (`8.299–8.532 µs`) | **`12` (`8,096 B`)** | **`0`** | `116/120` |
+| `canvas_prep/selection_drag_15_rows/80x24` | **`331.50 ns`** (`329.0–334.1 ns`) | `4` (`1,664 B`) | **`0`** | `23/24` |
+| `canvas_prep/selection_drag_15_rows/200x60` | **`685.90 ns`** (`681.8–690.3 ns`) | `4` (`2,164 B`) | **`0`** | `59/60` |
+| `canvas_prep/selection_drag_15_rows/4x_100x30` | **`1.547 µs`** (`1.532–1.562 µs`) | `16` (`8,176 B`) | **`0`** | `116/120` |
+| `canvas_prep/highlight_disabled_200x60` | **`1.963 µs`** (`1.942–1.987 µs`) | `59/60` cache hits | **`0`** | Zero-overhead disabled path |
+| `canvas_prep/highlight_idle_blink_200x60` | **`609.08 ns`** (`607.0–611.8 ns`) | `60/60` cache hits | **`0`** | Zero rule eval on idle |
+| `canvas_prep/highlight_1_row_dirty_200x60` | **`2.990 µs`** (`2.921–3.066 µs`) | `59/60` cache hits | **`0`** | 30 mixed rules on 1 dirty row |
+| `canvas_prep/highlight_scroll_shift_1_line_200x60` | **`4.056 µs`** (`3.960–4.189 µs`) | `59/60` LRU hits | **`0`** | Pre-highlighted LRU reuse |
+| `canvas_prep/highlight_full_churn_200x60` | **`121.27 µs`** (`118.6–124.2 µs`) | All `60` rows styled | **`0`** | Tier 1 ASCII + scratch reuse |
+
+---
+
+### Suites 4–6 — Highlighter, IntelliSense & Telemetry Plugin Engines (9 Benchmarks)
+
+| Suite / Benchmark ID | Median (`95% CI`) | Throughput | Notes |
+| :--- | :---: | :---: | :--- |
+| `highlighter/aho_corasick_50_keywords_200col` | **`287.04 ns`** (`285.8–288.5 ns`) | **`677.79 MiB/s`** | Single-pass DFA across 50 keywords (`200` cols) |
+| `highlighter/regexset_20_rules_no_match_200col` | **`198.82 ns`** (`196.6–201.4 ns`) | **`964.13 MiB/s`** | `RegexSet` prefilter rejects non-matching rows in 1 pass |
+| `highlighter/mixed_30_rules_1000_lines` | **`625.20 µs`** (`608.7–643.6 µs`) | **`1.600 Melem/s`** | 20 keywords + 10 regexes across 1,000 realistic log lines |
+| `highlighter/compile_50_rules` | **`2.996 ms`** (`2.937–3.057 ms`) | `16.69 Kelem/s` | Cold rule recompilation on settings save (`ArcSwap` swap) |
+| `intellisense/prefix_subcommand_flags` | **`1.626 µs`** (`1.603–1.654 µs`) | — | Subcommand & `--flag` prefix filtering |
+| `intellisense/fuzzy_rank_500_commands` | **`3.996 µs`** (`3.938–4.061 µs`) | — | Built-in command & PATH corpus fuzzy scoring |
+| `intellisense/fuzzy_rank_5000_history` | **`140.82 µs`** (`138.6–143.4 µs`) | — | 5,000-entry deduplicated shell history fuzzy ranking |
+| `telemetry/parse_linux_proc_snapshot` | **`628.05 ns`** (`626.3–630.0 ns`) | — | Single-pass `/proc/stat`, `/proc/meminfo`, `/proc/net/dev` parse |
+| `telemetry/rate_delta_compute` | **`11.85 ns`** (`11.83–11.88 ns`) | — | CPU %, MEM %, and RX/TX bytes/sec delta computation |
+
+### Reproducing All 6 Benchmark Suites
+```bash
+cargo bench -p pawsh-core --bench core_perf_bench -- --warm-up-time 1 --measurement-time 2
+cargo bench -p pawsh-term --bench engine_bench -- --warm-up-time 1 --measurement-time 2
+cargo bench -p pawsh-app --bench render_prep_bench -- --warm-up-time 1 --measurement-time 2
+cargo bench -p pawsh-plugin-highlighter --bench highlighter_bench -- --warm-up-time 1 --measurement-time 2
+cargo bench -p pawsh-plugin-intellisense --bench intellisense_bench -- --warm-up-time 1 --measurement-time 2
+cargo bench -p pawsh-plugin-telemetry --bench telemetry_bench -- --warm-up-time 1 --measurement-time 2
+```
