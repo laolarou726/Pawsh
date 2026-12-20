@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Pawsh
+GenericName=Terminal Emulator & SSH Client
+Comment=GPU-accelerated terminal emulator and pure-Rust SSH client
+Exec=pawsh
+Icon=pawsh
+Terminal=false
+Categories=System;TerminalEmulator;Utility;Development;
+Keywords=shell;prompt;command;commandline;cmd;ssh;terminal;
+StartupNotify=true
+StartupWMClass=pawsh

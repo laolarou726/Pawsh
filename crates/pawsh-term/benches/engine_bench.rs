@@ -1,0 +1,576 @@
+//! Suite A (VTE/Engine Throughput) and Suite B (Snapshot, Scrollback & Resize)
+//! Criterion benchmarks for `pawsh-term`.
+//!
+//! Benchmark IDs are kept byte-for-byte identical to Wave 2.0 (`before`) so
+//! `cargo bench -p pawsh-term --bench engine_bench -- --baseline before` compares directly.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use criterion::{BenchmarkId, Criterion, Throughput, black_box};
+use pawsh_core::TerminalSize;
+use pawsh_term::TerminalEngine;
+
+// ---------------------------------------------------------------------------
+// Gated Counting Global Allocator (zero-noise during Criterion timing)
+// ---------------------------------------------------------------------------
+
+struct TrackingAlloc;
+
+static TRACKING_ENABLED: AtomicBool = AtomicBool::new(false);
+static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+#[global_allocator]
+static GLOBAL_ALLOC: TrackingAlloc = TrackingAlloc;
+
+unsafe impl GlobalAlloc for TrackingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if TRACKING_ENABLED.load(Ordering::Relaxed) {
+            ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+            ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        }
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if TRACKING_ENABLED.load(Ordering::Relaxed) {
+            ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+            ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
+        }
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+fn measure_allocs<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
+    ALLOC_CALLS.store(0, Ordering::SeqCst);
+    ALLOC_BYTES.store(0, Ordering::SeqCst);
+    TRACKING_ENABLED.store(true, Ordering::SeqCst);
+    let out = f();
+    TRACKING_ENABLED.store(false, Ordering::SeqCst);
+    let calls = ALLOC_CALLS.load(Ordering::SeqCst);
+    let bytes = ALLOC_BYTES.load(Ordering::SeqCst);
+    (out, calls, bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Workload Generators (byte-for-byte identical to Wave 2.0)
+// ---------------------------------------------------------------------------
+
+fn gen_plain_ascii_flood(target_bytes: usize) -> Vec<u8> {
+    let mut out = String::with_capacity(target_bytes + 256);
+    let mut i: u64 = 0;
+    while out.len() < target_bytes {
+        let _ = writeln!(
+            out,
+            "[{:06}] INFO  pawsh_build::compile: compiled crate module_{:03} (lines={}, elapsed={}us) src/engine/pipeline/stage_{:02}.rs\r",
+            i,
+            i % 128,
+            120 + (i * 17) % 900,
+            40 + (i * 31) % 450,
+            i % 32
+        );
+        i += 1;
+    }
+    let mut bytes = out.into_bytes();
+    bytes.truncate(target_bytes);
+    bytes
+}
+
+fn gen_heavy_sgr_truecolor(target_bytes: usize) -> Vec<u8> {
+    let mut out = String::with_capacity(target_bytes + 512);
+    let mut i: u32 = 0;
+    while out.len() < target_bytes {
+        let r1 = (i.wrapping_mul(37) % 220 + 30) as u8;
+        let g1 = (i.wrapping_mul(73) % 220 + 30) as u8;
+        let b1 = (i.wrapping_mul(113) % 220 + 30) as u8;
+        let r2 = (i.wrapping_mul(19) % 60 + 12) as u8;
+        let g2 = (i.wrapping_mul(29) % 60 + 12) as u8;
+        let b2 = (i.wrapping_mul(43) % 60 + 12) as u8;
+        let _ = write!(
+            out,
+            "\x1b[1;38;2;{r1};{g1};{b1};48;2;{r2};{g2};{b2}mfn\x1b[0m \
+             \x1b[3;38;2;{g1};{b1};{r1}mrender_row_{i:05}\x1b[0m\
+             (\x1b[4:3;38;5;{}mctx\x1b[0m: &mut \x1b[38;2;{b1};{r1};{g1}mCanvas\x1b[0m) -> \
+             \x1b[38;5;{}mResult\x1b[0m<usize> {{ /* diff +{r1} -{g1} */ }}\r\n",
+            16 + (i % 216),
+            200 + (i % 55),
+        );
+        i += 1;
+    }
+    let mut bytes = out.into_bytes();
+    bytes.truncate(target_bytes);
+    bytes
+}
+
+fn gen_tui_redraw_storm(size: TerminalSize, frames: usize) -> Vec<Vec<u8>> {
+    let cols = size.cols as usize;
+    let rows = size.rows as usize;
+    let mut result = Vec::with_capacity(frames);
+
+    for frame in 0..frames {
+        let mut buf = String::with_capacity(cols * 8);
+        if frame % 10 == 0 {
+            buf.push_str("\x1b[H");
+            let _ = write!(
+                buf,
+                "\x1b[7;1m PAWSH-TOP  frame={frame:04}  CPU {:02}.{}%  MEM 4.12G/32.0G  TASKS 412 \x1b[0m\x1b[K",
+                (frame * 7) % 99,
+                frame % 10
+            );
+            for r in 2..=rows {
+                let cpu = (frame + r * 13) % 100;
+                let bar_fill = (cpu * 20) / 100;
+                let _ = write!(
+                    buf,
+                    "\x1b[{r};1H\x1b[38;5;{}m{:5}\x1b[0m worker-{:02} [\x1b[32m{}\x1b[90m{}\x1b[0m] {:3}% rss={:4}M\x1b[K",
+                    32 + (r % 180),
+                    1000 + r,
+                    r,
+                    &"####################"[..bar_fill],
+                    &"...................."[..20 - bar_fill],
+                    cpu,
+                    128 + ((frame + r * 19) % 1024),
+                );
+            }
+        } else {
+            let _ = write!(
+                buf,
+                "\x1b[1;1H\x1b[7;1m PAWSH-TOP  frame={frame:04}  CPU {:02}.{}% \x1b[0m\x1b[K",
+                (frame * 11) % 99,
+                frame % 10
+            );
+            for k in 0..4 {
+                let r = 2 + ((frame + k * 5) % (rows.saturating_sub(2).max(1)));
+                let _ = write!(
+                    buf,
+                    "\x1b[{r};1H\x1b[36m{:5}\x1b[0m active-{:02} cpu={:2}.{}% io={}K/s\x1b[K",
+                    2000 + r,
+                    k,
+                    (frame * 3 + k * 17) % 99,
+                    (frame + k) % 10,
+                    (frame * 13 + k * 7) % 4096
+                );
+            }
+            let _ = write!(
+                buf,
+                "\x1b[{rows};1H\x1b[7m F1Help F2Setup F3Search F5Tree F9Kill F10Quit (tick {frame}) \x1b[0m\x1b[K"
+            );
+        }
+        result.push(buf.into_bytes());
+    }
+    result
+}
+
+fn gen_wide_cjk_emoji_combining(target_bytes: usize) -> Vec<u8> {
+    let mut out = String::with_capacity(target_bytes + 512);
+    let mut i: usize = 0;
+    while out.len() < target_bytes {
+        let _ = write!(
+            out,
+            "\x1b[38;5;39m\u{f07b}\x1b[0m \x1b[1m~/项目/终端渲染\x1b[0m \x1b[38;5;114m\u{e725} main\x1b[0m \u{e0b0} \
+             日志#{i:05}: 高性能终端模拟器测试 — 日本語テキスト・한국어・re\u{0301}sume\u{0301} naive\u{0308} \
+             🚀🔥👨‍👩‍👧‍👦✅\r\n"
+        );
+        i += 1;
+    }
+    let mut end = target_bytes.min(out.len());
+    while end > 0 && !out.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.truncate(end);
+    out.into_bytes()
+}
+
+fn populate_engine_grid(size: TerminalSize, scrollback: usize, lines: usize) -> TerminalEngine {
+    let mut engine = TerminalEngine::new(size, scrollback);
+    let mut chunk = String::with_capacity(64 * 1024);
+    for i in 0..lines {
+        let marker = if i % 250 == 42 {
+            " ERROR_MARKER_42_TIMEOUT"
+        } else {
+            ""
+        };
+        let _ = write!(
+            chunk,
+            "[{i:06}] \x1b[32mINFO\x1b[0m session::stream: processed frame={i} cols={} rows={} checksum={:08x}{marker}\r\n",
+            size.cols,
+            size.rows,
+            (i as u64).wrapping_mul(2_654_435_761) as u32
+        );
+        if chunk.len() >= 60 * 1024 {
+            engine.process_bytes(chunk.as_bytes());
+            chunk.clear();
+        }
+    }
+    if !chunk.is_empty() {
+        engine.process_bytes(chunk.as_bytes());
+    }
+    engine
+}
+
+fn make_full_screen_payload(size: TerminalSize, tick: usize) -> Vec<u8> {
+    let mut buf = String::with_capacity(size.cols as usize * size.rows as usize * 2);
+    buf.push_str("\x1b[H");
+    for r in 0..size.rows {
+        let color = 31 + ((r as usize + tick) % 7);
+        let _ = write!(
+            buf,
+            "\x1b[{};1H\x1b[{color}mRow {:03} tick {:06} | pawsh full-screen churn workload payload 0123456789abcdef\x1b[0m\x1b[K",
+            r + 1,
+            r,
+            tick
+        );
+    }
+    buf.into_bytes()
+}
+
+// ---------------------------------------------------------------------------
+// Pre-Criterion Allocation Report for Suite B Snapshots
+// ---------------------------------------------------------------------------
+
+fn print_snapshot_alloc_report() {
+    println!("\n=== Suite B Allocation Report (TrackingAlloc, AFTER Optimization) ===");
+    println!(
+        "{:<34} | {:>12} | {:>14}",
+        "Benchmark ID", "allocs/op", "bytes/op"
+    );
+    println!("{:-<34}-+-{:-<12}-+-{:-<14}", "", "", "");
+
+    for (label, size) in [
+        ("snapshot/1_row_dirty_80x24", TerminalSize::new(80, 24)),
+        ("snapshot/1_row_dirty_200x60", TerminalSize::new(200, 60)),
+    ] {
+        let mut engine = populate_engine_grid(size, 10_000, size.rows as usize + 100);
+        // Prime initial snapshot so damage tracking starts from clean baseline.
+        black_box(engine.sync_snapshot());
+        let update = format!("\x1b[{};1H\x1b[2Kuser@pawsh ~/src $ tick 00000001", size.rows);
+        engine.process_bytes(update.as_bytes());
+        let (snap, allocs, bytes) = measure_allocs(|| engine.sync_snapshot());
+        black_box(snap);
+        println!("{label:<34} | {allocs:>12} | {bytes:>14}");
+    }
+
+    for (label, size) in [
+        ("snapshot/full_churn_80x24", TerminalSize::new(80, 24)),
+        ("snapshot/full_churn_200x60", TerminalSize::new(200, 60)),
+    ] {
+        let mut engine = populate_engine_grid(size, 10_000, size.rows as usize + 100);
+        black_box(engine.sync_snapshot());
+        let full = make_full_screen_payload(size, 1);
+        engine.process_bytes(&full);
+        let (snap, allocs, bytes) = measure_allocs(|| engine.sync_snapshot());
+        black_box(snap);
+        println!("{label:<34} | {allocs:>12} | {bytes:>14}");
+    }
+
+    {
+        let size = TerminalSize::new(200, 60);
+        let mut engine = populate_engine_grid(size, 10_000, 200);
+        let snap = engine.sync_snapshot();
+        let (clones, allocs, bytes) = measure_allocs(|| {
+            let c1 = Arc::clone(&snap);
+            let c2 = Arc::clone(&snap);
+            let c3 = Arc::clone(&snap);
+            let c4 = Arc::clone(&snap);
+            (c1, c2, c3, c4)
+        });
+        black_box(clones);
+        println!(
+            "{:<34} | {:>12} | {:>14}",
+            "snapshot/clone_for_render_200x60", allocs, bytes
+        );
+    }
+    println!();
+}
+
+// ---------------------------------------------------------------------------
+// Suite A — VTE / Engine Throughput
+// ---------------------------------------------------------------------------
+
+fn bench_suite_a_vte(c: &mut Criterion) {
+    let mut group = c.benchmark_group("vte");
+    group.warm_up_time(Duration::from_millis(500));
+    group.measurement_time(Duration::from_millis(1600));
+    group.sample_size(15);
+
+    let ascii_4m = gen_plain_ascii_flood(4 * 1024 * 1024);
+    for (label, size, chunk_size) in [
+        ("80x24_64k", TerminalSize::new(80, 24), 64 * 1024),
+        ("200x60_64k", TerminalSize::new(200, 60), 64 * 1024),
+        ("200x60_4k", TerminalSize::new(200, 60), 4 * 1024),
+    ] {
+        group.throughput(Throughput::Bytes(ascii_4m.len() as u64));
+        let mut engine = TerminalEngine::new(size, 10_000);
+        engine.process_bytes(&ascii_4m[..256 * 1024]);
+        group.bench_with_input(
+            BenchmarkId::new("plain_ascii_flood", label),
+            &ascii_4m,
+            |b, payload| {
+                b.iter(|| {
+                    for chunk in payload.chunks(chunk_size) {
+                        engine.process_bytes(black_box(chunk));
+                    }
+                    black_box(engine.generation())
+                });
+            },
+        );
+    }
+
+    let sgr_2m = gen_heavy_sgr_truecolor(2 * 1024 * 1024);
+    for (label, size) in [
+        ("80x24", TerminalSize::new(80, 24)),
+        ("200x60", TerminalSize::new(200, 60)),
+    ] {
+        group.throughput(Throughput::Bytes(sgr_2m.len() as u64));
+        let mut engine = TerminalEngine::new(size, 10_000);
+        group.bench_with_input(
+            BenchmarkId::new("heavy_sgr_truecolor", label),
+            &sgr_2m,
+            |b, payload| {
+                b.iter(|| {
+                    for chunk in payload.chunks(64 * 1024) {
+                        engine.process_bytes(black_box(chunk));
+                    }
+                    black_box(engine.generation())
+                });
+            },
+        );
+    }
+
+    for (label, size) in [
+        ("80x24", TerminalSize::new(80, 24)),
+        ("200x60", TerminalSize::new(200, 60)),
+    ] {
+        let frames = gen_tui_redraw_storm(size, 1_000);
+        let total_bytes: u64 = frames.iter().map(|f| f.len() as u64).sum();
+        group.throughput(Throughput::Bytes(total_bytes));
+        let mut engine = TerminalEngine::new(size, 10_000);
+        engine.process_bytes(b"\x1b[?1049h\x1b[?25l");
+        group.bench_with_input(
+            BenchmarkId::new("tui_redraw_storm", label),
+            &frames,
+            |b, all_frames| {
+                b.iter(|| {
+                    for frame in all_frames {
+                        engine.process_bytes(black_box(frame));
+                    }
+                    black_box(engine.generation())
+                });
+            },
+        );
+    }
+
+    let cjk_1m = gen_wide_cjk_emoji_combining(1024 * 1024);
+    for (label, size) in [
+        ("80x24", TerminalSize::new(80, 24)),
+        ("200x60", TerminalSize::new(200, 60)),
+    ] {
+        group.throughput(Throughput::Bytes(cjk_1m.len() as u64));
+        let mut engine = TerminalEngine::new(size, 10_000);
+        group.bench_with_input(
+            BenchmarkId::new("wide_cjk_emoji_combining", label),
+            &cjk_1m,
+            |b, payload| {
+                b.iter(|| {
+                    for chunk in payload.chunks(64 * 1024) {
+                        engine.process_bytes(black_box(chunk));
+                    }
+                    black_box(engine.generation())
+                });
+            },
+        );
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------------------
+// Suite B — Snapshot, Scrollback & Resize
+// ---------------------------------------------------------------------------
+
+fn bench_suite_b_snapshots(c: &mut Criterion) {
+    let mut group = c.benchmark_group("snapshot");
+    group.warm_up_time(Duration::from_millis(400));
+    group.measurement_time(Duration::from_millis(1200));
+    group.sample_size(25);
+
+    for (name, size) in [
+        ("1_row_dirty_80x24", TerminalSize::new(80, 24)),
+        ("1_row_dirty_200x60", TerminalSize::new(200, 60)),
+    ] {
+        let mut engine = populate_engine_grid(size, 10_000, size.rows as usize + 120);
+        black_box(engine.sync_snapshot());
+        let row_updates: [Vec<u8>; 2] = [
+            format!(
+                "\x1b[{};1H\x1b[2Kuser@pawsh ~/repo $ cargo bench --tick A",
+                size.rows
+            )
+            .into_bytes(),
+            format!(
+                "\x1b[{};1H\x1b[2Kuser@pawsh ~/repo $ cargo bench --tick B",
+                size.rows
+            )
+            .into_bytes(),
+        ];
+
+        group.bench_function(name, |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for i in 0..iters {
+                    engine.process_bytes(&row_updates[(i as usize) & 1]);
+                    let start = Instant::now();
+                    let snap = black_box(engine.sync_snapshot());
+                    total += start.elapsed();
+                    drop(snap);
+                }
+                total
+            });
+        });
+    }
+
+    for (name, size) in [
+        ("full_churn_80x24", TerminalSize::new(80, 24)),
+        ("full_churn_200x60", TerminalSize::new(200, 60)),
+    ] {
+        let mut engine = populate_engine_grid(size, 10_000, size.rows as usize + 120);
+        black_box(engine.sync_snapshot());
+        let full_a = make_full_screen_payload(size, 1);
+        let full_b = make_full_screen_payload(size, 2);
+
+        group.bench_function(name, |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for i in 0..iters {
+                    engine.process_bytes(if (i & 1) == 0 { &full_a } else { &full_b });
+                    let start = Instant::now();
+                    let snap = black_box(engine.sync_snapshot());
+                    total += start.elapsed();
+                    drop(snap);
+                }
+                total
+            });
+        });
+    }
+
+    {
+        let size = TerminalSize::new(200, 60);
+        let mut engine = populate_engine_grid(size, 10_000, 200);
+        let snap = engine.sync_snapshot();
+        group.bench_function("clone_for_render_200x60", |b| {
+            b.iter(|| {
+                let c1 = Arc::clone(black_box(&snap));
+                let c2 = Arc::clone(black_box(&snap));
+                let c3 = Arc::clone(black_box(&snap));
+                let c4 = Arc::clone(black_box(&snap));
+                black_box((c1, c2, c3, c4))
+            });
+        });
+    }
+
+    group.finish();
+}
+
+fn bench_suite_b_scrollback(c: &mut Criterion) {
+    let mut group = c.benchmark_group("scrollback");
+    group.warm_up_time(Duration::from_millis(400));
+    group.measurement_time(Duration::from_millis(1400));
+    group.sample_size(20);
+
+    let nav_size = TerminalSize::new(120, 40);
+    let mut nav_engine = populate_engine_grid(nav_size, 100_000, 100_000);
+    nav_engine.scroll_lines(50_000);
+    black_box(nav_engine.sync_snapshot());
+
+    for (label, step) in [("step_1", 1i32), ("step_5", 5), ("step_60", 60)] {
+        let mut dir = 1i32;
+        group.bench_function(BenchmarkId::new("navigate_100k", label), |b| {
+            b.iter(|| {
+                nav_engine.scroll_lines(step * dir);
+                dir = -dir;
+                black_box(nav_engine.sync_snapshot())
+            });
+        });
+    }
+
+    let search_engine = populate_engine_grid(nav_size, 50_000, 50_000);
+    group.sample_size(15);
+    group.measurement_time(Duration::from_millis(1800));
+
+    group.bench_function(BenchmarkId::new("search_50k", "case_insensitive"), |b| {
+        b.iter(|| {
+            let hits = search_engine.search_text_with_options(black_box("error_marker_42"), false);
+            black_box(hits.len())
+        });
+    });
+
+    group.bench_function(BenchmarkId::new("search_50k", "case_sensitive"), |b| {
+        b.iter(|| {
+            let hits = search_engine.search_text_with_options(black_box("ERROR_MARKER_42"), true);
+            black_box(hits.len())
+        });
+    });
+
+    group.finish();
+}
+
+fn bench_suite_b_resize(c: &mut Criterion) {
+    let mut group = c.benchmark_group("resize");
+    group.warm_up_time(Duration::from_millis(500));
+    group.measurement_time(Duration::from_millis(2000));
+    group.sample_size(10);
+
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 10_000);
+    let mut chunk = String::with_capacity(64 * 1024);
+    for i in 0..10_000usize {
+        let _ = write!(
+            chunk,
+            "[{i:05}] pawsh::resize_reflow_test: long wrapped diagnostic line with enough ASCII columns to wrap at 80 and unwrap at 200 (seq={i:08x})\r\n"
+        );
+        if chunk.len() >= 60 * 1024 {
+            engine.process_bytes(chunk.as_bytes());
+            chunk.clear();
+        }
+    }
+    if !chunk.is_empty() {
+        engine.process_bytes(chunk.as_bytes());
+    }
+
+    let dims = [
+        TerminalSize::new(200, 60),
+        TerminalSize::new(132, 43),
+        TerminalSize::new(80, 24),
+    ];
+
+    group.bench_function("storm_10k_history", |b| {
+        b.iter(|| {
+            for step in 0..200 {
+                engine.resize(black_box(dims[step % dims.len()]));
+            }
+            black_box(engine.generation())
+        });
+    });
+
+    group.finish();
+}
+
+fn main() {
+    let is_list = std::env::args().any(|arg| arg == "--list");
+    if !is_list {
+        print_snapshot_alloc_report();
+    }
+
+    let mut criterion = Criterion::default().configure_from_args();
+    bench_suite_a_vte(&mut criterion);
+    bench_suite_b_snapshots(&mut criterion);
+    bench_suite_b_scrollback(&mut criterion);
+    bench_suite_b_resize(&mut criterion);
+    criterion.final_summary();
+}

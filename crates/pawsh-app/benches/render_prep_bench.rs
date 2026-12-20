@@ -1,0 +1,641 @@
+//! Headless terminal canvas render-preparation benchmarks (`canvas_prep`) exercising
+//! Pawsh's real two-tier `TerminalCanvasCache` pipeline (Tier 1 ASCII direct glyph path,
+//! Tier 2 CJK/emoji/icon batched + `grapheme_lru` path, per-row generation slot cache,
+//! and scroll-resilient content-hash LRU) across 7 workloads × 3 layouts (21 exact IDs
+//! matching the Wave 2.0 `before` baseline).
+
+use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use pawsh_app::terminal_pane::prep::bench_prep::HeadlessPanePrep;
+use pawsh_app::terminal_pane::prep::{FramePrepStats, is_pua_or_icon_glyph};
+use pawsh_core::{
+    CellFlags, ColorSpec, CompactCell, CursorState, PackedColor, RgbColor, RowFlags,
+    SelectionPoint, TerminalModeFlags, TerminalRow, TerminalSelection, TerminalSize,
+    TerminalSnapshot,
+};
+use pawsh_ui::ResolvedTheme;
+use rustc_hash::FxHasher;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+struct TrackingAlloc;
+
+static TRACKING: AtomicBool = AtomicBool::new(false);
+static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+#[global_allocator]
+static GLOBAL: TrackingAlloc = TrackingAlloc;
+
+unsafe impl GlobalAlloc for TrackingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if TRACKING.load(Ordering::Relaxed) {
+            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        }
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if TRACKING.load(Ordering::Relaxed) {
+            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
+        }
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    ALLOC_BYTES.store(0, Ordering::SeqCst);
+    TRACKING.store(true, Ordering::SeqCst);
+    let out = f();
+    TRACKING.store(false, Ordering::SeqCst);
+    let count = ALLOC_COUNT.load(Ordering::SeqCst);
+    let bytes = ALLOC_BYTES.load(Ordering::SeqCst);
+    (out, count, bytes)
+}
+
+#[derive(Clone, Copy)]
+struct PaneLayout {
+    label: &'static str,
+    panes: usize,
+    cols: usize,
+    rows: usize,
+}
+
+const LAYOUTS: [PaneLayout; 3] = [
+    PaneLayout {
+        label: "80x24",
+        panes: 1,
+        cols: 80,
+        rows: 24,
+    },
+    PaneLayout {
+        label: "200x60",
+        panes: 1,
+        cols: 200,
+        rows: 60,
+    },
+    PaneLayout {
+        label: "4x_100x30",
+        panes: 4,
+        cols: 100,
+        rows: 30,
+    },
+];
+
+#[derive(Clone, Copy)]
+enum WorkloadKind {
+    IdleCursorBlink,
+    OneRowDirtyAscii,
+    FullChurnAscii,
+    HeavyTruecolorBg,
+    DenseCjkEmojiIcons,
+    ScrollShift1Line,
+    SelectionDrag15Rows,
+}
+
+impl WorkloadKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::IdleCursorBlink => "idle_cursor_blink",
+            Self::OneRowDirtyAscii => "1_row_dirty_ascii",
+            Self::FullChurnAscii => "full_churn_ascii",
+            Self::HeavyTruecolorBg => "heavy_truecolor_bg",
+            Self::DenseCjkEmojiIcons => "dense_cjk_emoji_icons",
+            Self::ScrollShift1Line => "scroll_shift_1_line",
+            Self::SelectionDrag15Rows => "selection_drag_15_rows",
+        }
+    }
+}
+
+const WORKLOADS: [WorkloadKind; 7] = [
+    WorkloadKind::IdleCursorBlink,
+    WorkloadKind::OneRowDirtyAscii,
+    WorkloadKind::FullChurnAscii,
+    WorkloadKind::HeavyTruecolorBg,
+    WorkloadKind::DenseCjkEmojiIcons,
+    WorkloadKind::ScrollShift1Line,
+    WorkloadKind::SelectionDrag15Rows,
+];
+
+const DECORATION_MASK: CellFlags = CellFlags::UNDERLINE
+    .union(CellFlags::DOUBLE_UNDERLINE)
+    .union(CellFlags::UNDERCURL)
+    .union(CellFlags::STRIKEOUT);
+
+fn finalize_row(cells: Vec<CompactCell>, generation: u64) -> Arc<TerminalRow> {
+    let mut hasher = FxHasher::default();
+    let mut last_vis = None;
+    let mut ascii_only = true;
+    let mut has_wide_or_icon = false;
+    let mut has_zerowidth = false;
+    let mut has_explicit_bg = false;
+    let mut has_decorations = false;
+
+    for (col, cell) in cells.iter().enumerate() {
+        cell.ch.hash(&mut hasher);
+        cell.fg.raw_bits().hash(&mut hasher);
+        cell.bg.raw_bits().hash(&mut hasher);
+        cell.flags.bits().hash(&mut hasher);
+
+        if !cell.bg.is_default_bg() || cell.flags.contains(CellFlags::INVERSE) {
+            has_explicit_bg = true;
+        }
+        if cell.flags.intersects(DECORATION_MASK) {
+            has_decorations = true;
+        }
+        if cell.flags.intersects(
+            CellFlags::WIDE_CHAR
+                | CellFlags::WIDE_CHAR_SPACER
+                | CellFlags::LEADING_WIDE_CHAR_SPACER,
+        ) || is_pua_or_icon_glyph(cell.ch)
+        {
+            has_wide_or_icon = true;
+            ascii_only = false;
+        }
+        if cell.flags.contains(CellFlags::HAS_ZEROWIDTH) {
+            has_zerowidth = true;
+            ascii_only = false;
+        }
+        let cp = cell.ch as u32;
+        if !(0x20..=0x7E).contains(&cp) {
+            ascii_only = false;
+        }
+        if cell.ch != ' '
+            || cell.flags.intersects(DECORATION_MASK)
+            || cell.flags.contains(CellFlags::WIDE_CHAR)
+        {
+            last_vis = Some(col as u16);
+        }
+    }
+
+    let mut flags = RowFlags::empty();
+    if ascii_only {
+        flags |= RowFlags::ASCII_ONLY;
+    }
+    if has_wide_or_icon {
+        flags |= RowFlags::HAS_WIDE_OR_ICON;
+    }
+    if has_zerowidth {
+        flags |= RowFlags::HAS_ZEROWIDTH;
+    }
+    if has_explicit_bg {
+        flags |= RowFlags::HAS_EXPLICIT_BG;
+    }
+    if has_decorations {
+        flags |= RowFlags::HAS_DECORATIONS;
+    }
+
+    Arc::new(TerminalRow {
+        generation,
+        content_hash: hasher.finish(),
+        cells: cells.into_boxed_slice(),
+        extras: None,
+        last_visible_col: last_vis,
+        row_flags: flags,
+    })
+}
+
+fn build_ascii_row(cols: usize, seed: usize, generation: u64) -> Arc<TerminalRow> {
+    let line = format!(
+        "2026-12-19T12:00:{:02}.{:03}Z INFO pawsh::render frame={:05} latency=0.42ms status=OK path=/usr/local/bin/pawsh",
+        seed % 60,
+        (seed * 37) % 1000,
+        seed
+    );
+    let mut cells = vec![CompactCell::blank(); cols];
+    for (c, ch) in line.chars().enumerate() {
+        if c >= cols {
+            break;
+        }
+        let fg = match c {
+            0..=23 => PackedColor::from(ColorSpec::Indexed(8)),
+            25..=28 => PackedColor::from(ColorSpec::Indexed(2)),
+            30..=45 => PackedColor::from(ColorSpec::Indexed(6)),
+            _ => PackedColor::DEFAULT_FG,
+        };
+        cells[c] = CompactCell {
+            ch,
+            fg,
+            bg: PackedColor::DEFAULT_BG,
+            flags: if (25..=28).contains(&c) {
+                CellFlags::BOLD
+            } else {
+                CellFlags::empty()
+            },
+            extra_idx: CompactCell::NO_EXTRA,
+        };
+    }
+    finalize_row(cells, generation)
+}
+
+fn build_truecolor_row(
+    cols: usize,
+    row_idx: usize,
+    seed: usize,
+    generation: u64,
+) -> Arc<TerminalRow> {
+    let mut cells = vec![CompactCell::blank(); cols];
+    for (c, cell) in cells.iter_mut().enumerate() {
+        let ch = b"0123456789ABCDEFabcdef#*=+-:."[(row_idx * 13 + c * 7 + seed) % 29] as char;
+        let r = (((c * 255) / cols.max(1)) ^ (seed & 0x7F)) as u8;
+        let g = (((row_idx * 255) / 60) ^ ((seed * 3) & 0x7F)) as u8;
+        let b = (((c + row_idx + seed) * 19) & 0xFF) as u8;
+        *cell = CompactCell {
+            ch,
+            fg: PackedColor::from(ColorSpec::Rgb(RgbColor::new(
+                255 - r / 2,
+                255 - g / 2,
+                200,
+            ))),
+            bg: PackedColor::from(ColorSpec::Rgb(RgbColor::new(r / 2, g / 2, b / 2))),
+            flags: if c % 11 == 0 {
+                CellFlags::UNDERLINE
+            } else {
+                CellFlags::empty()
+            },
+            extra_idx: CompactCell::NO_EXTRA,
+        };
+    }
+    finalize_row(cells, generation)
+}
+
+fn build_cjk_emoji_icon_row(
+    cols: usize,
+    row_idx: usize,
+    seed: usize,
+    generation: u64,
+) -> Arc<TerminalRow> {
+    const CJK: &[char] = &[
+        '终', '端', '渲', '染', '性', '能', '优', '化', '測', '試', '日', '本', '語', '한', '글',
+    ];
+    const ICONS: &[char] = &['\u{E0A0}', '\u{E0B0}', '\u{F07B}', '\u{F120}', '\u{F489}'];
+    const EMOJI: &[char] = &['🚀', '⚡', '🔥', '✨', '🦀'];
+
+    let mut cells = vec![CompactCell::blank(); cols];
+    let tag = format!("{:04x} ", (seed * 31 + row_idx) & 0xFFFF);
+    let mut c = 0;
+    for ch in tag.chars() {
+        if c >= cols {
+            break;
+        }
+        cells[c] = CompactCell {
+            ch,
+            fg: PackedColor::from(ColorSpec::Indexed(8)),
+            bg: PackedColor::DEFAULT_BG,
+            flags: CellFlags::empty(),
+            extra_idx: CompactCell::NO_EXTRA,
+        };
+        c += 1;
+    }
+    let mut idx = row_idx + seed;
+    while c < cols {
+        match idx % 5 {
+            0 => {
+                cells[c] = CompactCell {
+                    ch: ICONS[idx % ICONS.len()],
+                    fg: PackedColor::from(ColorSpec::Indexed(6)),
+                    bg: PackedColor::DEFAULT_BG,
+                    flags: CellFlags::empty(),
+                    extra_idx: CompactCell::NO_EXTRA,
+                };
+                c += 1;
+            }
+            1 | 2 => {
+                if c + 1 < cols {
+                    cells[c] = CompactCell {
+                        ch: CJK[idx % CJK.len()],
+                        fg: PackedColor::DEFAULT_FG,
+                        bg: PackedColor::DEFAULT_BG,
+                        flags: CellFlags::WIDE_CHAR,
+                        extra_idx: CompactCell::NO_EXTRA,
+                    };
+                    cells[c + 1] = CompactCell {
+                        ch: ' ',
+                        fg: PackedColor::DEFAULT_FG,
+                        bg: PackedColor::DEFAULT_BG,
+                        flags: CellFlags::WIDE_CHAR_SPACER,
+                        extra_idx: CompactCell::NO_EXTRA,
+                    };
+                    c += 2;
+                } else {
+                    c += 1;
+                }
+            }
+            3 => {
+                if c + 1 < cols {
+                    cells[c] = CompactCell {
+                        ch: EMOJI[idx % EMOJI.len()],
+                        fg: PackedColor::DEFAULT_FG,
+                        bg: PackedColor::DEFAULT_BG,
+                        flags: CellFlags::WIDE_CHAR,
+                        extra_idx: CompactCell::NO_EXTRA,
+                    };
+                    cells[c + 1] = CompactCell {
+                        ch: ' ',
+                        fg: PackedColor::DEFAULT_FG,
+                        bg: PackedColor::DEFAULT_BG,
+                        flags: CellFlags::WIDE_CHAR_SPACER,
+                        extra_idx: CompactCell::NO_EXTRA,
+                    };
+                    c += 2;
+                } else {
+                    c += 1;
+                }
+            }
+            _ => {
+                let word = "pawsh ";
+                for ch in word.chars() {
+                    if c >= cols {
+                        break;
+                    }
+                    cells[c] = CompactCell {
+                        ch,
+                        fg: PackedColor::from(ColorSpec::Indexed(2)),
+                        bg: PackedColor::DEFAULT_BG,
+                        flags: CellFlags::empty(),
+                        extra_idx: CompactCell::NO_EXTRA,
+                    };
+                    c += 1;
+                }
+            }
+        }
+        idx += 1;
+    }
+    finalize_row(cells, generation)
+}
+
+fn build_snapshot(kind: WorkloadKind, cols: usize, rows: usize, gen_base: u64) -> TerminalSnapshot {
+    let mut snap_rows = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let row = match kind {
+            WorkloadKind::HeavyTruecolorBg => {
+                build_truecolor_row(cols, r, 0, gen_base + r as u64)
+            }
+            WorkloadKind::DenseCjkEmojiIcons => {
+                build_cjk_emoji_icon_row(cols, r, 0, gen_base + r as u64)
+            }
+            _ => build_ascii_row(cols, r, gen_base + r as u64),
+        };
+        snap_rows.push(row);
+    }
+
+    let selection = if matches!(kind, WorkloadKind::SelectionDrag15Rows) {
+        Some(TerminalSelection {
+            start: SelectionPoint { line: 2, col: 4 },
+            end: SelectionPoint {
+                line: (rows.saturating_sub(1)).min(16) as i32,
+                col: cols.saturating_sub(8),
+            },
+            block: false,
+        })
+    } else {
+        None
+    };
+
+    TerminalSnapshot {
+        size: TerminalSize::new(cols as u16, rows as u16),
+        rows: snap_rows.into(),
+        cursor: CursorState {
+            col: 12.min(cols.saturating_sub(1)),
+            row: rows.saturating_sub(1),
+            shape: pawsh_core::CursorShape::Block,
+            visible: true,
+        },
+        mode: TerminalModeFlags::empty(),
+        display_offset: 0,
+        history_size: 2000,
+        title: Some(Arc::from("pawsh")),
+        selection,
+        generation: gen_base,
+        damaged_rows_hint: 0,
+    }
+}
+
+/// Applies one realistic frame mutation for `kind` on `snap`, returning the next snapshot.
+fn step_workload_snapshot(
+    base: &TerminalSnapshot,
+    kind: WorkloadKind,
+    tick: u64,
+) -> TerminalSnapshot {
+    let cols = base.size.cols as usize;
+    let rows = base.size.rows as usize;
+    match kind {
+        WorkloadKind::IdleCursorBlink => base.clone(),
+        WorkloadKind::OneRowDirtyAscii => {
+            let mut next_rows: Vec<Arc<TerminalRow>> = base.rows.iter().cloned().collect();
+            let last = rows.saturating_sub(1);
+            next_rows[last] = build_ascii_row(cols, (tick as usize) + 1000, 10_000 + tick);
+            TerminalSnapshot {
+                rows: next_rows.into(),
+                generation: base.generation + tick,
+                damaged_rows_hint: 1u64.checked_shl(last as u32).unwrap_or(0),
+                ..base.clone()
+            }
+        }
+        WorkloadKind::FullChurnAscii => {
+            let next_rows: Vec<Arc<TerminalRow>> = (0..rows)
+                .map(|r| {
+                    build_ascii_row(
+                        cols,
+                        r + (tick as usize) * (rows + 17),
+                        100_000 + tick * (rows as u64) + r as u64,
+                    )
+                })
+                .collect();
+            TerminalSnapshot {
+                rows: next_rows.into(),
+                generation: base.generation + tick,
+                damaged_rows_hint: u64::MAX,
+                ..base.clone()
+            }
+        }
+        WorkloadKind::HeavyTruecolorBg => {
+            let next_rows: Vec<Arc<TerminalRow>> = (0..rows)
+                .map(|r| {
+                    build_truecolor_row(
+                        cols,
+                        r,
+                        tick as usize,
+                        200_000 + tick * (rows as u64) + r as u64,
+                    )
+                })
+                .collect();
+            TerminalSnapshot {
+                rows: next_rows.into(),
+                generation: base.generation + tick,
+                damaged_rows_hint: u64::MAX,
+                ..base.clone()
+            }
+        }
+        WorkloadKind::DenseCjkEmojiIcons => {
+            let next_rows: Vec<Arc<TerminalRow>> = (0..rows)
+                .map(|r| {
+                    build_cjk_emoji_icon_row(
+                        cols,
+                        r,
+                        tick as usize,
+                        300_000 + tick * (rows as u64) + r as u64,
+                    )
+                })
+                .collect();
+            TerminalSnapshot {
+                rows: next_rows.into(),
+                generation: base.generation + tick,
+                damaged_rows_hint: u64::MAX,
+                ..base.clone()
+            }
+        }
+        WorkloadKind::ScrollShift1Line => {
+            let mut next_rows: Vec<Arc<TerminalRow>> = Vec::with_capacity(rows);
+            if rows > 1 {
+                next_rows.extend(base.rows[1..].iter().cloned());
+            }
+            next_rows.push(build_ascii_row(cols, 50_000 + tick as usize, 400_000 + tick));
+            TerminalSnapshot {
+                rows: next_rows.into(),
+                generation: base.generation + tick,
+                damaged_rows_hint: u64::MAX,
+                ..base.clone()
+            }
+        }
+        WorkloadKind::SelectionDrag15Rows => {
+            let mut next = base.clone();
+            let end_col = ((cols.saturating_sub(14)) + (tick as usize % 12)).min(cols - 1);
+            next.selection = Some(TerminalSelection {
+                start: SelectionPoint { line: 2, col: 4 },
+                end: SelectionPoint {
+                    line: (rows.saturating_sub(1)).min(16) as i32,
+                    col: end_col,
+                },
+                block: false,
+            });
+            next
+        }
+    }
+}
+
+fn prepare_multi_pane(
+    panes: &mut [HeadlessPanePrep],
+    snapshots: &[TerminalSnapshot],
+    theme: &ResolvedTheme,
+) -> FramePrepStats {
+    let mut total = FramePrepStats::default();
+    for (pane, snap) in panes.iter_mut().zip(snapshots.iter()) {
+        let s = pane.prepare_frame(snap, theme, true);
+        total.total_rows += s.total_rows;
+        total.slot_hits += s.slot_hits;
+        total.lru_hits += s.lru_hits;
+        total.blank_skips += s.blank_skips;
+        total.tier1_builds += s.tier1_builds;
+        total.tier2_builds += s.tier2_builds;
+        total.bg_quads += s.bg_quads;
+        total.ascii_glyphs += s.ascii_glyphs;
+        total.shape_calls += s.shape_calls;
+        total.grapheme_hits += s.grapheme_hits;
+        total.text_runs += s.text_runs;
+    }
+    total
+}
+
+fn bench_canvas_prep(c: &mut Criterion) {
+    let theme = ResolvedTheme::core_default();
+
+    // Emit allocation & shaping telemetry table once per run for before/after comparison.
+    eprintln!(
+        "\n=== Canvas Prep Allocation & Work Report (Optimized Two-Tier Cache) ==="
+    );
+    eprintln!(
+        "{:<24} {:<10} {:>10} {:>12} {:>8} {:>11} {:>9} {:>9}",
+        "workload", "layout", "allocs/fr", "bytes/fr", "bg_quads", "shape_calls", "text_runs", "cache_hit"
+    );
+    for kind in WORKLOADS {
+        for layout in LAYOUTS {
+            let base_snaps: Vec<TerminalSnapshot> = (0..layout.panes)
+                .map(|p| build_snapshot(kind, layout.cols, layout.rows, 1 + (p as u64) * 1000))
+                .collect();
+            let mut panes: Vec<HeadlessPanePrep> = (0..layout.panes)
+                .map(|_| HeadlessPanePrep::new())
+                .collect();
+            // Warm frame 0 so steady-state cache behavior is measured cleanly.
+            let _ = prepare_multi_pane(&mut panes, &base_snaps, &theme);
+
+            let next_snaps: Vec<TerminalSnapshot> = base_snaps
+                .iter()
+                .map(|s| step_workload_snapshot(s, kind, 1))
+                .collect();
+
+            let (stats, allocs, bytes) =
+                measure_allocs(|| prepare_multi_pane(&mut panes, &next_snaps, &theme));
+            eprintln!(
+                "{:<24} {:<10} {:>10} {:>12} {:>8} {:>11} {:>9} {:>9}",
+                kind.name(),
+                layout.label,
+                allocs,
+                bytes,
+                stats.bg_quads,
+                stats.shape_calls,
+                stats.text_runs,
+                stats.slot_hits + stats.lru_hits + stats.blank_skips,
+            );
+        }
+    }
+    eprintln!("========================================================================\n");
+
+    let mut group = c.benchmark_group("canvas_prep");
+    for kind in WORKLOADS {
+        for layout in LAYOUTS {
+            let id = BenchmarkId::new(kind.name(), layout.label);
+            let mut rolling_snaps: Vec<TerminalSnapshot> = (0..layout.panes)
+                .map(|p| build_snapshot(kind, layout.cols, layout.rows, 1 + (p as u64) * 1000))
+                .collect();
+
+            let mut panes: Vec<HeadlessPanePrep> = (0..layout.panes)
+                .map(|_| HeadlessPanePrep::new())
+                .collect();
+            let _ = prepare_multi_pane(&mut panes, &rolling_snaps, &theme);
+            let mut tick: u64 = 1;
+
+            group.bench_function(id, |b| {
+                b.iter_batched(
+                    || {
+                        let t = tick;
+                        tick = tick.wrapping_add(1);
+                        if matches!(kind, WorkloadKind::ScrollShift1Line) {
+                            // Advance rolling_snaps continuously so every iteration shifts all
+                            // rows up by 1 line (genuinely exercising scroll-shift LRU hits!).
+                            for snap in &mut rolling_snaps {
+                                *snap = step_workload_snapshot(snap, kind, t);
+                            }
+                            rolling_snaps.clone()
+                        } else {
+                            rolling_snaps
+                                .iter()
+                                .map(|snap| step_workload_snapshot(snap, kind, t))
+                                .collect()
+                        }
+                    },
+                    |snaps| {
+                        black_box(prepare_multi_pane(
+                            &mut panes,
+                            black_box(&snaps),
+                            black_box(&theme),
+                        ))
+                    },
+                    BatchSize::SmallInput,
+                );
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_canvas_prep);
+criterion_main!(benches);

@@ -1,0 +1,20 @@
+[package]
+name = "pawsh-plugin-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Toggleable SSH transport, ~/.ssh/config importer, sidebar, host editor, and security prompt plugin for Pawsh"
+
+[dependencies]
+async-trait.workspace = true
+gpui.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ssh.workspace = true
+pawsh-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true

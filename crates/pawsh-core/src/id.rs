@@ -2,7 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
 
-/// Unique identifier for a terminal or SSH session.
+/// Extracts a compact `u64` key from a `Uuid` for zero-allocation GPUI tuple `ElementId`s.
+#[inline]
+fn uuid_to_u64(id: Uuid) -> u64 {
+    let (hi, lo) = id.as_u64_pair();
+    hi ^ lo
+}
+
+/// Unique identifier for a terminal session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SessionId(pub Uuid);
@@ -10,6 +17,11 @@ pub struct SessionId(pub Uuid);
 impl SessionId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
+    }
+
+    #[inline]
+    pub fn as_u64(self) -> u64 {
+        uuid_to_u64(self.0)
     }
 }
 
@@ -25,7 +37,7 @@ impl fmt::Display for SessionId {
     }
 }
 
-/// Unique identifier for a leaf pane inside a tab's split layout tree.
+/// Unique identifier for a leaf pane inside a tab's layout tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PaneId(pub Uuid);
@@ -33,6 +45,11 @@ pub struct PaneId(pub Uuid);
 impl PaneId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
+    }
+
+    #[inline]
+    pub fn as_u64(self) -> u64 {
+        uuid_to_u64(self.0)
     }
 }
 
@@ -57,6 +74,11 @@ impl TabId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
+
+    #[inline]
+    pub fn as_u64(self) -> u64 {
+        uuid_to_u64(self.0)
+    }
 }
 
 impl Default for TabId {
@@ -71,32 +93,41 @@ impl fmt::Display for TabId {
     }
 }
 
-/// Stable identifier for a saved or imported SSH profile (slug or UUID string).
+/// Stable namespaced identifier for a Pawsh plugin (e.g. `"pawsh.ssh"`, `"com.example.sftp"`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ProfileId(pub String);
+pub struct PluginId(pub String);
 
-impl ProfileId {
-    pub fn new() -> Self {
-        Self(Uuid::new_v4().to_string())
+impl PluginId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
     }
 
-    pub fn from_slug(slug: impl Into<String>) -> Self {
-        Self(slug.into())
-    }
-
+    #[inline]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl Default for ProfileId {
-    fn default() -> Self {
-        Self::new()
+impl From<&str> for PluginId {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
     }
 }
 
-impl fmt::Display for ProfileId {
+impl From<String> for PluginId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl AsRef<str> for PluginId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PluginId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }

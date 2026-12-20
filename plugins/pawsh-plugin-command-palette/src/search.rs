@@ -1,0 +1,558 @@
+//! Universal fuzzy search and ranking engine for `pawsh.command_palette`.
+//!
+//! Combines:
+//! 1. Direct ad-hoc connection targets parsed by any active [`QuickConnectProvider`]
+//!    (e.g. `ubuntu@10.0.1.42` or `ssh host -p 2222` when `pawsh.ssh` is enabled).
+//! 2. Saved/imported entries from every active [`QuickConnectProvider`].
+//! 3. All active commands in [`CommandRegistry`] (plus a fallback `"New Local Tab"` entry
+//!    when no core/plugin command already provides one, so the palette always works cleanly
+//!    even with zero transport plugins enabled).
+
+use pawsh_plugin_api::{CommandRegistry, CommandSpec, QuickConnectEntry, QuickConnectProvider};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::CMD_TOGGLE_PALETTE;
+
+/// Grouping section displayed in the Command Palette results list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PaletteSection {
+    DirectConnect,
+    QuickConnect,
+    Commands,
+}
+
+impl PaletteSection {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DirectConnect => "Direct Connect",
+            Self::QuickConnect => "Quick Connect",
+            Self::Commands => "Commands",
+        }
+    }
+}
+
+/// Unified result row inside the Command Palette & Quick Connect modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteItem {
+    QuickConnect(QuickConnectEntry),
+    Command(CommandSpec),
+    OpenLocalTab,
+}
+
+impl PaletteItem {
+    pub fn section(&self) -> PaletteSection {
+        match self {
+            Self::QuickConnect(entry) if entry.is_direct => PaletteSection::DirectConnect,
+            Self::QuickConnect(_) => PaletteSection::QuickConnect,
+            Self::Command(_) | Self::OpenLocalTab => PaletteSection::Commands,
+        }
+    }
+}
+
+/// Returns `true` if `query` (outside `>` command mode) is recognized as a direct connection
+/// target by at least one active [`QuickConnectProvider`].
+pub fn has_direct_target(query: &str, providers: &[Arc<dyn QuickConnectProvider>]) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.starts_with('>') {
+        return false;
+    }
+    providers
+        .iter()
+        .any(|provider| provider.parse_direct_target(trimmed).is_some())
+}
+
+/// Computes a multi-token case-insensitive fuzzy match score for `query` against `haystack`.
+///
+/// Returns `Some(score)` where higher scores indicate stronger matches (exact > prefix >
+/// contiguous substring > word/camelCase boundary > subsequence), or `None` if any query
+/// token does not appear in order within `haystack`.
+pub fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Some(0);
+    }
+
+    let tokens: Vec<&str> = q.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Some(0);
+    }
+
+    let hay_orig: Vec<char> = haystack.chars().collect();
+    let hay_lower: Vec<char> = hay_orig
+        .iter()
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    if hay_lower.is_empty() {
+        return None;
+    }
+    let hay_str_lower: String = hay_lower.iter().collect();
+
+    let mut total_score = 0i32;
+    for token in tokens {
+        let tok_lower: Vec<char> = token.chars().flat_map(|c| c.to_lowercase()).collect();
+        if tok_lower.is_empty() {
+            continue;
+        }
+        let token_score = score_single_token(&hay_orig, &hay_lower, &hay_str_lower, &tok_lower)?;
+        total_score += token_score;
+    }
+
+    // Gentle preference for shorter, more specific labels.
+    total_score -= (hay_lower.len().min(80) as i32) / 4;
+    Some(total_score)
+}
+
+fn score_single_token(
+    hay_orig: &[char],
+    hay_lower: &[char],
+    hay_str_lower: &str,
+    tok_lower: &[char],
+) -> Option<i32> {
+    if tok_lower.len() > hay_lower.len() {
+        return None;
+    }
+
+    let tok_str: String = tok_lower.iter().collect();
+    let mut bonus = 0i32;
+    if hay_str_lower == tok_str {
+        bonus += 1000;
+    } else if hay_str_lower.starts_with(&tok_str) {
+        bonus += 450;
+    } else if let Some(pos) = hay_str_lower.find(&tok_str) {
+        bonus += 220;
+        if pos == 0 || is_word_boundary_byte(hay_str_lower, pos) {
+            bonus += 60;
+        }
+    }
+
+    // Greedy subsequence scan preferring word boundaries and consecutive runs.
+    let mut score = bonus;
+    let mut h_idx = 0usize;
+    let mut last_match: Option<usize> = None;
+    let mut consecutive = 0i32;
+
+    for &tc in tok_lower {
+        let mut found: Option<usize> = None;
+        let mut fallback: Option<usize> = None;
+
+        for (idx, &ch) in hay_lower.iter().enumerate().skip(h_idx) {
+            if ch == tc {
+                if fallback.is_none() {
+                    fallback = Some(idx);
+                }
+                let is_consec = last_match.is_some_and(|prev| prev + 1 == idx);
+                let is_boundary = is_char_boundary(hay_orig, idx);
+                if is_consec || is_boundary {
+                    found = Some(idx);
+                    break;
+                }
+            }
+        }
+
+        let matched_idx = found.or(fallback)?;
+        score += 12;
+
+        if let Some(prev) = last_match {
+            if matched_idx == prev + 1 {
+                consecutive += 1;
+                score += 18 + (consecutive * 4).min(24);
+            } else {
+                consecutive = 0;
+                let gap = (matched_idx - prev - 1) as i32;
+                score -= gap.min(18);
+            }
+        } else if matched_idx == 0 {
+            score += 45;
+        } else {
+            score -= (matched_idx as i32).min(24);
+        }
+
+        if is_char_boundary(hay_orig, matched_idx) {
+            score += 35;
+        } else if is_camel_boundary(hay_orig, matched_idx) {
+            score += 25;
+        }
+
+        last_match = Some(matched_idx);
+        h_idx = matched_idx + 1;
+    }
+
+    Some(score)
+}
+
+#[inline]
+fn is_separator(c: char) -> bool {
+    matches!(c, ' ' | '-' | '_' | '.' | '/' | ':' | '@' | '>')
+}
+
+#[inline]
+fn is_char_boundary(chars: &[char], idx: usize) -> bool {
+    idx == 0 || chars.get(idx.saturating_sub(1)).is_some_and(|&c| is_separator(c))
+}
+
+#[inline]
+fn is_camel_boundary(chars: &[char], idx: usize) -> bool {
+    if idx == 0 {
+        return false;
+    }
+    match (chars.get(idx - 1), chars.get(idx)) {
+        (Some(&prev), Some(&curr)) => prev.is_lowercase() && curr.is_uppercase(),
+        _ => false,
+    }
+}
+
+fn is_word_boundary_byte(hay_lower: &str, byte_pos: usize) -> bool {
+    hay_lower[..byte_pos]
+        .chars()
+        .next_back()
+        .is_none_or(is_separator)
+}
+
+fn score_command(spec: &CommandSpec, query: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+
+    let mut best: Option<i32> = None;
+
+    if let Some(s) = fuzzy_score(&spec.title, query) {
+        best = Some(best.map_or(s * 2 + 120, |b| b.max(s * 2 + 120)));
+    }
+    if let Some(s) = fuzzy_score(&spec.description, query) {
+        best = Some(best.map_or(s + 30, |b| b.max(s + 30)));
+    }
+    if let Some(s) = fuzzy_score(&spec.category, query) {
+        best = Some(best.map_or(s + 20, |b| b.max(s + 20)));
+    }
+    if let Some(s) = fuzzy_score(spec.id.as_str(), query) {
+        best = Some(best.map_or(s, |b| b.max(s)));
+    }
+
+    // Support cross-field queries such as "layout right" or "view status".
+    if best.is_none() && query.contains(char::is_whitespace) {
+        let combined = format!(
+            "{} {} {} {}",
+            spec.category,
+            spec.title,
+            spec.description,
+            spec.id.as_str()
+        );
+        if let Some(s) = fuzzy_score(&combined, query) {
+            best = Some(s);
+        }
+    }
+
+    best
+}
+
+fn score_quick_connect(entry: &QuickConnectEntry, query: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(if entry.favorite { 40 } else { 0 });
+    }
+
+    let mut best: Option<i32> = None;
+    if let Some(s) = fuzzy_score(&entry.title, query) {
+        best = Some(best.map_or(s * 2 + 120, |b| b.max(s * 2 + 120)));
+    }
+    if let Some(s) = fuzzy_score(&entry.subtitle, query) {
+        best = Some(best.map_or(s + 50, |b| b.max(s + 50)));
+    }
+    if let Some(badge) = &entry.badge
+        && let Some(s) = fuzzy_score(badge, query)
+    {
+        best = Some(best.map_or(s + 15, |b| b.max(s + 15)));
+    }
+    if best.is_none() && query.contains(char::is_whitespace) {
+        let combined = format!(
+            "{} {} {}",
+            entry.title,
+            entry.subtitle,
+            entry.badge.as_deref().unwrap_or("")
+        );
+        if let Some(s) = fuzzy_score(&combined, query) {
+            best = Some(s);
+        }
+    }
+
+    best.map(|s| s + if entry.favorite { 40 } else { 0 })
+}
+
+fn has_local_tab_command(commands: &CommandRegistry) -> bool {
+    commands.all().iter().any(|c| {
+        let id = c.id.as_str().to_ascii_lowercase();
+        let title = c.title.to_ascii_lowercase();
+        title == "new local tab"
+            || id.ends_with("new_local_tab")
+            || id.ends_with("new_tab")
+            || id == "tab.new"
+            || id == "local.new_tab"
+    })
+}
+
+/// Builds the ranked list of [`PaletteItem`]s from all active commands and all active
+/// [`QuickConnectProvider`]s.
+///
+/// - Queries beginning with `>` enter **Commands-only mode** (ignoring quick-connect targets).
+/// - Works cleanly when `providers` is empty (e.g. `pawsh.ssh` disabled).
+pub fn build_palette_items(
+    query: &str,
+    commands: &CommandRegistry,
+    providers: &[Arc<dyn QuickConnectProvider>],
+) -> Vec<PaletteItem> {
+    let trimmed = query.trim();
+    let command_only = trimmed.starts_with('>');
+    let cmd_query = trimmed.strip_prefix('>').unwrap_or(trimmed).trim();
+
+    let mut items = Vec::new();
+
+    if !command_only && !providers.is_empty() {
+        let mut seen_direct: HashSet<(String, String)> = HashSet::new();
+
+        // 1. Direct ad-hoc targets (e.g. user@host:port) from active providers.
+        if !trimmed.is_empty() {
+            for provider in providers {
+                if let Some(mut entry) = provider.parse_direct_target(trimmed) {
+                    entry.is_direct = true;
+                    let key = (entry.provider_id.clone(), entry.id.clone());
+                    if seen_direct.insert(key) {
+                        items.push(PaletteItem::QuickConnect(entry));
+                    }
+                }
+            }
+        }
+
+        // 2. Saved/imported provider entries with fuzzy ranking and acronym fallback.
+        let mut seen_entries: HashSet<(String, String)> = HashSet::new();
+        let mut scored_entries: Vec<(i32, bool, String, QuickConnectEntry)> = Vec::new();
+
+        for provider in providers {
+            let mut candidates = provider.search_entries(trimmed);
+            let used_fallback = candidates.is_empty() && !trimmed.is_empty();
+            if used_fallback {
+                candidates = provider.search_entries("");
+            }
+
+            for mut entry in candidates {
+                entry.is_direct = false;
+                let key = (entry.provider_id.clone(), entry.id.clone());
+                if seen_direct.contains(&key) || !seen_entries.insert(key) {
+                    continue;
+                }
+
+                let score = match score_quick_connect(&entry, trimmed) {
+                    Some(s) => s,
+                    // If the provider matched directly on an internal field (e.g. tags), keep it.
+                    None if !used_fallback => if entry.favorite { 40 } else { 0 },
+                    None => continue,
+                };
+
+                let sort_name = entry.title.to_ascii_lowercase();
+                let fav = entry.favorite;
+                scored_entries.push((score, fav, sort_name, entry));
+            }
+        }
+
+        scored_entries.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+
+        for (_, _, _, entry) in scored_entries {
+            items.push(PaletteItem::QuickConnect(entry));
+        }
+    }
+
+    // 3. Active workspace & plugin commands (plus fallback "New Local Tab" if not already present).
+    let mut scored_commands: Vec<(i32, usize, PaletteItem)> = Vec::new();
+    let mut order_idx = 0usize;
+
+    if !has_local_tab_command(commands) {
+        let fallback_score = if cmd_query.is_empty() {
+            Some(0)
+        } else {
+            let combined = "Terminal New Local Tab Open a new local PTY shell tab";
+            fuzzy_score("New Local Tab", cmd_query)
+                .map(|s| s * 2 + 120)
+                .or_else(|| fuzzy_score(combined, cmd_query))
+        };
+        if let Some(score) = fallback_score {
+            scored_commands.push((score, order_idx, PaletteItem::OpenLocalTab));
+            order_idx += 1;
+        }
+    }
+
+    for spec in commands.palette_commands() {
+        if spec.id.as_str() == CMD_TOGGLE_PALETTE {
+            continue;
+        }
+        if let Some(score) = score_command(spec, cmd_query) {
+            scored_commands.push((score, order_idx, PaletteItem::Command(spec.clone())));
+            order_idx += 1;
+        }
+    }
+
+    if !cmd_query.is_empty() {
+        scored_commands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    }
+
+    for (_, _, item) in scored_commands {
+        items.push(item);
+    }
+
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::SessionTarget;
+
+    struct FakeSshProvider {
+        entries: Vec<QuickConnectEntry>,
+    }
+
+    impl QuickConnectProvider for FakeSshProvider {
+        fn provider_id(&self) -> &'static str {
+            "ssh"
+        }
+
+        fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
+            let trimmed = query.trim();
+            if trimmed.contains('@') && !trimmed.ends_with('@') && !trimmed.contains(' ') {
+                let mut target = SessionTarget::custom("ssh", trimmed, &trimmed).unwrap();
+                target.subtitle = Some(trimmed.to_string());
+                target.icon_path = Some("icons/server.svg".to_string());
+                return Some(QuickConnectEntry {
+                    id: format!("direct:{trimmed}"),
+                    provider_id: "ssh".to_string(),
+                    title: format!("Connect to {trimmed}"),
+                    subtitle: trimmed.to_string(),
+                    badge: Some("Quick SSH".to_string()),
+                    icon_path: Some("icons/zap.svg".to_string()),
+                    color_tag: None,
+                    favorite: false,
+                    is_direct: true,
+                    target,
+                });
+            }
+            None
+        }
+
+        fn search_entries(&self, query: &str) -> Vec<QuickConnectEntry> {
+            let q = query.trim().to_ascii_lowercase();
+            self.entries
+                .iter()
+                .filter(|e| {
+                    q.is_empty()
+                        || e.title.to_ascii_lowercase().contains(&q)
+                        || e.subtitle.to_ascii_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect()
+        }
+    }
+
+    fn make_entry(id: &str, title: &str, subtitle: &str, favorite: bool) -> QuickConnectEntry {
+        let mut target = SessionTarget::custom("ssh", title, &id).unwrap();
+        target.subtitle = Some(subtitle.to_string());
+        target.icon_path = Some("icons/server.svg".to_string());
+        QuickConnectEntry {
+            id: id.to_string(),
+            provider_id: "ssh".to_string(),
+            title: title.to_string(),
+            subtitle: subtitle.to_string(),
+            badge: Some("Production".to_string()),
+            icon_path: Some("icons/server.svg".to_string()),
+            color_tag: Some("accent".to_string()),
+            favorite,
+            is_direct: false,
+            target,
+        }
+    }
+
+    #[test]
+    fn fuzzy_scoring_ranks_exact_and_prefix_above_subsequence() {
+        let exact = fuzzy_score("Split Right", "split right").unwrap();
+        let prefix = fuzzy_score("Split Right", "split").unwrap();
+        let acronym = fuzzy_score("Split Right", "sr").unwrap();
+        let mid = fuzzy_score("Toggle Split Right Pane", "split").unwrap();
+
+        assert!(exact > prefix);
+        assert!(prefix > mid);
+        assert!(acronym > 0);
+        assert!(fuzzy_score("Split Right", "zzzz").is_none());
+        // Multi-token query matches across words
+        assert!(fuzzy_score("Split Pane Right", "sp ri").is_some());
+        assert!(fuzzy_score("Split Pane Right", "sp zzz").is_none());
+    }
+
+    #[test]
+    fn empty_providers_still_searches_commands_and_offers_local_tab() {
+        let mut cmds = CommandRegistry::new();
+        cmds.register(
+            CommandSpec::new("split.right", "pawsh.split_panes", "Split Right")
+                .with_description("Split focused pane side-by-side")
+                .with_category("Layout"),
+        );
+        cmds.register(
+            CommandSpec::new("status_bar.toggle", "pawsh.status_bar", "Toggle Status Bar")
+                .with_description("Show or hide the bottom bar")
+                .with_category("View"),
+        );
+
+        let all = build_palette_items("", &cmds, &[]);
+        assert!(matches!(all.first(), Some(PaletteItem::OpenLocalTab)));
+        assert_eq!(all.len(), 3);
+
+        let local_only = build_palette_items("local shell", &cmds, &[]);
+        assert_eq!(local_only, vec![PaletteItem::OpenLocalTab]);
+
+        let split_match = build_palette_items("sr", &cmds, &[]);
+        assert!(split_match.iter().any(|item| matches!(
+            item,
+            PaletteItem::Command(spec) if spec.id.as_str() == "split.right"
+        )));
+    }
+
+    #[test]
+    fn providers_surface_direct_targets_and_fuzzy_hosts_and_command_mode_hides_them() {
+        let provider: Arc<dyn QuickConnectProvider> = Arc::new(FakeSshProvider {
+            entries: vec![
+                make_entry("1", "prod-api-01", "ubuntu@10.0.1.42", true),
+                make_entry("2", "staging-db", "admin@10.0.2.10", false),
+            ],
+        });
+        let mut cmds = CommandRegistry::new();
+        cmds.register(CommandSpec::new(
+            "split.right",
+            "pawsh.split_panes",
+            "Split Right",
+        ));
+
+        // Direct target appears first
+        let direct_items = build_palette_items("root@192.168.1.9", &cmds, &[Arc::clone(&provider)]);
+        assert!(matches!(
+            direct_items.first(),
+            Some(PaletteItem::QuickConnect(entry)) if entry.is_direct && entry.subtitle == "root@192.168.1.9"
+        ));
+        assert!(has_direct_target("root@192.168.1.9", &[Arc::clone(&provider)]));
+        assert!(!has_direct_target(">split", &[Arc::clone(&provider)]));
+
+        // Fuzzy acronym matches host even though FakeSshProvider::search_entries is substring-only
+        let fuzzy_hosts = build_palette_items("pa01", &cmds, &[Arc::clone(&provider)]);
+        assert!(fuzzy_hosts.iter().any(|item| matches!(
+            item,
+            PaletteItem::QuickConnect(entry) if !entry.is_direct && entry.title == "prod-api-01"
+        )));
+
+        // Command-only mode (`>`) suppresses all QuickConnect items
+        let cmd_only = build_palette_items(">split", &cmds, &[provider]);
+        assert!(cmd_only.iter().all(|item| !matches!(item, PaletteItem::QuickConnect(_))));
+        assert!(cmd_only.iter().any(|item| matches!(
+            item,
+            PaletteItem::Command(spec) if spec.id.as_str() == "split.right"
+        )));
+    }
+}

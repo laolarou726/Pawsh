@@ -4,22 +4,68 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Pawsh cross-platform GPUI terminal emulator and SSH client desktop application"
+description = "Pawsh cross-platform GPUI terminal emulator with universal plugin platform"
+
+[lib]
+name = "pawsh_app"
+path = "src/lib.rs"
 
 [[bin]]
 name = "pawsh"
 path = "src/main.rs"
 
+[features]
+default = [
+    "plugin-ssh",
+    "plugin-split-panes",
+    "plugin-status-bar",
+    "plugin-themes",
+    "plugin-window-effects",
+    "plugin-command-palette",
+    "plugin-motion",
+]
+plugin-ssh = ["dep:pawsh-plugin-ssh"]
+plugin-split-panes = ["dep:pawsh-plugin-split-panes"]
+plugin-status-bar = ["dep:pawsh-plugin-status-bar"]
+plugin-themes = ["dep:pawsh-plugin-themes"]
+plugin-window-effects = ["dep:pawsh-plugin-window-effects"]
+plugin-command-palette = ["dep:pawsh-plugin-command-palette"]
+plugin-motion = ["dep:pawsh-plugin-motion"]
+
 [dependencies]
 anyhow.workspace = true
+arc-swap.workspace = true
+bytes.workspace = true
 dirs.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+lru.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true
 pawsh-core.workspace = true
-pawsh-ssh.workspace = true
+pawsh-plugin-api.workspace = true
 pawsh-term.workspace = true
+pawsh-ui.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# Optional built-in plugins (compiled only when their feature flag is enabled)
+pawsh-plugin-ssh = { workspace = true, optional = true }
+pawsh-plugin-split-panes = { workspace = true, optional = true }
+pawsh-plugin-status-bar = { workspace = true, optional = true }
+pawsh-plugin-themes = { workspace = true, optional = true }
+pawsh-plugin-window-effects = { workspace = true, optional = true }
+pawsh-plugin-command-palette = { workspace = true, optional = true }
+pawsh-plugin-motion = { workspace = true, optional = true }
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "render_prep_bench"
+harness = false

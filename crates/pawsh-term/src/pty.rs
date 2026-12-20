@@ -1,28 +1,43 @@
+//! Cross-platform local PTY transport backed by `portable-pty`, featuring:
+//! - `64 KiB` slab-pooled `BytesMut` reader (eliminates per-read heap churn)
+//! - Bounded output channel (`DEFAULT_OUTPUT_CHANNEL_CAPACITY` = 64 ≈ 4 MiB OS backpressure)
+//! - Dedicated priority `control_rx` channel for lifecycle & exit signals
+//! - Single-hop FIFO writer thread coalescing queued keystrokes/writes without `spawn_blocking`.
+
 use std::io::{Read, Write};
 #[cfg(not(target_os = "windows"))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc as std_mpsc;
 
 use async_trait::async_trait;
+use bytes::{Bytes, BytesMut};
 use parking_lot::Mutex;
 use pawsh_core::{
-    ConnectionState, ConnectionTarget, LocalShellConfig, SessionEvent, SessionId, SessionTransport,
-    TerminalSize, TransportError,
+    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, LocalShellConfig, SessionControlEvent,
+    SessionId, SessionTarget, SessionTransport, TerminalSize, TransportError, TransportStreams,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc;
 
-const PTY_READ_BUF_BYTES: usize = 16 * 1024;
+/// Read window size per PTY `read()` syscall (64 KiB).
+const PTY_READ_BUF_BYTES: usize = 64 * 1024;
+/// Slab allocation multiple so small macOS PTY reads reuse one contiguous backing buffer.
+const PTY_READ_SLAB_BYTES: usize = PTY_READ_BUF_BYTES * 4;
+/// Bounded capacity of the dedicated FIFO PTY writer channel.
+const PTY_WRITE_QUEUE_CAPACITY: usize = 256;
+/// Maximum coalesced write payload flushed in a single `write_all` call.
+const PTY_WRITE_COALESCE_MAX: usize = 64 * 1024;
 
 /// Cross-platform local PTY transport backed by `portable-pty`.
 pub struct LocalPtyTransport {
     session_id: SessionId,
-    target: ConnectionTarget,
+    target: SessionTarget,
     config: LocalShellConfig,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    write_tx: Mutex<Option<std_mpsc::SyncSender<Vec<u8>>>>,
     child: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
     started: AtomicBool,
     closed: Arc<AtomicBool>,
@@ -33,10 +48,10 @@ impl LocalPtyTransport {
     pub fn new(session_id: SessionId, config: LocalShellConfig) -> Self {
         Self {
             session_id,
-            target: ConnectionTarget::LocalShell(config.clone()),
+            target: SessionTarget::local(config.clone()),
             config,
             master: Mutex::new(None),
-            writer: Arc::new(Mutex::new(None)),
+            write_tx: Mutex::new(None),
             child: Arc::new(Mutex::new(None)),
             started: AtomicBool::new(false),
             closed: Arc::new(AtomicBool::new(false)),
@@ -118,14 +133,12 @@ impl LocalPtyTransport {
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(args);
 
-        // Configure working directory: explicit config cwd, else user's home directory.
         if let Some(cwd) = self.config.working_dir.as_ref() {
             cmd.cwd(cwd);
         } else if let Some(home) = default_home_dir() {
             cmd.cwd(home);
         }
 
-        // Standard terminal environment variables.
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "Pawsh");
@@ -136,7 +149,6 @@ impl LocalPtyTransport {
             cmd.env("LANG", "en_US.UTF-8");
         }
 
-        // User-supplied environment overrides take precedence.
         for (key, value) in &self.config.env {
             cmd.env(key, value);
         }
@@ -151,14 +163,14 @@ impl SessionTransport for LocalPtyTransport {
         self.session_id
     }
 
-    fn target(&self) -> &ConnectionTarget {
+    fn target(&self) -> &SessionTarget {
         &self.target
     }
 
     async fn start(
         &mut self,
         initial_size: TerminalSize,
-    ) -> Result<mpsc::UnboundedReceiver<SessionEvent>, TransportError> {
+    ) -> Result<TransportStreams, TransportError> {
         if self.started.swap(true, Ordering::AcqRel) {
             return Err(TransportError::Other(
                 "local PTY transport already started".to_string(),
@@ -200,30 +212,56 @@ impl SessionTransport for LocalPtyTransport {
             }
         };
 
+        // Dedicated single-hop FIFO writer thread coalescing back-to-back writes.
+        let (write_tx, write_rx) = std_mpsc::sync_channel::<Vec<u8>>(PTY_WRITE_QUEUE_CAPACITY);
+        let session_id = self.session_id;
+        let writer_closed = Arc::clone(&self.closed);
+        if let Err(err) = std::thread::Builder::new()
+            .name(format!("pawsh-pty-wr-{session_id}"))
+            .spawn(move || {
+                run_pty_writer_loop(session_id, writer, write_rx, writer_closed);
+            })
+        {
+            terminate_and_reap(Some(child));
+            self.started.store(false, Ordering::Release);
+            return Err(TransportError::Other(format!(
+                "failed to spawn PTY writer thread: {err}"
+            )));
+        }
+
         *self.master.lock() = Some(pair.master);
-        *self.writer.lock() = Some(writer);
+        *self.write_tx.lock() = Some(write_tx);
         *self.child.lock() = Some(child);
         self.closed.store(false, Ordering::Release);
 
-        let (tx, rx) = mpsc::unbounded_channel();
-        let _ = tx.send(SessionEvent::StateChanged(ConnectionState::Connected));
+        let (output_tx, output_rx) = mpsc::channel::<Bytes>(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
+        let (control_tx, control_rx) = mpsc::unbounded_channel::<SessionControlEvent>();
+        let _ = control_tx.send(SessionControlEvent::StateChanged(
+            ConnectionState::Connected,
+        ));
 
-        let session_id = self.session_id;
         let child_arc = Arc::clone(&self.child);
         let closed_flag = Arc::clone(&self.closed);
 
         if let Err(err) = std::thread::Builder::new()
-            .name(format!("pawsh-pty-{}", session_id))
+            .name(format!("pawsh-pty-rd-{session_id}"))
             .spawn(move || {
-                run_pty_reader_loop(session_id, reader, child_arc, closed_flag, tx);
+                run_pty_reader_loop(
+                    session_id,
+                    reader,
+                    child_arc,
+                    closed_flag,
+                    output_tx,
+                    control_tx,
+                );
             })
         {
             self.closed.store(true, Ordering::Release);
             let child = self.child.lock().take();
-            let writer = self.writer.lock().take();
+            let write_tx = self.write_tx.lock().take();
             let master = self.master.lock().take();
+            drop(write_tx);
             terminate_and_reap(child);
-            drop(writer);
             drop(master);
             self.started.store(false, Ordering::Release);
             return Err(TransportError::Other(format!(
@@ -231,7 +269,10 @@ impl SessionTransport for LocalPtyTransport {
             )));
         }
 
-        Ok(rx)
+        Ok(TransportStreams {
+            output_rx,
+            control_rx,
+        })
     }
 
     async fn write(&self, data: &[u8]) -> Result<(), TransportError> {
@@ -242,19 +283,23 @@ impl SessionTransport for LocalPtyTransport {
             return Err(TransportError::Closed);
         }
 
-        let writer = Arc::clone(&self.writer);
-        let payload = data.to_vec();
-        tokio::task::spawn_blocking(move || -> Result<(), TransportError> {
-            let mut guard = writer.lock();
-            let Some(w) = guard.as_mut() else {
-                return Err(TransportError::Closed);
-            };
-            w.write_all(&payload)?;
-            w.flush()?;
-            Ok(())
-        })
-        .await
-        .map_err(|err| TransportError::Other(format!("PTY write task failed: {err}")))?
+        let tx = {
+            let guard = self.write_tx.lock();
+            guard.clone().ok_or(TransportError::Closed)?
+        };
+
+        // Fast single-hop FIFO enqueue without touching Tokio's blocking pool.
+        match tx.try_send(data.to_vec()) {
+            Ok(()) => Ok(()),
+            Err(std_mpsc::TrySendError::Disconnected(_)) => Err(TransportError::Closed),
+            Err(std_mpsc::TrySendError::Full(payload)) => {
+                tokio::task::spawn_blocking(move || {
+                    tx.send(payload).map_err(|_| TransportError::Closed)
+                })
+                .await
+                .map_err(|err| TransportError::Other(format!("PTY write task failed: {err}")))?
+            }
+        }
     }
 
     async fn resize(&self, size: TerminalSize) -> Result<(), TransportError> {
@@ -274,14 +319,16 @@ impl SessionTransport for LocalPtyTransport {
     async fn close(&self) -> Result<(), TransportError> {
         self.closed.store(true, Ordering::Release);
 
+        let write_tx = self.write_tx.lock().take();
         let child = self.child.lock().take();
-        let writer = self.writer.lock().take();
         let master = self.master.lock().take();
 
         tokio::task::spawn_blocking(move || {
-            terminate_and_reap(child);
-            drop(writer);
+            // Release writer & master PTY fds FIRST so the kernel delivers SIGHUP and unblocks
+            // any pending tty_close/ttydrain in the child process group before reaping.
+            drop(write_tx);
             drop(master);
+            terminate_and_reap(child);
         })
         .await
         .map_err(|err| TransportError::Other(format!("PTY close task failed: {err}")))?;
@@ -293,12 +340,39 @@ impl SessionTransport for LocalPtyTransport {
 impl Drop for LocalPtyTransport {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Release);
+        let write_tx = self.write_tx.lock().take();
         let child = self.child.lock().take();
-        let writer = self.writer.lock().take();
         let master = self.master.lock().take();
-        terminate_and_reap(child);
-        drop(writer);
+        drop(write_tx);
         drop(master);
+        terminate_and_reap(child);
+    }
+}
+
+fn run_pty_writer_loop(
+    session_id: SessionId,
+    mut writer: Box<dyn Write + Send>,
+    rx: std_mpsc::Receiver<Vec<u8>>,
+    closed_flag: Arc<AtomicBool>,
+) {
+    let mut batch = Vec::with_capacity(1024);
+
+    while let Ok(first) = rx.recv() {
+        batch.clear();
+        batch.extend_from_slice(&first);
+        while batch.len() < PTY_WRITE_COALESCE_MAX {
+            match rx.try_recv() {
+                Ok(more) => batch.extend_from_slice(&more),
+                Err(_) => break,
+            }
+        }
+
+        if let Err(err) = writer.write_all(&batch).and_then(|()| writer.flush()) {
+            if !closed_flag.load(Ordering::Acquire) {
+                tracing::debug!(%session_id, error = %err, "PTY writer loop exited on I/O error");
+            }
+            break;
+        }
     }
 }
 
@@ -307,15 +381,25 @@ fn run_pty_reader_loop(
     mut reader: Box<dyn Read + Send>,
     child_arc: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
     closed_flag: Arc<AtomicBool>,
-    tx: mpsc::UnboundedSender<SessionEvent>,
+    output_tx: mpsc::Sender<Bytes>,
+    control_tx: mpsc::UnboundedSender<SessionControlEvent>,
 ) {
-    let mut buf = vec![0u8; PTY_READ_BUF_BYTES];
+    let mut slab = BytesMut::with_capacity(PTY_READ_SLAB_BYTES);
 
     loop {
-        match reader.read(&mut buf) {
+        if slab.len() < PTY_READ_BUF_BYTES {
+            if slab.capacity() < PTY_READ_BUF_BYTES {
+                slab = BytesMut::with_capacity(PTY_READ_SLAB_BYTES);
+            }
+            slab.resize(PTY_READ_BUF_BYTES, 0);
+        }
+
+        match reader.read(&mut slab[..PTY_READ_BUF_BYTES]) {
             Ok(0) => break,
             Ok(n) => {
-                if tx.send(SessionEvent::Output(buf[..n].to_vec())).is_err() {
+                let chunk = slab.split_to(n).freeze();
+                // Bounded blocking send cleanly propagates OS kernel PTY backpressure.
+                if output_tx.blocking_send(chunk).is_err() {
                     break;
                 }
             }
@@ -329,7 +413,11 @@ fn run_pty_reader_loop(
         }
     }
 
-    // Reap child process cleanly if `close()` has not already taken ownership of it.
+    // Drop output sender and cloned master reader fd BEFORE waiting on child so the kernel
+    // can drain/close the PTY slave immediately without deadlocking in tty_close().
+    drop(output_tx);
+    drop(reader);
+
     let maybe_child = child_arc.lock().take();
     let (exit_code, reason) = if let Some(mut child) = maybe_child {
         match child.wait() {
@@ -353,10 +441,10 @@ fn run_pty_reader_loop(
     };
 
     closed_flag.store(true, Ordering::Release);
-    let _ = tx.send(SessionEvent::Exited { code: exit_code });
-    let _ = tx.send(SessionEvent::StateChanged(ConnectionState::Disconnected {
-        reason,
-    }));
+    let _ = control_tx.send(SessionControlEvent::Exited { code: exit_code });
+    let _ = control_tx.send(SessionControlEvent::StateChanged(
+        ConnectionState::Disconnected { reason },
+    ));
 }
 
 fn terminate_and_reap(child: Option<Box<dyn Child + Send + Sync>>) {
@@ -441,7 +529,7 @@ mod tests {
             ..Default::default()
         };
         let mut transport = LocalPtyTransport::new(SessionId::new(), cfg);
-        let mut rx = transport
+        let mut streams = transport
             .start(TerminalSize::new(80, 24))
             .await
             .expect("PTY start should succeed");
@@ -450,6 +538,7 @@ mod tests {
         let mut saw_disconnected = false;
         let mut exit_code = None;
         let mut collected = Vec::new();
+        let mut output_done = false;
 
         let deadline = tokio::time::sleep(Duration::from_secs(5));
         tokio::pin!(deadline);
@@ -457,20 +546,30 @@ mod tests {
         loop {
             tokio::select! {
                 _ = &mut deadline => panic!("timed out waiting for PTY output; collected={:?}", String::from_utf8_lossy(&collected)),
-                maybe_event = rx.recv() => {
-                    match maybe_event {
-                        Some(SessionEvent::StateChanged(ConnectionState::Connected)) => {
+                maybe_bytes = streams.output_rx.recv(), if !output_done => {
+                    match maybe_bytes {
+                        Some(bytes) => collected.extend_from_slice(&bytes),
+                        None => {
+                            output_done = true;
+                            if saw_disconnected {
+                                break;
+                            }
+                        }
+                    }
+                }
+                maybe_ctrl = streams.control_rx.recv() => {
+                    match maybe_ctrl {
+                        Some(SessionControlEvent::StateChanged(ConnectionState::Connected)) => {
                             saw_connected = true;
                         }
-                        Some(SessionEvent::Output(bytes)) => {
-                            collected.extend_from_slice(&bytes);
-                        }
-                        Some(SessionEvent::Exited { code }) => {
+                        Some(SessionControlEvent::Exited { code }) => {
                             exit_code = code;
                         }
-                        Some(SessionEvent::StateChanged(ConnectionState::Disconnected { .. })) => {
+                        Some(SessionControlEvent::StateChanged(ConnectionState::Disconnected { .. })) => {
                             saw_disconnected = true;
-                            break;
+                            if output_done {
+                                break;
+                            }
                         }
                         Some(_) => {}
                         None => break,
@@ -504,12 +603,11 @@ mod tests {
             ..Default::default()
         };
         let mut transport = LocalPtyTransport::new(SessionId::new(), cfg);
-        let mut rx = transport
+        let mut streams = transport
             .start(TerminalSize::new(80, 24))
             .await
             .expect("interactive /bin/sh should start");
 
-        // Live resize before writing
         transport
             .resize(TerminalSize::new(100, 30))
             .await
@@ -527,22 +625,20 @@ mod tests {
         loop {
             tokio::select! {
                 _ = &mut deadline => panic!("timed out waiting for interactive PTY echo; got={:?}", String::from_utf8_lossy(&collected)),
-                maybe_event = rx.recv() => {
-                    match maybe_event {
-                        Some(SessionEvent::Output(bytes)) => {
+                maybe_bytes = streams.output_rx.recv() => {
+                    match maybe_bytes {
+                        Some(bytes) => {
                             collected.extend_from_slice(&bytes);
                             if String::from_utf8_lossy(&collected).contains("PAWSH_INTERACTIVE_OK") {
                                 break;
                             }
                         }
-                        Some(_) => {}
                         None => panic!("PTY stream closed prematurely"),
                     }
                 }
             }
         }
 
-        // Force-close an active interactive shell without hanging
         tokio::time::timeout(Duration::from_secs(3), transport.close())
             .await
             .expect("close must not hang on active shell")
@@ -580,7 +676,6 @@ mod tests {
         };
         let mut transport = LocalPtyTransport::new(SessionId::new(), cfg);
 
-        // Before start, write & resize return Closed
         assert!(matches!(
             transport.write(b"x").await,
             Err(TransportError::Closed)
@@ -590,16 +685,17 @@ mod tests {
             Err(TransportError::Closed)
         ));
 
-        let mut rx = transport
+        let mut streams = transport
             .start(TerminalSize::new(120, 24))
             .await
             .expect("PTY start should succeed");
 
-        // Double start must fail cleanly
         assert!(transport.start(TerminalSize::new(80, 24)).await.is_err());
 
         let mut engine = TerminalEngine::with_default_scrollback(TerminalSize::new(120, 24));
         let mut exit_code = None;
+        let mut output_done = false;
+        let mut saw_disconnected = false;
 
         let deadline = tokio::time::sleep(Duration::from_secs(5));
         tokio::pin!(deadline);
@@ -607,11 +703,26 @@ mod tests {
         loop {
             tokio::select! {
                 _ = &mut deadline => panic!("timed out waiting for e2e PTY exit"),
-                ev = rx.recv() => {
+                ev = streams.output_rx.recv(), if !output_done => {
                     match ev {
-                        Some(SessionEvent::Output(bytes)) => engine.process_bytes(&bytes),
-                        Some(SessionEvent::Exited { code }) => exit_code = code,
-                        Some(SessionEvent::StateChanged(ConnectionState::Disconnected { .. })) => break,
+                        Some(bytes) => engine.process_bytes(&bytes),
+                        None => {
+                            output_done = true;
+                            if saw_disconnected {
+                                break;
+                            }
+                        }
+                    }
+                }
+                ctrl = streams.control_rx.recv() => {
+                    match ctrl {
+                        Some(SessionControlEvent::Exited { code }) => exit_code = code,
+                        Some(SessionControlEvent::StateChanged(ConnectionState::Disconnected { .. })) => {
+                            saw_disconnected = true;
+                            if output_done {
+                                break;
+                            }
+                        }
                         Some(_) => {}
                         None => break,
                     }
@@ -624,7 +735,7 @@ mod tests {
 
         let snap = engine.snapshot();
         let row0: String = snap
-            .row_slice(0)
+            .row_cells(0)
             .iter()
             .filter(|c| !c.flags.contains(CellFlags::WIDE_CHAR_SPACER))
             .map(|c| c.ch)
@@ -633,7 +744,10 @@ mod tests {
             .to_string();
         let expected = format!("{}:hello_env", tmp_dir.display());
         assert_eq!(row0, expected);
-        assert_eq!(snap.cell_at(0, 0).unwrap().fg, ColorSpec::Indexed(2));
+        assert_eq!(
+            snap.unpacked_cell_at(0, 0).unwrap().fg,
+            ColorSpec::Indexed(2)
+        );
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -648,7 +762,7 @@ mod tests {
             ..Default::default()
         };
         let mut transport = LocalPtyTransport::new(SessionId::new(), cfg);
-        let mut rx = transport
+        let mut streams = transport
             .start(TerminalSize::new(80, 24))
             .await
             .expect("PTY start should succeed");
@@ -659,8 +773,8 @@ mod tests {
         loop {
             tokio::select! {
                 _ = &mut deadline => panic!("timed out waiting for READY"),
-                ev = rx.recv() => {
-                    if let Some(SessionEvent::Output(bytes)) = ev {
+                ev = streams.output_rx.recv() => {
+                    if let Some(bytes) = ev {
                         buf.extend_from_slice(&bytes);
                         if String::from_utf8_lossy(&buf).contains("READY") {
                             break;
@@ -670,7 +784,6 @@ mod tests {
             }
         }
 
-        // Must escalate from SIGHUP to SIGKILL and reap cleanly without hanging
         tokio::time::timeout(Duration::from_secs(3), transport.close())
             .await
             .expect("close must not hang even when child ignores SIGHUP")

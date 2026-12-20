@@ -1,8 +1,9 @@
-use parking_lot::Mutex;
-use pawsh_core::{
+use crate::types::{
     AuthPrompt, AuthPromptKind, AuthResponse, HostKeyDecision, HostKeyPrompt, HostKeyStatus,
-    SessionEvent, SessionId, TransportError,
+    SshPluginEvent,
 };
+use parking_lot::Mutex;
+use pawsh_core::{SessionControlEvent, SessionId, TransportError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{mpsc, oneshot};
@@ -64,13 +65,14 @@ impl SshPromptBroker {
         (id, rx)
     }
 
-    /// Emits a [`SessionEvent::HostKeyChallenge`] and asynchronously awaits the user's decision.
+    /// Emits a [`SessionControlEvent::PluginEvent`] carrying [`SshPluginEvent::HostKeyChallenge`]
+    /// and asynchronously awaits the user's decision.
     ///
     /// Cleans up its registration automatically if the future is dropped or the broker is closed.
     #[allow(clippy::too_many_arguments)]
     pub async fn request_host_key(
         &self,
-        event_tx: &mpsc::UnboundedSender<SessionEvent>,
+        control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
         session_id: SessionId,
         host: String,
         port: u16,
@@ -94,8 +96,9 @@ impl SshPromptBroker {
             status,
         };
 
-        if event_tx
-            .send(SessionEvent::HostKeyChallenge(prompt))
+        let plugin_event = SshPluginEvent::HostKeyChallenge(prompt).into_plugin_event(session_id);
+        if control_tx
+            .send(SessionControlEvent::PluginEvent(plugin_event))
             .is_err()
         {
             return Err(TransportError::Closed);
@@ -104,12 +107,13 @@ impl SshPromptBroker {
         rx.await.map_err(|_| TransportError::Closed)
     }
 
-    /// Emits a [`SessionEvent::AuthChallenge`] and asynchronously awaits the user's credentials.
+    /// Emits a [`SessionControlEvent::PluginEvent`] carrying [`SshPluginEvent::AuthChallenge`]
+    /// and asynchronously awaits the user's credentials.
     ///
     /// Cleans up its registration automatically if the future is dropped or the broker is closed.
     pub async fn request_auth(
         &self,
-        event_tx: &mpsc::UnboundedSender<SessionEvent>,
+        control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
         session_id: SessionId,
         host: String,
         username: String,
@@ -129,7 +133,11 @@ impl SshPromptBroker {
             kind,
         };
 
-        if event_tx.send(SessionEvent::AuthChallenge(prompt)).is_err() {
+        let plugin_event = SshPluginEvent::AuthChallenge(prompt).into_plugin_event(session_id);
+        if control_tx
+            .send(SessionControlEvent::PluginEvent(plugin_event))
+            .is_err()
+        {
             return Err(TransportError::Closed);
         }
 
@@ -262,11 +270,14 @@ mod tests {
 
         let event = rx.recv().await.unwrap();
         let req_id = match event {
-            SessionEvent::HostKeyChallenge(p) => {
-                assert_eq!(p.host, "example.com");
-                p.request_id
-            }
-            other => panic!("expected HostKeyChallenge, got {other:?}"),
+            SessionControlEvent::PluginEvent(ev) => match SshPluginEvent::from_plugin_event(&ev) {
+                Some(SshPluginEvent::HostKeyChallenge(p)) => {
+                    assert_eq!(p.host, "example.com");
+                    p.request_id
+                }
+                other => panic!("expected HostKeyChallenge, got {other:?}"),
+            },
+            other => panic!("expected PluginEvent, got {other:?}"),
         };
         assert_eq!(broker.pending_count(), 1);
         broker
@@ -290,7 +301,14 @@ mod tests {
         });
 
         let event = rx.recv().await.unwrap();
-        assert!(matches!(event, SessionEvent::AuthChallenge(_)));
+        assert!(matches!(
+            event,
+            SessionControlEvent::PluginEvent(ref ev)
+                if matches!(
+                    SshPluginEvent::from_plugin_event(ev),
+                    Some(SshPluginEvent::AuthChallenge(_))
+                )
+        ));
         assert_eq!(broker.pending_count(), 1);
 
         broker.close();

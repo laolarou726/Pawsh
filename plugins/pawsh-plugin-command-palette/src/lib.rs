@@ -1,0 +1,737 @@
+//! Toggleable universal Command Palette & Quick Connect omni-search modal plugin for Pawsh.
+//!
+//! Fuzzy searches both all active commands in [`CommandRegistry`] and all active
+//! [`QuickConnectProvider`]s (including direct connection string parsing when a transport
+//! plugin like `pawsh.ssh` is enabled), while continuing to work seamlessly with zero
+//! transport plugins enabled.
+
+pub mod modal;
+pub mod search;
+
+use gpui::{AnyElement, App, Keystroke, Window};
+use pawsh_core::{PluginId, SessionTarget, SplitDirection};
+use pawsh_plugin_api::{
+    CommandId, CommandRegistry, CommandSpec, HostAction, HostEvent, KeybindingSpec, OverlayId,
+    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory, PluginInitContext,
+    PluginManifest, PluginResult, QuickConnectProvider, TitlebarSlot,
+};
+use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use search::{PaletteItem, build_palette_items};
+use std::any::Any;
+use std::sync::Arc;
+
+pub const PLUGIN_ID: &str = "pawsh.command_palette";
+pub const OVERLAY_ID: &str = "pawsh.command_palette";
+pub const CMD_TOGGLE_PALETTE: &str = "palette.toggle";
+pub const CLI_FLAG_OPEN_QUICK_CONNECT: &str = "--open-quick-connect";
+
+const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
+    .union(PluginCapabilities::KEYBINDINGS)
+    .union(PluginCapabilities::TITLEBAR_UI)
+    .union(PluginCapabilities::OVERLAY_UI)
+    .union(PluginCapabilities::CLI_FLAGS);
+
+/// Plugin-private UI messages routed through [`HostAction::PluginMessage`].
+#[derive(Debug)]
+pub(crate) enum PaletteMsg {
+    FocusInput,
+    ClearQuery,
+    Close,
+    ExecuteOpenTab(SessionTarget),
+    ExecuteSplit(SessionTarget),
+    ExecuteCommand(CommandId),
+    ExecuteLocalTab { split: bool },
+}
+
+/// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
+/// `pawsh.command_palette`.
+pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
+    (
+        Box::new(CommandPalettePlugin::new()),
+        Box::new(CommandPaletteUiPlugin::new()),
+    )
+}
+
+/// Zero-UI lifecycle plugin declaring `--open-quick-connect` and `palette.toggle`.
+#[derive(Debug, Default)]
+pub struct CommandPalettePlugin;
+
+impl CommandPalettePlugin {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl PawshPlugin for CommandPalettePlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: PluginId::from(PLUGIN_ID),
+            name: "Command Palette",
+            version: env!("CARGO_PKG_VERSION"),
+            description: "Raycast-style Command Palette & Quick Connect omni-search modal",
+            author: "Pawsh",
+            category: PluginCategory::Navigation,
+            capabilities: CAPABILITIES,
+            optional_dependencies: &[],
+            enabled_by_default: true,
+        }
+    }
+
+    fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_cli_flag(
+            CLI_FLAG_OPEN_QUICK_CONNECT,
+            false,
+            "Open the Command Palette / Quick Connect modal on startup",
+        )?;
+        Ok(())
+    }
+
+    fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        let mut cmd = CommandSpec::new(
+            CMD_TOGGLE_PALETTE,
+            PLUGIN_ID,
+            "Command Palette & Quick Connect",
+        )
+        .with_description("Search active commands and quick-connect targets")
+        .with_category("Navigation")
+        .with_icon(IconName::Search.asset_path())
+        .with_keybinding(KeybindingSpec::new("cmd-k", "ctrl-shift-k"))
+        .with_keybinding(KeybindingSpec::new("cmd-shift-p", "ctrl-shift-p"))
+        .with_shortcut_hints("⌘K", "^⇧K");
+        cmd.show_in_palette = false;
+        ctx.register_command(cmd)?;
+        Ok(())
+    }
+}
+
+/// GPUI 0.3 UI plugin managing the 560px Command Palette modal state, keyboard navigation,
+/// clipboard paste, titlebar search trigger, and `--open-quick-connect` startup flag.
+#[derive(Debug, Default)]
+pub struct CommandPaletteUiPlugin {
+    query: String,
+    selected: usize,
+    input_focused: bool,
+}
+
+impl CommandPaletteUiPlugin {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub fn is_input_focused(&self) -> bool {
+        self.input_focused
+    }
+
+    fn reset_open(&mut self) {
+        self.query.clear();
+        self.selected = 0;
+        self.input_focused = true;
+    }
+
+    fn reset_closed(&mut self) {
+        self.query.clear();
+        self.selected = 0;
+        self.input_focused = false;
+    }
+
+    fn overlay_matches(active_overlay: Option<&OverlayId>) -> bool {
+        active_overlay.is_some_and(|id| id.as_str() == OVERLAY_ID)
+    }
+
+    /// Pure toggle handler usable both from GPUI `handle_command` and headless unit tests.
+    pub fn dispatch_toggle(&mut self, active_overlay: Option<&OverlayId>) -> Vec<HostAction> {
+        if Self::overlay_matches(active_overlay) {
+            self.reset_closed();
+            vec![HostAction::CloseOverlay]
+        } else {
+            self.reset_open();
+            vec![HostAction::OpenOverlay(OverlayId::new(OVERLAY_ID))]
+        }
+    }
+
+    /// Pure CLI flag handler usable both from GPUI `handle_event` and headless unit tests.
+    pub fn process_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+        if let HostEvent::CliFlag { flag, .. } = event
+            && (flag == CLI_FLAG_OPEN_QUICK_CONNECT || flag == "open-quick-connect")
+        {
+            self.reset_open();
+            return vec![HostAction::OpenOverlay(OverlayId::new(OVERLAY_ID))];
+        }
+        Vec::new()
+    }
+
+    /// Pure keyboard handler callable without a live GPUI window.
+    pub fn process_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        active_overlay: Option<&OverlayId>,
+        commands: &CommandRegistry,
+        providers: &[Arc<dyn QuickConnectProvider>],
+    ) -> Option<Vec<HostAction>> {
+        if !Self::overlay_matches(active_overlay) {
+            return None;
+        }
+
+        let key = keystroke.key.as_str();
+        let mods = &keystroke.modifiers;
+
+        if key == "escape" {
+            self.reset_closed();
+            return Some(vec![HostAction::CloseOverlay]);
+        }
+
+        let items = build_palette_items(&self.query, commands, providers);
+
+        // Downward navigation (`↓`, `Ctrl+N`, `Tab`)
+        if key == "down"
+            || (key == "n" && mods.control && !mods.platform)
+            || (key == "tab" && !mods.shift)
+        {
+            if !items.is_empty() {
+                self.selected = (self.selected + 1) % items.len();
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        // Upward navigation (`↑`, `Ctrl+P`, `Shift+Tab`)
+        if key == "up"
+            || (key == "p" && mods.control && !mods.platform)
+            || (key == "tab" && mods.shift)
+        {
+            if !items.is_empty() {
+                self.selected = if self.selected == 0 {
+                    items.len() - 1
+                } else {
+                    self.selected - 1
+                };
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        // Submit (`Enter` / `Shift+Enter`)
+        if key == "enter" {
+            if let Some(item) = items.get(self.selected).or_else(|| items.first()) {
+                let actions = self.execute_item(item, mods.shift);
+                self.reset_closed();
+                return Some(actions);
+            }
+            // Consume Enter while modal is open even if the filtered list is empty.
+            return Some(Vec::new());
+        }
+
+        // Clear query (`Cmd+Backspace`, `Ctrl+Backspace`, `Ctrl+U`)
+        if (key == "backspace" && (mods.platform || mods.control))
+            || (key == "u" && mods.control && !mods.platform)
+        {
+            if !self.query.is_empty() {
+                self.query.clear();
+                self.selected = 0;
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return Some(Vec::new());
+        }
+
+        // Single-character backspace
+        if key == "backspace" {
+            if self.query.pop().is_some() {
+                self.selected = 0;
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return Some(Vec::new());
+        }
+
+        // Let global Cmd/Ctrl shortcuts (e.g. Cmd+K toggle, Cmd+V paste) pass through to GPUI.
+        if mods.platform || mods.control {
+            return None;
+        }
+
+        // Printable text insertion
+        let text_to_insert: Option<&str> = if let Some(ch) = keystroke.key_char.as_deref() {
+            if !ch.is_empty() && !ch.chars().all(char::is_control) {
+                Some(ch)
+            } else {
+                None
+            }
+        } else if key == "space" {
+            Some(" ")
+        } else if key.chars().count() == 1 && !mods.alt {
+            Some(key)
+        } else {
+            None
+        };
+
+        if let Some(text) = text_to_insert {
+            self.query.push_str(text);
+            self.selected = 0;
+            self.input_focused = true;
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        // Swallow remaining non-shortcut keys so nothing leaks into the terminal behind the modal.
+        Some(Vec::new())
+    }
+
+    /// Pure paste handler callable without a live GPUI window.
+    pub fn process_paste(
+        &mut self,
+        text: &str,
+        active_overlay: Option<&OverlayId>,
+    ) -> Option<Vec<HostAction>> {
+        if !Self::overlay_matches(active_overlay) {
+            return None;
+        }
+        let cleaned = sanitize_pasted_query(text);
+        if cleaned.is_empty() {
+            return Some(Vec::new());
+        }
+        self.query.push_str(&cleaned);
+        self.selected = 0;
+        self.input_focused = true;
+        Some(vec![HostAction::NotifyPluginUi])
+    }
+
+    fn execute_item(&self, item: &PaletteItem, in_split: bool) -> Vec<HostAction> {
+        match item {
+            PaletteItem::QuickConnect(entry) => {
+                let open_action = if in_split {
+                    HostAction::SplitActive {
+                        direction: SplitDirection::Horizontal,
+                        target: Some(entry.target.clone()),
+                    }
+                } else {
+                    HostAction::OpenTab(entry.target.clone())
+                };
+                vec![HostAction::CloseOverlay, open_action]
+            }
+            PaletteItem::Command(spec) => {
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::InvokeCommand(spec.id.clone()),
+                ]
+            }
+            PaletteItem::OpenLocalTab => {
+                let open_action = if in_split {
+                    HostAction::SplitActive {
+                        direction: SplitDirection::Horizontal,
+                        target: Some(SessionTarget::local_default()),
+                    }
+                } else {
+                    HostAction::OpenLocalTab
+                };
+                vec![HostAction::CloseOverlay, open_action]
+            }
+        }
+    }
+}
+
+fn sanitize_pasted_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut last_was_space = false;
+    for ch in raw.chars() {
+        if matches!(ch, '\r' | '\n' | '\t') {
+            if !out.is_empty() && !last_was_space {
+                out.push(' ');
+                last_was_space = true;
+            }
+        } else if !ch.is_control() {
+            out.push(ch);
+            last_was_space = ch == ' ';
+        }
+    }
+    out.trim_end().to_string()
+}
+
+impl UiPlugin for CommandPaletteUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        CAPABILITIES
+    }
+
+    fn priority(&self) -> i32 {
+        10
+    }
+
+    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        let was_active = self.input_focused || !self.query.is_empty();
+        self.reset_closed();
+        if was_active {
+            vec![HostAction::CloseOverlay]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        let Ok(msg) = msg.downcast::<PaletteMsg>() else {
+            return Vec::new();
+        };
+        match *msg {
+            PaletteMsg::FocusInput => {
+                self.input_focused = true;
+                vec![HostAction::NotifyPluginUi]
+            }
+            PaletteMsg::ClearQuery => {
+                self.query.clear();
+                self.selected = 0;
+                self.input_focused = true;
+                vec![HostAction::NotifyPluginUi]
+            }
+            PaletteMsg::Close => {
+                self.reset_closed();
+                vec![HostAction::CloseOverlay]
+            }
+            PaletteMsg::ExecuteOpenTab(target) => {
+                self.reset_closed();
+                vec![HostAction::CloseOverlay, HostAction::OpenTab(target)]
+            }
+            PaletteMsg::ExecuteSplit(target) => {
+                self.reset_closed();
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::SplitActive {
+                        direction: SplitDirection::Horizontal,
+                        target: Some(target),
+                    },
+                ]
+            }
+            PaletteMsg::ExecuteCommand(cmd_id) => {
+                self.reset_closed();
+                vec![HostAction::CloseOverlay, HostAction::InvokeCommand(cmd_id)]
+            }
+            PaletteMsg::ExecuteLocalTab { split } => {
+                self.reset_closed();
+                let open_action = if split {
+                    HostAction::SplitActive {
+                        direction: SplitDirection::Horizontal,
+                        target: Some(SessionTarget::local_default()),
+                    }
+                } else {
+                    HostAction::OpenLocalTab
+                };
+                vec![HostAction::CloseOverlay, open_action]
+            }
+        }
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        self.process_host_event(event)
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        if command_id.as_str() == CMD_TOGGLE_PALETTE {
+            self.dispatch_toggle(view.active_overlay)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        self.process_key_down(keystroke, view.active_overlay, view.commands, view.quick_connect)
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        self.process_paste(text, view.active_overlay)
+    }
+
+    fn render_titlebar_slot(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        match slot {
+            TitlebarSlot::Right => vec![modal::render_titlebar_search_button(view, sink)],
+            TitlebarSlot::Left => Vec::new(),
+        }
+    }
+
+    fn render_overlay(
+        &self,
+        overlay_id: &OverlayId,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if overlay_id.as_str() != OVERLAY_ID {
+            return None;
+        }
+        Some(modal::render_command_palette_modal(
+            &self.query,
+            self.selected,
+            self.input_focused,
+            view,
+            sink,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Modifiers;
+    use pawsh_plugin_api::{PluginHost, QuickConnectEntry};
+    use std::path::PathBuf;
+
+    struct DirectTestProvider;
+
+    impl QuickConnectProvider for DirectTestProvider {
+        fn provider_id(&self) -> &'static str {
+            "ssh"
+        }
+
+        fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
+            let q = query.trim();
+            if q.contains('@') && !q.ends_with('@') {
+                let mut target = SessionTarget::custom("ssh", q, &q).unwrap();
+                target.subtitle = Some(q.to_string());
+                target.icon_path = Some("icons/server.svg".to_string());
+                return Some(QuickConnectEntry {
+                    id: format!("direct:{q}"),
+                    provider_id: "ssh".to_string(),
+                    title: format!("Connect to {q}"),
+                    subtitle: q.to_string(),
+                    badge: Some("Quick SSH".to_string()),
+                    icon_path: Some("icons/zap.svg".to_string()),
+                    color_tag: None,
+                    favorite: false,
+                    is_direct: true,
+                    target,
+                });
+            }
+            None
+        }
+
+        fn search_entries(&self, _query: &str) -> Vec<QuickConnectEntry> {
+            Vec::new()
+        }
+    }
+
+    fn ks(key: &str, key_char: Option<&str>) -> Keystroke {
+        Keystroke {
+            modifiers: Modifiers::default(),
+            key: key.to_string(),
+            key_char: key_char.map(str::to_string),
+        }
+    }
+
+    fn ks_shift(key: &str) -> Keystroke {
+        Keystroke {
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            key: key.to_string(),
+            key_char: None,
+        }
+    }
+
+    #[test]
+    fn plugin_host_registers_cli_flag_and_dual_keybindings() {
+        let (domain, ui) = create_plugin();
+        assert_eq!(ui.id(), PluginId::from(PLUGIN_ID));
+        assert_eq!(ui.capabilities(), CAPABILITIES);
+
+        let mut host = PluginHost::new();
+        let id = host.register(domain).expect("register palette");
+        assert!(
+            host.cli_flags()
+                .iter()
+                .any(|f| f.flag == CLI_FLAG_OPEN_QUICK_CONNECT && !f.takes_value)
+        );
+
+        host.activate_configured(&Default::default(), &PathBuf::from("/tmp"));
+        assert!(host.is_active(&id));
+        let spec = host
+            .commands()
+            .get(&CommandId::from(CMD_TOGGLE_PALETTE))
+            .expect("palette.toggle registered");
+        assert_eq!(spec.keybindings.len(), 2);
+        assert!(!spec.show_in_palette);
+
+        host.deactivate_plugin(&id).expect("deactivate palette");
+        assert!(host.commands().all().is_empty());
+    }
+
+    #[test]
+    fn keyboard_navigation_command_dispatch_and_empty_provider_fallback() {
+        let mut ui = CommandPaletteUiPlugin::new();
+        let mut cmds = CommandRegistry::new();
+        cmds.register(CommandSpec::new(
+            "status_bar.toggle",
+            "pawsh.status_bar",
+            "Toggle Status Bar",
+        ));
+
+        let closed_key = ui.process_key_down(&ks("a", Some("a")), None, &cmds, &[]);
+        assert!(closed_key.is_none(), "must not hijack keys when closed");
+
+        // Toggle open
+        let open_actions = ui.dispatch_toggle(None);
+        assert!(matches!(
+            open_actions.as_slice(),
+            [HostAction::OpenOverlay(id)] if id.as_str() == OVERLAY_ID
+        ));
+        let active = OverlayId::new(OVERLAY_ID);
+
+        // Item 0 is fallback New Local Tab, item 1 is Toggle Status Bar
+        let down = ui.process_key_down(&ks("down", None), Some(&active), &cmds, &[]);
+        assert!(down.is_some());
+        assert_eq!(ui.selected(), 1);
+
+        // Pressing Enter runs Toggle Status Bar
+        let run = ui
+            .process_key_down(&ks("enter", None), Some(&active), &cmds, &[])
+            .expect("enter consumed");
+        assert!(matches!(
+            run.as_slice(),
+            [
+                HostAction::CloseOverlay,
+                HostAction::InvokeCommand(id)
+            ] if id.as_str() == "status_bar.toggle"
+        ));
+
+        // Open again and press Enter immediately -> opens local tab cleanly with zero providers
+        ui.dispatch_toggle(None);
+        let open_local = ui
+            .process_key_down(&ks("enter", None), Some(&active), &cmds, &[])
+            .expect("enter opens local tab");
+        assert!(matches!(
+            open_local.as_slice(),
+            [HostAction::CloseOverlay, HostAction::OpenLocalTab]
+        ));
+    }
+
+    #[test]
+    fn paste_direct_connect_dispatch_and_shift_enter_split() {
+        let mut ui = CommandPaletteUiPlugin::new();
+        let cmds = CommandRegistry::new();
+        let providers: Vec<Arc<dyn QuickConnectProvider>> = vec![Arc::new(DirectTestProvider)];
+        let active = OverlayId::new(OVERLAY_ID);
+
+        // Paste cleans trailing newline and populates query
+        assert!(ui.process_paste("ubuntu@10.0.1.42\n", None).is_none());
+        let pasted = ui
+            .process_paste("ubuntu@10.0.1.42\n", Some(&active))
+            .expect("paste consumed when open");
+        assert!(matches!(pasted.as_slice(), [HostAction::NotifyPluginUi]));
+        assert_eq!(ui.query(), "ubuntu@10.0.1.42");
+
+        // Enter dispatches OpenTab with parsed SessionTarget
+        let connect = ui
+            .process_key_down(&ks("enter", None), Some(&active), &cmds, &providers)
+            .expect("enter connects");
+        assert!(matches!(
+            connect.as_slice(),
+            [HostAction::CloseOverlay, HostAction::OpenTab(target)]
+                if target.transport_id == "ssh" && target.label == "ubuntu@10.0.1.42"
+        ));
+        assert!(ui.query().is_empty());
+
+        // Shift+Enter dispatches SplitActive with target
+        ui.process_paste("admin@prod.internal", Some(&active));
+        let split_connect = ui
+            .process_key_down(&ks_shift("enter"), Some(&active), &cmds, &providers)
+            .expect("shift+enter connects in split");
+        assert!(matches!(
+            split_connect.as_slice(),
+            [
+                HostAction::CloseOverlay,
+                HostAction::SplitActive {
+                    direction: SplitDirection::Horizontal,
+                    target: Some(target),
+                }
+            ] if target.transport_id == "ssh" && target.label == "admin@prod.internal"
+        ));
+    }
+
+    #[test]
+    fn cli_flag_and_escape_lifecycle() {
+        let mut ui = CommandPaletteUiPlugin::new();
+        let cmds = CommandRegistry::new();
+        let active = OverlayId::new(OVERLAY_ID);
+
+        let cli_actions = ui.process_host_event(&HostEvent::CliFlag {
+            flag: CLI_FLAG_OPEN_QUICK_CONNECT.to_string(),
+            value: None,
+        });
+        assert!(matches!(
+            cli_actions.as_slice(),
+            [HostAction::OpenOverlay(id)] if id.as_str() == OVERLAY_ID
+        ));
+        assert!(ui.is_input_focused());
+
+        ui.process_key_down(&ks("x", Some("x")), Some(&active), &cmds, &[]);
+        ui.process_key_down(&ks("y", Some("y")), Some(&active), &cmds, &[]);
+        assert_eq!(ui.query(), "xy");
+
+        // Backspace removes last char
+        ui.process_key_down(&ks("backspace", None), Some(&active), &cmds, &[]);
+        assert_eq!(ui.query(), "x");
+
+        // Ctrl+U clears the entire query
+        let ctrl_u = Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            key: "u".to_string(),
+            key_char: None,
+        };
+        ui.process_key_down(&ctrl_u, Some(&active), &cmds, &[]);
+        assert!(ui.query().is_empty());
+
+        // Global Cmd+K shortcut passes through (returns None) so GPUI can toggle close
+        let cmd_k = Keystroke {
+            modifiers: Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            },
+            key: "k".to_string(),
+            key_char: None,
+        };
+        assert!(ui.process_key_down(&cmd_k, Some(&active), &cmds, &[]).is_none());
+
+        let esc = ui
+            .process_key_down(&ks("escape", None), Some(&active), &cmds, &[])
+            .expect("esc closes");
+        assert!(matches!(esc.as_slice(), [HostAction::CloseOverlay]));
+        assert!(ui.query().is_empty());
+        assert!(!ui.is_input_focused());
+    }
+}

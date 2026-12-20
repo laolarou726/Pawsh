@@ -1,0 +1,218 @@
+//! `russh::client::Handler` implementation for host-key verification, auth banners,
+//! agent forwarding, and disconnect reporting.
+
+use crate::known_hosts::{HostKeyVerification, KnownHostsStore};
+use crate::prompts::SshPromptBroker;
+use crate::types::{HostKeyDecision, HostKeyStatus};
+use bytes::Bytes;
+use parking_lot::Mutex;
+use pawsh_core::{SessionControlEvent, SessionId, TransportError};
+use russh::client::{ChannelOpenHandle, DisconnectReason, Handler, Msg, Session};
+use russh::keys::PublicKeyOrCertificate;
+use russh::{Channel, ChannelOpenFailure};
+use std::sync::Arc;
+use thiserror::Error;
+use tokio::sync::mpsc;
+
+/// Custom error type for [`PawshClientHandler`] so host-key rejection and user cancellation
+/// propagate cleanly out of `russh::client::connect_stream`.
+#[derive(Debug, Error)]
+pub(super) enum SshHandlerError {
+    #[error(transparent)]
+    Russh(#[from] russh::Error),
+    #[error("host key rejected: {0}")]
+    HostKeyRejected(String),
+    #[error("connection cancelled by user")]
+    Cancelled,
+}
+
+impl From<SshHandlerError> for TransportError {
+    fn from(err: SshHandlerError) -> Self {
+        match err {
+            SshHandlerError::HostKeyRejected(msg) => TransportError::HostKeyRejected(msg),
+            SshHandlerError::Cancelled => TransportError::Closed,
+            SshHandlerError::Russh(russh::Error::UnknownKey) => {
+                TransportError::HostKeyRejected("server host key rejected".to_string())
+            }
+            SshHandlerError::Russh(other) => TransportError::ConnectionFailed(other.to_string()),
+        }
+    }
+}
+
+pub(super) struct PawshClientHandler {
+    pub(super) session_id: SessionId,
+    pub(super) host: String,
+    pub(super) port: u16,
+    pub(super) forward_agent: bool,
+    pub(super) known_hosts: KnownHostsStore,
+    pub(super) prompts: Arc<SshPromptBroker>,
+    pub(super) output_tx: mpsc::Sender<Bytes>,
+    pub(super) control_tx: mpsc::UnboundedSender<SessionControlEvent>,
+    pub(super) disconnect_reason: Arc<Mutex<Option<String>>>,
+}
+
+impl Handler for PawshClientHandler {
+    type Error = SshHandlerError;
+
+    async fn auth_banner(&mut self, banner: &str, _session: &mut Session) -> Result<(), Self::Error> {
+        if !banner.is_empty() {
+            let normalized = banner.replace("\r\n", "\n").replace('\n', "\r\n");
+            let _ = self.output_tx.send(Bytes::from(normalized)).await;
+        }
+        Ok(())
+    }
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let pubkey = server_public_key.public_key();
+        let verification = self
+            .known_hosts
+            .verify_public_key(&self.host, self.port, &pubkey)
+            .map_err(|err| {
+                SshHandlerError::HostKeyRejected(format!(
+                    "failed to verify known_hosts for {}:{}: {err}",
+                    self.host, self.port
+                ))
+            })?;
+
+        match verification {
+            HostKeyVerification::Trusted => Ok(true),
+            HostKeyVerification::Unknown {
+                fingerprint,
+                key_type,
+            } => {
+                let decision = self
+                    .prompts
+                    .request_host_key(
+                        &self.control_tx,
+                        self.session_id,
+                        self.host.clone(),
+                        self.port,
+                        key_type,
+                        fingerprint,
+                        HostKeyStatus::Unknown,
+                    )
+                    .await
+                    .map_err(|_| SshHandlerError::Cancelled)?;
+
+                match decision {
+                    HostKeyDecision::AcceptOnce => Ok(true),
+                    HostKeyDecision::AcceptAndSave => {
+                        if let Err(err) =
+                            self.known_hosts
+                                .trust_and_append(&self.host, self.port, &pubkey)
+                        {
+                            tracing::warn!(?err, "failed to append trusted key to known_hosts");
+                            let _ = self.control_tx.send(SessionControlEvent::Error(format!(
+                                "Warning: could not save host key to known_hosts: {err}"
+                            )));
+                        }
+                        Ok(true)
+                    }
+                    HostKeyDecision::Reject => Err(SshHandlerError::HostKeyRejected(format!(
+                        "{}:{} (rejected by user)",
+                        self.host, self.port
+                    ))),
+                }
+            }
+            HostKeyVerification::Mismatch {
+                expected_fingerprint,
+                actual_fingerprint,
+                key_type,
+            } => {
+                // Always surface the MITM mismatch alert to the UI (safe default: Reject).
+                let decision = self
+                    .prompts
+                    .request_host_key(
+                        &self.control_tx,
+                        self.session_id,
+                        self.host.clone(),
+                        self.port,
+                        key_type,
+                        actual_fingerprint,
+                        HostKeyStatus::Mismatch {
+                            expected_fingerprint: expected_fingerprint.clone(),
+                        },
+                    )
+                    .await
+                    .map_err(|_| SshHandlerError::Cancelled)?;
+
+                match decision {
+                    HostKeyDecision::Reject => Err(SshHandlerError::HostKeyRejected(format!(
+                        "host key mismatch for {}:{} (expected {expected_fingerprint})",
+                        self.host, self.port
+                    ))),
+                    HostKeyDecision::AcceptOnce => Ok(true),
+                    HostKeyDecision::AcceptAndSave => {
+                        if let Err(err) =
+                            self.known_hosts
+                                .replace_host_key(&self.host, self.port, &pubkey)
+                        {
+                            tracing::warn!(?err, "failed to replace host key in known_hosts");
+                            let _ = self.control_tx.send(SessionControlEvent::Error(format!(
+                                "Warning: could not update known_hosts: {err}"
+                            )));
+                        }
+                        Ok(true)
+                    }
+                }
+            }
+        }
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if !self.forward_agent {
+            reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
+        }
+
+        #[cfg(unix)]
+        {
+            if let Ok(sock_path) = std::env::var("SSH_AUTH_SOCK")
+                && let Ok(mut agent_stream) = tokio::net::UnixStream::connect(&sock_path).await
+            {
+                reply.accept().await;
+                let mut channel_stream = channel.into_stream();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut channel_stream, &mut agent_stream)
+                        .await;
+                });
+                return Ok(());
+            }
+        }
+
+        #[cfg(not(unix))]
+        let _ = channel;
+
+        reply.reject(ChannelOpenFailure::ConnectFailed).await;
+        Ok(())
+    }
+
+    async fn disconnected(
+        &mut self,
+        reason: DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        match reason {
+            DisconnectReason::ReceivedDisconnect(info) => {
+                let msg = if info.message.is_empty() {
+                    format!("{:?}", info.reason_code)
+                } else {
+                    info.message
+                };
+                *self.disconnect_reason.lock() = Some(msg);
+                Ok(())
+            }
+            DisconnectReason::Error(err) => {
+                *self.disconnect_reason.lock() = Some(err.to_string());
+                Err(err)
+            }
+        }
+    }
+}

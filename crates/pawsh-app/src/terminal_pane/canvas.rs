@@ -1,0 +1,661 @@
+//! Two-tier GPUI 0.3 `Element` terminal grid canvas (`TerminalCanvas`).
+//!
+//! - **Tier 1 (`AsciiDirect`)**: Paints printable ASCII rows directly via
+//!   `window.paint_glyph` + `window.paint_underline` + `window.paint_strikethrough` using
+//!   `ResolvedFontBundle::ascii_atlas` with **0 text shaping calls** and **0.0px vertical
+//!   offset delta** vs GPUI `ShapedLine::paint`.
+//! - **Tier 2 (`Shaped`)**: Paints cached `ShapedLine` segments for CJK, emoji, Nerd Font
+//!   icons, combining/ZWJ clusters, and non-ASCII text.
+//! - **Separate Cursor & Scrollbar Layers**: Cursor blink NEVER invalidates cached rows,
+//!   and ASCII characters under a solid Block cursor use direct `paint_glyph` (0 shaping).
+//! - **Inline Bounds & Resize Tracking**: Updates `bounds_cell` and invokes `on_resize`
+//!   directly inside `prepaint`, eliminating any separate `bounds_tracker` element.
+
+use crate::terminal_pane::font_plan::{
+    ASCII_ATLAS_END, ASCII_ATLAS_START, AsciiGlyphEntry, ResolvedFontBundle,
+};
+use crate::terminal_pane::prep::{
+    CachedRowVisual, DecorationKind, FramePrepStats, RowTextShaper, SegmentStride,
+    TerminalCanvasCache,
+};
+use gpui::{
+    App, BorderStyle, Bounds, ContentMask, Corners, Element, ElementId, GlobalElementId,
+    InspectorElementId, LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString,
+    StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point,
+    px, relative, size,
+};
+use pawsh_core::{CellFlags, CursorShape, TerminalSize, TerminalSnapshot};
+use pawsh_ui::ResolvedTheme;
+use std::cell::{Cell, RefCell};
+use std::panic::Location;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+/// Optional opt-in telemetry gated on `PAWSH_PERF_LOG=1` (single cached boolean check).
+#[inline]
+fn perf_log_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PAWSH_PERF_LOG")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    })
+}
+
+/// Text shaper delegating Tier 2 segments to GPUI's live `WindowTextSystem`.
+struct GpuiWindowShaper<'a> {
+    window: &'a Window,
+    font_size: Pixels,
+    cell_width: Pixels,
+}
+
+impl RowTextShaper<ShapedLine> for GpuiWindowShaper<'_> {
+    #[inline]
+    fn shape_segment(&mut self, text: &str, runs: &[TextRun], stride: SegmentStride) -> ShapedLine {
+        let force_width = match stride {
+            SegmentStride::Narrow => Some(self.cell_width),
+            SegmentStride::Wide => Some(self.cell_width * 2.0),
+            SegmentStride::Natural => None,
+        };
+        self.window.text_system().shape_line(
+            SharedString::from(text.to_string()),
+            self.font_size,
+            runs,
+            force_width,
+        )
+    }
+}
+
+/// Cursor glyph rendered over a solid Block cursor (Tier 1 direct glyph or Tier 2 shaped).
+enum CursorGlyphPaint {
+    Direct {
+        origin: Point<Pixels>,
+        entry: AsciiGlyphEntry,
+        color: gpui::Hsla,
+    },
+    Shaped {
+        origin: Point<Pixels>,
+        line: Box<ShapedLine>,
+    },
+}
+
+/// High-performance two-tier GPUI [`Element`] rendering a [`TerminalSnapshot`].
+pub struct TerminalCanvas {
+    id: ElementId,
+    snapshot: Arc<TerminalSnapshot>,
+    theme: Arc<ResolvedTheme>,
+    font_bundle: Arc<ResolvedFontBundle>,
+    cursor_style: CursorShape,
+    cursor_blink: bool,
+    bold_as_bright: bool,
+    focused: bool,
+    cursor_opacity: f32,
+    cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
+    bounds_cell: Rc<Cell<Bounds<Pixels>>>,
+    on_resize: Option<Rc<dyn Fn(TerminalSize)>>,
+}
+
+impl TerminalCanvas {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        id: impl Into<ElementId>,
+        snapshot: Arc<TerminalSnapshot>,
+        theme: Arc<ResolvedTheme>,
+        font_bundle: Arc<ResolvedFontBundle>,
+        cursor_style: CursorShape,
+        cursor_blink: bool,
+        bold_as_bright: bool,
+        cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
+        bounds_cell: Rc<Cell<Bounds<Pixels>>>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            snapshot,
+            theme,
+            font_bundle,
+            cursor_style,
+            cursor_blink,
+            bold_as_bright,
+            focused: true,
+            cursor_opacity: 1.0,
+            cache,
+            bounds_cell,
+            on_resize: None,
+        }
+    }
+
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    pub fn cursor_opacity(mut self, opacity: f32) -> Self {
+        self.cursor_opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    pub fn on_resize(mut self, callback: impl Fn(TerminalSize) + 'static) -> Self {
+        self.on_resize = Some(Rc::new(callback));
+        self
+    }
+}
+
+#[doc(hidden)]
+pub struct TerminalCanvasPrepaint {
+    grid_left: f32,
+    grid_top: f32,
+    cursor_quad: Option<PaintQuad>,
+    cursor_glyph: Option<CursorGlyphPaint>,
+    scrollbar_quad: Option<PaintQuad>,
+    #[allow(dead_code)]
+    prep_stats: FramePrepStats,
+}
+
+impl Element for TerminalCanvas {
+    type RequestLayoutState = ();
+    type PrepaintState = TerminalCanvasPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = relative(1.0).into();
+        style.min_size.width = px(0.0).into();
+        style.min_size.height = px(0.0).into();
+        style.flex_grow = 1.0;
+        let layout_id = window.request_layout(style, [], cx);
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        let t_start = perf_log_enabled().then(Instant::now);
+
+        self.bounds_cell.set(bounds);
+
+        let metrics = self.font_bundle.metrics;
+        let padding = self.theme.surface_style.terminal_padding;
+        let bounds_w: f32 = bounds.size.width.into();
+        let bounds_h: f32 = bounds.size.height.into();
+
+        // Notify owning pane if viewport bounds imply a different terminal grid size.
+        let measured_size = metrics.grid_size_for_bounds(bounds_w, bounds_h, padding);
+        if let Some(on_resize) = &self.on_resize
+            && (measured_size.cols != self.snapshot.size.cols
+                || measured_size.rows != self.snapshot.size.rows
+                || measured_size.cell_width_px != self.snapshot.size.cell_width_px
+                || measured_size.cell_height_px != self.snapshot.size.cell_height_px)
+        {
+            on_resize(measured_size);
+        }
+
+        let origin_x: f32 = bounds.origin.x.into();
+        let origin_y: f32 = bounds.origin.y.into();
+        let grid_left = origin_x + padding;
+        let grid_top = origin_y + padding;
+
+        let max_visible_rows = (((bounds_h - padding).max(0.0)) / metrics.line_height.max(1.0))
+            .ceil() as usize
+            + 1;
+        let visible_rows = (self.snapshot.size.rows as usize)
+            .min(self.snapshot.rows.len())
+            .min(max_visible_rows);
+
+        let allow_tier1 = self.font_bundle.ascii_atlas_ready && !self.font_bundle.ligatures_enabled;
+
+        let prep_stats = {
+            let mut shaper = GpuiWindowShaper {
+                window,
+                font_size: px(metrics.font_size),
+                cell_width: px(metrics.cell_width),
+            };
+            self.cache.borrow_mut().prepare_frame(
+                &self.snapshot,
+                visible_rows,
+                &self.theme,
+                &self.font_bundle.fonts,
+                self.font_bundle.font_gen,
+                self.bold_as_bright,
+                allow_tier1,
+                &mut shaper,
+            )
+        };
+
+        let (cursor_quad, cursor_glyph) = build_cursor_visual(
+            &self.snapshot,
+            &self.theme,
+            &self.font_bundle,
+            self.cursor_style,
+            self.cursor_blink,
+            grid_left,
+            grid_top,
+            self.focused,
+            self.cursor_opacity,
+            window,
+        );
+
+        let scrollbar_quad = build_scrollbar_quad(&self.snapshot, &self.theme, bounds);
+
+        if let Some(start) = t_start {
+            let elapsed_us = start.elapsed().as_micros();
+            if elapsed_us > 500 || prep_stats.tier1_builds + prep_stats.tier2_builds > 0 {
+                tracing::debug!(
+                    elapsed_us,
+                    rows = prep_stats.total_rows,
+                    slot_hits = prep_stats.slot_hits,
+                    lru_hits = prep_stats.lru_hits,
+                    blank_skips = prep_stats.blank_skips,
+                    tier1 = prep_stats.tier1_builds,
+                    tier2 = prep_stats.tier2_builds,
+                    shapes = prep_stats.shape_calls,
+                    grapheme_hits = prep_stats.grapheme_hits,
+                    "pawsh canvas prepaint"
+                );
+            }
+        }
+
+        TerminalCanvasPrepaint {
+            grid_left,
+            grid_top,
+            cursor_quad,
+            cursor_glyph,
+            scrollbar_quad,
+            prep_stats,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let metrics = self.font_bundle.metrics;
+        let line_height_px = px(metrics.line_height);
+        let font_size_px = px(metrics.font_size);
+        let baseline_offset_y = self.font_bundle.baseline_offset_y;
+        let underline_y_offset = self.font_bundle.underline_y_offset;
+        let strikethrough_y_offset = self.font_bundle.strikethrough_y_offset;
+        let grid_left = prepaint.grid_left;
+        let grid_top = prepaint.grid_top;
+        let term_bg = self.theme.term_bg;
+        let unfocused_veil = if !self.focused && self.theme.surface_style.dim_unfocused_panes {
+            Some(self.theme.unfocused_pane_veil)
+        } else {
+            None
+        };
+
+        let cache = self.cache.borrow();
+        let rows = cache.prepared_rows();
+
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            // 0) Base terminal surface quad
+            window.paint_quad(fill(bounds, term_bg));
+
+            // 1) Batched background quads across all visible rows first
+            for (row_idx, visual) in rows.iter().enumerate() {
+                let bg_spans = match visual.as_ref() {
+                    CachedRowVisual::Blank => continue,
+                    CachedRowVisual::AsciiDirect { bg_spans, .. } => bg_spans,
+                    CachedRowVisual::Shaped { bg_spans, .. } => bg_spans,
+                };
+                if bg_spans.is_empty() {
+                    continue;
+                }
+                let row_y = grid_top + row_idx as f32 * metrics.line_height;
+                for span in bg_spans.iter() {
+                    let x = grid_left + span.start_col as f32 * metrics.cell_width;
+                    let w = (span.end_col - span.start_col) as f32 * metrics.cell_width;
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(x), px(row_y)), size(px(w), line_height_px)),
+                        span.color,
+                    ));
+                }
+            }
+
+            // 2) Glyphs + decorations (Tier 1 direct glyph painting & Tier 2 shaped segments)
+            for (row_idx, visual) in rows.iter().enumerate() {
+                let row_y = grid_top + row_idx as f32 * metrics.line_height;
+                match visual.as_ref() {
+                    CachedRowVisual::Blank => {}
+                    CachedRowVisual::AsciiDirect {
+                        glyphs,
+                        decorations,
+                        ..
+                    } => {
+                        let row_y_px = px(row_y);
+                        for draw in glyphs.iter() {
+                            if let Some(entry) =
+                                self.font_bundle.ascii_glyph(draw.style_idx, draw.byte)
+                            {
+                                let gx = grid_left + draw.col as f32 * metrics.cell_width;
+                                let _ = window.paint_glyph(
+                                    point(
+                                        px(gx),
+                                        row_y_px + baseline_offset_y + entry.y_offset,
+                                    ),
+                                    entry.font_id,
+                                    entry.glyph_id,
+                                    font_size_px,
+                                    draw.fg,
+                                );
+                            }
+                        }
+
+                        for dec in decorations.iter() {
+                            let dx = grid_left + dec.start_col as f32 * metrics.cell_width;
+                            let dw =
+                                px((dec.end_col - dec.start_col) as f32 * metrics.cell_width);
+                            match dec.kind {
+                                DecorationKind::Underline => {
+                                    window.paint_underline(
+                                        point(px(dx), row_y_px + underline_y_offset),
+                                        dw,
+                                        &UnderlineStyle {
+                                            thickness: px(1.0),
+                                            color: Some(dec.color),
+                                            wavy: false,
+                                        },
+                                    );
+                                }
+                                DecorationKind::DoubleUnderline => {
+                                    window.paint_underline(
+                                        point(px(dx), row_y_px + underline_y_offset),
+                                        dw,
+                                        &UnderlineStyle {
+                                            thickness: px(2.0),
+                                            color: Some(dec.color),
+                                            wavy: false,
+                                        },
+                                    );
+                                }
+                                DecorationKind::Undercurl => {
+                                    window.paint_underline(
+                                        point(px(dx), row_y_px + underline_y_offset),
+                                        dw,
+                                        &UnderlineStyle {
+                                            thickness: px(1.5),
+                                            color: Some(dec.color),
+                                            wavy: true,
+                                        },
+                                    );
+                                }
+                                DecorationKind::Strikeout => {
+                                    window.paint_strikethrough(
+                                        point(px(dx), row_y_px + strikethrough_y_offset),
+                                        dw,
+                                        &StrikethroughStyle {
+                                            thickness: px(1.0),
+                                            color: Some(dec.color),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    CachedRowVisual::Shaped { segments, .. } => {
+                        for seg in segments.iter() {
+                            let sx = grid_left + seg.start_col as f32 * metrics.cell_width;
+                            let _ = seg.line.paint(
+                                point(px(sx), px(row_y)),
+                                line_height_px,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // 3) Separate cursor layer (never invalidates row caches)
+            if let Some(quad) = prepaint.cursor_quad.take() {
+                window.paint_quad(quad);
+            }
+            if let Some(glyph) = prepaint.cursor_glyph.take() {
+                match glyph {
+                    CursorGlyphPaint::Direct {
+                        origin,
+                        entry,
+                        color,
+                    } => {
+                        let _ = window.paint_glyph(
+                            origin,
+                            entry.font_id,
+                            entry.glyph_id,
+                            font_size_px,
+                            color,
+                        );
+                    }
+                    CursorGlyphPaint::Shaped { origin, line } => {
+                        let _ = line.paint(
+                            origin,
+                            line_height_px,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+
+            // 4) Thin overlay scrollback indicator + optional unfocused dim veil
+            if let Some(scrollbar) = prepaint.scrollbar_quad.take() {
+                window.paint_quad(scrollbar);
+            }
+            if let Some(veil) = unfocused_veil {
+                window.paint_quad(fill(bounds, veil));
+            }
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cursor_visual(
+    snapshot: &TerminalSnapshot,
+    theme: &ResolvedTheme,
+    font_bundle: &ResolvedFontBundle,
+    cursor_style: CursorShape,
+    cursor_blink: bool,
+    grid_left: f32,
+    grid_top: f32,
+    focused: bool,
+    cursor_alpha: f32,
+    window: &Window,
+) -> (Option<PaintQuad>, Option<CursorGlyphPaint>) {
+    let cursor = snapshot.cursor;
+    let cols = snapshot.size.cols as usize;
+    let rows = snapshot.size.rows as usize;
+    if !cursor.visible || snapshot.display_offset > 0 || cursor.col >= cols || cursor.row >= rows {
+        return (None, None);
+    }
+
+    let shape = match cursor.shape {
+        CursorShape::Hidden => return (None, None),
+        CursorShape::HollowBlock => CursorShape::HollowBlock,
+        _ => cursor_style,
+    };
+
+    let metrics = font_bundle.metrics;
+    let cell = snapshot.cell_at(cursor.col, cursor.row);
+    let cell_w = if cell.is_some_and(|c| c.flags.contains(CellFlags::WIDE_CHAR)) {
+        metrics.cell_width * 2.0
+    } else {
+        metrics.cell_width
+    };
+    let x = grid_left + cursor.col as f32 * metrics.cell_width;
+    let y = grid_top + cursor.row as f32 * metrics.line_height;
+    let cell_rect = Bounds::new(
+        point(px(x), px(y)),
+        size(px(cell_w), px(metrics.line_height)),
+    );
+
+    if !focused || matches!(shape, CursorShape::HollowBlock) {
+        return (
+            Some(outline(cell_rect, theme.cursor, BorderStyle::Solid)),
+            None,
+        );
+    }
+
+    let effective_alpha = if cursor_blink {
+        cursor_alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if effective_alpha <= 0.01 {
+        return (None, None);
+    }
+
+    let mut cursor_color = theme.cursor;
+    cursor_color.a *= effective_alpha;
+
+    match shape {
+        CursorShape::Block => {
+            let quad = fill(cell_rect, cursor_color);
+            let glyph = (effective_alpha > 0.55)
+                .then_some(cell)
+                .flatten()
+                .and_then(|c| {
+                    if c.ch == ' ' || c.ch == '\0' || c.flags.contains(CellFlags::HIDDEN) {
+                        return None;
+                    }
+                    let bold = c.flags.contains(CellFlags::BOLD);
+                    let italic = c.flags.contains(CellFlags::ITALIC);
+                    let style_idx = ResolvedFontBundle::style_index(bold, italic);
+
+                    // Fast Tier 1 ASCII direct glyph under solid Block cursor (0 shaping calls!)
+                    let cp = c.ch as u32;
+                    if !c.flags.contains(CellFlags::HAS_ZEROWIDTH)
+                        && cp > ASCII_ATLAS_START as u32
+                        && cp <= ASCII_ATLAS_END as u32
+                        && let Some(entry) = font_bundle.ascii_glyph(style_idx, cp as u8)
+                    {
+                        return Some(CursorGlyphPaint::Direct {
+                            origin: point(
+                                px(x),
+                                px(y) + font_bundle.baseline_offset_y + entry.y_offset,
+                            ),
+                            entry,
+                            color: theme.cursor_text,
+                        });
+                    }
+
+                    // Fallback Tier 2 shaping for wide/non-ASCII/combining glyph under cursor
+                    let mut text = c.ch.to_string();
+                    if c.flags.contains(CellFlags::HAS_ZEROWIDTH)
+                        && let Some(zw) = snapshot
+                            .row_extra(cursor.row, c.extra_idx)
+                            .and_then(|e| e.zerowidth.as_deref())
+                    {
+                        text.push_str(zw);
+                    }
+                    let run = TextRun {
+                        len: text.len(),
+                        font: font_bundle.font_for(bold, italic).clone(),
+                        color: theme.cursor_text,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = window.text_system().shape_line(
+                        SharedString::from(text),
+                        px(metrics.font_size),
+                        &[run],
+                        None,
+                    );
+                    Some(CursorGlyphPaint::Shaped {
+                        origin: point(px(x), px(y)),
+                        line: Box::new(line),
+                    })
+                });
+            (Some(quad), glyph)
+        }
+        CursorShape::Beam => {
+            let beam_rect = Bounds::new(
+                point(px(x), px(y + 1.0)),
+                size(px(2.0), px((metrics.line_height - 2.0).max(2.0))),
+            );
+            (Some(fill(beam_rect, cursor_color)), None)
+        }
+        CursorShape::Underline => {
+            let bar_rect = Bounds::new(
+                point(px(x), px(y + metrics.line_height - 2.0)),
+                size(px(cell_w), px(2.0)),
+            );
+            (Some(fill(bar_rect, cursor_color)), None)
+        }
+        CursorShape::HollowBlock => (
+            Some(outline(cell_rect, cursor_color, BorderStyle::Solid)),
+            None,
+        ),
+        CursorShape::Hidden => (None, None),
+    }
+}
+
+fn build_scrollbar_quad(
+    snapshot: &TerminalSnapshot,
+    theme: &ResolvedTheme,
+    bounds: Bounds<Pixels>,
+) -> Option<PaintQuad> {
+    if snapshot.history_size == 0 && snapshot.display_offset == 0 {
+        return None;
+    }
+
+    let visible_rows = snapshot.size.rows.max(1) as f32;
+    let total_lines = visible_rows + snapshot.history_size as f32;
+    let bounds_h: f32 = bounds.size.height.into();
+    let track_pad = 6.0;
+    let track_h = (bounds_h - track_pad * 2.0).max(24.0);
+
+    let thumb_h = ((visible_rows / total_lines) * track_h).clamp(24.0, track_h);
+    let max_offset = snapshot.history_size.max(1) as f32;
+    let scroll_fraction = 1.0 - (snapshot.display_offset as f32 / max_offset).clamp(0.0, 1.0);
+    let thumb_y =
+        Into::<f32>::into(bounds.origin.y) + track_pad + scroll_fraction * (track_h - thumb_h);
+
+    let thumb_w = if snapshot.display_offset > 0 { 6.0 } else { 4.0 };
+    let thumb_x =
+        Into::<f32>::into(bounds.origin.x) + Into::<f32>::into(bounds.size.width) - thumb_w - 3.0;
+    let thumb_color = if snapshot.display_offset > 0 {
+        theme.scrollbar_thumb_hover
+    } else {
+        theme.scrollbar_thumb
+    };
+
+    let mut quad = fill(
+        Bounds::new(
+            point(px(thumb_x), px(thumb_y)),
+            size(px(thumb_w), px(thumb_h)),
+        ),
+        thumb_color,
+    );
+    quad.corner_radii = Corners::all(px(thumb_w * 0.5));
+    Some(quad)
+}

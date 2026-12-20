@@ -1,9 +1,8 @@
 use crate::id::SessionId;
-use crate::session::{AuthResponse, ConnectionTarget, HostKeyDecision, SessionEvent};
+use crate::session::{SessionTarget, TransportControl, TransportStreams};
 use crate::terminal::TerminalSize;
 use async_trait::async_trait;
 use thiserror::Error;
-use tokio::sync::mpsc;
 
 /// Errors produced by a [`SessionTransport`] implementation.
 #[derive(Debug, Error)]
@@ -24,57 +23,43 @@ pub enum TransportError {
     Other(String),
 }
 
-/// Unified asynchronous transport abstraction shared by local PTY shells (`pawsh-term`)
-/// and pure-Rust SSH connections (`pawsh-ssh`).
+/// Unified asynchronous transport abstraction shared by Pawsh's built-in local PTY
+/// (`pawsh-term`) and any transport plugin (e.g. `pawsh-plugin-ssh`, serial, container exec).
 ///
 /// Lifecycle:
-/// 1. Construct the concrete transport (`LocalPtyTransport` or `SshTransport`).
-/// 2. Call [`SessionTransport::start`] with the initial [`TerminalSize`] to obtain an
-///    unbounded receiver of [`SessionEvent`]s.
+/// 1. Construct the concrete transport.
+/// 2. Call [`SessionTransport::start`] with the initial [`TerminalSize`] to obtain
+///    [`TransportStreams`] (bounded `output_rx` for backpressure + priority `control_rx`).
 /// 3. Wrap the transport in `Arc<dyn SessionTransport>` and drive `write`, `resize`,
-///    `respond_host_key`, `respond_auth`, and `close` concurrently from UI/session tasks.
+///    `send_control`, and `close` concurrently from worker/UI tasks.
 #[async_trait]
 pub trait SessionTransport: Send + Sync {
     /// Stable identifier for this session.
     fn session_id(&self) -> SessionId;
 
-    /// Connection target metadata (local shell or SSH profile).
-    fn target(&self) -> &ConnectionTarget;
+    /// Extensible connection target descriptor (`"local"`, `"ssh"`, etc.).
+    fn target(&self) -> &SessionTarget;
 
-    /// Spawns or connects the underlying transport and begins streaming [`SessionEvent`]s.
+    /// Spawns or connects the underlying transport and begins streaming output & control events.
     async fn start(
         &mut self,
         initial_size: TerminalSize,
-    ) -> Result<mpsc::UnboundedReceiver<SessionEvent>, TransportError>;
+    ) -> Result<TransportStreams, TransportError>;
 
     /// Sends raw UTF-8/VT input bytes to the remote shell or local PTY.
     async fn write(&self, data: &[u8]) -> Result<(), TransportError>;
 
-    /// Notifies the PTY or SSH channel of a terminal grid dimension change.
+    /// Notifies the PTY or remote channel of a terminal grid dimension change.
     async fn resize(&self, size: TerminalSize) -> Result<(), TransportError>;
 
     /// Gracefully terminates the session and releases OS / network resources.
     async fn close(&self) -> Result<(), TransportError>;
 
-    /// Delivers the user's answer to a [`crate::HostKeyPrompt`] emitted via [`SessionEvent::HostKeyChallenge`].
-    fn respond_host_key(
-        &self,
-        _request_id: u64,
-        _decision: HostKeyDecision,
-    ) -> Result<(), TransportError> {
+    /// Delivers a plugin-defined control command (such as an interactive auth or host-key
+    /// verification response) to the active transport.
+    fn send_control(&self, _control: TransportControl) -> Result<(), TransportError> {
         Err(TransportError::Unsupported(
-            "host key verification is not supported by this transport".to_string(),
-        ))
-    }
-
-    /// Delivers the user's credentials for an [`crate::AuthPrompt`] emitted via [`SessionEvent::AuthChallenge`].
-    fn respond_auth(
-        &self,
-        _request_id: u64,
-        _response: AuthResponse,
-    ) -> Result<(), TransportError> {
-        Err(TransportError::Unsupported(
-            "interactive authentication is not supported by this transport".to_string(),
+            "control commands are not supported by this transport".to_string(),
         ))
     }
 }

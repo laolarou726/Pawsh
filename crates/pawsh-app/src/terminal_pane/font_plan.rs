@@ -1,0 +1,535 @@
+//! Ordered multi-font fallback chain resolution (Icon → English → CJK → Emoji),
+//! monospace cell metric calculation, and cached `ResolvedFontBundle` with pre-populated
+//! 4-style printable ASCII glyph atlases for zero-shaping Tier 1 terminal painting.
+
+use gpui::{
+    Font, FontFallbacks, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Pixels, Point,
+    SharedString, TextRun, Window, WindowTextSystem, px,
+};
+use pawsh_core::TerminalSize;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+static NEXT_FONT_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Matches GPUI `text_system::UNDERLINE_DESCENT_OFFSET_FACTOR` for 0px Tier 1 / Tier 2 parity.
+const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
+
+/// Printable ASCII byte range (`' '` = `0x20` ..= `'~'` = `0x7E`, 95 glyphs).
+pub const ASCII_ATLAS_START: u8 = 0x20;
+pub const ASCII_ATLAS_END: u8 = 0x7E;
+pub const ASCII_ATLAS_LEN: usize = (ASCII_ATLAS_END - ASCII_ATLAS_START + 1) as usize;
+
+/// Safety net monospace, CJK, and emoji families appended after the user's ordered font chain.
+pub const SAFETY_FALLBACK_FONTS: &[&str] = &[
+    "JetBrains Mono",
+    "SF Mono",
+    "Menlo",
+    "Cascadia Code",
+    "Cascadia Mono",
+    "Consolas",
+    "DejaVu Sans Mono",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "Noto Sans Mono CJK SC",
+    "Apple Color Emoji",
+    "Segoe UI Emoji",
+    "Noto Color Emoji",
+    "Monospace",
+];
+
+/// GPUI's built-in UI fallback stack names (`gpui/src/text_system.rs`).
+const GPUI_FALLBACK_SENTINELS: &[&str] = &[
+    ".ZedMono",
+    ".ZedSans",
+    ".SystemUIFont",
+    "Helvetica",
+    "Segoe UI",
+    "Ubuntu",
+    "Adwaita Sans",
+    "Cantarell",
+    "Noto Sans",
+    "DejaVu Sans",
+    "Arial",
+];
+
+/// Cache key identifying a unique terminal font configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FontConfigKey {
+    pub chain: Vec<String>,
+    pub font_size_bits: u32,
+    pub line_height_bits: u32,
+}
+
+impl FontConfigKey {
+    pub fn new(chain: Vec<String>, font_size: f32, line_height: f32) -> Self {
+        Self {
+            chain,
+            font_size_bits: font_size.to_bits(),
+            line_height_bits: line_height.to_bits(),
+        }
+    }
+}
+
+/// Resolved primary Latin monospace anchor + ordered fallback cascade list for GPUI shaping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedFontPlan {
+    pub primary_family: String,
+    pub fallback_families: Vec<String>,
+}
+
+/// Pure, testable multi-font chain planner that filters uninstalled families, preserves exact
+/// user priority order, and selects a Latin-`'m'`-capable anchor while keeping higher-priority
+/// icon-only fonts at the front of `fallback_families`.
+pub fn build_effective_font_plan<FInstalled, FHasLatinM>(
+    user_chain: &[String],
+    safety_fallbacks: &[&str],
+    mut resolve_installed: FInstalled,
+    mut has_latin_m: FHasLatinM,
+) -> ResolvedFontPlan
+where
+    FInstalled: FnMut(&str) -> Option<String>,
+    FHasLatinM: FnMut(&str) -> bool,
+{
+    let mut ordered_installed: Vec<String> = Vec::new();
+    let mut seen_lower: HashSet<String> = HashSet::new();
+
+    for candidate in user_chain
+        .iter()
+        .map(String::as_str)
+        .chain(safety_fallbacks.iter().copied())
+    {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(exact_name) = resolve_installed(trimmed) else {
+            continue;
+        };
+        let key = exact_name.to_ascii_lowercase();
+        if seen_lower.insert(key) {
+            ordered_installed.push(exact_name);
+        }
+    }
+
+    if ordered_installed.is_empty() {
+        let fallback_primary = user_chain
+            .iter()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
+            .unwrap_or("Menlo")
+            .to_string();
+        return ResolvedFontPlan {
+            primary_family: fallback_primary,
+            fallback_families: Vec::new(),
+        };
+    }
+
+    let anchor_idx = ordered_installed
+        .iter()
+        .position(|name| has_latin_m(name))
+        .unwrap_or(0);
+
+    let primary_family = ordered_installed[anchor_idx].clone();
+    let fallback_families = ordered_installed
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| (i != anchor_idx).then_some(name))
+        .collect();
+
+    ResolvedFontPlan {
+        primary_family,
+        fallback_families,
+    }
+}
+
+/// Cached lowercase -> canonical system font name map (enumerated once per process).
+fn cached_system_font_map(text_system: &WindowTextSystem) -> &'static HashMap<String, String> {
+    static FONT_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    FONT_MAP.get_or_init(|| {
+        let mut map = HashMap::new();
+        for name in text_system.all_font_names() {
+            map.entry(name.to_ascii_lowercase()).or_insert(name);
+        }
+        map
+    })
+}
+
+/// Resolves an ordered user font chain against the live GPUI `WindowTextSystem`.
+pub fn resolve_window_font_plan(
+    user_chain: &[String],
+    text_system: &WindowTextSystem,
+) -> ResolvedFontPlan {
+    let sys_map = cached_system_font_map(text_system);
+
+    build_effective_font_plan(
+        user_chain,
+        SAFETY_FALLBACK_FONTS,
+        |candidate| {
+            if sys_map.is_empty() {
+                Some(candidate.to_string())
+            } else {
+                sys_map.get(&candidate.to_ascii_lowercase()).cloned()
+            }
+        },
+        |family| {
+            let probe = gpui::font(family.to_string());
+            let id = text_system.resolve_font(&probe);
+            if let Some(resolved) = text_system.get_font_for_id(id)
+                && !resolved.family.eq_ignore_ascii_case(family)
+                && GPUI_FALLBACK_SENTINELS
+                    .iter()
+                    .any(|sentinel| resolved.family.eq_ignore_ascii_case(sentinel))
+            {
+                return false;
+            }
+            text_system
+                .advance(id, px(14.0), 'm')
+                .map(|adv| f32::from(adv.width) > 1.0)
+                .unwrap_or(false)
+        },
+    )
+}
+
+/// Builds a GPUI [`Font`] from a [`ResolvedFontPlan`] with the requested bold/italic styling.
+pub fn font_from_plan(plan: &ResolvedFontPlan, bold: bool, italic: bool) -> Font {
+    Font {
+        family: SharedString::from(plan.primary_family.clone()),
+        features: FontFeatures::default(),
+        fallbacks: (!plan.fallback_families.is_empty())
+            .then(|| FontFallbacks::from_fonts(plan.fallback_families.clone())),
+        weight: if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        },
+        style: if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+    }
+}
+
+/// Measured monospace glyph cell dimensions in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CellMetrics {
+    pub cell_width: f32,
+    pub line_height: f32,
+    pub font_size: f32,
+}
+
+impl CellMetrics {
+    /// Computes the number of `(cols, rows)` and integer cell pixel dimensions that fit
+    /// inside a viewport of `(width_px, height_px)` after subtracting `padding` on all sides.
+    pub fn grid_size_for_bounds(&self, width_px: f32, height_px: f32, padding: f32) -> TerminalSize {
+        let usable_w = (width_px - padding * 2.0).max(self.cell_width);
+        let usable_h = (height_px - padding * 2.0).max(self.line_height);
+        let cols = (usable_w / self.cell_width.max(1.0)).floor().clamp(2.0, 1000.0) as u16;
+        let rows = (usable_h / self.line_height.max(1.0)).floor().clamp(1.0, 500.0) as u16;
+        TerminalSize::with_cell_px(
+            cols,
+            rows,
+            self.cell_width.round().max(1.0) as u16,
+            self.line_height.round().max(1.0) as u16,
+        )
+    }
+}
+
+/// Converts a canvas-local pointer position into clamped `(col, row)` grid coordinates.
+pub fn pixel_to_cell(
+    local_pos: Point<Pixels>,
+    metrics: CellMetrics,
+    padding: f32,
+    cols: u16,
+    rows: u16,
+) -> (u16, u16) {
+    let x: f32 = local_pos.x.into();
+    let y: f32 = local_pos.y.into();
+    let max_col = cols.saturating_sub(1);
+    let max_row = rows.saturating_sub(1);
+
+    let col = ((x - padding) / metrics.cell_width.max(1.0)).floor();
+    let row = ((y - padding) / metrics.line_height.max(1.0)).floor();
+
+    (
+        col.clamp(0.0, max_col as f32) as u16,
+        row.clamp(0.0, max_row as f32) as u16,
+    )
+}
+
+/// Single pre-resolved printable ASCII glyph entry inside [`ResolvedFontBundle::ascii_atlas`].
+#[derive(Clone, Copy, Debug)]
+pub struct AsciiGlyphEntry {
+    pub font_id: FontId,
+    pub glyph_id: GlyphId,
+    /// Per-glyph vertical baseline adjustment from GPUI's `ShapedGlyph.position.y`.
+    pub y_offset: Pixels,
+}
+
+/// Pre-resolved font plan, metrics, 4-style `Font` objects, baseline offsets, and direct
+/// printable-ASCII glyph atlas cached on `TerminalPaneView` and rebuilt ONLY on font changes.
+///
+/// Eliminates per-frame `resolve_window_font_plan` / `measure_chain_cell_metrics` / CoreText
+/// lookup overhead and enables zero-shaping Tier 1 ASCII direct glyph painting.
+#[derive(Clone, Debug)]
+pub struct ResolvedFontBundle {
+    pub font_gen: u64,
+    pub plan: ResolvedFontPlan,
+    pub metrics: CellMetrics,
+    /// `[regular, bold, italic, bold_italic]` indexed by `(bold as usize) | ((italic as usize) << 1)`.
+    pub fonts: [Font; 4],
+    pub font_ids: [FontId; 4],
+    pub ascent: Pixels,
+    pub descent: Pixels,
+    /// Exact vertical offset matching GPUI `ShapedLine::paint`:
+    /// `(line_height - ascent - descent) / 2.0 + ascent`.
+    pub baseline_offset_y: Pixels,
+    /// Exact underline Y offset matching GPUI `text_system::underline_y_offset`.
+    pub underline_y_offset: Pixels,
+    /// Exact strikethrough Y offset matching GPUI `ShapedLine::paint`.
+    pub strikethrough_y_offset: Pixels,
+    /// Pre-shaped printable ASCII glyph atlas (`0x20..=0x7E`) for all 4 bold/italic styles.
+    pub ascii_atlas: [[Option<AsciiGlyphEntry>; ASCII_ATLAS_LEN]; 4],
+    /// True only if all 4 styles populated cleanly for printable ASCII direct painting.
+    pub ascii_atlas_ready: bool,
+    /// Optional ligature mode flag; when `true`, ASCII rows with ligatures fall back to Tier 2.
+    pub ligatures_enabled: bool,
+}
+
+impl ResolvedFontBundle {
+    /// Style index in `0..4` for `(bold, italic)`.
+    #[inline]
+    pub const fn style_index(bold: bool, italic: bool) -> u8 {
+        (bold as u8) | ((italic as u8) << 1)
+    }
+
+    /// Resolves fonts, metrics, baseline alignment, and the 4×95 ASCII glyph atlas once via GPUI.
+    pub fn resolve(
+        user_chain: &[String],
+        font_size: f32,
+        line_height_mult: f32,
+        window: &Window,
+    ) -> Arc<Self> {
+        let clamped_size = font_size.clamp(9.0, 32.0);
+        let line_height = (clamped_size * line_height_mult.clamp(1.0, 1.8)).ceil();
+        let text_system = window.text_system();
+        let plan = resolve_window_font_plan(user_chain, text_system);
+
+        let fonts = [
+            font_from_plan(&plan, false, false),
+            font_from_plan(&plan, true, false),
+            font_from_plan(&plan, false, true),
+            font_from_plan(&plan, true, true),
+        ];
+        let font_ids = [
+            text_system.resolve_font(&fonts[0]),
+            text_system.resolve_font(&fonts[1]),
+            text_system.resolve_font(&fonts[2]),
+            text_system.resolve_font(&fonts[3]),
+        ];
+
+        let cell_width = text_system
+            .advance(font_ids[0], px(clamped_size), 'm')
+            .map(|adv| {
+                let w: f32 = adv.width.into();
+                if w > 1.0 { w } else { clamped_size * 0.6 }
+            })
+            .unwrap_or(clamped_size * 0.6);
+
+        let metrics = CellMetrics {
+            cell_width,
+            line_height,
+            font_size: clamped_size,
+        };
+
+        // Populate 4×95 ASCII glyph atlas in just 4 `shape_line` calls and harvest exact
+        // `ascent`/`descent` from the regular style so Tier 1 aligns to Tier 2 with 0.0px delta.
+        let mut ascii_string = String::with_capacity(ASCII_ATLAS_LEN);
+        for b in ASCII_ATLAS_START..=ASCII_ATLAS_END {
+            ascii_string.push(b as char);
+        }
+
+        let mut ascii_atlas = [[None; ASCII_ATLAS_LEN]; 4];
+        let mut ascent = px(clamped_size * 0.80);
+        let mut descent = px(clamped_size * 0.20);
+        let mut atlas_ok = true;
+
+        for style_idx in 0..4 {
+            let run = TextRun {
+                len: ascii_string.len(),
+                font: fonts[style_idx].clone(),
+                color: gpui::white(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = text_system.shape_line(
+                SharedString::from(ascii_string.clone()),
+                px(clamped_size),
+                &[run],
+                Some(px(cell_width)),
+            );
+
+            if style_idx == 0 {
+                ascent = shaped.ascent;
+                descent = shaped.descent;
+            }
+
+            let mut filled = 0usize;
+            for run in &shaped.runs {
+                for glyph in &run.glyphs {
+                    if glyph.index < ASCII_ATLAS_LEN && !glyph.is_emoji {
+                        ascii_atlas[style_idx][glyph.index] = Some(AsciiGlyphEntry {
+                            font_id: run.font_id,
+                            glyph_id: glyph.id,
+                            y_offset: glyph.position.y,
+                        });
+                        filled += 1;
+                    }
+                }
+            }
+            // If shaping merged ligatures or omitted expected printable glyphs, mark unavailable
+            // for any missing slots; individual misses still safely fall back cleanly.
+            if filled < 60 {
+                atlas_ok = false;
+            }
+        }
+
+        let line_h_px = px(line_height);
+        let padding_top = (line_h_px - ascent - descent) / 2.0;
+        let baseline_offset_y = padding_top + ascent;
+        let underline_y_offset = padding_top + ascent + descent * UNDERLINE_DESCENT_OFFSET_FACTOR;
+        let strikethrough_y_offset = ((ascent * 0.5) + baseline_offset_y) * 0.5;
+
+        let font_gen = NEXT_FONT_GEN.fetch_add(1, Ordering::Relaxed);
+
+        Arc::new(Self {
+            font_gen,
+            plan,
+            metrics,
+            fonts,
+            font_ids,
+            ascent,
+            descent,
+            baseline_offset_y,
+            underline_y_offset,
+            strikethrough_y_offset,
+            ascii_atlas,
+            ascii_atlas_ready: atlas_ok,
+            ligatures_enabled: false,
+        })
+    }
+
+    #[inline]
+    pub fn font_for(&self, bold: bool, italic: bool) -> &Font {
+        &self.fonts[Self::style_index(bold, italic) as usize]
+    }
+
+    #[inline]
+    pub fn ascii_glyph(&self, style_idx: u8, byte: u8) -> Option<AsciiGlyphEntry> {
+        if !(ASCII_ATLAS_START..=ASCII_ATLAS_END).contains(&byte) {
+            return None;
+        }
+        self.ascii_atlas[(style_idx & 0x03) as usize][(byte - ASCII_ATLAS_START) as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::point;
+
+    #[test]
+    fn multi_font_plan_handles_icon_first_english_cjk_and_missing_fonts() {
+        let chain = vec![
+            "Symbols Nerd Font Mono".to_string(),
+            "NotInstalledFont".to_string(),
+            "JetBrains Mono".to_string(),
+            "PingFang SC".to_string(),
+            "Apple Color Emoji".to_string(),
+        ];
+
+        let plan = build_effective_font_plan(
+            &chain,
+            &["Menlo"],
+            |name| match name {
+                "Symbols Nerd Font Mono"
+                | "JetBrains Mono"
+                | "PingFang SC"
+                | "Apple Color Emoji"
+                | "Menlo" => Some(name.to_string()),
+                _ => None,
+            },
+            |name| name != "Symbols Nerd Font Mono" && name != "Apple Color Emoji",
+        );
+
+        assert_eq!(plan.primary_family, "JetBrains Mono");
+        assert_eq!(
+            plan.fallback_families,
+            vec![
+                "Symbols Nerd Font Mono",
+                "PingFang SC",
+                "Apple Color Emoji",
+                "Menlo"
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_font_plan_uses_patched_nerd_font_directly_as_primary_when_m_exists() {
+        let chain = vec![
+            "JetBrainsMono Nerd Font".to_string(),
+            "PingFang SC".to_string(),
+        ];
+        let plan = build_effective_font_plan(
+            &chain,
+            &["Menlo"],
+            |name| Some(name.to_string()),
+            |_| true,
+        );
+        assert_eq!(plan.primary_family, "JetBrainsMono Nerd Font");
+        assert_eq!(plan.fallback_families, vec!["PingFang SC", "Menlo"]);
+    }
+
+    #[test]
+    fn pixel_to_cell_accounts_for_padding_and_clamps() {
+        let metrics = CellMetrics {
+            cell_width: 8.0,
+            line_height: 18.0,
+            font_size: 13.5,
+        };
+        assert_eq!(
+            pixel_to_cell(point(px(0.0), px(0.0)), metrics, 12.0, 80, 24),
+            (0, 0)
+        );
+        assert_eq!(
+            pixel_to_cell(point(px(12.0), px(12.0)), metrics, 12.0, 80, 24),
+            (0, 0)
+        );
+        assert_eq!(
+            pixel_to_cell(point(px(28.0), px(48.0)), metrics, 12.0, 80, 24),
+            (2, 2)
+        );
+        assert_eq!(
+            pixel_to_cell(point(px(5000.0), px(5000.0)), metrics, 12.0, 80, 24),
+            (79, 23)
+        );
+    }
+
+    #[test]
+    fn grid_size_for_bounds_computes_exact_cols_and_rows() {
+        let metrics = CellMetrics {
+            cell_width: 8.0,
+            line_height: 18.0,
+            font_size: 13.5,
+        };
+        let sz = metrics.grid_size_for_bounds(824.0, 564.0, 12.0);
+        assert_eq!(sz.cols, 100);
+        assert_eq!(sz.rows, 30);
+        assert_eq!(sz.cell_width_px, 8);
+        assert_eq!(sz.cell_height_px, 18);
+    }
+}

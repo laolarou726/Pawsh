@@ -1,0 +1,16 @@
+[package]
+name = "pawsh-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Shared GPUI 0.3 theme runtime with 256-color LUT, embedded SVG icon assets, native window chrome helpers, reusable widgets, and UI plugin extension registry for Pawsh"
+
+[dependencies]
+gpui.workspace = true
+parking_lot.workspace = true
+pawsh-config.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+toml.workspace = true
+tracing.workspace = true

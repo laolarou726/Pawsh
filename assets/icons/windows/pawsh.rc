@@ -1,0 +1,2 @@
+// Win32 application icon resource for Pawsh (embedded into pawsh.exe via crates/pawsh-app/build.rs)
+1 ICON "pawsh.ico"

@@ -1,0 +1,1442 @@
+//! Pure, allocation-frugal two-tier terminal row preparation & caching engine.
+//!
+//! Shared directly between the live GPUI `TerminalCanvas` element and the headless
+//! Criterion benchmark suite (`benches/render_prep_bench.rs`) so benchmark results measure
+//! the exact production pipeline:
+//! - **O(1) blank-row early out** returning a static shared sentinel (`0` allocs).
+//! - **Dual-level row cache**:
+//!   1. Per-row generation slot (`row_slots[row]`) keyed by `(row_gen, sel_range, theme_gen, font_gen, bold_as_bright)` -> `0` allocs, `0` scans, `0` shaping on idle/partial frames.
+//!   2. Content-hash LRU (`shaped_row_lru`, cap 512) keyed by `(content_hash, last_visible_col, row_flags, cols, sel_range, theme_gen, font_gen, bold_as_bright)` -> `0` allocs, `0` shaping across scroll shifts!
+//! - **Tier 1 (`AsciiDirect`)**: For `RowFlags::ASCII_ONLY` rows (when ligatures are off),
+//!   emits direct glyph draws (`col, byte, style_idx, fg`) + batched `BgSpan`s + batched
+//!   `DecorationSpan`s in a **single pass** with **zero** `String`s, **zero** `Font` clones,
+//!   and **zero** text shaping calls.
+//! - **Tier 2 (`Shaped`)**: For CJK/emoji/icon/combining/non-ASCII rows, coalesces
+//!   `RunStyleKey`s BEFORE cloning `Font`s, batches contiguous `WIDE_CHAR` CJK cells into one
+//!   2-column-stride segment, and caches single PUA icons & combining/ZWJ graphemes in a
+//!   dedicated `grapheme_lru` (cap 1024).
+
+use crate::terminal_pane::font_plan::{ASCII_ATLAS_END, ASCII_ATLAS_START, ResolvedFontBundle};
+use gpui::{Hsla, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black};
+use lru::LruCache;
+use pawsh_core::{
+    CellFlags, CompactCell, PackedColor, RowFlags, SelectionPoint, TerminalRow, TerminalSelection,
+    TerminalSnapshot,
+};
+use pawsh_ui::ResolvedTheme;
+use rustc_hash::FxHasher;
+use std::hash::{Hash, Hasher};
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+/// Capacity of the per-pane scroll-resilient content-hash row cache.
+pub const SHAPED_ROW_LRU_CAP: usize = 512;
+/// Capacity of the per-pane single-grapheme cache for PUA icons and combining/ZWJ clusters.
+pub const GRAPHEME_LRU_CAP: usize = 1024;
+
+/// Cell flag bits that affect foreground/background color resolution.
+const COLOR_FLAG_MASK: CellFlags = CellFlags::BOLD
+    .union(CellFlags::DIM)
+    .union(CellFlags::INVERSE)
+    .union(CellFlags::HIDDEN);
+
+/// Cell flag bits that represent underline or strikethrough decorations.
+const DECORATION_FLAG_MASK: CellFlags = CellFlags::UNDERLINE
+    .union(CellFlags::DOUBLE_UNDERLINE)
+    .union(CellFlags::UNDERCURL)
+    .union(CellFlags::STRIKEOUT);
+
+/// Returns `true` if `ch` sits in Private Use Area / Nerd Font / Powerline icon ranges
+/// so segment shaping positions icons precisely on their cell column without drift.
+#[inline]
+pub fn is_pua_or_icon_glyph(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
+    )
+}
+
+/// Computes the inclusive selected column range `(start_col, end_col)` for visible `row`
+/// in **O(1)** time, eliminating per-cell selection boundary checks across the grid.
+#[inline]
+pub fn selection_cols_for_row(
+    selection: Option<TerminalSelection>,
+    display_offset: usize,
+    row: usize,
+    cols: usize,
+) -> Option<(u16, u16)> {
+    let sel = selection?;
+    if cols == 0 {
+        return None;
+    }
+    let line = row as i32 - display_offset as i32;
+    let (start, end) = sel.ordered();
+    if line < start.line || line > end.line {
+        return None;
+    }
+    let max_col = cols - 1;
+    if sel.block {
+        let min_c = start.col.min(end.col);
+        let max_c = start.col.max(end.col).min(max_col);
+        if min_c > max_c {
+            return None;
+        }
+        Some((min_c as u16, max_c as u16))
+    } else {
+        let c0 = if line == start.line { start.col } else { 0 };
+        let c1 = if line == end.line {
+            end.col.min(max_col)
+        } else {
+            max_col
+        };
+        if c0 > c1 {
+            return None;
+        }
+        Some((c0 as u16, c1 as u16))
+    }
+}
+
+/// Point-wise selection test retained for unit test clarity and compatibility.
+#[inline]
+pub fn is_cell_selected(
+    selection: Option<TerminalSelection>,
+    display_offset: usize,
+    col: usize,
+    row: usize,
+) -> bool {
+    let Some(sel) = selection else {
+        return false;
+    };
+    let line = row as i32 - display_offset as i32;
+    let (start, end) = sel.ordered();
+    if sel.block {
+        let min_col = start.col.min(end.col);
+        let max_col = start.col.max(end.col);
+        line >= start.line && line <= end.line && col >= min_col && col <= max_col
+    } else {
+        let pt = SelectionPoint { line, col };
+        pt >= start && pt <= end
+    }
+}
+
+/// Contiguous horizontal background span `[start_col, end_col)` sharing one resolved `Hsla`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BgSpan {
+    pub start_col: u16,
+    pub end_col: u16,
+    pub color: Hsla,
+}
+
+/// Single direct printable-ASCII glyph painted by Tier 1 (`window.paint_glyph`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AsciiGlyphDraw {
+    pub col: u16,
+    pub byte: u8,
+    /// Style index in `0..4`: `(bold as u8) | ((italic as u8) << 1)`.
+    pub style_idx: u8,
+    pub fg: Hsla,
+}
+
+/// Kind of text decoration painted on Tier 1 rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DecorationKind {
+    Underline,
+    DoubleUnderline,
+    Undercurl,
+    Strikeout,
+}
+
+/// Contiguous horizontal underline or strikethrough span `[start_col, end_col)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecorationSpan {
+    pub start_col: u16,
+    pub end_col: u16,
+    pub kind: DecorationKind,
+    pub color: Hsla,
+}
+
+/// Requested forced glyph stride for a Tier 2 shaped segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SegmentStride {
+    /// Narrow 1-column cells (`force_width = Some(cell_width)`).
+    Narrow,
+    /// Contiguous wide 2-column CJK cells (`force_width = Some(cell_width * 2.0)`).
+    Wide,
+    /// Single icon / combining / ZWJ cluster anchored at `start_col` (`force_width = None`).
+    Natural,
+}
+
+/// A pre-shaped Tier 2 segment anchored at `start_col` within its row.
+#[derive(Clone, Debug)]
+pub struct CachedShapedSegment<TLine> {
+    pub start_col: u16,
+    pub line: TLine,
+}
+
+/// Cached visual representation of a single terminal row (independent of viewport `origin_x`/`origin_y`!).
+#[derive(Clone, Debug)]
+pub enum CachedRowVisual<TLine> {
+    /// Completely empty row with no visible text, backgrounds, or decorations.
+    Blank,
+    /// Tier 1 direct-painted ASCII row (`0` text shaping calls!).
+    AsciiDirect {
+        bg_spans: Box<[BgSpan]>,
+        glyphs: Box<[AsciiGlyphDraw]>,
+        decorations: Box<[DecorationSpan]>,
+    },
+    /// Tier 2 shaped row for non-ASCII, CJK wide, icon, combining, or ligature content.
+    Shaped {
+        bg_spans: Box<[BgSpan]>,
+        segments: Box<[CachedShapedSegment<TLine>]>,
+    },
+}
+
+/// Per-frame telemetry returned by [`TerminalCanvasCache::prepare_frame`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FramePrepStats {
+    pub total_rows: usize,
+    pub slot_hits: usize,
+    pub lru_hits: usize,
+    pub blank_skips: usize,
+    pub tier1_builds: usize,
+    pub tier2_builds: usize,
+    pub bg_quads: usize,
+    pub ascii_glyphs: usize,
+    pub shape_calls: usize,
+    pub grapheme_hits: usize,
+    pub text_runs: usize,
+}
+
+/// Fast row slot key checked in O(1) before consulting the content-hash LRU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct RowSlotKey {
+    row_gen: u64,
+    sel_range: Option<(u16, u16)>,
+    theme_gen: u64,
+    font_gen: u64,
+    bold_as_bright: bool,
+    allow_tier1: bool,
+}
+
+/// Scroll-invariant content key enabling O(1) cache hits when lines scroll up/down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct RowContentKey {
+    content_hash: u64,
+    last_visible_col: Option<u16>,
+    row_flags: u8,
+    cols: u16,
+    sel_range: Option<(u16, u16)>,
+    theme_gen: u64,
+    font_gen: u64,
+    bold_as_bright: bool,
+    allow_tier1: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct GraphemeCacheKey {
+    primary_char: char,
+    zw_hash: u64,
+    style_idx: u8,
+    fg_bits: [u32; 4],
+    underline_kind: u8,
+    underline_color_bits: [u32; 4],
+    strikeout: bool,
+    font_gen: u64,
+}
+
+struct RowSlot<TLine> {
+    key: RowSlotKey,
+    visual: Arc<CachedRowVisual<TLine>>,
+}
+
+/// Coalesced style descriptor computed BEFORE constructing a GPUI `TextRun` or cloning `Font`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RunStyleKey {
+    style_idx: u8,
+    fg: Hsla,
+    fg_bits: [u32; 4],
+    underline_kind: u8,
+    underline_color: Hsla,
+    underline_color_bits: [u32; 4],
+    strikeout: bool,
+}
+
+impl RunStyleKey {
+    #[inline]
+    fn matches(&self, other: &Self) -> bool {
+        self.style_idx == other.style_idx
+            && self.fg_bits == other.fg_bits
+            && self.underline_kind == other.underline_kind
+            && self.underline_color_bits == other.underline_color_bits
+            && self.strikeout == other.strikeout
+    }
+
+    fn to_text_run(self, len: usize, fonts: &[gpui::Font; 4]) -> TextRun {
+        let underline = match self.underline_kind {
+            0 => None,
+            1 => Some(UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(self.underline_color),
+                wavy: false,
+            }),
+            2 => Some(UnderlineStyle {
+                thickness: px(2.0),
+                color: Some(self.underline_color),
+                wavy: false,
+            }),
+            _ => Some(UnderlineStyle {
+                thickness: px(1.5),
+                color: Some(self.underline_color),
+                wavy: true,
+            }),
+        };
+        let strikethrough = self.strikeout.then_some(StrikethroughStyle {
+            thickness: px(1.0),
+            color: Some(self.fg),
+        });
+        TextRun {
+            len,
+            font: fonts[(self.style_idx & 0x03) as usize].clone(),
+            color: self.fg,
+            background_color: None,
+            underline,
+            strikethrough,
+        }
+    }
+}
+
+#[inline]
+fn hsla_bits(c: Hsla) -> [u32; 4] {
+    [c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StyleMemoKey {
+    fg: PackedColor,
+    bg: PackedColor,
+    color_flags: u16,
+    selected: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LastCellStyle {
+    key: StyleMemoKey,
+    fg: Hsla,
+    bg: Option<Hsla>,
+}
+
+/// Resolves `(fg, maybe_bg)` for a `CompactCell` with single-entry last-cell memoization.
+#[inline]
+fn resolve_compact_cell_colors(
+    cell: CompactCell,
+    selected: bool,
+    theme: &ResolvedTheme,
+    bold_as_bright: bool,
+    memo: &mut Option<LastCellStyle>,
+) -> (Hsla, Option<Hsla>) {
+    let key = StyleMemoKey {
+        fg: cell.fg,
+        bg: cell.bg,
+        color_flags: (cell.flags & COLOR_FLAG_MASK).bits(),
+        selected,
+    };
+    if let Some(prev) = *memo
+        && prev.key == key
+    {
+        return (prev.fg, prev.bg);
+    }
+
+    let (fg, bg) = if selected {
+        let fg = if cell.flags.contains(CellFlags::HIDDEN) {
+            transparent_black()
+        } else {
+            theme.selection_fg
+        };
+        (fg, Some(theme.selection_bg))
+    } else {
+        let is_bold = cell.flags.contains(CellFlags::BOLD);
+        let is_dim = cell.flags.contains(CellFlags::DIM);
+        let is_inverse = cell.flags.contains(CellFlags::INVERSE);
+        let has_explicit_bg = !cell.bg.is_default_bg();
+
+        let (fg, bg) = if is_inverse {
+            let inv_fg = if has_explicit_bg {
+                theme.resolve_packed_color(cell.bg, false, false, false)
+            } else {
+                theme.cursor_text
+            };
+            let inv_bg = theme.resolve_packed_color(cell.fg, true, is_bold, bold_as_bright);
+            (inv_fg, Some(inv_bg))
+        } else {
+            let raw_fg = theme.resolve_packed_color_with_dim(
+                cell.fg,
+                true,
+                is_bold,
+                bold_as_bright,
+                is_dim,
+            );
+            let maybe_bg =
+                has_explicit_bg.then(|| theme.resolve_packed_color(cell.bg, false, false, false));
+            (raw_fg, maybe_bg)
+        };
+
+        let final_fg = if cell.flags.contains(CellFlags::HIDDEN) {
+            transparent_black()
+        } else {
+            fg
+        };
+        (final_fg, bg)
+    };
+
+    *memo = Some(LastCellStyle { key, fg, bg });
+    (fg, bg)
+}
+
+#[inline]
+fn resolve_run_style_key(
+    cell: CompactCell,
+    row: &TerminalRow,
+    fg: Hsla,
+    theme: &ResolvedTheme,
+) -> RunStyleKey {
+    let style_idx = ResolvedFontBundle::style_index(
+        cell.flags.contains(CellFlags::BOLD),
+        cell.flags.contains(CellFlags::ITALIC),
+    );
+    let underline_kind = if cell.flags.contains(CellFlags::UNDERCURL) {
+        3
+    } else if cell.flags.contains(CellFlags::DOUBLE_UNDERLINE) {
+        2
+    } else if cell.flags.contains(CellFlags::UNDERLINE) {
+        1
+    } else {
+        0
+    };
+    let underline_color = if underline_kind != 0 && cell.flags.contains(CellFlags::HAS_UNDERLINE_COLOR)
+    {
+        row.extra(cell.extra_idx)
+            .and_then(|e| e.underline_color)
+            .map(|u| theme.resolve_cell_color(&u, true, false, false))
+            .unwrap_or(fg)
+    } else {
+        fg
+    };
+    let strikeout = cell.flags.contains(CellFlags::STRIKEOUT);
+    RunStyleKey {
+        style_idx,
+        fg,
+        fg_bits: hsla_bits(fg),
+        underline_kind,
+        underline_color,
+        underline_color_bits: hsla_bits(underline_color),
+        strikeout,
+    }
+}
+
+#[inline]
+fn hash_str_fx(s: &str) -> u64 {
+    let mut hasher = FxHasher::default();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Abstract Tier 2 text shaper implemented by GPUI's live `WindowTextSystem` and by
+/// headless Criterion benchmarks (measuring real shaping calls & run counts).
+pub trait RowTextShaper<TLine> {
+    fn shape_segment(&mut self, text: &str, runs: &[TextRun], stride: SegmentStride) -> TLine;
+}
+
+/// Per-pane two-tier row render cache and reusable scratch buffers.
+pub struct TerminalCanvasCache<TLine> {
+    row_slots: Vec<Option<RowSlot<TLine>>>,
+    shaped_row_lru: LruCache<RowContentKey, Arc<CachedRowVisual<TLine>>>,
+    grapheme_lru: LruCache<GraphemeCacheKey, TLine>,
+    blank_row: Arc<CachedRowVisual<TLine>>,
+    last_font_gen: u64,
+    last_theme_gen: u64,
+
+    // Reusable per-frame / per-row scratch buffers (zero steady-state churn).
+    frame_rows: Vec<Arc<CachedRowVisual<TLine>>>,
+    scratch_bg: Vec<BgSpan>,
+    scratch_glyphs: Vec<AsciiGlyphDraw>,
+    scratch_decs: Vec<DecorationSpan>,
+    scratch_segments: Vec<CachedShapedSegment<TLine>>,
+    scratch_text: String,
+    scratch_run_plans: Vec<(RunStyleKey, usize)>,
+    scratch_text_runs: Vec<TextRun>,
+}
+
+impl<TLine: Clone> Default for TerminalCanvasCache<TLine> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<TLine: Clone> TerminalCanvasCache<TLine> {
+    pub fn new() -> Self {
+        Self {
+            row_slots: Vec::with_capacity(64),
+            shaped_row_lru: LruCache::new(NonZeroUsize::new(SHAPED_ROW_LRU_CAP).unwrap()),
+            grapheme_lru: LruCache::new(NonZeroUsize::new(GRAPHEME_LRU_CAP).unwrap()),
+            blank_row: Arc::new(CachedRowVisual::Blank),
+            last_font_gen: 0,
+            last_theme_gen: 0,
+            frame_rows: Vec::with_capacity(64),
+            scratch_bg: Vec::with_capacity(16),
+            scratch_glyphs: Vec::with_capacity(200),
+            scratch_decs: Vec::with_capacity(8),
+            scratch_segments: Vec::with_capacity(16),
+            scratch_text: String::with_capacity(256),
+            scratch_run_plans: Vec::with_capacity(16),
+            scratch_text_runs: Vec::with_capacity(16),
+        }
+    }
+
+    /// Clears all cached row visuals (e.g. when a pane binds to a brand-new session).
+    pub fn clear(&mut self) {
+        self.row_slots.clear();
+        self.shaped_row_lru.clear();
+        self.grapheme_lru.clear();
+    }
+
+    /// Returns the prepared row visuals for the most recent [`Self::prepare_frame`] call.
+    #[inline]
+    pub fn prepared_rows(&self) -> &[Arc<CachedRowVisual<TLine>>] {
+        &self.frame_rows
+    }
+
+    /// Prepares all visible rows (`0..visible_rows`) of `snapshot` using the two-tier
+    /// cache and returns detailed frame statistics.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_frame<S: RowTextShaper<TLine>>(
+        &mut self,
+        snapshot: &TerminalSnapshot,
+        visible_rows: usize,
+        theme: &ResolvedTheme,
+        fonts: &[gpui::Font; 4],
+        font_gen: u64,
+        bold_as_bright: bool,
+        allow_tier1: bool,
+        shaper: &mut S,
+    ) -> FramePrepStats {
+        if self.last_font_gen != font_gen {
+            self.grapheme_lru.clear();
+            self.shaped_row_lru.clear();
+            self.row_slots.clear();
+            self.last_font_gen = font_gen;
+        }
+        if self.last_theme_gen != theme.theme_gen {
+            self.shaped_row_lru.clear();
+            self.row_slots.clear();
+            self.last_theme_gen = theme.theme_gen;
+        }
+
+        let row_count = visible_rows.min(snapshot.rows.len());
+        if self.row_slots.len() < row_count {
+            self.row_slots.resize_with(row_count, || None);
+        }
+        self.frame_rows.clear();
+        if self.frame_rows.capacity() < row_count {
+            self.frame_rows.reserve(row_count - self.frame_rows.len());
+        }
+
+        let cols = snapshot.size.cols as usize;
+        let selection = snapshot.selection;
+        let display_offset = snapshot.display_offset;
+
+        let mut stats = FramePrepStats {
+            total_rows: row_count,
+            ..FramePrepStats::default()
+        };
+
+        for row_idx in 0..row_count {
+            let row = &snapshot.rows[row_idx];
+            let sel_range = selection_cols_for_row(selection, display_offset, row_idx, cols);
+
+            // 1. O(1) blank-row early out (zero allocs, zero scans).
+            if row.last_visible_col.is_none()
+                && !row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG)
+                && sel_range.is_none()
+            {
+                stats.blank_skips += 1;
+                self.frame_rows.push(Arc::clone(&self.blank_row));
+                continue;
+            }
+
+            let slot_key = RowSlotKey {
+                row_gen: row.generation,
+                sel_range,
+                theme_gen: theme.theme_gen,
+                font_gen,
+                bold_as_bright,
+                allow_tier1,
+            };
+
+            // 2. Per-row generation slot hit (0 allocs, 0 scans, 0 shaping).
+            if let Some(slot) = &self.row_slots[row_idx]
+                && slot.key == slot_key
+            {
+                stats.slot_hits += 1;
+                accumulate_cached_counts(&slot.visual, &mut stats);
+                self.frame_rows.push(Arc::clone(&slot.visual));
+                continue;
+            }
+
+            // 3. Scroll-resilient content-hash LRU hit (0 allocs, 0 scans, 0 shaping).
+            let content_key = RowContentKey {
+                content_hash: row.content_hash,
+                last_visible_col: row.last_visible_col,
+                row_flags: row.row_flags.bits(),
+                cols: row.cells.len().min(u16::MAX as usize) as u16,
+                sel_range,
+                theme_gen: theme.theme_gen,
+                font_gen,
+                bold_as_bright,
+                allow_tier1,
+            };
+
+            if let Some(cached) = self.shaped_row_lru.get(&content_key).cloned() {
+                stats.lru_hits += 1;
+                accumulate_cached_counts(&cached, &mut stats);
+                self.row_slots[row_idx] = Some(RowSlot {
+                    key: slot_key,
+                    visual: Arc::clone(&cached),
+                });
+                self.frame_rows.push(cached);
+                continue;
+            }
+
+            // 4. Cache miss: prepare single-pass Tier 1 (AsciiDirect) or Tier 2 (Shaped).
+            let visual = if allow_tier1 && row.row_flags.contains(RowFlags::ASCII_ONLY) {
+                stats.tier1_builds += 1;
+                Arc::new(self.build_tier1_ascii_row(row, sel_range, theme, bold_as_bright))
+            } else {
+                stats.tier2_builds += 1;
+                Arc::new(self.build_tier2_shaped_row(
+                    row,
+                    sel_range,
+                    theme,
+                    fonts,
+                    font_gen,
+                    bold_as_bright,
+                    shaper,
+                    &mut stats,
+                ))
+            };
+
+            accumulate_cached_counts(&visual, &mut stats);
+            self.shaped_row_lru.put(content_key, Arc::clone(&visual));
+            self.row_slots[row_idx] = Some(RowSlot {
+                key: slot_key,
+                visual: Arc::clone(&visual),
+            });
+            self.frame_rows.push(visual);
+        }
+
+        stats
+    }
+
+    /// Single-pass Tier 1 ASCII direct row builder: ZERO `String`s, ZERO `Font` clones,
+    /// ZERO `TextRun`s, ZERO `shape_line` calls!
+    fn build_tier1_ascii_row(
+        &mut self,
+        row: &TerminalRow,
+        sel_range: Option<(u16, u16)>,
+        theme: &ResolvedTheme,
+        bold_as_bright: bool,
+    ) -> CachedRowVisual<TLine> {
+        self.scratch_bg.clear();
+        self.scratch_glyphs.clear();
+        self.scratch_decs.clear();
+
+        let cells = &row.cells;
+        let has_explicit_bg = row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG);
+        let has_decorations = row.row_flags.contains(RowFlags::HAS_DECORATIONS);
+        let last_vis = row.last_visible_col.map(|c| c as usize);
+
+        // Fast selection-only background emission when row has no explicit cell backgrounds.
+        if !has_explicit_bg
+            && let Some((s, e)) = sel_range
+        {
+            self.scratch_bg.push(BgSpan {
+                start_col: s,
+                end_col: e + 1,
+                color: theme.selection_bg,
+            });
+        }
+
+        let scan_limit = if has_explicit_bg {
+            cells.len()
+        } else {
+            last_vis.map_or(0, |c| (c + 1).min(cells.len()))
+        };
+
+        let mut active_bg: Option<BgSpan> = None;
+        let mut active_ul: Option<DecorationSpan> = None;
+        let mut active_strike: Option<DecorationSpan> = None;
+        let mut style_memo: Option<LastCellStyle> = None;
+
+        for (col, &cell) in cells.iter().take(scan_limit).enumerate() {
+            let col_u16 = col as u16;
+            let selected = sel_range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
+            let (fg, maybe_bg) =
+                resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
+
+            if has_explicit_bg {
+                push_bg_cell(&mut self.scratch_bg, &mut active_bg, col_u16, maybe_bg);
+            }
+
+            if last_vis.is_some_and(|lv| col <= lv) {
+                let code = cell.ch as u32;
+                if code > ASCII_ATLAS_START as u32
+                    && code <= ASCII_ATLAS_END as u32
+                    && !cell.flags.contains(CellFlags::HIDDEN)
+                {
+                    let style_idx = ResolvedFontBundle::style_index(
+                        cell.flags.contains(CellFlags::BOLD),
+                        cell.flags.contains(CellFlags::ITALIC),
+                    );
+                    self.scratch_glyphs.push(AsciiGlyphDraw {
+                        col: col_u16,
+                        byte: code as u8,
+                        style_idx,
+                        fg,
+                    });
+                }
+
+                if has_decorations {
+                    let ul_kind = if cell.flags.contains(CellFlags::UNDERCURL) {
+                        Some(DecorationKind::Undercurl)
+                    } else if cell.flags.contains(CellFlags::DOUBLE_UNDERLINE) {
+                        Some(DecorationKind::DoubleUnderline)
+                    } else if cell.flags.contains(CellFlags::UNDERLINE) {
+                        Some(DecorationKind::Underline)
+                    } else {
+                        None
+                    };
+                    let ul_entry = ul_kind.map(|kind| {
+                        let color = if cell.flags.contains(CellFlags::HAS_UNDERLINE_COLOR) {
+                            row.extra(cell.extra_idx)
+                                .and_then(|e| e.underline_color)
+                                .map(|u| theme.resolve_cell_color(&u, true, false, false))
+                                .unwrap_or(fg)
+                        } else {
+                            fg
+                        };
+                        (kind, color)
+                    });
+                    push_decoration_cell(&mut self.scratch_decs, &mut active_ul, col_u16, ul_entry);
+
+                    let strike_entry = cell
+                        .flags
+                        .contains(CellFlags::STRIKEOUT)
+                        .then_some((DecorationKind::Strikeout, fg));
+                    push_decoration_cell(
+                        &mut self.scratch_decs,
+                        &mut active_strike,
+                        col_u16,
+                        strike_entry,
+                    );
+                }
+            }
+        }
+
+        if let Some(span) = active_bg {
+            self.scratch_bg.push(span);
+        }
+        if let Some(dec) = active_ul {
+            self.scratch_decs.push(dec);
+        }
+        if let Some(dec) = active_strike {
+            self.scratch_decs.push(dec);
+        }
+
+        if self.scratch_bg.is_empty()
+            && self.scratch_glyphs.is_empty()
+            && self.scratch_decs.is_empty()
+        {
+            return CachedRowVisual::Blank;
+        }
+
+        CachedRowVisual::AsciiDirect {
+            bg_spans: self.scratch_bg.as_slice().into(),
+            glyphs: self.scratch_glyphs.as_slice().into(),
+            decorations: self.scratch_decs.as_slice().into(),
+        }
+    }
+
+    /// Single-pass Tier 2 row builder for CJK, emoji, Nerd Font icons, combining clusters,
+    /// non-ASCII UTF-8, or ligature-enabled rows.
+    ///
+    /// - Coalesces `RunStyleKey`s BEFORE cloning `Font`s into `TextRun`s.
+    /// - Batches contiguous `WIDE_CHAR` CJK cells into one `SegmentStride::Wide` segment.
+    /// - Caches isolated PUA icons & combining/ZWJ graphemes in `grapheme_lru` (cap 1024).
+    #[allow(clippy::too_many_arguments)]
+    fn build_tier2_shaped_row<S: RowTextShaper<TLine>>(
+        &mut self,
+        row: &TerminalRow,
+        sel_range: Option<(u16, u16)>,
+        theme: &ResolvedTheme,
+        fonts: &[gpui::Font; 4],
+        font_gen: u64,
+        bold_as_bright: bool,
+        shaper: &mut S,
+        stats: &mut FramePrepStats,
+    ) -> CachedRowVisual<TLine> {
+        self.scratch_bg.clear();
+        self.scratch_segments.clear();
+        self.scratch_text.clear();
+        self.scratch_run_plans.clear();
+        self.scratch_text_runs.clear();
+
+        let cells = &row.cells;
+        let has_explicit_bg = row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG);
+        let last_vis = row.last_visible_col.map(|c| c as usize);
+
+        if !has_explicit_bg
+            && let Some((s, e)) = sel_range
+        {
+            self.scratch_bg.push(BgSpan {
+                start_col: s,
+                end_col: e + 1,
+                color: theme.selection_bg,
+            });
+        }
+
+        let scan_limit = if has_explicit_bg {
+            cells.len()
+        } else {
+            last_vis.map_or(0, |c| (c + 1).min(cells.len()))
+        };
+
+        let mut active_bg: Option<BgSpan> = None;
+        let mut style_memo: Option<LastCellStyle> = None;
+
+        // Current in-flight batched segment (either Narrow 1-col or Wide 2-col).
+        let mut active_seg: Option<(u16, SegmentStride)> = None;
+
+        for (col, &cell) in cells.iter().take(scan_limit).enumerate() {
+            let col_u16 = col as u16;
+            let selected = sel_range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
+            let (fg, maybe_bg) =
+                resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
+
+            if has_explicit_bg {
+                push_bg_cell(&mut self.scratch_bg, &mut active_bg, col_u16, maybe_bg);
+            }
+
+            if last_vis.is_none_or(|lv| col > lv) {
+                continue;
+            }
+
+            // Wide-char trailing spacers occupy the 2nd column of a wide glyph; do not emit text.
+            if cell
+                .flags
+                .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+
+            let ch = if cell.ch == '\0' || cell.ch == '\n' || cell.ch == '\r' {
+                ' '
+            } else {
+                cell.ch
+            };
+
+            let has_zw = cell.flags.contains(CellFlags::HAS_ZEROWIDTH);
+            let is_icon = is_pua_or_icon_glyph(ch);
+            let is_wide = cell.flags.contains(CellFlags::WIDE_CHAR);
+            let is_plain_blank =
+                ch == ' ' && !has_zw && !cell.flags.intersects(DECORATION_FLAG_MASK);
+
+            // Isolated grapheme path: PUA/Nerd Font icons or combining/ZWJ clusters.
+            if is_icon || has_zw {
+                flush_active_segment(
+                    &mut active_seg,
+                    &mut self.scratch_text,
+                    &mut self.scratch_run_plans,
+                    &mut self.scratch_text_runs,
+                    &mut self.scratch_segments,
+                    fonts,
+                    shaper,
+                    stats,
+                );
+
+                let style_key = resolve_run_style_key(cell, row, fg, theme);
+                let zw_str = has_zw
+                    .then(|| row.extra(cell.extra_idx).and_then(|e| e.zerowidth.as_deref()))
+                    .flatten();
+                let gkey = GraphemeCacheKey {
+                    primary_char: ch,
+                    zw_hash: zw_str.map_or(0, hash_str_fx),
+                    style_idx: style_key.style_idx,
+                    fg_bits: style_key.fg_bits,
+                    underline_kind: style_key.underline_kind,
+                    underline_color_bits: style_key.underline_color_bits,
+                    strikeout: style_key.strikeout,
+                    font_gen,
+                };
+
+                let line = if let Some(cached_line) = self.grapheme_lru.get(&gkey) {
+                    stats.grapheme_hits += 1;
+                    cached_line.clone()
+                } else {
+                    self.scratch_text.clear();
+                    self.scratch_text.push(ch);
+                    if let Some(zw) = zw_str {
+                        self.scratch_text.push_str(zw);
+                    }
+                    let run = style_key.to_text_run(self.scratch_text.len(), fonts);
+                    self.scratch_text_runs.clear();
+                    self.scratch_text_runs.push(run);
+                    stats.shape_calls += 1;
+                    stats.text_runs += 1;
+                    let shaped = shaper.shape_segment(
+                        &self.scratch_text,
+                        &self.scratch_text_runs,
+                        SegmentStride::Natural,
+                    );
+                    self.grapheme_lru.put(gkey, shaped.clone());
+                    self.scratch_text.clear();
+                    self.scratch_text_runs.clear();
+                    shaped
+                };
+
+                self.scratch_segments.push(CachedShapedSegment {
+                    start_col: col_u16,
+                    line,
+                });
+                continue;
+            }
+
+            // Skip leading spaces when no segment is open.
+            if is_plain_blank && active_seg.is_none() {
+                continue;
+            }
+
+            let target_stride = if is_wide {
+                SegmentStride::Wide
+            } else {
+                SegmentStride::Narrow
+            };
+
+            // Flush if switching between narrow (1-col) and wide CJK (2-col) strides.
+            if let Some((_, cur_stride)) = active_seg
+                && cur_stride != target_stride
+            {
+                flush_active_segment(
+                    &mut active_seg,
+                    &mut self.scratch_text,
+                    &mut self.scratch_run_plans,
+                    &mut self.scratch_text_runs,
+                    &mut self.scratch_segments,
+                    fonts,
+                    shaper,
+                    stats,
+                );
+                if is_plain_blank {
+                    continue;
+                }
+            }
+
+            if active_seg.is_none() {
+                active_seg = Some((col_u16, target_stride));
+            }
+
+            let char_len = ch.len_utf8();
+            self.scratch_text.push(ch);
+
+            let style_key = resolve_run_style_key(cell, row, fg, theme);
+            if let Some((prev_key, prev_len)) = self.scratch_run_plans.last_mut()
+                && prev_key.matches(&style_key)
+            {
+                *prev_len += char_len;
+            } else {
+                self.scratch_run_plans.push((style_key, char_len));
+            }
+        }
+
+        flush_active_segment(
+            &mut active_seg,
+            &mut self.scratch_text,
+            &mut self.scratch_run_plans,
+            &mut self.scratch_text_runs,
+            &mut self.scratch_segments,
+            fonts,
+            shaper,
+            stats,
+        );
+
+        if let Some(span) = active_bg {
+            self.scratch_bg.push(span);
+        }
+
+        if self.scratch_bg.is_empty() && self.scratch_segments.is_empty() {
+            return CachedRowVisual::Blank;
+        }
+
+        CachedRowVisual::Shaped {
+            bg_spans: self.scratch_bg.as_slice().into(),
+            segments: self.scratch_segments.as_slice().into(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_active_segment<TLine, S: RowTextShaper<TLine>>(
+    active_seg: &mut Option<(u16, SegmentStride)>,
+    scratch_text: &mut String,
+    scratch_run_plans: &mut Vec<(RunStyleKey, usize)>,
+    scratch_text_runs: &mut Vec<TextRun>,
+    scratch_segments: &mut Vec<CachedShapedSegment<TLine>>,
+    fonts: &[gpui::Font; 4],
+    shaper: &mut S,
+    stats: &mut FramePrepStats,
+) {
+    let Some((start_col, stride)) = active_seg.take() else {
+        return;
+    };
+    if scratch_text.is_empty() || scratch_run_plans.is_empty() {
+        scratch_text.clear();
+        scratch_run_plans.clear();
+        return;
+    }
+
+    scratch_text_runs.clear();
+    for (key, len) in scratch_run_plans.drain(..) {
+        scratch_text_runs.push(key.to_text_run(len, fonts));
+    }
+
+    stats.shape_calls += 1;
+    stats.text_runs += scratch_text_runs.len();
+    let line = shaper.shape_segment(scratch_text, scratch_text_runs, stride);
+    scratch_segments.push(CachedShapedSegment { start_col, line });
+
+    scratch_text.clear();
+    scratch_text_runs.clear();
+}
+
+#[inline]
+fn push_bg_cell(spans: &mut Vec<BgSpan>, active: &mut Option<BgSpan>, col: u16, color: Option<Hsla>) {
+    match (color, active) {
+        (Some(c), Some(span)) if span.color == c && span.end_col == col => {
+            span.end_col = col + 1;
+        }
+        (Some(c), Some(span)) => {
+            spans.push(*span);
+            *span = BgSpan {
+                start_col: col,
+                end_col: col + 1,
+                color: c,
+            };
+        }
+        (Some(c), active_slot @ None) => {
+            *active_slot = Some(BgSpan {
+                start_col: col,
+                end_col: col + 1,
+                color: c,
+            });
+        }
+        (None, active_slot) => {
+            if let Some(span) = active_slot.take() {
+                spans.push(span);
+            }
+        }
+    }
+}
+
+#[inline]
+fn push_decoration_cell(
+    decs: &mut Vec<DecorationSpan>,
+    active: &mut Option<DecorationSpan>,
+    col: u16,
+    entry: Option<(DecorationKind, Hsla)>,
+) {
+    match (entry, active) {
+        (Some((kind, color)), Some(span))
+            if span.kind == kind && span.color == color && span.end_col == col =>
+        {
+            span.end_col = col + 1;
+        }
+        (Some((kind, color)), Some(span)) => {
+            decs.push(*span);
+            *span = DecorationSpan {
+                start_col: col,
+                end_col: col + 1,
+                kind,
+                color,
+            };
+        }
+        (Some((kind, color)), active_slot @ None) => {
+            *active_slot = Some(DecorationSpan {
+                start_col: col,
+                end_col: col + 1,
+                kind,
+                color,
+            });
+        }
+        (None, active_slot) => {
+            if let Some(span) = active_slot.take() {
+                decs.push(span);
+            }
+        }
+    }
+}
+
+#[inline]
+fn accumulate_cached_counts<TLine>(visual: &CachedRowVisual<TLine>, stats: &mut FramePrepStats) {
+    match visual {
+        CachedRowVisual::Blank => {}
+        CachedRowVisual::AsciiDirect {
+            bg_spans, glyphs, ..
+        } => {
+            stats.bg_quads += bg_spans.len();
+            stats.ascii_glyphs += glyphs.len();
+        }
+        CachedRowVisual::Shaped { bg_spans, .. } => {
+            stats.bg_quads += bg_spans.len();
+        }
+    }
+}
+
+/// Headless line token and shaper for zero-window Criterion benchmarks and unit tests.
+pub mod bench_prep {
+    use super::*;
+    use crate::terminal_pane::font_plan::{ResolvedFontPlan, font_from_plan};
+
+    /// Lightweight shaped-line stand-in recording run count during headless benchmarks.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct HeadlessLine {
+        pub run_count: usize,
+        pub byte_len: usize,
+    }
+
+    #[derive(Default)]
+    pub struct HeadlessShaper;
+
+    impl RowTextShaper<HeadlessLine> for HeadlessShaper {
+        #[inline]
+        fn shape_segment(
+            &mut self,
+            text: &str,
+            runs: &[TextRun],
+            _stride: SegmentStride,
+        ) -> HeadlessLine {
+            HeadlessLine {
+                run_count: runs.len(),
+                byte_len: text.len(),
+            }
+        }
+    }
+
+    /// Headless per-pane cache + 4-style font array used by `benches/render_prep_bench.rs`.
+    pub struct HeadlessPanePrep {
+        pub cache: TerminalCanvasCache<HeadlessLine>,
+        pub fonts: [gpui::Font; 4],
+        pub font_gen: u64,
+    }
+
+    impl HeadlessPanePrep {
+        pub fn new() -> Self {
+            let plan = ResolvedFontPlan {
+                primary_family: "JetBrains Mono".to_string(),
+                fallback_families: vec![
+                    "Symbols Nerd Font Mono".to_string(),
+                    "PingFang SC".to_string(),
+                    "Apple Color Emoji".to_string(),
+                ],
+            };
+            let fonts = [
+                font_from_plan(&plan, false, false),
+                font_from_plan(&plan, true, false),
+                font_from_plan(&plan, false, true),
+                font_from_plan(&plan, true, true),
+            ];
+            Self {
+                cache: TerminalCanvasCache::new(),
+                fonts,
+                font_gen: 1,
+            }
+        }
+
+        /// Runs the exact production two-tier preparation pass over `snapshot`.
+        #[inline]
+        pub fn prepare_frame(
+            &mut self,
+            snapshot: &TerminalSnapshot,
+            theme: &ResolvedTheme,
+            bold_as_bright: bool,
+        ) -> FramePrepStats {
+            let mut shaper = HeadlessShaper;
+            self.cache.prepare_frame(
+                snapshot,
+                snapshot.size.rows as usize,
+                theme,
+                &self.fonts,
+                self.font_gen,
+                bold_as_bright,
+                true,
+                &mut shaper,
+            )
+        }
+    }
+
+    impl Default for HeadlessPanePrep {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bench_prep::HeadlessPanePrep;
+    use super::*;
+    use pawsh_core::{ColorSpec, CursorState, RgbColor, TerminalModeFlags, TerminalSize};
+
+    fn make_row_from_cells(cells: Vec<CompactCell>, generation: u64) -> Arc<TerminalRow> {
+        let mut hasher = FxHasher::default();
+        let mut last_vis = None;
+        let mut ascii_only = true;
+        let mut has_wide_or_icon = false;
+        let mut has_zerowidth = false;
+        let mut has_explicit_bg = false;
+        let mut has_decorations = false;
+
+        for (col, cell) in cells.iter().enumerate() {
+            cell.ch.hash(&mut hasher);
+            cell.fg.raw_bits().hash(&mut hasher);
+            cell.bg.raw_bits().hash(&mut hasher);
+            cell.flags.bits().hash(&mut hasher);
+
+            if !cell.bg.is_default_bg() || cell.flags.contains(CellFlags::INVERSE) {
+                has_explicit_bg = true;
+            }
+            if cell.flags.intersects(DECORATION_FLAG_MASK) {
+                has_decorations = true;
+            }
+            if cell.flags.intersects(
+                CellFlags::WIDE_CHAR
+                    | CellFlags::WIDE_CHAR_SPACER
+                    | CellFlags::LEADING_WIDE_CHAR_SPACER,
+            ) || is_pua_or_icon_glyph(cell.ch)
+            {
+                has_wide_or_icon = true;
+                ascii_only = false;
+            }
+            if cell.flags.contains(CellFlags::HAS_ZEROWIDTH) {
+                has_zerowidth = true;
+                ascii_only = false;
+            }
+            let cp = cell.ch as u32;
+            if !(0x20..=0x7E).contains(&cp) {
+                ascii_only = false;
+            }
+            if cell.ch != ' '
+                || cell.flags.intersects(DECORATION_FLAG_MASK)
+                || cell.flags.contains(CellFlags::WIDE_CHAR)
+            {
+                last_vis = Some(col as u16);
+            }
+        }
+
+        let mut flags = RowFlags::empty();
+        if ascii_only {
+            flags |= RowFlags::ASCII_ONLY;
+        }
+        if has_wide_or_icon {
+            flags |= RowFlags::HAS_WIDE_OR_ICON;
+        }
+        if has_zerowidth {
+            flags |= RowFlags::HAS_ZEROWIDTH;
+        }
+        if has_explicit_bg {
+            flags |= RowFlags::HAS_EXPLICIT_BG;
+        }
+        if has_decorations {
+            flags |= RowFlags::HAS_DECORATIONS;
+        }
+
+        Arc::new(TerminalRow {
+            generation,
+            content_hash: hasher.finish(),
+            cells: cells.into_boxed_slice(),
+            extras: None,
+            last_visible_col: last_vis,
+            row_flags: flags,
+        })
+    }
+
+    fn make_ascii_snapshot(cols: usize, rows: usize, gen_base: u64) -> TerminalSnapshot {
+        let mut snap_rows = Vec::with_capacity(rows);
+        for r in 0..rows {
+            let mut cells = vec![CompactCell::blank(); cols];
+            let text = format!("line-{r:02}: hello world");
+            for (c, ch) in text.chars().enumerate() {
+                if c < cols {
+                    cells[c].ch = ch;
+                }
+            }
+            snap_rows.push(make_row_from_cells(cells, gen_base + r as u64));
+        }
+        TerminalSnapshot {
+            size: TerminalSize::new(cols as u16, rows as u16),
+            rows: snap_rows.into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::empty(),
+            display_offset: 0,
+            history_size: 0,
+            title: None,
+            selection: None,
+            generation: gen_base,
+            damaged_rows_hint: 0,
+        }
+    }
+
+    #[test]
+    fn selection_cols_matches_pointwise_for_normal_and_block_modes() {
+        let sel = TerminalSelection {
+            start: SelectionPoint { line: 0, col: 4 },
+            end: SelectionPoint { line: 2, col: 6 },
+            block: false,
+        };
+        for row in 0..4 {
+            let range = selection_cols_for_row(Some(sel), 0, row, 10);
+            for col in 0..10 {
+                let fast = range.is_some_and(|(s, e)| col as u16 >= s && col as u16 <= e);
+                assert_eq!(fast, is_cell_selected(Some(sel), 0, col, row));
+            }
+        }
+
+        let block_sel = TerminalSelection {
+            start: SelectionPoint { line: 0, col: 2 },
+            end: SelectionPoint { line: 2, col: 5 },
+            block: true,
+        };
+        for row in 0..4 {
+            let range = selection_cols_for_row(Some(block_sel), 0, row, 10);
+            for col in 0..10 {
+                let fast = range.is_some_and(|(s, e)| col as u16 >= s && col as u16 <= e);
+                assert_eq!(fast, is_cell_selected(Some(block_sel), 0, col, row));
+            }
+        }
+    }
+
+    #[test]
+    fn tier1_ascii_uses_zero_shaping_and_caches_hits_across_idle_and_scroll() {
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+
+        // Cold frame: 10 ASCII rows built via Tier 1 with ZERO shaping calls.
+        let snap1 = make_ascii_snapshot(40, 10, 1);
+        let s1 = prep.prepare_frame(&snap1, &theme, true);
+        assert_eq!(s1.tier1_builds, 10);
+        assert_eq!(s1.tier2_builds, 0);
+        assert_eq!(s1.shape_calls, 0);
+        assert!(s1.ascii_glyphs > 100);
+
+        // Idle frame (same snapshot): 100% slot hits, 0 builds!
+        let s2 = prep.prepare_frame(&snap1, &theme, true);
+        assert_eq!(s2.slot_hits, 10);
+        assert_eq!(s2.tier1_builds, 0);
+        assert_eq!(s2.shape_calls, 0);
+
+        // Scroll shift by 1 line: 9 old rows shift up -> 9 LRU hits + only 1 new row built!
+        let mut shifted_rows: Vec<Arc<TerminalRow>> = snap1.rows[1..].to_vec();
+        let mut new_bottom = vec![CompactCell::blank(); 40];
+        for (i, ch) in "fresh-bottom-line".chars().enumerate() {
+            new_bottom[i].ch = ch;
+        }
+        shifted_rows.push(make_row_from_cells(new_bottom, 99));
+        let snap_scroll = TerminalSnapshot {
+            rows: shifted_rows.into(),
+            generation: 2,
+            ..snap1
+        };
+        let s3 = prep.prepare_frame(&snap_scroll, &theme, true);
+        assert_eq!(s3.lru_hits, 9);
+        assert_eq!(s3.tier1_builds, 1);
+        assert_eq!(s3.shape_calls, 0);
+    }
+
+    #[test]
+    fn background_span_batching_merges_contiguous_colors_in_tier1() {
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+        let red_bg = PackedColor::from(ColorSpec::Rgb(RgbColor::new(200, 40, 40)));
+        let blue_bg = PackedColor::from(ColorSpec::Rgb(RgbColor::new(40, 80, 200)));
+
+        let mut cells = vec![CompactCell::blank(); 8];
+        cells[1].bg = red_bg;
+        cells[2].bg = red_bg;
+        cells[3].bg = red_bg;
+        cells[4].bg = blue_bg;
+        cells[6].flags = CellFlags::INVERSE;
+
+        let snap = TerminalSnapshot {
+            size: TerminalSize::new(8, 1),
+            rows: vec![make_row_from_cells(cells, 1)].into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::empty(),
+            display_offset: 0,
+            history_size: 0,
+            title: None,
+            selection: None,
+            generation: 1,
+            damaged_rows_hint: 1,
+        };
+
+        let stats = prep.prepare_frame(&snap, &theme, true);
+        assert_eq!(stats.bg_quads, 3);
+        let CachedRowVisual::AsciiDirect { bg_spans, .. } = prep.cache.prepared_rows()[0].as_ref()
+        else {
+            panic!("expected AsciiDirect visual");
+        };
+        assert_eq!(bg_spans.len(), 3);
+        assert_eq!((bg_spans[0].start_col, bg_spans[0].end_col), (1, 4));
+        assert_eq!((bg_spans[1].start_col, bg_spans[1].end_col), (4, 5));
+        assert_eq!((bg_spans[2].start_col, bg_spans[2].end_col), (6, 7));
+    }
+
+    #[test]
+    fn tier2_batches_contiguous_cjk_wide_chars_and_caches_repeated_pua_icons() {
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+
+        // Build a row: 4 contiguous CJK wide chars + 3 repeated Nerd Font PUA icons.
+        let mut cells = vec![CompactCell::blank(); 16];
+        let cjk = ['中', '文', '终', '端'];
+        for (i, ch) in cjk.iter().enumerate() {
+            let col = i * 2;
+            cells[col].ch = *ch;
+            cells[col].flags = CellFlags::WIDE_CHAR;
+            cells[col + 1].ch = ' ';
+            cells[col + 1].flags = CellFlags::WIDE_CHAR_SPACER;
+        }
+        // 3 identical Nerd Font git branch icons (\u{E0A0})
+        for col in [9, 11, 13] {
+            cells[col].ch = '\u{E0A0}';
+        }
+
+        let snap = TerminalSnapshot {
+            size: TerminalSize::new(16, 1),
+            rows: vec![make_row_from_cells(cells, 1)].into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::empty(),
+            display_offset: 0,
+            history_size: 0,
+            title: None,
+            selection: None,
+            generation: 1,
+            damaged_rows_hint: 1,
+        };
+
+        let stats = prep.prepare_frame(&snap, &theme, true);
+        assert_eq!(stats.tier2_builds, 1);
+        // 4 CJK chars batched into 1 Wide segment + 1 shape for the first PUA icon
+        // (+ 2 spaces between icons) — repeated PUA icons hit grapheme_lru!
+        assert_eq!(stats.grapheme_hits, 2);
+        assert!(stats.shape_calls <= 4, "expected <= 4 shape calls, got {}", stats.shape_calls);
+    }
+}

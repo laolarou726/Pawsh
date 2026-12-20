@@ -1,0 +1,364 @@
+//! Toggleable compact 26px bottom workspace status bar and plugin status-segment host for Pawsh.
+//!
+//! Persists visibility under `[plugins.settings."pawsh.status_bar"]` (`visible = true|false`)
+//! and exposes the `status_bar.toggle` command for hiding/showing the bar without disabling
+//! the plugin itself.
+
+pub mod bar;
+
+use gpui::{AnyElement, App, Window};
+use pawsh_core::PluginId;
+use pawsh_plugin_api::{
+    CommandId, CommandSpec, HostAction, PawshPlugin, PluginActivateContext, PluginCapabilities,
+    PluginCategory, PluginManifest, PluginResult,
+};
+use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const PLUGIN_ID: &str = "pawsh.status_bar";
+pub const CMD_TOGGLE_STATUS_BAR: &str = "status_bar.toggle";
+
+const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
+    .union(PluginCapabilities::STATUS_BAR_UI)
+    .union(PluginCapabilities::CONFIG_STORAGE);
+
+const fn default_visible() -> bool {
+    true
+}
+
+/// Persisted configuration schema stored under `[plugins.settings."pawsh.status_bar"]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusBarConfig {
+    #[serde(default = "default_visible")]
+    pub visible: bool,
+}
+
+impl Default for StatusBarConfig {
+    fn default() -> Self {
+        Self { visible: true }
+    }
+}
+
+impl StatusBarConfig {
+    /// Parses a plugin-scoped TOML table into [`StatusBarConfig`], defaulting to `visible: true`.
+    pub fn from_toml(value: Option<&toml::Value>) -> Self {
+        value
+            .and_then(|v| v.clone().try_into::<Self>().ok())
+            .unwrap_or_default()
+    }
+
+    /// Serializes this configuration into a [`toml::Value`] suitable for [`HostAction::SavePluginConfig`].
+    pub fn to_toml_value(&self) -> toml::Value {
+        let mut table = toml::map::Map::new();
+        table.insert("visible".to_string(), toml::Value::Boolean(self.visible));
+        toml::Value::Table(table)
+    }
+}
+
+/// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
+/// `pawsh.status_bar` sharing atomic visibility state.
+pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
+    let visible = Arc::new(AtomicBool::new(true));
+    (
+        Box::new(StatusBarPlugin::with_shared_visibility(Arc::clone(&visible))),
+        Box::new(StatusBarUiPlugin::with_shared_visibility(visible)),
+    )
+}
+
+/// Zero-UI lifecycle plugin managing `status_bar.toggle` and TOML visibility persistence.
+#[derive(Debug)]
+pub struct StatusBarPlugin {
+    visible: Arc<AtomicBool>,
+}
+
+impl Default for StatusBarPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StatusBarPlugin {
+    pub fn new() -> Self {
+        Self {
+            visible: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub fn with_shared_visibility(visible: Arc<AtomicBool>) -> Self {
+        Self { visible }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible.load(Ordering::Relaxed)
+    }
+}
+
+impl PawshPlugin for StatusBarPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: PluginId::from(PLUGIN_ID),
+            name: "Status Bar",
+            version: env!("CARGO_PKG_VERSION"),
+            description: "Compact 26px bottom workspace status bar and plugin segment host",
+            author: "Pawsh",
+            category: PluginCategory::Chrome,
+            capabilities: CAPABILITIES,
+            optional_dependencies: &[],
+            enabled_by_default: true,
+        }
+    }
+
+    fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        let cfg = StatusBarConfig::from_toml(ctx.raw_config());
+        self.visible.store(cfg.visible, Ordering::Relaxed);
+
+        ctx.register_command(
+            CommandSpec::new(CMD_TOGGLE_STATUS_BAR, PLUGIN_ID, "Toggle Status Bar")
+                .with_description("Show or hide the bottom workspace status bar")
+                .with_category("View")
+                .with_icon(IconName::Layers.asset_path()),
+        )?;
+
+        Ok(())
+    }
+
+    fn on_config_changed(&mut self, config: &toml::Value) {
+        let cfg = StatusBarConfig::from_toml(Some(config));
+        self.visible.store(cfg.visible, Ordering::Relaxed);
+    }
+}
+
+/// GPUI 0.3 UI plugin providing the bottom workspace status bar shell and segment host.
+#[derive(Debug)]
+pub struct StatusBarUiPlugin {
+    visible: Arc<AtomicBool>,
+}
+
+impl Default for StatusBarUiPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StatusBarUiPlugin {
+    pub fn new() -> Self {
+        Self {
+            visible: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub fn with_shared_visibility(visible: Arc<AtomicBool>) -> Self {
+        Self { visible }
+    }
+
+    #[inline]
+    pub fn is_visible(&self) -> bool {
+        self.visible.load(Ordering::Relaxed)
+    }
+
+    /// Applies an optional plugin config value (used on activation and in unit tests).
+    pub fn apply_config(&self, config: Option<&toml::Value>) {
+        let cfg = StatusBarConfig::from_toml(config);
+        self.visible.store(cfg.visible, Ordering::Relaxed);
+    }
+
+    /// Toggles visibility and returns the persistence + UI refresh actions.
+    pub fn toggle_visibility(&self) -> Vec<HostAction> {
+        let next = !self.visible.load(Ordering::Relaxed);
+        self.visible.store(next, Ordering::Relaxed);
+        let cfg = StatusBarConfig { visible: next };
+        vec![
+            HostAction::SavePluginConfig {
+                plugin_id: PluginId::from(PLUGIN_ID),
+                config: cfg.to_toml_value(),
+            },
+            HostAction::NotifyPluginUi,
+        ]
+    }
+
+    /// Pure command handler callable without a live GPUI window.
+    pub fn dispatch_command(&self, command_id: &CommandId) -> Vec<HostAction> {
+        if command_id.as_str() == CMD_TOGGLE_STATUS_BAR {
+            self.toggle_visibility()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+impl UiPlugin for StatusBarUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        CAPABILITIES
+    }
+
+    fn priority(&self) -> i32 {
+        10
+    }
+
+    fn on_activate(
+        &mut self,
+        config: Option<&toml::Value>,
+        _config_root: &Path,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        self.apply_config(config);
+        Vec::new()
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        _view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        self.dispatch_command(command_id)
+    }
+
+    fn provides_bottom_bar_shell(&self) -> bool {
+        true
+    }
+
+    fn render_bottom_bar(
+        &self,
+        view: &WorkspaceRenderView<'_>,
+        left_segments: Vec<AnyElement>,
+        right_segments: Vec<AnyElement>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if !self.is_visible() {
+            return None;
+        }
+        Some(bar::render_status_bar(view, left_segments, right_segments, sink))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::TerminalSize;
+    use pawsh_plugin_api::PluginHost;
+    use std::path::PathBuf;
+
+    #[test]
+    fn config_roundtrips_and_defaults_to_visible() {
+        assert_eq!(StatusBarConfig::from_toml(None), StatusBarConfig { visible: true });
+
+        let hidden = StatusBarConfig { visible: false };
+        let val = hidden.to_toml_value();
+        assert_eq!(StatusBarConfig::from_toml(Some(&val)), hidden);
+
+        // Malformed value gracefully falls back to visible: true
+        let bad = toml::Value::String("not-a-table".to_string());
+        assert_eq!(
+            StatusBarConfig::from_toml(Some(&bad)),
+            StatusBarConfig { visible: true }
+        );
+    }
+
+    #[test]
+    fn toggle_command_flips_visibility_and_emits_config_persistence() {
+        let shared = Arc::new(AtomicBool::new(true));
+        let domain = StatusBarPlugin::with_shared_visibility(Arc::clone(&shared));
+        let ui = StatusBarUiPlugin::with_shared_visibility(shared);
+
+        assert!(ui.provides_bottom_bar_shell());
+        assert!(domain.is_visible());
+        assert!(ui.is_visible());
+
+        let actions = ui.dispatch_command(&CommandId::from(CMD_TOGGLE_STATUS_BAR));
+        assert!(!ui.is_visible());
+        assert!(!domain.is_visible());
+        assert_eq!(actions.len(), 2);
+        match &actions[0] {
+            HostAction::SavePluginConfig { plugin_id, config } => {
+                assert_eq!(plugin_id.as_str(), PLUGIN_ID);
+                assert!(!StatusBarConfig::from_toml(Some(config)).visible);
+            }
+            other => panic!("expected SavePluginConfig, got {other:?}"),
+        }
+        assert!(matches!(actions[1], HostAction::NotifyPluginUi));
+
+        // Toggling a second time restores visible = true
+        let actions2 = ui.dispatch_command(&CommandId::from(CMD_TOGGLE_STATUS_BAR));
+        assert!(ui.is_visible());
+        assert!(domain.is_visible());
+        match &actions2[0] {
+            HostAction::SavePluginConfig { config, .. } => {
+                assert!(StatusBarConfig::from_toml(Some(config)).visible);
+            }
+            other => panic!("expected SavePluginConfig, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plugin_host_lifecycle_respects_config_and_purges_command() {
+        let (domain, ui) = create_plugin();
+        assert_eq!(ui.id(), PluginId::from(PLUGIN_ID));
+        assert!(ui.provides_bottom_bar_shell());
+
+        let mut host = PluginHost::new();
+        let id = host.register(domain).expect("register status bar");
+
+        host.activate_configured(&Default::default(), &PathBuf::from("/tmp"));
+        assert!(host.is_active(&id));
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_TOGGLE_STATUS_BAR))
+                .is_some()
+        );
+
+        // External config update propagates cleanly
+        host.notify_config_changed(&id, &StatusBarConfig { visible: false }.to_toml_value());
+
+        host.deactivate_plugin(&id).expect("deactivate status bar");
+        assert!(!host.is_active(&id));
+        assert!(host.commands().all().is_empty());
+    }
+
+    #[test]
+    fn config_visible_false_hides_status_bar_across_domain_and_ui() {
+        let shared = Arc::new(AtomicBool::new(true));
+        let domain = StatusBarPlugin::with_shared_visibility(Arc::clone(&shared));
+        let ui = StatusBarUiPlugin::with_shared_visibility(shared);
+
+        let mut host = PluginHost::new();
+        let id = host.register(Box::new(domain)).expect("register");
+        host.activate_configured(&Default::default(), &PathBuf::from("/tmp"));
+        assert!(host.is_active(&id));
+        assert!(ui.is_visible());
+
+        // Applying persisted config via host updates shared visibility immediately
+        let hidden_toml = StatusBarConfig { visible: false }.to_toml_value();
+        host.notify_config_changed(&id, &hidden_toml);
+        assert!(!ui.is_visible());
+
+        // Applying config directly on UI plugin restores visibility
+        ui.apply_config(Some(&StatusBarConfig { visible: true }.to_toml_value()));
+        assert!(ui.is_visible());
+
+        // Applying hidden config directly on UI plugin hides bar again
+        ui.apply_config(Some(&hidden_toml));
+        assert!(!ui.is_visible());
+    }
+
+    #[test]
+    fn dimensions_helper_formats_compactly() {
+        assert_eq!(
+            bar::format_dimensions(TerminalSize {
+                cols: 149,
+                rows: 38,
+                ..TerminalSize::default()
+            }),
+            "·  149×38"
+        );
+    }
+}

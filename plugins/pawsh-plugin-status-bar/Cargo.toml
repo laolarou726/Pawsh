@@ -1,0 +1,16 @@
+[package]
+name = "pawsh-plugin-status-bar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Toggleable compact bottom workspace status bar and plugin segment host for Pawsh"
+
+[dependencies]
+gpui.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true

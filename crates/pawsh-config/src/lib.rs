@@ -1,16 +1,17 @@
-//! Configuration store, theme palette definitions, built-in theme registry,
-//! acrylic/vibrancy settings, terminal preferences, and saved SSH host catalog.
+//! Core Pawsh configuration model, plugin settings persistence, legacy v0 migration,
+//! and atomic TOML `ConfigStore`.
+//!
+//! Layer 1 of the workspace DAG: depends ONLY on `pawsh-core`. Contains zero SSH types,
+//! zero built-in theme catalogs, and zero UI framework dependencies.
 
-pub mod model;
-pub mod registry;
+pub mod app_config;
+pub mod plugins;
 pub mod store;
+pub mod terminal;
 
-pub use model::{
-    AcrylicSettings, AnsiPalette, AppConfig, BackdropMode, CursorStyle, SshHostConfig,
-    TerminalSettings, Theme, ThemeColorGroup, ThemeColorSlot, ThemeColors, WcagLevel,
-    best_contrast_text, contrast_ratio, default_font_fallbacks, default_font_family,
-    format_hex_color, hsl_to_rgb, is_valid_theme_id, meets_wcag_aa, meets_wcag_aaa,
-    parse_hex_color, relative_luminance, rgb_to_hsl, slugify_theme_id, wcag_contrast_level,
-};
-pub use registry::{BUILTIN_THEME_IDS, ThemeError, ThemeRegistry};
+pub use app_config::{AppConfig, migrate_legacy_v0_table};
+pub use plugins::PluginsConfig;
 pub use store::{ConfigError, ConfigStore};
+pub use terminal::{
+    CursorStyle, TerminalSettings, default_font_fallbacks, default_font_family,
+};

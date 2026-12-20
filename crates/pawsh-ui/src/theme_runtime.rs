@@ -1,0 +1,545 @@
+//! Cached GPUI theme runtime converting [`ThemePalette`] + [`SurfaceStyle`] into
+//! pre-computed Z0–Z5 surface tokens, quiet flagship native chrome tokens, and an
+//! O(1) `[Hsla; 256]` xterm color lookup table tagged with a monotonic `theme_gen`.
+
+use gpui::{BoxShadow, Hsla, Rgba, point, px, rgba, transparent_black};
+use pawsh_core::{
+    BackdropMode, ColorSpec, ConnectionState, PackedColor, RgbColor, SurfaceStyle, ThemePalette,
+    resolve_xterm_256,
+};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+static NEXT_THEME_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Converts a [`pawsh_core::RgbColor`] with `alpha` (`0.0..=1.0`) into a GPUI [`Rgba`].
+#[inline]
+pub fn rgb_to_gpui(color: RgbColor, alpha: f32) -> Rgba {
+    rgba(color.to_rgba_u32(alpha))
+}
+
+/// Converts a [`pawsh_core::RgbColor`] with `alpha` (`0.0..=1.0`) into a GPUI [`Hsla`].
+#[inline]
+pub fn rgb_to_hsla(color: RgbColor, alpha: f32) -> Hsla {
+    rgb_to_gpui(color, alpha).into()
+}
+
+/// Cached GPUI color palette derived from the active [`ThemePalette`] and [`SurfaceStyle`].
+///
+/// Wrapped in `Arc<ResolvedTheme>` on the workbench and pane views so per-frame terminal
+/// painting performs **zero** palette recomputation and **O(1)** 256-color lookups.
+#[derive(Clone, Debug)]
+pub struct ResolvedTheme {
+    /// Monotonically increasing generation counter for row render cache invalidation.
+    pub theme_gen: u64,
+    pub palette: ThemePalette,
+    pub surface_style: SurfaceStyle,
+
+    /// Effective terminal canvas opacity after applying [`BackdropMode`] rules.
+    pub eff_window_opacity: f32,
+    /// Effective chrome opacity after applying [`BackdropMode`] rules.
+    pub eff_chrome_opacity: f32,
+
+    // Core tokens
+    pub window_bg: Hsla,
+    pub chrome_bg: Hsla,
+    pub surface: Hsla,
+    pub elevated: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+    pub text_muted: Hsla,
+    pub accent: Hsla,
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub danger: Hsla,
+    pub term_bg: Hsla,
+    pub term_fg: Hsla,
+    pub cursor: Hsla,
+    pub cursor_text: Hsla,
+    pub selection_bg: Hsla,
+    pub selection_fg: Hsla,
+
+    // Z2–Z5 layered surface tokens
+    pub titlebar_bg: Hsla,
+    pub sidebar_bg: Hsla,
+    pub tab_active_bg: Hsla,
+    pub tab_hover_bg: Hsla,
+    pub pane_header_bg: Hsla,
+    pub status_bar_bg: Hsla,
+    pub popover_bg: Hsla,
+    pub modal_bg: Hsla,
+    pub modal_scrim: Hsla,
+
+    // Hairlines, specular highlights, focus rings, dimming & scrollbars
+    pub hairline_border: Hsla,
+    pub elevated_border: Hsla,
+    pub overlay_border: Hsla,
+    pub specular_rim: Hsla,
+    pub focus_ring: Hsla,
+    pub focus_glow: Hsla,
+    pub unfocused_pane_veil: Hsla,
+    pub scrollbar_thumb: Hsla,
+    pub scrollbar_thumb_hover: Hsla,
+
+    // Quiet flagship native chrome tokens
+    pub subtle_border: Hsla,
+    pub divider_hairline: Hsla,
+    pub control_bg: Hsla,
+    pub control_hover_bg: Hsla,
+    pub control_active_bg: Hsla,
+    pub tab_inactive_text: Hsla,
+    pub pill_bg: Hsla,
+    pub accent_subtle_bg: Hsla,
+    pub elevation_shadow_alpha: f32,
+
+    // Pre-resolved 16-color and full 256-color xterm lookup tables (O(1) hot-path indexing)
+    pub ansi: [Hsla; 16],
+    pub ansi_rgb: [RgbColor; 16],
+    pub ansi256: [Hsla; 256],
+}
+
+impl ResolvedTheme {
+    /// Returns a shared static Core opaque dark `Arc<ResolvedTheme>` used when both
+    /// `pawsh.themes` and `pawsh.window_effects` are disabled (zero per-frame allocation).
+    pub fn core_default() -> Arc<Self> {
+        static DEFAULT: OnceLock<Arc<ResolvedTheme>> = OnceLock::new();
+        Arc::clone(DEFAULT.get_or_init(|| {
+            Arc::new(Self::resolve(
+                &ThemePalette::core_default(),
+                &SurfaceStyle::core_opaque(),
+            ))
+        }))
+    }
+
+    /// Computes all Z0–Z5 surface tokens, quiet native chrome tokens, and the `[Hsla; 256]` LUT.
+    pub fn resolve(palette: &ThemePalette, surface_style: &SurfaceStyle) -> Self {
+        let surface_style = surface_style.clamped();
+        let (eff_window_opacity, eff_chrome_opacity) = match surface_style.backdrop_mode {
+            BackdropMode::Opaque => (1.0, 1.0),
+            BackdropMode::Acrylic => (surface_style.window_opacity, surface_style.chrome_opacity),
+            BackdropMode::Transparent => (
+                surface_style.window_opacity,
+                surface_style
+                    .chrome_opacity
+                    .max(SurfaceStyle::TRANSPARENT_CHROME_OPACITY_FLOOR),
+            ),
+        };
+
+        let c = &palette.colors;
+        let is_light = palette.is_light;
+        let opaque_mode = surface_style.backdrop_mode == BackdropMode::Opaque;
+
+        let harmonized_chrome_rgb = c.surface.lerp(c.bg, 0.28);
+        let z2_alpha = eff_chrome_opacity;
+        let z3_alpha = if opaque_mode {
+            1.0
+        } else {
+            (eff_chrome_opacity + 0.08).clamp(0.55, 0.94)
+        };
+        let z4_alpha = if opaque_mode {
+            1.0
+        } else {
+            (eff_chrome_opacity + 0.14).clamp(0.88, 0.96)
+        };
+        let z5_alpha = if opaque_mode { 1.0 } else { 0.96 };
+
+        let neutral_ink = if is_light {
+            RgbColor::new(24, 28, 42)
+        } else {
+            RgbColor::WHITE
+        };
+        let subtle_border = rgb_to_hsla(neutral_ink, if is_light { 0.09 } else { 0.07 });
+        let divider_hairline = rgb_to_hsla(neutral_ink, if is_light { 0.11 } else { 0.08 });
+        let control_bg = rgb_to_hsla(neutral_ink, if is_light { 0.04 } else { 0.045 });
+        let control_hover_bg = rgb_to_hsla(neutral_ink, if is_light { 0.08 } else { 0.09 });
+        let control_active_bg = rgb_to_hsla(neutral_ink, if is_light { 0.12 } else { 0.14 });
+        let pill_bg = rgb_to_hsla(neutral_ink, if is_light { 0.06 } else { 0.065 });
+        let accent_subtle_bg = rgb_to_hsla(c.accent, if is_light { 0.13 } else { 0.15 });
+        let tab_inactive_text = rgb_to_hsla(c.text_muted, if is_light { 0.90 } else { 0.86 });
+        let elevation_shadow_alpha = if is_light { 0.12 } else { 0.38 };
+
+        let hairline_alpha = if is_light { 0.55 } else { 0.42 };
+        let specular_alpha = if is_light { 0.50 } else { 0.055 };
+        let focus_ring_alpha = if surface_style.focus_glow {
+            if is_light { 0.65 } else { 0.72 }
+        } else {
+            0.48
+        };
+        let focus_glow_color = if surface_style.focus_glow {
+            rgb_to_hsla(c.accent, if is_light { 0.12 } else { 0.15 })
+        } else {
+            transparent_black()
+        };
+        let modal_scrim = if is_light {
+            rgb_to_hsla(RgbColor::new(24, 28, 42), 0.24)
+        } else {
+            rgb_to_hsla(RgbColor::BLACK, 0.44)
+        };
+        let unfocused_pane_veil = if surface_style.dim_unfocused_panes {
+            rgb_to_hsla(c.bg, 0.08)
+        } else {
+            transparent_black()
+        };
+
+        let ansi_rgb = palette.ansi.as_array();
+        let ansi = ansi_rgb.map(|rgb| rgb_to_hsla(rgb, 1.0));
+        let ansi256 = std::array::from_fn(|idx| {
+            if idx < 16 {
+                ansi[idx]
+            } else {
+                rgb_to_hsla(resolve_xterm_256(idx as u8, &ansi_rgb), 1.0)
+            }
+        });
+
+        let chrome_bg = rgb_to_hsla(harmonized_chrome_rgb, z2_alpha);
+        let hairline_border = rgb_to_hsla(c.border, hairline_alpha);
+        let theme_gen = NEXT_THEME_GEN.fetch_add(1, Ordering::Relaxed);
+
+        Self {
+            theme_gen,
+            palette: palette.clone(),
+            surface_style,
+            eff_window_opacity,
+            eff_chrome_opacity,
+
+            window_bg: rgb_to_hsla(c.bg, eff_window_opacity),
+            chrome_bg,
+            surface: rgb_to_hsla(c.surface, z2_alpha),
+            elevated: rgb_to_hsla(c.elevated, z3_alpha),
+            border: hairline_border,
+            text: rgb_to_hsla(c.text, 1.0),
+            text_muted: rgb_to_hsla(c.text_muted, 1.0),
+            accent: rgb_to_hsla(c.accent, 1.0),
+            success: rgb_to_hsla(c.success, 1.0),
+            warning: rgb_to_hsla(c.warning, 1.0),
+            danger: rgb_to_hsla(c.danger, 1.0),
+            term_bg: rgb_to_hsla(c.term_bg, eff_window_opacity),
+            term_fg: rgb_to_hsla(c.term_fg, 1.0),
+            cursor: rgb_to_hsla(c.cursor, 1.0),
+            cursor_text: rgb_to_hsla(c.cursor_text, 1.0),
+            selection_bg: rgb_to_hsla(c.selection_bg, 0.65),
+            selection_fg: rgb_to_hsla(c.selection_fg, 1.0),
+
+            titlebar_bg: chrome_bg,
+            sidebar_bg: rgb_to_hsla(harmonized_chrome_rgb, (z2_alpha - 0.02).max(0.40)),
+            tab_active_bg: if opaque_mode {
+                rgb_to_hsla(c.elevated, 1.0)
+            } else {
+                rgb_to_hsla(c.elevated, (z3_alpha - 0.06).clamp(0.45, 0.88))
+            },
+            tab_hover_bg: control_hover_bg,
+            pane_header_bg: rgb_to_hsla(c.surface, z2_alpha),
+            status_bar_bg: chrome_bg,
+            popover_bg: rgb_to_hsla(c.surface, z4_alpha),
+            modal_bg: rgb_to_hsla(c.surface, z5_alpha),
+            modal_scrim,
+
+            hairline_border,
+            elevated_border: rgb_to_hsla(c.border, if is_light { 0.65 } else { 0.55 }),
+            overlay_border: rgb_to_hsla(c.border, if is_light { 0.78 } else { 0.72 }),
+            specular_rim: rgb_to_hsla(RgbColor::WHITE, specular_alpha),
+            focus_ring: rgb_to_hsla(c.accent, focus_ring_alpha),
+            focus_glow: focus_glow_color,
+            unfocused_pane_veil,
+            scrollbar_thumb: rgb_to_hsla(c.text_muted, 0.30),
+            scrollbar_thumb_hover: rgb_to_hsla(c.text_muted, 0.56),
+
+            subtle_border,
+            divider_hairline,
+            control_bg,
+            control_hover_bg,
+            control_active_bg,
+            tab_inactive_text,
+            pill_bg,
+            accent_subtle_bg,
+            elevation_shadow_alpha,
+
+            ansi,
+            ansi_rgb,
+            ansi256,
+        }
+    }
+
+    /// O(1) packed terminal color resolution using the pre-resolved `[Hsla; 256]` LUT.
+    #[inline]
+    pub fn resolve_packed_color(
+        &self,
+        packed: PackedColor,
+        is_fg: bool,
+        is_bold: bool,
+        bold_as_bright: bool,
+    ) -> Hsla {
+        match packed.tag() {
+            PackedColor::TAG_DEFAULT_FG => {
+                if is_fg {
+                    self.term_fg
+                } else {
+                    self.term_bg
+                }
+            }
+            PackedColor::TAG_DEFAULT_BG => self.term_bg,
+            PackedColor::TAG_INDEXED => {
+                let idx = (packed.raw_bits() & 0xFF) as u8;
+                let effective = if is_fg && is_bold && bold_as_bright && idx < 8 {
+                    idx + 8
+                } else {
+                    idx
+                };
+                self.ansi256[effective as usize]
+            }
+            PackedColor::TAG_RGB => {
+                rgb_to_hsla(RgbColor::from_u32(packed.raw_bits() & 0x00FF_FFFF), 1.0)
+            }
+            _ => self.term_fg,
+        }
+    }
+
+    /// O(1) packed color resolution with optional SGR `DIM` attenuation.
+    #[inline]
+    pub fn resolve_packed_color_with_dim(
+        &self,
+        packed: PackedColor,
+        is_fg: bool,
+        is_bold: bool,
+        bold_as_bright: bool,
+        is_dim: bool,
+    ) -> Hsla {
+        let mut color = self.resolve_packed_color(packed, is_fg, is_bold, bold_as_bright);
+        if is_dim {
+            color.a *= 0.62;
+        }
+        color
+    }
+
+    /// Resolves a symbolic [`ColorSpec`] using the O(1) `[Hsla; 256]` LUT.
+    #[inline]
+    pub fn resolve_cell_color(
+        &self,
+        spec: &ColorSpec,
+        is_fg: bool,
+        is_bold: bool,
+        bold_as_bright: bool,
+    ) -> Hsla {
+        self.resolve_packed_color(PackedColor::from(*spec), is_fg, is_bold, bold_as_bright)
+    }
+
+    /// Resolves a symbolic [`ColorSpec`] and optionally applies SGR `DIM` attenuation.
+    #[inline]
+    pub fn resolve_cell_color_with_dim(
+        &self,
+        spec: &ColorSpec,
+        is_fg: bool,
+        is_bold: bool,
+        bold_as_bright: bool,
+        is_dim: bool,
+    ) -> Hsla {
+        self.resolve_packed_color_with_dim(
+            PackedColor::from(*spec),
+            is_fg,
+            is_bold,
+            bold_as_bright,
+            is_dim,
+        )
+    }
+}
+
+/// Pre-computed quiet flagship glass tokens shared by Core chrome and UI plugins.
+#[derive(Clone, Copy, Debug)]
+pub struct GlassTokens {
+    pub titlebar_bg: Hsla,
+    pub sidebar_bg: Hsla,
+    pub status_bar_bg: Hsla,
+    pub pane_header_bg: Hsla,
+    pub tab_active_bg: Hsla,
+    pub control_bg: Hsla,
+    pub control_hover_bg: Hsla,
+    pub control_active_bg: Hsla,
+    pub pill_bg: Hsla,
+    pub tab_inactive_text: Hsla,
+    pub z5_modal: Hsla,
+    pub z5_scrim: Hsla,
+    pub divider: Hsla,
+    pub subtle_border: Hsla,
+    pub specular_top: Hsla,
+    pub accent_tint: Hsla,
+    pub danger_tint: Hsla,
+    pub danger_border: Hsla,
+    pub warning_tint: Hsla,
+    pub warning_border: Hsla,
+    pub shadow_alpha: f32,
+    pub is_light: bool,
+}
+
+impl GlassTokens {
+    pub fn from_theme(theme: &ResolvedTheme) -> Self {
+        let is_light = theme.palette.is_light;
+        let c = &theme.palette.colors;
+        Self {
+            titlebar_bg: theme.titlebar_bg,
+            sidebar_bg: theme.sidebar_bg,
+            status_bar_bg: theme.status_bar_bg,
+            pane_header_bg: theme.pane_header_bg,
+            tab_active_bg: theme.tab_active_bg,
+            control_bg: theme.control_bg,
+            control_hover_bg: theme.control_hover_bg,
+            control_active_bg: theme.control_active_bg,
+            pill_bg: theme.pill_bg,
+            tab_inactive_text: theme.tab_inactive_text,
+            z5_modal: theme.modal_bg,
+            z5_scrim: theme.modal_scrim,
+            divider: theme.divider_hairline,
+            subtle_border: theme.subtle_border,
+            specular_top: theme.specular_rim,
+            accent_tint: theme.accent_subtle_bg,
+            danger_tint: rgb_to_hsla(c.danger, if is_light { 0.12 } else { 0.15 }),
+            danger_border: rgb_to_hsla(c.danger, if is_light { 0.44 } else { 0.46 }),
+            warning_tint: rgb_to_hsla(c.warning, if is_light { 0.13 } else { 0.15 }),
+            warning_border: rgb_to_hsla(c.warning, if is_light { 0.48 } else { 0.50 }),
+            shadow_alpha: theme.elevation_shadow_alpha,
+            is_light,
+        }
+    }
+
+    fn shadow_ink(&self, alpha: f32) -> Hsla {
+        let rgb = if self.is_light {
+            RgbColor::new(24, 28, 42)
+        } else {
+            RgbColor::BLACK
+        };
+        rgb_to_hsla(rgb, alpha.clamp(0.0, 0.85))
+    }
+
+    pub fn tab_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.shadow_ink(self.shadow_alpha * 0.32),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    }
+
+    pub fn z4_shadow(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 1.15),
+                offset: point(px(0.0), px(18.0)),
+                blur_radius: px(44.0),
+                spread_radius: px(-4.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.45),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(8.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    }
+
+    pub fn z5_shadow(&self) -> Vec<BoxShadow> {
+        vec![
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 1.35),
+                offset: point(px(0.0), px(24.0)),
+                blur_radius: px(56.0),
+                spread_radius: px(-6.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.50),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(12.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    }
+}
+
+/// Resolves the semantic 6px status dot color for any [`ConnectionState`].
+pub fn status_dot_color(state: &ConnectionState, theme: &ResolvedTheme) -> Hsla {
+    match state {
+        ConnectionState::Connected => theme.success,
+        ConnectionState::Connecting
+        | ConnectionState::Authenticating
+        | ConnectionState::Reconnecting { .. } => theme.warning,
+        ConnectionState::Failed { .. } => theme.danger,
+        ConnectionState::Disconnected { reason: Some(_) } => theme.danger,
+        ConnectionState::Disconnected { reason: None } => theme.text_muted,
+    }
+}
+
+/// Human-readable short status label for status bars and session lists.
+pub fn status_label(state: &ConnectionState) -> String {
+    match state {
+        ConnectionState::Connected => "Connected".to_string(),
+        ConnectionState::Connecting => "Connecting…".to_string(),
+        ConnectionState::Authenticating => "Authenticating…".to_string(),
+        ConnectionState::Reconnecting { attempt } => format!("Reconnecting (#{attempt})…"),
+        ConnectionState::Disconnected { reason: Some(r) } => format!("Disconnected · {r}"),
+        ConnectionState::Disconnected { reason: None } => "Disconnected".to_string(),
+        ConnectionState::Failed { error } => {
+            if error.chars().count() > 36 {
+                let truncated: String = error.chars().take(36).collect();
+                format!("Error · {truncated}…")
+            } else {
+                format!("Error · {error}")
+            }
+        }
+    }
+}
+
+/// Resolves an optional semantic/hex color tag to `Hsla`.
+pub fn resolve_color_tag(tag: Option<&str>, theme: &ResolvedTheme) -> Option<Hsla> {
+    let raw = tag?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    match raw.to_ascii_lowercase().as_str() {
+        "accent" | "blue" => Some(theme.accent),
+        "success" | "green" => Some(theme.success),
+        "warning" | "yellow" | "amber" => Some(theme.warning),
+        "danger" | "red" => Some(theme.danger),
+        "magenta" | "purple" => Some(rgb_to_hsla(theme.palette.ansi.magenta, 1.0)),
+        "cyan" => Some(rgb_to_hsla(theme.palette.ansi.cyan, 1.0)),
+        _ => RgbColor::from_hex(raw).ok().map(|c| rgb_to_hsla(c, 1.0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_theme_populates_256_lut_and_increments_gen() {
+        let a = ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
+        let b = ResolvedTheme::resolve(
+            &ThemePalette::core_default(),
+            &SurfaceStyle::acrylic_default(),
+        );
+        assert!(b.theme_gen > a.theme_gen);
+        assert_eq!(a.eff_window_opacity, 1.0);
+        assert_eq!(a.ansi256[1], a.ansi[1]);
+        assert_eq!(
+            a.resolve_packed_color(PackedColor::indexed(1), true, true, true),
+            a.ansi[9]
+        );
+        assert_eq!(
+            a.resolve_packed_color(PackedColor::indexed(196), true, false, true),
+            rgb_to_hsla(RgbColor::new(255, 0, 0), 1.0)
+        );
+    }
+
+    #[test]
+    fn status_label_truncates_multibyte_utf8_safely() {
+        let multi = "连接失败：主机密钥验证错误——服务器返回了非预期指纹信息—请立即检查网络环境并确认安全";
+        let label = status_label(&ConnectionState::Failed {
+            error: multi.to_string(),
+        });
+        assert!(label.starts_with("Error · "));
+        assert!(label.ends_with('…'));
+        assert_eq!(label.chars().count(), "Error · ".chars().count() + 36 + 1);
+    }
+}

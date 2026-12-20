@@ -3,9 +3,18 @@ resolver = "2"
 members = [
     "crates/pawsh-core",
     "crates/pawsh-config",
+    "crates/pawsh-plugin-api",
     "crates/pawsh-term",
     "crates/pawsh-ssh",
+    "crates/pawsh-ui",
     "crates/pawsh-app",
+    "plugins/pawsh-plugin-ssh",
+    "plugins/pawsh-plugin-split-panes",
+    "plugins/pawsh-plugin-status-bar",
+    "plugins/pawsh-plugin-themes",
+    "plugins/pawsh-plugin-window-effects",
+    "plugins/pawsh-plugin-command-palette",
+    "plugins/pawsh-plugin-motion",
 ]
 
 [workspace.package]
@@ -15,11 +24,22 @@ license = "MIT OR Apache-2.0"
 authors = ["Pawsh Contributors"]
 
 [workspace.dependencies]
-# Workspace crates
+# Core & Foundation workspace crates (Layers 0-2)
 pawsh-core = { path = "crates/pawsh-core" }
 pawsh-config = { path = "crates/pawsh-config" }
+pawsh-plugin-api = { path = "crates/pawsh-plugin-api" }
 pawsh-term = { path = "crates/pawsh-term" }
 pawsh-ssh = { path = "crates/pawsh-ssh" }
+pawsh-ui = { path = "crates/pawsh-ui" }
+
+# Built-in toggleable plugins (Layer 3 — ONLY linked optionally by pawsh-app)
+pawsh-plugin-ssh = { path = "plugins/pawsh-plugin-ssh" }
+pawsh-plugin-split-panes = { path = "plugins/pawsh-plugin-split-panes" }
+pawsh-plugin-status-bar = { path = "plugins/pawsh-plugin-status-bar" }
+pawsh-plugin-themes = { path = "plugins/pawsh-plugin-themes" }
+pawsh-plugin-window-effects = { path = "plugins/pawsh-plugin-window-effects" }
+pawsh-plugin-command-palette = { path = "plugins/pawsh-plugin-command-palette" }
+pawsh-plugin-motion = { path = "plugins/pawsh-plugin-motion" }
 
 # UI framework (GPUI 0.3 + cross-platform backend; font-kit enables macOS CoreText text rendering,
 # runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)
@@ -50,10 +70,15 @@ russh = { version = "0.66.2", default-features = false, features = [
 ] }
 ssh-key = { version = "0.7.0", features = ["alloc", "std", "ed25519", "rsa", "ecdsa", "encryption", "sha2"] }
 
-# Async runtime & concurrency
+# Async runtime, concurrency & high-performance primitives
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
 async-trait = "0.1"
 parking_lot = "0.12"
+bytes = "1.12"
+memchr = "2.8"
+rustc-hash = "2.1"
+arc-swap = "1.9"
+lru = "0.12"
 
 # Config, serialization, errors, logging & utilities
 serde = { version = "1.0", features = ["derive"] }
@@ -66,3 +91,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 bitflags = { version = "2.6", features = ["serde"] }
 uuid = { version = "1.11", features = ["v4", "serde"] }
+
+# Benchmarks
+criterion = { version = "0.5", features = ["html_reports"] }

@@ -1,4 +1,4 @@
-use pawsh_core::{ProfileId, SshAuthMethod, SshProfile, SshProfileSource};
+use crate::types::{ProfileId, SshAuthMethod, SshProfile, SshProfileSource};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use thiserror::Error;

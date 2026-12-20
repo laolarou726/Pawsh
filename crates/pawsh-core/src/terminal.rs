@@ -1,6 +1,7 @@
-use crate::color::ColorSpec;
+use crate::color::{ColorSpec, RgbColor};
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Terminal grid dimensions in character cells and optional cell pixel geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -23,7 +24,12 @@ impl TerminalSize {
         }
     }
 
-    pub const fn with_cell_px(cols: u16, rows: u16, cell_width_px: u16, cell_height_px: u16) -> Self {
+    pub const fn with_cell_px(
+        cols: u16,
+        rows: u16,
+        cell_width_px: u16,
+        cell_height_px: u16,
+    ) -> Self {
         Self {
             cols,
             rows,
@@ -48,7 +54,7 @@ impl Default for TerminalSize {
 }
 
 bitflags! {
-    /// Visual attribute flags for a single [`TerminalCell`].
+    /// Visual attribute flags for a single terminal cell.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
     pub struct CellFlags: u16 {
@@ -65,10 +71,168 @@ bitflags! {
         const WIDE_CHAR                = 1 << 10;
         const WIDE_CHAR_SPACER         = 1 << 11;
         const LEADING_WIDE_CHAR_SPACER = 1 << 12;
+        const HAS_ZEROWIDTH            = 1 << 13;
+        const HAS_UNDERLINE_COLOR      = 1 << 14;
     }
 }
 
-/// Single character cell inside a [`TerminalSnapshot`].
+/// Compact 4-byte packed color specification for 16-byte [`CompactCell`] storage.
+///
+/// Bit layout:
+/// - High byte (`24..32`): discriminant tag (`0 = DefaultFg`, `1 = DefaultBg`, `2 = Indexed`, `3 = Rgb`)
+/// - Low 24 bits (`0..24`): palette index in low byte (`Indexed`) or `0xRRGGBB` (`Rgb`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct PackedColor(u32);
+
+impl PackedColor {
+    pub const TAG_DEFAULT_FG: u8 = 0;
+    pub const TAG_DEFAULT_BG: u8 = 1;
+    pub const TAG_INDEXED: u8 = 2;
+    pub const TAG_RGB: u8 = 3;
+
+    pub const DEFAULT_FG: Self = Self((Self::TAG_DEFAULT_FG as u32) << 24);
+    pub const DEFAULT_BG: Self = Self((Self::TAG_DEFAULT_BG as u32) << 24);
+
+    #[inline]
+    pub const fn indexed(index: u8) -> Self {
+        Self(((Self::TAG_INDEXED as u32) << 24) | (index as u32))
+    }
+
+    #[inline]
+    pub const fn rgb(color: RgbColor) -> Self {
+        Self(((Self::TAG_RGB as u32) << 24) | color.to_u32())
+    }
+
+    #[inline]
+    pub const fn from_spec(spec: ColorSpec) -> Self {
+        match spec {
+            ColorSpec::DefaultFg => Self::DEFAULT_FG,
+            ColorSpec::DefaultBg => Self::DEFAULT_BG,
+            ColorSpec::Indexed(idx) => Self::indexed(idx),
+            ColorSpec::Rgb(rgb) => Self::rgb(rgb),
+        }
+    }
+
+    #[inline]
+    pub const fn to_spec(self) -> ColorSpec {
+        match self.tag() {
+            Self::TAG_DEFAULT_FG => ColorSpec::DefaultFg,
+            Self::TAG_DEFAULT_BG => ColorSpec::DefaultBg,
+            Self::TAG_INDEXED => ColorSpec::Indexed((self.0 & 0xFF) as u8),
+            Self::TAG_RGB => ColorSpec::Rgb(RgbColor::from_u32(self.0 & 0x00FF_FFFF)),
+            _ => ColorSpec::DefaultFg,
+        }
+    }
+
+    #[inline]
+    pub const fn tag(self) -> u8 {
+        (self.0 >> 24) as u8
+    }
+
+    #[inline]
+    pub const fn is_default_fg(self) -> bool {
+        self.tag() == Self::TAG_DEFAULT_FG
+    }
+
+    #[inline]
+    pub const fn is_default_bg(self) -> bool {
+        self.tag() == Self::TAG_DEFAULT_BG
+    }
+
+    #[inline]
+    pub const fn raw_bits(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for PackedColor {
+    fn default() -> Self {
+        Self::DEFAULT_FG
+    }
+}
+
+impl From<ColorSpec> for PackedColor {
+    #[inline]
+    fn from(spec: ColorSpec) -> Self {
+        Self::from_spec(spec)
+    }
+}
+
+impl From<PackedColor> for ColorSpec {
+    #[inline]
+    fn from(packed: PackedColor) -> Self {
+        packed.to_spec()
+    }
+}
+
+/// Sparse side-table payload for rare cell attributes (combining/ZWJ graphemes & custom underline color).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CellExtra {
+    pub underline_color: Option<ColorSpec>,
+    pub zerowidth: Option<Box<str>>,
+}
+
+/// Cache-dense 16-byte `Copy` terminal cell (4 cells per 64-byte cache line, zero drop glue).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(C)]
+pub struct CompactCell {
+    pub ch: char,
+    pub fg: PackedColor,
+    pub bg: PackedColor,
+    pub flags: CellFlags,
+    /// Index into [`TerminalRow::extras`], or [`Self::NO_EXTRA`] (`u16::MAX`) when absent.
+    pub extra_idx: u16,
+}
+
+const _: () = assert!(std::mem::size_of::<CompactCell>() == 16);
+
+impl CompactCell {
+    pub const NO_EXTRA: u16 = u16::MAX;
+
+    #[inline]
+    pub const fn blank() -> Self {
+        Self {
+            ch: ' ',
+            fg: PackedColor::DEFAULT_FG,
+            bg: PackedColor::DEFAULT_BG,
+            flags: CellFlags::empty(),
+            extra_idx: Self::NO_EXTRA,
+        }
+    }
+
+    #[inline]
+    pub const fn has_extra(self) -> bool {
+        self.extra_idx != Self::NO_EXTRA
+    }
+
+    /// Unpacks this compact cell together with an optional sparse [`CellExtra`] entry
+    /// into an ergonomic owned [`TerminalCell`].
+    pub fn unpack(self, extras: Option<&[CellExtra]>) -> TerminalCell {
+        let extra = if self.extra_idx != Self::NO_EXTRA {
+            extras.and_then(|slice| slice.get(self.extra_idx as usize))
+        } else {
+            None
+        };
+        TerminalCell {
+            ch: self.ch,
+            fg: self.fg.to_spec(),
+            bg: self.bg.to_spec(),
+            underline_color: extra.and_then(|e| e.underline_color),
+            flags: self.flags,
+            zerowidth: extra.and_then(|e| e.zerowidth.clone()),
+        }
+    }
+}
+
+impl Default for CompactCell {
+    #[inline]
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+/// Ergonomic unpacked cell view (used by tests and inspection helpers; hot grids store [`CompactCell`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalCell {
     pub ch: char,
@@ -90,6 +254,79 @@ impl Default for TerminalCell {
             flags: CellFlags::empty(),
             zerowidth: None,
         }
+    }
+}
+
+bitflags! {
+    /// Precomputed per-row fast-path classification flags populated once during snapshot sync.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct RowFlags: u8 {
+        /// Every visible cell is printable ASCII (`0x20..=0x7E`) with no wide/icon/zerowidth chars.
+        const ASCII_ONLY       = 1 << 0;
+        /// Row contains at least one wide CJK/emoji cell, spacer, or PUA/Nerd Font icon glyph.
+        const HAS_WIDE_OR_ICON = 1 << 1;
+        /// Row contains at least one cell with combining/ZWJ zero-width codepoints.
+        const HAS_ZEROWIDTH    = 1 << 2;
+        /// Row contains at least one cell with an explicit non-default background or inverse video.
+        const HAS_EXPLICIT_BG  = 1 << 3;
+        /// Row contains underline, double-underline, undercurl, or strikeout decorations.
+        const HAS_DECORATIONS  = 1 << 4;
+    }
+}
+
+/// Immutable copy-on-write row inside a [`TerminalSnapshot`].
+///
+/// Unchanged rows retain their exact `Arc<TerminalRow>`, `generation`, and `content_hash`
+/// across frames so both engine sync and GPU canvas shaping skip undamaged lines in O(1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalRow {
+    /// Monotonic generation counter bumped ONLY when this row was damaged.
+    pub generation: u64,
+    /// Fast streaming content hash of cells + extras (enables scroll-shift LRU cache hits).
+    pub content_hash: u64,
+    /// Row cells (`len == cols`), 16 bytes each.
+    pub cells: Box<[CompactCell]>,
+    /// Sparse side-table for cells with `extra_idx != CompactCell::NO_EXTRA` (`None` for >99% of rows).
+    pub extras: Option<Box<[CellExtra]>>,
+    /// Index of the rightmost visible/decorated cell, or `None` if the row is completely blank.
+    pub last_visible_col: Option<u16>,
+    /// Precomputed fast-path flags eliminating redundant canvas pre-scans.
+    pub row_flags: RowFlags,
+}
+
+impl TerminalRow {
+    /// Allocates a blank ASCII-only row of `cols` default cells stamped with `generation`.
+    pub fn blank(cols: usize, generation: u64) -> Self {
+        Self {
+            generation,
+            content_hash: cols as u64,
+            cells: vec![CompactCell::blank(); cols].into_boxed_slice(),
+            extras: None,
+            last_visible_col: None,
+            row_flags: RowFlags::ASCII_ONLY,
+        }
+    }
+
+    #[inline]
+    pub fn cell(&self, col: usize) -> Option<&CompactCell> {
+        self.cells.get(col)
+    }
+
+    #[inline]
+    pub fn extra(&self, extra_idx: u16) -> Option<&CellExtra> {
+        if extra_idx == CompactCell::NO_EXTRA {
+            return None;
+        }
+        self.extras
+            .as_deref()
+            .and_then(|slice| slice.get(extra_idx as usize))
+    }
+
+    #[inline]
+    pub fn unpacked_cell(&self, col: usize) -> Option<TerminalCell> {
+        self.cells
+            .get(col)
+            .map(|c| c.unpack(self.extras.as_deref()))
     }
 }
 
@@ -161,12 +398,12 @@ bitflags! {
     }
 }
 
-/// Immutable point-in-time snapshot of the visible terminal grid for GPUI rendering.
+/// Immutable, row-shared point-in-time snapshot of the visible terminal grid for GPUI rendering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalSnapshot {
     pub size: TerminalSize,
-    /// Row-major visible cells (`len == size.cols as usize * size.rows as usize`).
-    pub cells: Vec<TerminalCell>,
+    /// Copy-on-write row slices (`len == size.rows as usize`).
+    pub rows: Arc<[Arc<TerminalRow>]>,
     pub cursor: CursorState,
     /// Number of lines currently scrolled up into scrollback (`0` = live bottom).
     pub display_offset: usize,
@@ -174,18 +411,23 @@ pub struct TerminalSnapshot {
     pub history_size: usize,
     pub selection: Option<TerminalSelection>,
     pub mode: TerminalModeFlags,
-    pub title: Option<String>,
+    pub title: Option<Arc<str>>,
     /// Monotonically increasing revision counter for cheap dirty detection.
     pub generation: u64,
+    /// Bitmask of damaged viewport rows `0..64` since the previous snapshot (`u64::MAX` for full/tall grids).
+    pub damaged_rows_hint: u64,
 }
 
 impl TerminalSnapshot {
-    /// Creates an empty blank snapshot of the given dimensions.
+    /// Creates an empty blank snapshot of the given dimensions sharing one blank row template.
     pub fn blank(size: TerminalSize) -> Self {
-        let len = size.cols as usize * size.rows as usize;
+        let blank_row = Arc::new(TerminalRow::blank(size.cols as usize, 0));
+        let rows: Vec<Arc<TerminalRow>> = (0..size.rows as usize)
+            .map(|_| Arc::clone(&blank_row))
+            .collect();
         Self {
             size,
-            cells: vec![TerminalCell::default(); len],
+            rows: Arc::from(rows),
             cursor: CursorState {
                 col: 0,
                 row: 0,
@@ -198,30 +440,33 @@ impl TerminalSnapshot {
             mode: TerminalModeFlags::SHOW_CURSOR | TerminalModeFlags::LINE_WRAP,
             title: None,
             generation: 0,
+            damaged_rows_hint: u64::MAX,
         }
     }
 
     #[inline]
-    pub fn cell_at(&self, col: usize, row: usize) -> Option<&TerminalCell> {
-        let cols = self.size.cols as usize;
-        let rows = self.size.rows as usize;
-        if col < cols && row < rows {
-            self.cells.get(row * cols + col)
-        } else {
-            None
-        }
+    pub fn row(&self, row: usize) -> Option<&Arc<TerminalRow>> {
+        self.rows.get(row)
     }
 
     #[inline]
-    pub fn row_slice(&self, row: usize) -> &[TerminalCell] {
-        let cols = self.size.cols as usize;
-        let start = row.saturating_mul(cols);
-        let end = start.saturating_add(cols);
-        if end <= self.cells.len() {
-            &self.cells[start..end]
-        } else {
-            &[]
-        }
+    pub fn row_cells(&self, row: usize) -> &[CompactCell] {
+        self.rows.get(row).map_or(&[], |r| &r.cells)
+    }
+
+    #[inline]
+    pub fn cell_at(&self, col: usize, row: usize) -> Option<&CompactCell> {
+        self.rows.get(row).and_then(|r| r.cell(col))
+    }
+
+    #[inline]
+    pub fn row_extra(&self, row: usize, extra_idx: u16) -> Option<&CellExtra> {
+        self.rows.get(row).and_then(|r| r.extra(extra_idx))
+    }
+
+    #[inline]
+    pub fn unpacked_cell_at(&self, col: usize, row: usize) -> Option<TerminalCell> {
+        self.rows.get(row).and_then(|r| r.unpacked_cell(col))
     }
 }
 
@@ -295,4 +540,37 @@ pub enum TerminalInputEvent {
     },
     FocusChanged(bool),
     Resize(TerminalSize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_cell_is_16_bytes_and_packed_color_roundtrips() {
+        assert_eq!(std::mem::size_of::<CompactCell>(), 16);
+
+        let specs = [
+            ColorSpec::DefaultFg,
+            ColorSpec::DefaultBg,
+            ColorSpec::Indexed(0),
+            ColorSpec::Indexed(196),
+            ColorSpec::Indexed(255),
+            ColorSpec::Rgb(RgbColor::new(0x12, 0x34, 0x56)),
+        ];
+        for spec in specs {
+            let packed = PackedColor::from(spec);
+            assert_eq!(ColorSpec::from(packed), spec);
+        }
+    }
+
+    #[test]
+    fn blank_snapshot_shares_rows_and_indexes_cleanly() {
+        let snap = TerminalSnapshot::blank(TerminalSize::new(80, 24));
+        assert_eq!(snap.rows.len(), 24);
+        assert_eq!(snap.row_cells(0).len(), 80);
+        assert_eq!(snap.cell_at(79, 23).map(|c| c.ch), Some(' '));
+        assert!(snap.cell_at(80, 0).is_none());
+        assert!(Arc::ptr_eq(&snap.rows[0], &snap.rows[1]));
+    }
 }

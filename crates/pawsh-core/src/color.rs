@@ -189,7 +189,13 @@ pub enum ColorSpec {
 
 impl ColorSpec {
     /// Resolve this color specification to a concrete [`RgbColor`] given the active theme palette.
-    pub fn resolve(self, default_fg: RgbColor, default_bg: RgbColor, ansi16: &[RgbColor; 16]) -> RgbColor {
+    #[inline]
+    pub fn resolve(
+        self,
+        default_fg: RgbColor,
+        default_bg: RgbColor,
+        ansi16: &[RgbColor; 16],
+    ) -> RgbColor {
         match self {
             ColorSpec::DefaultFg => default_fg,
             ColorSpec::DefaultBg => default_bg,
@@ -200,6 +206,7 @@ impl ColorSpec {
 }
 
 /// Resolve an xterm 256-color index using the active 16-color ANSI palette for indices 0..=15.
+#[inline]
 pub fn resolve_xterm_256(index: u8, ansi16: &[RgbColor; 16]) -> RgbColor {
     match index {
         0..=15 => ansi16[index as usize],
@@ -218,6 +225,172 @@ pub fn resolve_xterm_256(index: u8, ansi16: &[RgbColor; 16]) -> RgbColor {
     }
 }
 
+/// WCAG 2.1 contrast compliance grade for normal/large text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WcagLevel {
+    Fail,
+    AaLarge,
+    Aa,
+    Aaa,
+}
+
+impl WcagLevel {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fail => "Fail",
+            Self::AaLarge => "AA Large",
+            Self::Aa => "AA",
+            Self::Aaa => "AAA",
+        }
+    }
+}
+
+/// Parses a `#RRGGBB`, `RRGGBB`, `#RGB`, or `RGB` hex string into [`RgbColor`].
+pub fn parse_hex_color(input: &str) -> Result<RgbColor, ColorParseError> {
+    RgbColor::from_hex(input)
+}
+
+/// Formats an [`RgbColor`] as an uppercase `"#RRGGBB"` hex string.
+pub fn format_hex_color(color: RgbColor) -> String {
+    color.to_hex()
+}
+
+/// Computes the WCAG 2.1 relative luminance (`0.0..=1.0`) for an sRGB color.
+pub fn relative_luminance(color: RgbColor) -> f32 {
+    color.relative_luminance()
+}
+
+/// Computes the WCAG 2.1 contrast ratio (`1.0..=21.0`) between two sRGB colors.
+pub fn contrast_ratio(a: RgbColor, b: RgbColor) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+/// Classifies a WCAG 2.1 contrast ratio into [`WcagLevel`].
+pub fn wcag_contrast_level(ratio: f32) -> WcagLevel {
+    if ratio >= 7.0 {
+        WcagLevel::Aaa
+    } else if ratio >= 4.5 {
+        WcagLevel::Aa
+    } else if ratio >= 3.0 {
+        WcagLevel::AaLarge
+    } else {
+        WcagLevel::Fail
+    }
+}
+
+/// Returns `true` if `fg` over `bg` meets WCAG 2.1 AA contrast (`>= 4.5:1`).
+pub fn meets_wcag_aa(fg: RgbColor, bg: RgbColor) -> bool {
+    contrast_ratio(fg, bg) >= 4.5
+}
+
+/// Returns `true` if `fg` over `bg` meets WCAG 2.1 AAA contrast (`>= 7.0:1`).
+pub fn meets_wcag_aaa(fg: RgbColor, bg: RgbColor) -> bool {
+    contrast_ratio(fg, bg) >= 7.0
+}
+
+/// Chooses pure black or pure white — whichever yields higher WCAG contrast against `bg`.
+pub fn best_contrast_text(bg: RgbColor) -> RgbColor {
+    if contrast_ratio(RgbColor::WHITE, bg) >= contrast_ratio(RgbColor::BLACK, bg) {
+        RgbColor::WHITE
+    } else {
+        RgbColor::BLACK
+    }
+}
+
+/// Converts an sRGB [`RgbColor`] into `(hue_deg: 0.0..360.0, saturation: 0.0..=1.0, lightness: 0.0..=1.0)`.
+pub fn rgb_to_hsl(color: RgbColor) -> (f32, f32, f32) {
+    let r = color.r as f32 / 255.0;
+    let g = color.g as f32 / 255.0;
+    let b = color.b as f32 / 255.0;
+
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let l = (max + min) * 0.5;
+
+    if delta <= f32::EPSILON {
+        return (0.0, 0.0, l);
+    }
+
+    let s = if l > 0.5 {
+        delta / (2.0 - max - min)
+    } else {
+        delta / (max + min)
+    };
+
+    let mut h = if (max - r).abs() <= f32::EPSILON {
+        ((g - b) / delta) + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() <= f32::EPSILON {
+        ((b - r) / delta) + 2.0
+    } else {
+        ((r - g) / delta) + 4.0
+    };
+    h *= 60.0;
+    if h >= 360.0 {
+        h -= 360.0;
+    }
+
+    (h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+/// Converts `(hue_deg, saturation: 0.0..=1.0, lightness: 0.0..=1.0)` into [`RgbColor`].
+pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> RgbColor {
+    let h = if h.is_finite() {
+        h.rem_euclid(360.0) / 360.0
+    } else {
+        0.0
+    };
+    let s = if s.is_finite() {
+        s.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let l = if l.is_finite() {
+        l.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    if s <= f32::EPSILON {
+        let v = (l * 255.0).round() as u8;
+        return RgbColor::new(v, v, v);
+    }
+
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+
+    fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            return p + (q - p) * 6.0 * t;
+        }
+        if t < 0.5 {
+            return q;
+        }
+        if t < 2.0 / 3.0 {
+            return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+        }
+        p
+    }
+
+    let r = (hue_to_rgb(p, q, h + 1.0 / 3.0) * 255.0).round() as u8;
+    let g = (hue_to_rgb(p, q, h) * 255.0).round() as u8;
+    let b = (hue_to_rgb(p, q, h - 1.0 / 3.0) * 255.0).round() as u8;
+    RgbColor::new(r, g, b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,7 +400,10 @@ mod tests {
         let c = RgbColor::from_hex("#1a1b26").unwrap();
         assert_eq!(c, RgbColor::new(0x1A, 0x1B, 0x26));
         assert_eq!(c.to_hex(), "#1A1B26");
-        assert_eq!(RgbColor::from_hex("#0f8").unwrap(), RgbColor::new(0x00, 0xFF, 0x88));
+        assert_eq!(
+            RgbColor::from_hex("#0f8").unwrap(),
+            RgbColor::new(0x00, 0xFF, 0x88)
+        );
         assert!(RgbColor::from_hex("#12345").is_err());
     }
 
@@ -245,11 +421,28 @@ mod tests {
     #[test]
     fn xterm_256_resolution() {
         let ansi = [RgbColor::BLACK; 16];
-        // Index 196 is pure red in 6x6x6 cube: 16 + 5*36 = 196
-        assert_eq!(resolve_xterm_256(196, &ansi), RgbColor::new(0xFF, 0x00, 0x00));
-        // Index 232 is darkest gray (8, 8, 8)
+        assert_eq!(
+            resolve_xterm_256(196, &ansi),
+            RgbColor::new(0xFF, 0x00, 0x00)
+        );
         assert_eq!(resolve_xterm_256(232, &ansi), RgbColor::new(8, 8, 8));
-        // Index 255 is lightest gray (238, 238, 238)
         assert_eq!(resolve_xterm_256(255, &ansi), RgbColor::new(238, 238, 238));
+    }
+
+    #[test]
+    fn wcag_and_hsl_math_helpers() {
+        let bw = contrast_ratio(RgbColor::WHITE, RgbColor::BLACK);
+        assert!((bw - 21.0).abs() < 0.01);
+        assert_eq!(wcag_contrast_level(bw), WcagLevel::Aaa);
+        assert!(meets_wcag_aa(RgbColor::WHITE, RgbColor::BLACK));
+        assert!(meets_wcag_aaa(RgbColor::WHITE, RgbColor::BLACK));
+        assert_eq!(best_contrast_text(RgbColor::BLACK), RgbColor::WHITE);
+
+        let sample = RgbColor::from_u32(0x60A5FA);
+        let (h, s, l) = rgb_to_hsl(sample);
+        let back = hsl_to_rgb(h, s, l);
+        assert!((sample.r as i16 - back.r as i16).abs() <= 1);
+        assert!((sample.g as i16 - back.g as i16).abs() <= 1);
+        assert!((sample.b as i16 - back.b as i16).abs() <= 1);
     }
 }

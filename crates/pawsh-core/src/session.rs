@@ -1,7 +1,18 @@
-use crate::id::{ProfileId, SessionId};
+use crate::id::SessionId;
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+/// Transport scheme identifier reserved for Pawsh's built-in local PTY shell.
+pub const LOCAL_TRANSPORT_ID: &str = "local";
+
+/// Default bounded output channel capacity (`64` chunks × up to `64 KiB` ≈ `4 MiB` max in flight).
+pub const DEFAULT_OUTPUT_CHANNEL_CAPACITY: usize = 64;
 
 /// Configuration for spawning a local PTY shell session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,151 +27,102 @@ pub struct LocalShellConfig {
     pub env: BTreeMap<String, String>,
 }
 
-/// Authentication strategy for an SSH session.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum SshAuthMethod {
-    /// Try SSH agent, then configured/default private keys, then interactive password/KBI.
-    #[default]
-    Auto,
-    /// Authenticate via the platform SSH agent (`SSH_AUTH_SOCK` / Windows OpenSSH agent / Pageant).
-    Agent,
-    /// Authenticate using a private key file on disk.
-    PrivateKey {
-        path: PathBuf,
-        #[serde(default)]
-        passphrase_protected: bool,
-    },
-    /// Prompt interactively for a password (never persisted in plaintext config).
-    Password,
-    /// Use SSH keyboard-interactive challenge-response prompts.
-    KeyboardInteractive,
-}
-
-/// Origin of an [`SshProfile`] entry shown in the SSH sidebar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SshProfileSource {
-    #[default]
-    UserSaved,
-    ImportedSshConfig,
-    QuickConnect,
-}
-
-/// Connection profile for an SSH host.
+/// Transport-agnostic session endpoint descriptor.
+///
+/// Core natively handles [`LOCAL_TRANSPORT_ID`] (`"local"`). Transport plugins register
+/// additional schemes (e.g. `"ssh"`, `"serial"`, `"docker"`) and store their scheme-specific
+/// parameters in [`SessionTarget::payload`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SshProfile {
-    pub id: ProfileId,
-    pub name: String,
-    pub host: String,
-    #[serde(default = "default_ssh_port")]
-    pub port: u16,
-    pub username: String,
+pub struct SessionTarget {
+    /// Transport scheme identifier (`"local"`, `"ssh"`, etc.).
+    pub transport_id: String,
+    /// Human-readable display label for tabs and headers.
+    pub label: String,
+    /// Optional secondary subtitle (e.g. `user@host`, shell path).
     #[serde(default)]
-    pub auth: SshAuthMethod,
+    pub subtitle: Option<String>,
+    /// Optional embedded icon asset path (e.g. `"icons/terminal.svg"`, `"icons/server.svg"`).
     #[serde(default)]
-    pub identity_file: Option<PathBuf>,
-    #[serde(default)]
-    pub jump_host: Option<String>,
-    #[serde(default)]
-    pub forward_agent: bool,
-    #[serde(default = "default_keepalive_secs")]
-    pub keepalive_interval_secs: Option<u64>,
-    #[serde(default)]
-    pub group: Option<String>,
-    #[serde(default)]
-    pub favorite: bool,
-    #[serde(default)]
-    pub tags: Vec<String>,
+    pub icon_path: Option<String>,
+    /// Optional semantic/hex color tag hint.
     #[serde(default)]
     pub color_tag: Option<String>,
+    /// Scheme-specific structured configuration payload decoded by the owning transport provider.
     #[serde(default)]
-    pub startup_command: Option<String>,
-    #[serde(default)]
-    pub notes: Option<String>,
-    #[serde(default)]
-    pub source: SshProfileSource,
+    pub payload: serde_json::Value,
 }
 
-fn default_ssh_port() -> u16 {
-    22
-}
-
-fn default_keepalive_secs() -> Option<u64> {
-    Some(30)
-}
-
-impl SshProfile {
-    pub fn new(
-        name: impl Into<String>,
-        host: impl Into<String>,
-        username: impl Into<String>,
-    ) -> Self {
+impl SessionTarget {
+    /// Constructs a local shell [`SessionTarget`] from [`LocalShellConfig`].
+    pub fn local(cfg: LocalShellConfig) -> Self {
+        let label = cfg
+            .program
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Local Shell")
+            .to_string();
+        let payload = serde_json::to_value(&cfg).unwrap_or(serde_json::Value::Null);
         Self {
-            id: ProfileId::new(),
-            name: name.into(),
-            host: host.into(),
-            port: default_ssh_port(),
-            username: username.into(),
-            auth: SshAuthMethod::Auto,
-            identity_file: None,
-            jump_host: None,
-            forward_agent: false,
-            keepalive_interval_secs: default_keepalive_secs(),
-            group: None,
-            favorite: false,
-            tags: Vec::new(),
+            transport_id: LOCAL_TRANSPORT_ID.to_string(),
+            label,
+            subtitle: Some("Local Shell".to_string()),
+            icon_path: Some("icons/terminal.svg".to_string()),
             color_tag: None,
-            startup_command: None,
-            notes: None,
-            source: SshProfileSource::UserSaved,
+            payload,
         }
     }
 
-    /// Formats `user@host` (or `user@host:port` when port != 22).
-    pub fn display_address(&self) -> String {
-        if self.port == 22 {
-            format!("{}@{}", self.username, self.host)
-        } else {
-            format!("{}@{}:{}", self.username, self.host, self.port)
-        }
-    }
-}
-
-/// Target endpoint for a terminal session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
-pub enum ConnectionTarget {
-    LocalShell(LocalShellConfig),
-    Ssh(SshProfile),
-}
-
-impl ConnectionTarget {
+    /// Constructs a default local shell [`SessionTarget`].
     pub fn local_default() -> Self {
-        Self::LocalShell(LocalShellConfig::default())
+        Self::local(LocalShellConfig::default())
     }
 
-    pub fn is_ssh(&self) -> bool {
-        matches!(self, Self::Ssh(_))
+    /// Constructs a plugin-defined [`SessionTarget`] with a typed serializable payload.
+    pub fn custom<T: Serialize>(
+        transport_id: impl Into<String>,
+        label: impl Into<String>,
+        payload: &T,
+    ) -> Result<Self, serde_json::Error> {
+        Ok(Self {
+            transport_id: transport_id.into(),
+            label: label.into(),
+            subtitle: None,
+            icon_path: None,
+            color_tag: None,
+            payload: serde_json::to_value(payload)?,
+        })
     }
 
+    #[inline]
+    pub fn is_local(&self) -> bool {
+        self.transport_id == LOCAL_TRANSPORT_ID
+    }
+
+    /// Attempts to decode [`Self::payload`] as [`LocalShellConfig`] when `transport_id == "local"`.
+    pub fn as_local_config(&self) -> Option<LocalShellConfig> {
+        if !self.is_local() {
+            return None;
+        }
+        serde_json::from_value(self.payload.clone()).ok()
+    }
+
+    /// Attempts to deserialize [`Self::payload`] into a transport-specific config type `T`.
+    pub fn decode_payload<T: for<'de> Deserialize<'de>>(&self) -> Result<T, serde_json::Error> {
+        serde_json::from_value(self.payload.clone())
+    }
+
+    /// Returns a concise display label for tabs, headers, and status displays.
     pub fn display_label(&self) -> String {
-        match self {
-            Self::LocalShell(cfg) => cfg
-                .program
-                .as_deref()
-                .and_then(|p| std::path::Path::new(p).file_name())
-                .and_then(|n| n.to_str())
-                .unwrap_or("Local Shell")
-                .to_string(),
-            Self::Ssh(profile) => {
-                if profile.name.is_empty() {
-                    profile.display_address()
-                } else {
-                    profile.name.clone()
-                }
-            }
+        if !self.label.is_empty() {
+            self.label.clone()
+        } else if let Some(sub) = &self.subtitle
+            && !sub.is_empty()
+        {
+            sub.clone()
+        } else {
+            self.transport_id.clone()
         }
     }
 }
@@ -176,83 +138,134 @@ pub enum ConnectionState {
     Failed { error: String },
 }
 
-/// Reason a host key prompt is being shown to the user.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HostKeyStatus {
-    /// Host is not yet present in `known_hosts`.
-    Unknown,
-    /// Host key differs from the stored fingerprint (potential MITM warning).
-    Mismatch { expected_fingerprint: String },
+/// Generic opaque control command dispatched from a plugin UI back to a running transport
+/// (e.g. answering an interactive authentication or host-key verification prompt).
+#[derive(Clone)]
+pub struct TransportControl {
+    pub kind: &'static str,
+    pub payload: Arc<dyn Any + Send + Sync>,
 }
 
-/// Interactive prompt requesting user confirmation of an SSH server's host key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostKeyPrompt {
-    pub request_id: u64,
+impl TransportControl {
+    pub fn new<T: Send + Sync + 'static>(kind: &'static str, value: T) -> Self {
+        Self {
+            kind,
+            payload: Arc::new(value),
+        }
+    }
+
+    #[inline]
+    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        self.payload.downcast_ref::<T>()
+    }
+}
+
+impl fmt::Debug for TransportControl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransportControl")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Generic plugin-owned event emitted by a transport on its control channel
+/// (e.g. SSH host-key verification or interactive credential challenges).
+#[derive(Clone)]
+pub struct TransportPluginEvent {
+    pub transport_id: String,
     pub session_id: SessionId,
-    pub host: String,
-    pub port: u16,
-    pub key_type: String,
-    pub fingerprint_sha256: String,
-    pub status: HostKeyStatus,
+    pub kind: &'static str,
+    pub payload: Arc<dyn Any + Send + Sync>,
 }
 
-/// User decision in response to a [`HostKeyPrompt`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HostKeyDecision {
-    AcceptOnce,
-    AcceptAndSave,
-    Reject,
+impl TransportPluginEvent {
+    pub fn new<T: Send + Sync + 'static>(
+        transport_id: impl Into<String>,
+        session_id: SessionId,
+        kind: &'static str,
+        value: T,
+    ) -> Self {
+        Self {
+            transport_id: transport_id.into(),
+            session_id,
+            kind,
+            payload: Arc::new(value),
+        }
+    }
+
+    #[inline]
+    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        self.payload.downcast_ref::<T>()
+    }
 }
 
-/// Specific kind of interactive SSH authentication challenge.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AuthPromptKind {
-    Password,
-    KeyPassphrase {
-        key_path: PathBuf,
-    },
-    KeyboardInteractive {
-        instruction: String,
-        prompt: String,
-        echo: bool,
-    },
+impl fmt::Debug for TransportPluginEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransportPluginEvent")
+            .field("transport_id", &self.transport_id)
+            .field("session_id", &self.session_id)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
-/// Interactive prompt requesting credentials from the UI during SSH authentication.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthPrompt {
-    pub request_id: u64,
-    pub session_id: SessionId,
-    pub host: String,
-    pub username: String,
-    pub kind: AuthPromptKind,
-}
-
-/// User response to an [`AuthPrompt`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AuthResponse {
-    Submit(String),
-    Cancel,
-}
-
-/// Asynchronous events emitted by a [`crate::SessionTransport`] back to the session controller / UI.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionEvent {
-    /// Raw VT/ANSI byte stream received from the PTY or SSH channel.
-    Output(Vec<u8>),
+/// Low-frequency control events separated from the high-bandwidth PTY/SSH output stream
+/// so interactive prompts, state changes, and exit signals are never delayed behind output floods.
+#[derive(Clone, Debug)]
+pub enum SessionControlEvent {
     /// Transport lifecycle state transition.
     StateChanged(ConnectionState),
-    /// Window/tab title update (e.g. OSC 0/2).
+    /// Window/tab title update from the transport.
     TitleChanged(String),
     /// Terminal bell notification (BEL / 0x07).
     Bell,
-    /// SSH server presented an unknown or changed host key requiring user decision.
-    HostKeyChallenge(HostKeyPrompt),
-    /// SSH server requires interactive credentials (password, key passphrase, or KBI).
-    AuthChallenge(AuthPrompt),
+    /// Plugin-defined transport interaction or notification.
+    PluginEvent(TransportPluginEvent),
     /// Remote or local process terminated cleanly with an optional exit status.
     Exited { code: Option<i32> },
     /// Non-fatal or fatal transport error message.
     Error(String),
+}
+
+/// Split data + control streams returned by [`crate::SessionTransport::start`].
+///
+/// - `output_rx`: Bounded channel (default capacity [`DEFAULT_OUTPUT_CHANNEL_CAPACITY`] = `64`
+///   chunks ≈ `4 MiB` max) providing automatic OS PTY / SSH flow-control backpressure.
+/// - `control_rx`: Priority unbounded control channel for lifecycle & interactive plugin events.
+pub struct TransportStreams {
+    pub output_rx: mpsc::Receiver<Bytes>,
+    pub control_rx: mpsc::UnboundedReceiver<SessionControlEvent>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_session_target_roundtrips_config() {
+        let cfg = LocalShellConfig {
+            program: Some("/bin/zsh".to_string()),
+            args: vec!["-l".to_string()],
+            working_dir: Some(PathBuf::from("/tmp")),
+            env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
+        };
+        let target = SessionTarget::local(cfg.clone());
+        assert!(target.is_local());
+        assert_eq!(target.display_label(), "zsh");
+        assert_eq!(target.as_local_config(), Some(cfg));
+    }
+
+    #[test]
+    fn transport_control_and_plugin_event_downcast_cleanly() {
+        let ctrl = TransportControl::new("ssh.auth_response", 42u64);
+        assert_eq!(ctrl.kind, "ssh.auth_response");
+        assert_eq!(ctrl.downcast_ref::<u64>(), Some(&42));
+        assert!(ctrl.downcast_ref::<String>().is_none());
+
+        let sid = SessionId::new();
+        let ev = TransportPluginEvent::new("ssh", sid, "ssh.host_key", "SHA256:abc".to_string());
+        assert_eq!(ev.transport_id, "ssh");
+        assert_eq!(ev.session_id, sid);
+        assert_eq!(ev.downcast_ref::<String>().map(String::as_str), Some("SHA256:abc"));
+    }
 }

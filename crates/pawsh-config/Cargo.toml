@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Configuration persistence, curated theme registry, acrylic settings, and SSH host catalog for Pawsh"
+description = "Core configuration persistence, terminal typography settings, plugin registry config, and atomic ConfigStore with legacy v0 migration for Pawsh"
 
 [dependencies]
 dirs.workspace = true

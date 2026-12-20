@@ -1,0 +1,887 @@
+//! Core color palette & window surface descriptors shared between Core rendering and
+//! appearance plugins (`pawsh.themes`, `pawsh.window_effects`).
+//!
+//! Core itself defines ONLY a single neutral opaque dark default palette (`ThemePalette::core_default`)
+//! and opaque surface style (`SurfaceStyle::core_opaque`). Curated theme catalogs and OS acrylic
+//! vibrancy controls live exclusively in their respective plugins.
+
+use crate::color::{RgbColor, contrast_ratio};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Visual tone classification of a palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeTone {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeTone {
+    #[inline]
+    pub const fn is_light(self) -> bool {
+        matches!(self, Self::Light)
+    }
+
+    #[inline]
+    pub const fn from_is_light(is_light: bool) -> Self {
+        if is_light { Self::Light } else { Self::Dark }
+    }
+}
+
+/// Window backdrop compositing mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackdropMode {
+    /// OS-native acrylic / vibrancy blur (`NSVisualEffectView`, Windows Acrylic, Linux blur).
+    Acrylic,
+    /// Translucent background without OS backdrop blur.
+    Transparent,
+    /// Solid opaque window surface (Core default when `pawsh.window_effects` is disabled).
+    #[default]
+    Opaque,
+}
+
+impl BackdropMode {
+    pub const ALL: [Self; 3] = [Self::Acrylic, Self::Transparent, Self::Opaque];
+
+    /// Cycles `Acrylic -> Transparent -> Opaque -> Acrylic`.
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::Acrylic => Self::Transparent,
+            Self::Transparent => Self::Opaque,
+            Self::Opaque => Self::Acrylic,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Acrylic => "Acrylic",
+            Self::Transparent => "Transparent",
+            Self::Opaque => "Opaque",
+        }
+    }
+}
+
+/// Window surface styling parameters (opaque by default in Core; decorated by `pawsh.window_effects`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurfaceStyle {
+    pub backdrop_mode: BackdropMode,
+    /// Terminal background opacity (`0.45..=1.00`).
+    pub window_opacity: f32,
+    /// Chrome surface opacity (`0.40..=1.00`).
+    pub chrome_opacity: f32,
+    /// Inner padding around each terminal viewport in logical pixels (`0.0..=32.0`).
+    pub terminal_padding: f32,
+    /// Whether to render a subtle accent glow ring on focused panes.
+    pub focus_glow: bool,
+    /// Whether to apply a subtle dimming veil over unfocused split panes.
+    pub dim_unfocused_panes: bool,
+    /// Preferred blur radius hint for platforms that accept a numeric radius.
+    pub blur_radius: f32,
+}
+
+impl Default for SurfaceStyle {
+    fn default() -> Self {
+        Self::core_opaque()
+    }
+}
+
+impl SurfaceStyle {
+    pub const MIN_WINDOW_OPACITY: f32 = 0.45;
+    pub const MIN_CHROME_OPACITY: f32 = 0.40;
+    pub const MAX_OPACITY: f32 = 1.0;
+    pub const MIN_TERMINAL_PADDING: f32 = 0.0;
+    pub const MAX_TERMINAL_PADDING: f32 = 32.0;
+    pub const MIN_BLUR_RADIUS: f32 = 0.0;
+    pub const MAX_BLUR_RADIUS: f32 = 64.0;
+    pub const TRANSPARENT_CHROME_OPACITY_FLOOR: f32 = 0.72;
+    pub const DARK_LEGIBILITY_CAUTION: f32 = 0.58;
+    pub const LIGHT_LEGIBILITY_CAUTION: f32 = 0.70;
+
+    /// Pure opaque macOS Terminal.app baseline used when `pawsh.window_effects` is disabled.
+    pub const fn core_opaque() -> Self {
+        Self {
+            backdrop_mode: BackdropMode::Opaque,
+            window_opacity: 1.0,
+            chrome_opacity: 1.0,
+            terminal_padding: 8.0,
+            focus_glow: false,
+            dim_unfocused_panes: false,
+            blur_radius: 0.0,
+        }
+    }
+
+    /// Default layered acrylic settings used when `pawsh.window_effects` is enabled.
+    pub const fn acrylic_default() -> Self {
+        Self {
+            backdrop_mode: BackdropMode::Acrylic,
+            window_opacity: 0.82,
+            chrome_opacity: 0.78,
+            terminal_padding: 12.0,
+            focus_glow: true,
+            dim_unfocused_panes: true,
+            blur_radius: 24.0,
+        }
+    }
+
+    /// Returns a clamped copy with all numeric fields kept inside safe UI bounds.
+    pub fn clamped(&self) -> Self {
+        let fallback = Self::acrylic_default();
+        Self {
+            backdrop_mode: self.backdrop_mode,
+            window_opacity: clamp_finite(
+                self.window_opacity,
+                fallback.window_opacity,
+                Self::MIN_WINDOW_OPACITY,
+                Self::MAX_OPACITY,
+            ),
+            chrome_opacity: clamp_finite(
+                self.chrome_opacity,
+                fallback.chrome_opacity,
+                Self::MIN_CHROME_OPACITY,
+                Self::MAX_OPACITY,
+            ),
+            terminal_padding: clamp_finite(
+                self.terminal_padding,
+                fallback.terminal_padding,
+                Self::MIN_TERMINAL_PADDING,
+                Self::MAX_TERMINAL_PADDING,
+            ),
+            focus_glow: self.focus_glow,
+            dim_unfocused_panes: self.dim_unfocused_panes,
+            blur_radius: clamp_finite(
+                self.blur_radius,
+                fallback.blur_radius,
+                Self::MIN_BLUR_RADIUS,
+                Self::MAX_BLUR_RADIUS,
+            ),
+        }
+    }
+
+    /// Effective terminal canvas opacity honoring [`BackdropMode`] rules.
+    pub fn effective_window_opacity(&self) -> f32 {
+        let clamped = self.clamped();
+        match clamped.backdrop_mode {
+            BackdropMode::Opaque => 1.0,
+            BackdropMode::Acrylic | BackdropMode::Transparent => clamped.window_opacity,
+        }
+    }
+
+    /// Effective chrome opacity honoring [`BackdropMode`] rules.
+    pub fn effective_chrome_opacity(&self) -> f32 {
+        let clamped = self.clamped();
+        match clamped.backdrop_mode {
+            BackdropMode::Opaque => 1.0,
+            BackdropMode::Acrylic => clamped.chrome_opacity,
+            BackdropMode::Transparent => clamped
+                .chrome_opacity
+                .max(Self::TRANSPARENT_CHROME_OPACITY_FLOOR),
+        }
+    }
+
+    /// Returns `true` when window opacity is below the recommended legibility threshold.
+    pub fn is_low_legibility(&self, is_light: bool) -> bool {
+        if self.backdrop_mode == BackdropMode::Opaque {
+            return false;
+        }
+        let threshold = if is_light {
+            Self::LIGHT_LEGIBILITY_CAUTION
+        } else {
+            Self::DARK_LEGIBILITY_CAUTION
+        };
+        self.effective_window_opacity() < threshold
+    }
+
+    /// Returns a copy updated with the given palette's recommended default opacities.
+    pub fn with_palette_defaults(&self, palette: &ThemePalette) -> Self {
+        let mut next = self.clone();
+        next.window_opacity = palette.default_window_opacity;
+        next.chrome_opacity = palette.default_chrome_opacity;
+        next.clamped()
+    }
+}
+
+/// Full 16-color ANSI palette (indices 0..=15).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnsiPalette {
+    pub black: RgbColor,
+    pub red: RgbColor,
+    pub green: RgbColor,
+    pub yellow: RgbColor,
+    pub blue: RgbColor,
+    pub magenta: RgbColor,
+    pub cyan: RgbColor,
+    pub white: RgbColor,
+    pub bright_black: RgbColor,
+    pub bright_red: RgbColor,
+    pub bright_green: RgbColor,
+    pub bright_yellow: RgbColor,
+    pub bright_blue: RgbColor,
+    pub bright_magenta: RgbColor,
+    pub bright_cyan: RgbColor,
+    pub bright_white: RgbColor,
+}
+
+impl AnsiPalette {
+    pub const fn from_array(colors: [RgbColor; 16]) -> Self {
+        Self {
+            black: colors[0],
+            red: colors[1],
+            green: colors[2],
+            yellow: colors[3],
+            blue: colors[4],
+            magenta: colors[5],
+            cyan: colors[6],
+            white: colors[7],
+            bright_black: colors[8],
+            bright_red: colors[9],
+            bright_green: colors[10],
+            bright_yellow: colors[11],
+            bright_blue: colors[12],
+            bright_magenta: colors[13],
+            bright_cyan: colors[14],
+            bright_white: colors[15],
+        }
+    }
+
+    pub const fn as_array(&self) -> [RgbColor; 16] {
+        [
+            self.black,
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+            self.white,
+            self.bright_black,
+            self.bright_red,
+            self.bright_green,
+            self.bright_yellow,
+            self.bright_blue,
+            self.bright_magenta,
+            self.bright_cyan,
+            self.bright_white,
+        ]
+    }
+
+    pub fn get(&self, index: u8) -> Option<RgbColor> {
+        self.as_array().get(index as usize).copied()
+    }
+
+    pub fn set(&mut self, index: u8, color: RgbColor) -> bool {
+        let slot = match index {
+            0 => &mut self.black,
+            1 => &mut self.red,
+            2 => &mut self.green,
+            3 => &mut self.yellow,
+            4 => &mut self.blue,
+            5 => &mut self.magenta,
+            6 => &mut self.cyan,
+            7 => &mut self.white,
+            8 => &mut self.bright_black,
+            9 => &mut self.bright_red,
+            10 => &mut self.bright_green,
+            11 => &mut self.bright_yellow,
+            12 => &mut self.bright_blue,
+            13 => &mut self.bright_magenta,
+            14 => &mut self.bright_cyan,
+            15 => &mut self.bright_white,
+            _ => return false,
+        };
+        *slot = color;
+        true
+    }
+}
+
+/// Complete UI chrome and terminal base color token set for a [`ThemePalette`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ThemeColors {
+    pub bg: RgbColor,
+    pub surface: RgbColor,
+    pub elevated: RgbColor,
+    pub border: RgbColor,
+    pub text: RgbColor,
+    pub text_muted: RgbColor,
+    pub accent: RgbColor,
+    pub success: RgbColor,
+    pub warning: RgbColor,
+    pub danger: RgbColor,
+    pub term_bg: RgbColor,
+    pub term_fg: RgbColor,
+    pub cursor: RgbColor,
+    pub cursor_text: RgbColor,
+    pub selection_bg: RgbColor,
+    pub selection_fg: RgbColor,
+}
+
+impl<'de> Deserialize<'de> for ThemeColors {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct RawThemeColors {
+            bg: RgbColor,
+            surface: RgbColor,
+            elevated: RgbColor,
+            border: RgbColor,
+            text: RgbColor,
+            text_muted: RgbColor,
+            accent: RgbColor,
+            success: RgbColor,
+            warning: RgbColor,
+            danger: RgbColor,
+            term_bg: RgbColor,
+            term_fg: RgbColor,
+            cursor: RgbColor,
+            #[serde(default)]
+            cursor_text: Option<RgbColor>,
+            #[serde(alias = "selection")]
+            selection_bg: RgbColor,
+            #[serde(default)]
+            selection_fg: Option<RgbColor>,
+        }
+
+        let raw = RawThemeColors::deserialize(deserializer)?;
+        Ok(Self {
+            bg: raw.bg,
+            surface: raw.surface,
+            elevated: raw.elevated,
+            border: raw.border,
+            text: raw.text,
+            text_muted: raw.text_muted,
+            accent: raw.accent,
+            success: raw.success,
+            warning: raw.warning,
+            danger: raw.danger,
+            term_bg: raw.term_bg,
+            term_fg: raw.term_fg,
+            cursor: raw.cursor,
+            cursor_text: raw.cursor_text.unwrap_or(raw.term_bg),
+            selection_bg: raw.selection_bg,
+            selection_fg: raw.selection_fg.unwrap_or(raw.term_fg),
+        })
+    }
+}
+
+/// Visual section grouping for [`ThemeColorSlot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThemeColorGroup {
+    Ui,
+    Terminal,
+    AnsiNormal,
+    AnsiBright,
+}
+
+/// Addressable color slot covering all 10 UI tokens, terminal core tokens, and 16 ANSI colors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeColorSlot {
+    Bg,
+    Surface,
+    Elevated,
+    Border,
+    Text,
+    TextMuted,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+    TermBg,
+    TermFg,
+    Cursor,
+    Selection,
+    CursorText,
+    SelectionFg,
+    Ansi(u8),
+}
+
+impl ThemeColorSlot {
+    pub const UI_SLOTS: [Self; 10] = [
+        Self::Bg,
+        Self::Surface,
+        Self::Elevated,
+        Self::Border,
+        Self::Text,
+        Self::TextMuted,
+        Self::Accent,
+        Self::Success,
+        Self::Warning,
+        Self::Danger,
+    ];
+
+    pub const TERMINAL_SLOTS: [Self; 4] =
+        [Self::TermBg, Self::TermFg, Self::Cursor, Self::Selection];
+
+    pub const ANSI_SLOTS: [Self; 16] = [
+        Self::Ansi(0),
+        Self::Ansi(1),
+        Self::Ansi(2),
+        Self::Ansi(3),
+        Self::Ansi(4),
+        Self::Ansi(5),
+        Self::Ansi(6),
+        Self::Ansi(7),
+        Self::Ansi(8),
+        Self::Ansi(9),
+        Self::Ansi(10),
+        Self::Ansi(11),
+        Self::Ansi(12),
+        Self::Ansi(13),
+        Self::Ansi(14),
+        Self::Ansi(15),
+    ];
+
+    pub const ALL: [Self; 30] = [
+        Self::Bg,
+        Self::Surface,
+        Self::Elevated,
+        Self::Border,
+        Self::Text,
+        Self::TextMuted,
+        Self::Accent,
+        Self::Success,
+        Self::Warning,
+        Self::Danger,
+        Self::TermBg,
+        Self::TermFg,
+        Self::Cursor,
+        Self::Selection,
+        Self::Ansi(0),
+        Self::Ansi(1),
+        Self::Ansi(2),
+        Self::Ansi(3),
+        Self::Ansi(4),
+        Self::Ansi(5),
+        Self::Ansi(6),
+        Self::Ansi(7),
+        Self::Ansi(8),
+        Self::Ansi(9),
+        Self::Ansi(10),
+        Self::Ansi(11),
+        Self::Ansi(12),
+        Self::Ansi(13),
+        Self::Ansi(14),
+        Self::Ansi(15),
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bg => "Window Base",
+            Self::Surface => "Frosted Chrome",
+            Self::Elevated => "Elevated Surface",
+            Self::Border => "Hairline Border",
+            Self::Text => "Primary Text",
+            Self::TextMuted => "Muted Text",
+            Self::Accent => "Focus & Accent",
+            Self::Success => "Success",
+            Self::Warning => "Warning",
+            Self::Danger => "Danger",
+            Self::TermBg => "Terminal Background",
+            Self::TermFg => "Terminal Foreground",
+            Self::Cursor => "Cursor",
+            Self::Selection => "Selection",
+            Self::CursorText => "Cursor Text",
+            Self::SelectionFg => "Selection Text",
+            Self::Ansi(0) => "ANSI 0 — Black",
+            Self::Ansi(1) => "ANSI 1 — Red",
+            Self::Ansi(2) => "ANSI 2 — Green",
+            Self::Ansi(3) => "ANSI 3 — Yellow",
+            Self::Ansi(4) => "ANSI 4 — Blue",
+            Self::Ansi(5) => "ANSI 5 — Magenta",
+            Self::Ansi(6) => "ANSI 6 — Cyan",
+            Self::Ansi(7) => "ANSI 7 — White",
+            Self::Ansi(8) => "ANSI 8 — Bright Black",
+            Self::Ansi(9) => "ANSI 9 — Bright Red",
+            Self::Ansi(10) => "ANSI 10 — Bright Green",
+            Self::Ansi(11) => "ANSI 11 — Bright Yellow",
+            Self::Ansi(12) => "ANSI 12 — Bright Blue",
+            Self::Ansi(13) => "ANSI 13 — Bright Magenta",
+            Self::Ansi(14) => "ANSI 14 — Bright Cyan",
+            Self::Ansi(15) => "ANSI 15 — Bright White",
+            Self::Ansi(_) => "ANSI (Out of Range)",
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Bg => "bg",
+            Self::Surface => "surface",
+            Self::Elevated => "elevated",
+            Self::Border => "border",
+            Self::Text => "text",
+            Self::TextMuted => "text_muted",
+            Self::Accent => "accent",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Danger => "danger",
+            Self::TermBg => "term_bg",
+            Self::TermFg => "term_fg",
+            Self::Cursor => "cursor",
+            Self::Selection => "selection_bg",
+            Self::CursorText => "cursor_text",
+            Self::SelectionFg => "selection_fg",
+            Self::Ansi(0) => "ansi.black",
+            Self::Ansi(1) => "ansi.red",
+            Self::Ansi(2) => "ansi.green",
+            Self::Ansi(3) => "ansi.yellow",
+            Self::Ansi(4) => "ansi.blue",
+            Self::Ansi(5) => "ansi.magenta",
+            Self::Ansi(6) => "ansi.cyan",
+            Self::Ansi(7) => "ansi.white",
+            Self::Ansi(8) => "ansi.bright_black",
+            Self::Ansi(9) => "ansi.bright_red",
+            Self::Ansi(10) => "ansi.bright_green",
+            Self::Ansi(11) => "ansi.bright_yellow",
+            Self::Ansi(12) => "ansi.bright_blue",
+            Self::Ansi(13) => "ansi.bright_magenta",
+            Self::Ansi(14) => "ansi.bright_cyan",
+            Self::Ansi(15) => "ansi.bright_white",
+            Self::Ansi(_) => "ansi.invalid",
+        }
+    }
+
+    pub const fn group(self) -> ThemeColorGroup {
+        match self {
+            Self::Bg
+            | Self::Surface
+            | Self::Elevated
+            | Self::Border
+            | Self::Text
+            | Self::TextMuted
+            | Self::Accent
+            | Self::Success
+            | Self::Warning
+            | Self::Danger => ThemeColorGroup::Ui,
+            Self::TermBg
+            | Self::TermFg
+            | Self::Cursor
+            | Self::Selection
+            | Self::CursorText
+            | Self::SelectionFg => ThemeColorGroup::Terminal,
+            Self::Ansi(0..=7) => ThemeColorGroup::AnsiNormal,
+            Self::Ansi(_) => ThemeColorGroup::AnsiBright,
+        }
+    }
+
+    pub const fn contrast_reference_slot(self) -> Option<Self> {
+        match self {
+            Self::Text
+            | Self::TextMuted
+            | Self::Accent
+            | Self::Success
+            | Self::Warning
+            | Self::Danger => Some(Self::Bg),
+            Self::TermFg | Self::Cursor | Self::Ansi(0..=15) => Some(Self::TermBg),
+            Self::CursorText => Some(Self::Cursor),
+            Self::SelectionFg => Some(Self::Selection),
+            _ => None,
+        }
+    }
+}
+
+fn default_palette_window_opacity() -> f32 {
+    0.82
+}
+
+fn default_palette_chrome_opacity() -> f32 {
+    0.78
+}
+
+/// Complete named color palette combining UI chrome tokens, terminal core tokens, and 16 ANSI colors.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThemePalette {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_light: bool,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default = "default_palette_window_opacity")]
+    pub default_window_opacity: f32,
+    #[serde(default = "default_palette_chrome_opacity")]
+    pub default_chrome_opacity: f32,
+    pub colors: ThemeColors,
+    pub ansi: AnsiPalette,
+}
+
+impl Default for ThemePalette {
+    fn default() -> Self {
+        Self::core_default()
+    }
+}
+
+impl ThemePalette {
+    /// Clean, neutral dark opaque core palette used whenever `pawsh.themes` is disabled.
+    pub fn core_default() -> Self {
+        Self {
+            id: "pawsh-core-default".to_string(),
+            name: "Core Dark".to_string(),
+            is_light: false,
+            builtin: true,
+            default_window_opacity: 1.0,
+            default_chrome_opacity: 1.0,
+            colors: ThemeColors {
+                bg: RgbColor::from_u32(0x14161A),
+                surface: RgbColor::from_u32(0x1B1E24),
+                elevated: RgbColor::from_u32(0x252932),
+                border: RgbColor::from_u32(0x343A46),
+                text: RgbColor::from_u32(0xE8ECF2),
+                text_muted: RgbColor::from_u32(0x8E97A6),
+                accent: RgbColor::from_u32(0x5B9CF6),
+                success: RgbColor::from_u32(0x34D399),
+                warning: RgbColor::from_u32(0xFBBF24),
+                danger: RgbColor::from_u32(0xF87171),
+                term_bg: RgbColor::from_u32(0x111317),
+                term_fg: RgbColor::from_u32(0xE8ECF2),
+                cursor: RgbColor::from_u32(0xE8ECF2),
+                cursor_text: RgbColor::from_u32(0x111317),
+                selection_bg: RgbColor::from_u32(0x2E476B),
+                selection_fg: RgbColor::from_u32(0xF5F7FA),
+            },
+            ansi: AnsiPalette {
+                black: RgbColor::from_u32(0x1E222A),
+                red: RgbColor::from_u32(0xE06C75),
+                green: RgbColor::from_u32(0x98C379),
+                yellow: RgbColor::from_u32(0xE5C07B),
+                blue: RgbColor::from_u32(0x61AFEF),
+                magenta: RgbColor::from_u32(0xC678DD),
+                cyan: RgbColor::from_u32(0x56B6C2),
+                white: RgbColor::from_u32(0xABB2BF),
+                bright_black: RgbColor::from_u32(0x5C6370),
+                bright_red: RgbColor::from_u32(0xF28B94),
+                bright_green: RgbColor::from_u32(0xB5E096),
+                bright_yellow: RgbColor::from_u32(0xF3D497),
+                bright_blue: RgbColor::from_u32(0x84C4FA),
+                bright_magenta: RgbColor::from_u32(0xDA9CF0),
+                bright_cyan: RgbColor::from_u32(0x76D4DF),
+                bright_white: RgbColor::from_u32(0xF5F7FA),
+            },
+        }
+    }
+
+    #[inline]
+    pub const fn tone(&self) -> ThemeTone {
+        ThemeTone::from_is_light(self.is_light)
+    }
+
+    pub fn get_color(&self, slot: ThemeColorSlot) -> Option<RgbColor> {
+        match slot {
+            ThemeColorSlot::Bg => Some(self.colors.bg),
+            ThemeColorSlot::Surface => Some(self.colors.surface),
+            ThemeColorSlot::Elevated => Some(self.colors.elevated),
+            ThemeColorSlot::Border => Some(self.colors.border),
+            ThemeColorSlot::Text => Some(self.colors.text),
+            ThemeColorSlot::TextMuted => Some(self.colors.text_muted),
+            ThemeColorSlot::Accent => Some(self.colors.accent),
+            ThemeColorSlot::Success => Some(self.colors.success),
+            ThemeColorSlot::Warning => Some(self.colors.warning),
+            ThemeColorSlot::Danger => Some(self.colors.danger),
+            ThemeColorSlot::TermBg => Some(self.colors.term_bg),
+            ThemeColorSlot::TermFg => Some(self.colors.term_fg),
+            ThemeColorSlot::Cursor => Some(self.colors.cursor),
+            ThemeColorSlot::Selection => Some(self.colors.selection_bg),
+            ThemeColorSlot::CursorText => Some(self.colors.cursor_text),
+            ThemeColorSlot::SelectionFg => Some(self.colors.selection_fg),
+            ThemeColorSlot::Ansi(idx) => self.ansi.get(idx),
+        }
+    }
+
+    pub fn set_color(&mut self, slot: ThemeColorSlot, color: RgbColor) -> bool {
+        match slot {
+            ThemeColorSlot::Bg => self.colors.bg = color,
+            ThemeColorSlot::Surface => self.colors.surface = color,
+            ThemeColorSlot::Elevated => self.colors.elevated = color,
+            ThemeColorSlot::Border => self.colors.border = color,
+            ThemeColorSlot::Text => self.colors.text = color,
+            ThemeColorSlot::TextMuted => self.colors.text_muted = color,
+            ThemeColorSlot::Accent => self.colors.accent = color,
+            ThemeColorSlot::Success => self.colors.success = color,
+            ThemeColorSlot::Warning => self.colors.warning = color,
+            ThemeColorSlot::Danger => self.colors.danger = color,
+            ThemeColorSlot::TermBg => self.colors.term_bg = color,
+            ThemeColorSlot::TermFg => self.colors.term_fg = color,
+            ThemeColorSlot::Cursor => self.colors.cursor = color,
+            ThemeColorSlot::Selection => self.colors.selection_bg = color,
+            ThemeColorSlot::CursorText => self.colors.cursor_text = color,
+            ThemeColorSlot::SelectionFg => self.colors.selection_fg = color,
+            ThemeColorSlot::Ansi(idx) => return self.ansi.set(idx, color),
+        }
+        true
+    }
+
+    pub fn with_color_override(&self, slot: ThemeColorSlot, color: RgbColor) -> Self {
+        let mut next = self.clone();
+        next.set_color(slot, color);
+        next
+    }
+
+    pub fn clamped(&self) -> Self {
+        let mut next = self.clone();
+        next.default_window_opacity = clamp_finite(
+            self.default_window_opacity,
+            default_palette_window_opacity(),
+            SurfaceStyle::MIN_WINDOW_OPACITY,
+            SurfaceStyle::MAX_OPACITY,
+        );
+        next.default_chrome_opacity = clamp_finite(
+            self.default_chrome_opacity,
+            default_palette_chrome_opacity(),
+            SurfaceStyle::MIN_CHROME_OPACITY,
+            SurfaceStyle::MAX_OPACITY,
+        );
+        next
+    }
+
+    pub fn terminal_contrast_ratio(&self) -> f32 {
+        contrast_ratio(self.colors.term_fg, self.colors.term_bg)
+    }
+
+    pub fn ui_contrast_ratio(&self) -> f32 {
+        contrast_ratio(self.colors.text, self.colors.bg)
+    }
+
+    pub fn slot_contrast_ratio(&self, slot: ThemeColorSlot) -> Option<f32> {
+        let bg_slot = slot.contrast_reference_slot()?;
+        let fg = self.get_color(slot)?;
+        let bg = self.get_color(bg_slot)?;
+        Some(contrast_ratio(fg, bg))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("theme name must not be empty".to_string());
+        }
+        if !is_valid_theme_id(&self.id) {
+            return Err(format!(
+                "invalid theme id '{}': must be 1..=64 ASCII alphanumeric, '-' or '_' characters",
+                self.id
+            ));
+        }
+        if !self.default_window_opacity.is_finite()
+            || !(0.0..=1.0).contains(&self.default_window_opacity)
+        {
+            return Err(format!(
+                "invalid default_window_opacity {}: expected value in 0.0..=1.0",
+                self.default_window_opacity
+            ));
+        }
+        if !self.default_chrome_opacity.is_finite()
+            || !(0.0..=1.0).contains(&self.default_chrome_opacity)
+        {
+            return Err(format!(
+                "invalid default_chrome_opacity {}: expected value in 0.0..=1.0",
+                self.default_chrome_opacity
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn visual_eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.is_light == other.is_light
+            && (self.default_window_opacity - other.default_window_opacity).abs() < 1e-5
+            && (self.default_chrome_opacity - other.default_chrome_opacity).abs() < 1e-5
+            && self.colors == other.colors
+            && self.ansi == other.ansi
+    }
+}
+
+/// Validates that a theme identifier is safe for lookups and `themes/<id>.toml` filenames.
+pub fn is_valid_theme_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 64 {
+        return false;
+    }
+    let bytes = id.as_bytes();
+    if bytes[0] == b'-' || bytes[0] == b'_' {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+}
+
+/// Converts a display name into a clean, filesystem-safe lowercase theme ID slug.
+pub fn slugify_theme_id(name: &str) -> String {
+    let mut slug = String::with_capacity(name.len());
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        let normalized = match ch {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => {
+                'a'
+            }
+            'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'i',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => {
+                'o'
+            }
+            'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            'ç' | 'Ç' => 'c',
+            other => other,
+        };
+        if normalized.is_ascii_alphanumeric() {
+            slug.push(normalized.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.len() > 56 {
+        slug.truncate(56);
+        while slug.ends_with('-') {
+            slug.pop();
+        }
+    }
+    if slug.is_empty() {
+        "custom-theme".to_string()
+    } else {
+        slug
+    }
+}
+
+#[inline]
+fn clamp_finite(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback.clamp(min, max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_default_palette_is_high_contrast_and_valid() {
+        let p = ThemePalette::core_default();
+        assert!(p.validate().is_ok());
+        assert!(!p.is_light);
+        assert!(p.terminal_contrast_ratio() >= 7.0);
+        assert!(p.ui_contrast_ratio() >= 7.0);
+    }
+
+    #[test]
+    fn surface_style_opaque_and_transparent_rules() {
+        let opaque = SurfaceStyle::core_opaque();
+        assert_eq!(opaque.backdrop_mode, BackdropMode::Opaque);
+        assert_eq!(opaque.effective_window_opacity(), 1.0);
+        assert_eq!(opaque.effective_chrome_opacity(), 1.0);
+        assert!(!opaque.is_low_legibility(false));
+
+        let glass = SurfaceStyle {
+            backdrop_mode: BackdropMode::Transparent,
+            window_opacity: 0.65,
+            chrome_opacity: 0.50,
+            ..SurfaceStyle::acrylic_default()
+        };
+        assert_eq!(glass.effective_window_opacity(), 0.65);
+        assert_eq!(glass.effective_chrome_opacity(), 0.72);
+    }
+}

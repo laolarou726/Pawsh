@@ -9,11 +9,22 @@ description = "VT/ANSI terminal emulation engine (alacritty_terminal) and cross-
 [dependencies]
 alacritty_terminal.workspace = true
 anyhow.workspace = true
+arc-swap.workspace = true
 async-trait.workspace = true
+bytes.workspace = true
+memchr.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true
 portable-pty.workspace = true
+rustc-hash.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 vte.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "engine_bench"
+harness = false

@@ -4,15 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Shared domain types, terminal snapshot model, layout tree, and async session transport trait for Pawsh"
+description = "Zero-UI, zero-SSH shared domain types, compact damage-tracked terminal snapshot model, palette/surface primitives, layout tree, and bounded async session transport traits for Pawsh"
 
 [dependencies]
 async-trait.workspace = true
 bitflags.workspace = true
+bytes.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
