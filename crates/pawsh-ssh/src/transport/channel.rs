@@ -1433,7 +1433,10 @@ fn build_russh_config(profile: &SshProfile) -> Arc<RusshConfig> {
     let keepalive_max = profile.keepalive_max.unwrap_or(3).max(1);
 
     Arc::new(RusshConfig {
-        client_id: SshId::Standard(Cow::Borrowed("SSH-2.0-Pawsh_0.1.0")),
+        client_id: SshId::Standard(Cow::Borrowed(concat!(
+            "SSH-2.0-Pawsh_",
+            env!("CARGO_PKG_VERSION")
+        ))),
         keepalive_interval,
         keepalive_max,
         nodelay: true,
