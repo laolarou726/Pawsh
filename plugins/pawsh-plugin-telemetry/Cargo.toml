@@ -1,0 +1,29 @@
+[package]
+name = "pawsh-plugin-telemetry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "System info telemetry bar plugin (CPU, memory, network rx/tx, CPU model) for local and SSH sessions in Pawsh"
+
+[dependencies]
+gpui.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+serde.workspace = true
+sysinfo.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "telemetry_bench"
+harness = false
+
+[lints]
+workspace = true

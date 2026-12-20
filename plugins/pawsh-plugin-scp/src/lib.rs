@@ -1,0 +1,824 @@
+//! Drag-and-Drop SCP File Transfer plugin (`pawsh.scp`) for Pawsh.
+//!
+//! Listens to `HostEvent::ExternalFilesHover`, `HostEvent::ExternalFilesDropped`, and
+//! `HostEvent::CwdChanged`, renders a sleek target-aware drop overlay on live SSH panes
+//! (ignoring local shells), uploads single files / multi-file drops / recursive folders
+//! asynchronously via `pawsh_ssh::ScpClient::upload_paths_with_fallback`, and surfaces
+//! live progress toasts, a status-bar segment, and a Preferences history tab.
+
+pub mod i18n;
+pub mod overlay;
+pub mod settings_tab;
+pub mod state;
+
+pub use i18n::{
+    SCP_BUNDLE_EN, SCP_BUNDLE_ZH_CN, SCP_BUNDLES, SCP_CMD_BUNDLE_EN, SCP_CMD_BUNDLE_ZH_CN,
+};
+pub use state::{
+    DropHoverState, ScpConfig, ScpSharedState, ScpTransferId, ScpTransferRecord,
+    ScpTransferStatus, ScpUiMsg, format_bytes, format_rate,
+};
+
+use gpui::{
+    AnyElement, App, AsyncWindowContext, FontWeight, IntoElement, Keystroke, ParentElement,
+    SharedString, Styled, Task, Window, div, px,
+};
+use pawsh_core::PluginId;
+use pawsh_plugin_api::{
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
+    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
+    PluginResult, SettingsTabDescriptor, StatusAlign,
+};
+use pawsh_ui::{
+    HostActionSink, ICON_SM, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView,
+    render_icon,
+};
+use std::any::Any;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Canonical plugin identifier for Pawsh's Drag-and-Drop SCP plugin.
+pub const PLUGIN_ID: &str = "pawsh.scp";
+
+/// Preferences tab slug contributed by `pawsh.scp`.
+pub const TAB_SCP: &str = "scp";
+
+pub const CMD_TOGGLE_SCP: &str = "scp.toggle";
+pub const CMD_OPEN_SETTINGS: &str = "scp.open_settings";
+
+const CAPABILITIES: PluginCapabilities = PluginCapabilities::PANE_OVERLAY_UI
+    .union(PluginCapabilities::FILE_DROP)
+    .union(PluginCapabilities::STATUS_BAR_UI)
+    .union(PluginCapabilities::SETTINGS_UI)
+    .union(PluginCapabilities::COMMANDS)
+    .union(PluginCapabilities::SESSION_HOOKS)
+    .union(PluginCapabilities::CONFIG_STORAGE)
+    .union(PluginCapabilities::SERVICES)
+    .union(PluginCapabilities::FILESYSTEM_READ)
+    .union(PluginCapabilities::NETWORK_IO);
+
+/// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
+/// `pawsh.scp` sharing synchronized drop-zone and upload state.
+pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
+    let shared = Arc::new(ScpSharedState::new());
+    (
+        Box::new(ScpPlugin {
+            shared: Arc::clone(&shared),
+        }),
+        Box::new(ScpUiPlugin {
+            shared,
+            ui_refresh_task: None,
+        }),
+    )
+}
+
+/// Zero-UI lifecycle plugin owning manifest, commands, i18n bundles, and file-drop hooks.
+pub struct ScpPlugin {
+    shared: Arc<ScpSharedState>,
+}
+
+impl ScpPlugin {
+    pub fn with_shared(shared: Arc<ScpSharedState>) -> Self {
+        Self { shared }
+    }
+
+    pub fn shared(&self) -> &Arc<ScpSharedState> {
+        &self.shared
+    }
+}
+
+impl PawshPlugin for ScpPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: PluginId::from(PLUGIN_ID),
+            name: "Drag-and-Drop SCP Transfer",
+            version: env!("CARGO_PKG_VERSION"),
+            description: "Drop local files and folders directly onto SSH terminal panes to upload via SCP (with automatic SFTP fallback).",
+            author: "Pawsh",
+            category: PluginCategory::Transport,
+            capabilities: CAPABILITIES,
+            optional_dependencies: &["pawsh.ssh", "pawsh.status_bar"],
+            enabled_by_default: true,
+        }
+    }
+
+    fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(SCP_BUNDLES);
+        Ok(())
+    }
+
+    fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        self.shared.activate(ctx.raw_config(), Some(ctx.services()));
+        ctx.subscribe_hooks(
+            HookFlags::ON_FILE_DROP
+                | HookFlags::ON_CWD_CHANGED
+                | HookFlags::ON_LOCALE_CHANGED
+                | HookFlags::ON_SESSION_CLOSED,
+        )?;
+        ctx.register_command(
+            CommandSpec::new(CMD_TOGGLE_SCP, PLUGIN_ID, "Toggle Drag-and-Drop SCP")
+                .with_description("Enable or disable drag-and-drop SCP uploads onto SSH panes")
+                .with_category("SCP")
+                .with_icon(IconName::ArrowUp.asset_path()),
+        )?;
+        ctx.register_command(
+            CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open SCP Transfer Settings")
+                .with_description(
+                    "Configure drag-and-drop SCP destination, SFTP fallback, and transfer history",
+                )
+                .with_category("SCP")
+                .with_icon(IconName::ArrowUp.asset_path()),
+        )?;
+        Ok(())
+    }
+
+    fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
+        self.shared.deactivate();
+        Ok(())
+    }
+
+    fn on_config_changed(&mut self, config: &toml::Value) {
+        self.shared.set_config(ScpConfig::from_toml(Some(config)));
+    }
+
+    fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+        match event {
+            HostEvent::CwdChanged { session_id, cwd } => {
+                self.shared.record_cwd(*session_id, cwd);
+                Vec::new()
+            }
+            HostEvent::ExternalFilesHover {
+                pane_id,
+                session_id,
+                hovering,
+                count,
+            } => {
+                if self
+                    .shared
+                    .handle_files_hover(*pane_id, *session_id, *hovering, *count)
+                {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::ExternalFilesDropped {
+                pane_id,
+                session_id,
+                paths,
+            } => {
+                if self
+                    .shared
+                    .handle_files_dropped(*pane_id, *session_id, paths.clone())
+                    .is_some()
+                {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::SessionClosed { session_id } => {
+                self.shared.forget_session(*session_id);
+                Vec::new()
+            }
+            HostEvent::LocaleChanged(_) => vec![HostAction::NotifyPluginUi],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// GPUI 0.3 UI companion plugin for `pawsh.scp`.
+pub struct ScpUiPlugin {
+    shared: Arc<ScpSharedState>,
+    ui_refresh_task: Option<Task<()>>,
+}
+
+impl ScpUiPlugin {
+    pub fn with_shared(shared: Arc<ScpSharedState>) -> Self {
+        Self {
+            shared,
+            ui_refresh_task: None,
+        }
+    }
+
+    pub fn shared(&self) -> &Arc<ScpSharedState> {
+        &self.shared
+    }
+
+    fn save_config_action(cfg: &ScpConfig) -> HostAction {
+        HostAction::SavePluginConfig {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            config: cfg.to_toml(),
+        }
+    }
+
+    /// Pure message handler callable both from GPUI `handle_message` and headless unit tests.
+    pub fn process_message(&self, msg: &ScpUiMsg) -> Vec<HostAction> {
+        match *msg {
+            ScpUiMsg::SetEnabled(v) => {
+                let mut cfg = self.shared.config();
+                cfg.enabled = v;
+                self.shared.set_config(cfg.clone());
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
+            ScpUiMsg::SetSftpFallback(v) => {
+                let mut cfg = self.shared.config();
+                cfg.enable_sftp_fallback = v;
+                self.shared.set_config(cfg.clone());
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
+            ScpUiMsg::SetShowStatusSegment(v) => {
+                let mut cfg = self.shared.config();
+                cfg.show_status_segment = v;
+                self.shared.set_config(cfg.clone());
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
+            ScpUiMsg::BeginEditFallbackDir => {
+                self.shared.begin_edit_fallback_dir();
+                vec![HostAction::NotifyPluginUi]
+            }
+            ScpUiMsg::CommitFallbackDir => {
+                let cfg = self.shared.commit_fallback_dir();
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
+            ScpUiMsg::CancelEditFallbackDir => {
+                self.shared.cancel_edit_fallback_dir();
+                vec![HostAction::NotifyPluginUi]
+            }
+            ScpUiMsg::CancelTransfer(id) => {
+                self.shared.cancel_transfer(id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            ScpUiMsg::DismissToast(id) => {
+                self.shared.dismiss_toast(id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            ScpUiMsg::ClearHistory => {
+                self.shared.clear_history();
+                vec![HostAction::NotifyPluginUi]
+            }
+        }
+    }
+
+    /// Pure command handler usable without a live GPUI window.
+    pub fn dispatch_command(&self, command_id: &CommandId) -> Vec<HostAction> {
+        match command_id.as_str() {
+            CMD_TOGGLE_SCP => {
+                let next = !self.shared.config().enabled;
+                self.process_message(&ScpUiMsg::SetEnabled(next))
+            }
+            CMD_OPEN_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_SCP.to_string())],
+            _ => Vec::new(),
+        }
+    }
+    /// Gated keyboard handler usable from both GPUI `handle_key_down` and headless unit tests.
+    pub fn process_key_down_gated(
+        &self,
+        keystroke: &Keystroke,
+        settings_open: bool,
+        active_settings_tab: Option<&str>,
+    ) -> Option<Vec<HostAction>> {
+        if !self.shared.is_editing_fallback_dir() {
+            return None;
+        }
+        if !settings_open || active_settings_tab != Some(TAB_SCP) {
+            self.shared.cancel_edit_fallback_dir();
+            return None;
+        }
+        match keystroke.key.as_str() {
+            "enter" => Some(self.process_message(&ScpUiMsg::CommitFallbackDir)),
+            "escape" => Some(self.process_message(&ScpUiMsg::CancelEditFallbackDir)),
+            "backspace" => {
+                self.shared.edit_fallback_dir_backspace();
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                self.shared.edit_fallback_dir_clear();
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            _ if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                // Allow host shortcuts such as Ctrl+V / Cmd+V (`PasteClipboard` -> `handle_paste`).
+                None
+            }
+            _ => {
+                if !keystroke.modifiers.alt
+                    && let Some(ref ch) = keystroke.key_char
+                    && !ch.is_empty()
+                    && !ch.chars().all(char::is_control)
+                {
+                    self.shared.edit_fallback_dir_insert(ch);
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+        }
+    }
+
+    /// Gated clipboard paste handler usable from both GPUI `handle_paste` and headless unit tests.
+    pub fn process_paste_gated(
+        &self,
+        text: &str,
+        settings_open: bool,
+        active_settings_tab: Option<&str>,
+    ) -> Option<Vec<HostAction>> {
+        if !self.shared.is_editing_fallback_dir() {
+            return None;
+        }
+        if !settings_open || active_settings_tab != Some(TAB_SCP) {
+            self.shared.cancel_edit_fallback_dir();
+            return None;
+        }
+        self.shared.edit_fallback_dir_insert(text);
+        Some(vec![HostAction::NotifyPluginUi])
+    }
+}
+
+impl UiPlugin for ScpUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        CAPABILITIES
+    }
+
+    fn priority(&self) -> i32 {
+        35
+    }
+
+    fn on_activate(
+        &mut self,
+        config: Option<&toml::Value>,
+        _config_root: &Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        if !self.shared.is_active() {
+            self.shared.activate(config, None);
+        }
+
+        // Revision + toast-expiry repaint trigger (zero overhead when idle).
+        let shared = Arc::clone(&self.shared);
+        self.ui_refresh_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+            let mut last_rev = shared.revision();
+            let mut had_toasts = false;
+            loop {
+                let active_uploads = !shared.active_transfers().is_empty();
+                let interval = if active_uploads {
+                    Duration::from_millis(100)
+                } else if had_toasts {
+                    Duration::from_millis(400)
+                } else {
+                    Duration::from_millis(600)
+                };
+                cx.background_executor().timer(interval).await;
+                if !shared.is_active() {
+                    break;
+                }
+                let cur_rev = shared.revision();
+                let now_toasts = shared.has_any_visible_toasts();
+                if cur_rev != last_rev || now_toasts != had_toasts {
+                    last_rev = cur_rev;
+                    had_toasts = now_toasts;
+                    if cx.update(|window, _| window.refresh()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }));
+
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.ui_refresh_task = None;
+        self.shared.deactivate();
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    fn handle_event(
+        &mut self,
+        _event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        // Authoritative event handling (CwdChanged, ExternalFilesHover, ExternalFilesDropped,
+        // SessionClosed, LocaleChanged) lives exclusively in `ScpPlugin::on_host_event` so
+        // `broadcast_host_event` never triggers duplicate concurrent SCP uploads on a single drop.
+        Vec::new()
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        self.shared.sync_services(view.services);
+        self.dispatch_command(command_id)
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        let Ok(action) = msg.downcast::<ScpUiMsg>() else {
+            return Vec::new();
+        };
+        self.process_message(&action)
+    }
+
+    fn handle_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        self.process_key_down_gated(keystroke, view.settings_open, view.active_settings_tab)
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        self.process_paste_gated(text, view.settings_open, view.active_settings_tab)
+    }
+
+    fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+        vec![SettingsTabDescriptor {
+            id: TAB_SCP.to_string(),
+            owner: PluginId::from(PLUGIN_ID),
+            label: pawsh_core::t("scp.tab.title").into_owned(),
+            icon_path: Some(IconName::ArrowUp.asset_path().to_string()),
+            priority: 68,
+        }]
+    }
+
+    fn render_settings_tab(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_SCP {
+            return None;
+        }
+        let cfg = self.shared.config();
+        let editing = self.shared.is_editing_fallback_dir();
+        let draft = self.shared.fallback_dir_draft();
+        let history = self.shared.all_transfers();
+        Some(settings_tab::render_settings_tab(
+            &cfg, editing, &draft, &history, view, sink,
+        ))
+    }
+
+    fn render_pane_overlay(
+        &self,
+        ctx: &PaneOverlayContext<'_>,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        self.shared.sync_services(view.services);
+        overlay::render_scp_overlay(&self.shared, ctx, view, sink)
+    }
+
+    fn render_status_segments(
+        &self,
+        align: StatusAlign,
+        view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if align != StatusAlign::Right
+            || !self.shared.is_active()
+            || !self.shared.config().show_status_segment
+        {
+            return Vec::new();
+        }
+        let active = self.shared.active_transfers();
+        let Some(first) = active.first() else {
+            return Vec::new();
+        };
+        let theme = view.theme.as_ref();
+        let pct = (first.fraction() * 100.0).round() as u32;
+        let label = view.t_args(
+            "scp.status.uploading",
+            &[
+                ("pct", &pct.to_string()),
+                ("done", &first.items_completed.to_string()),
+                ("total", &first.items_total.to_string()),
+            ],
+        );
+
+        vec![
+            div()
+                .h(px(20.0))
+                .px(px(7.0))
+                .rounded(px(4.0))
+                .bg(theme.accent_subtle_bg)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .whitespace_nowrap()
+                .child(render_icon(IconName::ArrowUp, ICON_SM - 2.0, theme.accent).flex_shrink_0())
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .whitespace_nowrap()
+                        .child(SharedString::from(label)),
+                )
+                .into_any_element(),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::{Locale, PaneId, SessionId};
+    use pawsh_plugin_api::PluginHost;
+    use pawsh_ssh::SshSessionRegistry;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    #[test]
+    fn i18n_en_and_zh_cn_bundles_have_exact_key_parity() {
+        let en_keys: HashSet<&str> = SCP_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: HashSet<&str> = SCP_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
+        assert_eq!(en_keys.len(), SCP_BUNDLE_EN.entries.len());
+        assert_eq!(zh_keys.len(), SCP_BUNDLE_ZH_CN.entries.len());
+        assert_eq!(en_keys, zh_keys);
+        for (_, v) in SCP_BUNDLE_EN.entries.iter().chain(SCP_BUNDLE_ZH_CN.entries) {
+            assert_ne!(v.trim(), "");
+        }
+
+        let cmd_en: HashSet<&str> = SCP_CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let cmd_zh: HashSet<&str> = SCP_CMD_BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(cmd_en, cmd_zh);
+    }
+
+    #[test]
+    fn scp_config_roundtrips_and_clamps_bounds() {
+        let cfg = ScpConfig {
+            enabled: true,
+            fallback_remote_dir: "  /srv/uploads  ".into(),
+            enable_sftp_fallback: false,
+            auto_dismiss_ms: 50,
+            show_status_segment: true,
+        }
+        .clamped();
+        assert_eq!(cfg.fallback_remote_dir, "/srv/uploads");
+        assert_eq!(cfg.auto_dismiss_ms, 1_000);
+
+        let toml_val = cfg.to_toml();
+        assert_eq!(ScpConfig::from_toml(Some(&toml_val)), cfg);
+
+        let empty_dir = ScpConfig {
+            fallback_remote_dir: "   ".into(),
+            ..Default::default()
+        }
+        .clamped();
+        assert_eq!(empty_dir.fallback_remote_dir, "~");
+    }
+
+    #[test]
+    fn drop_filtering_ignores_local_sessions_and_osc7_cwd_takes_priority() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let shared = Arc::new(ScpSharedState::with_session_registry(reg));
+        shared.activate(None, None);
+
+        let local_sid = SessionId::new();
+        let pane_id = PaneId::new();
+
+        // Unregistered (local) session must NOT trigger hover or drop uploads.
+        assert!(!shared.is_ssh_session(local_sid));
+        assert!(!shared.handle_files_hover(pane_id, local_sid, true, 2));
+        assert!(shared.hover_for_pane(pane_id).is_none());
+        assert!(
+            shared
+                .handle_files_dropped(pane_id, local_sid, vec![PathBuf::from("/tmp/a.txt")])
+                .is_none()
+        );
+
+        // OSC 7 CWD overrides fallback_remote_dir cleanly.
+        let ssh_sid = SessionId::new();
+        assert_eq!(shared.resolve_display_target_dir(ssh_sid), "~");
+        shared.record_cwd(ssh_sid, "/var/www/app");
+        assert_eq!(shared.resolve_display_target_dir(ssh_sid), "/var/www/app");
+
+        shared.forget_session(ssh_sid);
+        assert_eq!(shared.resolve_display_target_dir(ssh_sid), "~");
+    }
+
+    #[test]
+    fn lifecycle_registers_hooks_commands_translations_and_handles_settings_messages() {
+        let shared = Arc::new(ScpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let domain = ScpPlugin::with_shared(Arc::clone(&shared));
+        let ui = ScpUiPlugin::with_shared(Arc::clone(&shared));
+
+        let mut host = PluginHost::new();
+        let id = host.register(Box::new(domain)).unwrap();
+        assert_eq!(id.as_str(), PLUGIN_ID);
+
+        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        assert!(host.is_active(&id));
+        assert!(host.hook_mask().is_active(HookFlags::ON_FILE_DROP));
+        assert!(host.hook_mask().is_active(HookFlags::ON_CWD_CHANGED));
+        assert!(host.hook_mask().is_active(HookFlags::ON_LOCALE_CHANGED));
+        assert!(host.hook_mask().is_active(HookFlags::ON_SESSION_CLOSED));
+        assert!(host.commands().get(&CommandId::from(CMD_TOGGLE_SCP)).is_some());
+        assert!(host.commands().get(&CommandId::from(CMD_OPEN_SETTINGS)).is_some());
+
+        assert_eq!(host.i18n().t("scp.tab.title"), "SCP Transfer");
+        host.i18n().set_locale(Locale::ZhCn);
+        assert_eq!(host.i18n().t("scp.tab.title"), "SCP 传输");
+
+        // CwdChanged host event updates tracked remote target directory.
+        let sid = SessionId::new();
+        let _ = host.dispatch_host_event(&HostEvent::CwdChanged {
+            session_id: sid,
+            cwd: "/opt/deploy".into(),
+        });
+        assert_eq!(shared.resolve_display_target_dir(sid), "/opt/deploy");
+
+        // Inline fallback directory editor round-trips and emits SavePluginConfig.
+        ui.process_message(&ScpUiMsg::BeginEditFallbackDir);
+        assert!(shared.is_editing_fallback_dir());
+        shared.edit_fallback_dir_clear();
+        shared.edit_fallback_dir_insert("/tmp/drops");
+        let actions = ui.process_message(&ScpUiMsg::CommitFallbackDir);
+        assert!(!shared.is_editing_fallback_dir());
+        assert_eq!(shared.config().fallback_remote_dir, "/tmp/drops");
+        assert!(matches!(
+            actions.first(),
+            Some(HostAction::SavePluginConfig { .. })
+        ));
+
+        // Toggle command flips enabled flag.
+        let toggle_actions = ui.dispatch_command(&CommandId::from(CMD_TOGGLE_SCP));
+        assert!(!shared.config().enabled);
+        assert!(matches!(
+            toggle_actions.first(),
+            Some(HostAction::SavePluginConfig { .. })
+        ));
+
+        host.deactivate_plugin(&id).unwrap();
+        assert!(host.hook_mask().is_empty());
+        assert_eq!(host.commands().all(), []);
+    }
+
+    #[test]
+    fn scp_transfer_record_fraction_and_toast_auto_dismiss_behave_accurately() {
+        let now = std::time::Instant::now();
+        let mut rec = ScpTransferRecord {
+            id: ScpTransferId(1),
+            pane_id: PaneId::new(),
+            session_id: SessionId::new(),
+            host_label: "ops@prod".into(),
+            target_dir: "/srv/app".into(),
+            current_item: "bundle.tar.gz".into(),
+            items_completed: 0,
+            items_total: 2,
+            bytes_transferred: 250,
+            total_bytes: 1_000,
+            speed_bytes_per_sec: 125_000,
+            status: ScpTransferStatus::Running,
+            cancel_token: pawsh_ssh::TransferCancelToken::new(),
+            toast_dismissed: false,
+            started_at: now,
+            last_sample_at: now,
+            last_sample_bytes: 0,
+            finished_at: None,
+        };
+
+        assert!((rec.fraction() - 0.25).abs() < 1e-4);
+        assert!(rec.is_visible_toast(Duration::from_secs(4)));
+
+        rec.status = ScpTransferStatus::Completed {
+            used_sftp_fallback: true,
+        };
+        rec.finished_at = Some(now);
+        assert!((rec.fraction() - 1.0).abs() < 1e-4);
+        assert!(rec.is_visible_toast(Duration::from_secs(4)));
+
+        rec.toast_dismissed = true;
+        assert!(!rec.is_visible_toast(Duration::from_secs(4)));
+
+        // Expired completed toast is hidden automatically.
+        rec.toast_dismissed = false;
+        rec.finished_at = Some(now.checked_sub(Duration::from_secs(10)).unwrap());
+        assert!(!rec.is_visible_toast(Duration::from_secs(4)));
+
+        // Failed toast stays visible until explicitly dismissed.
+        rec.status = ScpTransferStatus::Failed("permission denied".into());
+        assert!(rec.is_visible_toast(Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn host_event_is_handled_authoritatively_by_domain_plugin_without_duplicate_dispatch() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let sid = SessionId::new();
+        let profile = pawsh_ssh::SshProfile::new("prod", "10.0.0.1", "ops");
+        let live = pawsh_ssh::LiveSshSession::new_detached(sid, Arc::new(profile));
+        reg.register(live);
+
+        let shared = Arc::new(ScpSharedState::with_session_registry(reg));
+        shared.activate(None, None);
+        let mut domain = ScpPlugin::with_shared(Arc::clone(&shared));
+
+        // Domain plugin handles CwdChanged & LocaleChanged authoritatively.
+        assert!(domain
+            .on_host_event(&HostEvent::CwdChanged {
+                session_id: sid,
+                cwd: "/var/app".into(),
+            })
+            .is_empty());
+        assert_eq!(shared.resolve_display_target_dir(sid), "/var/app");
+        let locale_actions = domain.on_host_event(&HostEvent::LocaleChanged(Locale::ZhCn));
+        assert!(locale_actions
+            .iter()
+            .any(|a| matches!(a, HostAction::NotifyPluginUi)));
+
+        // Disconnected/local sessions do not show hover overlays or launch transfers.
+        let pane_id = PaneId::new();
+        let hover_ev = HostEvent::ExternalFilesHover {
+            pane_id,
+            session_id: sid,
+            hovering: true,
+            count: 3,
+        };
+        assert!(domain.on_host_event(&hover_ev).is_empty());
+        assert!(shared.hover_for_pane(pane_id).is_none());
+
+        let drop_ev = HostEvent::ExternalFilesDropped {
+            pane_id,
+            session_id: SessionId::new(),
+            paths: vec![PathBuf::from("/tmp/example.txt")],
+        };
+        assert!(domain.on_host_event(&drop_ev).is_empty());
+        assert!(shared.active_transfers().is_empty());
+
+        // SessionClosed forgets tracked CWD cleanly.
+        let _ = domain.on_host_event(&HostEvent::SessionClosed { session_id: sid });
+        assert_eq!(shared.resolve_display_target_dir(sid), "~");
+    }
+
+    #[test]
+    fn fallback_dir_keyboard_and_paste_are_strictly_gated_on_scp_settings_tab() {
+        let shared = Arc::new(ScpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let ui = ScpUiPlugin::with_shared(Arc::clone(&shared));
+
+        // Begin editing inside Preferences > SCP Transfer.
+        ui.process_message(&ScpUiMsg::BeginEditFallbackDir);
+        assert!(shared.is_editing_fallback_dir());
+
+        // Typing while SCP settings tab is open mutates the draft.
+        let mut key_a = Keystroke::parse("a").unwrap();
+        key_a.key_char = Some("a".to_string());
+        let handled = ui.process_key_down_gated(&key_a, true, Some(TAB_SCP));
+        assert!(handled.is_some());
+        assert!(shared.fallback_dir_draft().ends_with('a'));
+
+        // Ctrl+V passes through (`None`) so GPUI dispatches Paste instead of swallowing it.
+        let ctrl_v = Keystroke::parse("ctrl-v").unwrap();
+        assert!(ui.process_key_down_gated(&ctrl_v, true, Some(TAB_SCP)).is_none());
+        assert!(shared.is_editing_fallback_dir());
+
+        // Paste while on SCP settings tab appends sanitized text.
+        let pasted = ui.process_paste_gated("/uploads\n", true, Some(TAB_SCP));
+        assert!(pasted.is_some());
+        assert!(shared.fallback_dir_draft().ends_with("/uploads"));
+
+        // Switching to another settings tab cancels editing and never steals keystrokes!
+        let handled_other = ui.process_key_down_gated(&key_a, true, Some("general"));
+        assert!(handled_other.is_none());
+        assert!(!shared.is_editing_fallback_dir());
+
+        // Closing Preferences while editing cancels editing and never locks the terminal!
+        ui.process_message(&ScpUiMsg::BeginEditFallbackDir);
+        assert!(shared.is_editing_fallback_dir());
+        assert!(ui.process_key_down_gated(&key_a, false, Some(TAB_SCP)).is_none());
+        assert!(!shared.is_editing_fallback_dir());
+
+        // Paste while Preferences is closed also cancels editing and returns None.
+        ui.process_message(&ScpUiMsg::BeginEditFallbackDir);
+        assert!(ui.process_paste_gated("/var", false, Some(TAB_SCP)).is_none());
+        assert!(!shared.is_editing_fallback_dir());
+    }
+}

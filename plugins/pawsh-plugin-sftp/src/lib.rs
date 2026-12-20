@@ -1,0 +1,1203 @@
+//! SFTP File Browser & Transfer Queue plugin (`pawsh.sftp`) for Pawsh.
+//!
+//! Supports **both** modes seamlessly:
+//! - **Bound to an existing SSH session**: right-docked browser drawer (`render_right_drawer`) or
+//!   bound workspace tab (`OpenPluginTab { bound_session: Some(sid) }`) sharing the live SSH
+//!   session handle (`SftpClient::from_live_session`) with zero re-auth and automatic reconnect
+//!   recovery (`reopen_channel` on `LiveSshSession::subscribe_epoch`).
+//! - **Individual / Standalone**: independent dual-pane workspace tab or standalone OS window
+//!   (`HostAction::OpenPluginWindow`) connecting via `SftpClient::connect_standalone`.
+
+pub mod i18n;
+pub mod state;
+pub mod transfers;
+pub mod view;
+
+pub use i18n::{
+    SFTP_BUNDLE_EN, SFTP_BUNDLE_ZH_CN, SFTP_BUNDLES, SFTP_CMD_BUNDLE_EN, SFTP_CMD_BUNDLE_ZH_CN,
+};
+pub use state::{
+    InputEditOp, LocalEntry, SftpActiveInput, SftpConfig, SftpConnectionState, SftpInstanceKey,
+    SftpInstanceSnapshot, SftpSharedState, SftpUiMsg, SortColumn,
+};
+pub use transfers::{
+    TransferDirection, TransferId, TransferItem, TransferQueue, TransferStatus, format_bytes,
+    format_mtime, format_permissions_octal, format_permissions_rwx, format_rate,
+    normalize_remote_path, parse_octal_mode, parse_quick_connect_target, remote_breadcrumbs,
+    remote_parent_path,
+};
+
+use gpui::{
+    AnyElement, App, AsyncWindowContext, FontWeight, InteractiveElement, IntoElement, Keystroke,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    div, px,
+};
+use pawsh_core::{PluginId, SessionId};
+use pawsh_plugin_api::{
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
+    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
+    PluginInitContext, PluginManifest, PluginResult, TitlebarSlot,
+};
+use pawsh_ui::{
+    HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView,
+    render_icon,
+};
+use std::any::Any;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Canonical plugin identifier for Pawsh's SFTP plugin.
+pub const PLUGIN_ID: &str = "pawsh.sftp";
+
+/// Workspace view identifier handled by `UiPlugin::render_workspace_view`.
+pub const VIEW_ID_SFTP: &str = "sftp";
+
+pub const CMD_TOGGLE_DRAWER: &str = "sftp.toggle_drawer";
+pub const CMD_OPEN_TAB: &str = "sftp.open_tab";
+pub const CMD_OPEN_WINDOW: &str = "sftp.open_window";
+
+const CAPABILITIES: PluginCapabilities = PluginCapabilities::WORKSPACE_VIEW
+    .union(PluginCapabilities::TITLEBAR_UI)
+    .union(PluginCapabilities::COMMANDS)
+    .union(PluginCapabilities::KEYBINDINGS)
+    .union(PluginCapabilities::SESSION_HOOKS)
+    .union(PluginCapabilities::CONFIG_STORAGE)
+    .union(PluginCapabilities::SERVICES)
+    .union(PluginCapabilities::FILESYSTEM_READ)
+    .union(PluginCapabilities::NETWORK_IO);
+
+/// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
+/// `pawsh.sftp` sharing synchronized browser and transfer-queue state.
+pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
+    let shared = Arc::new(SftpSharedState::new());
+    (
+        Box::new(SftpPlugin {
+            shared: Arc::clone(&shared),
+        }),
+        Box::new(SftpUiPlugin {
+            shared,
+            ui_refresh_task: None,
+        }),
+    )
+}
+
+/// Zero-UI lifecycle plugin owning manifest, commands, i18n bundles, and session hooks.
+pub struct SftpPlugin {
+    shared: Arc<SftpSharedState>,
+}
+
+impl SftpPlugin {
+    pub fn with_shared(shared: Arc<SftpSharedState>) -> Self {
+        Self { shared }
+    }
+
+    pub fn shared(&self) -> &Arc<SftpSharedState> {
+        &self.shared
+    }
+}
+
+impl PawshPlugin for SftpPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: PluginId::from(PLUGIN_ID),
+            name: "SFTP File Transfer",
+            version: env!("CARGO_PKG_VERSION"),
+            description: "Dual-pane SFTP file manager and transfer queue supporting both live SSH session binding and standalone tabs/windows.",
+            author: "Pawsh",
+            category: PluginCategory::Transport,
+            capabilities: CAPABILITIES,
+            optional_dependencies: &["pawsh.ssh"],
+            enabled_by_default: true,
+        }
+    }
+
+    fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(SFTP_BUNDLES);
+        Ok(())
+    }
+
+    fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        self.shared.activate(ctx.raw_config(), Some(ctx.services()));
+        ctx.subscribe_hooks(
+            HookFlags::ON_SESSION_OPENED
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_ACTIVE_PANE_CHANGED
+                | HookFlags::ON_LOCALE_CHANGED,
+        )?;
+        ctx.register_command(
+            CommandSpec::new(CMD_TOGGLE_DRAWER, PLUGIN_ID, "Toggle SFTP Drawer (Bound)")
+                .with_description(
+                    "Show or hide the right-docked SFTP browser bound to the active SSH session",
+                )
+                .with_category("SFTP")
+                .with_icon(IconName::Folder.asset_path())
+                .with_keybinding(KeybindingSpec::new("cmd-shift-e", "ctrl-shift-e"))
+                .with_shortcut_hints("⌘⇧E", "Ctrl+Shift+E"),
+        )?;
+        ctx.register_command(
+            CommandSpec::new(CMD_OPEN_TAB, PLUGIN_ID, "Open SFTP Tab")
+                .with_description("Open a dual-pane SFTP file manager tab (bound or standalone)")
+                .with_category("SFTP")
+                .with_icon(IconName::Folder.asset_path()),
+        )?;
+        ctx.register_command(
+            CommandSpec::new(CMD_OPEN_WINDOW, PLUGIN_ID, "Open Standalone SFTP Window")
+                .with_description("Open an independent SFTP file transfer window")
+                .with_category("SFTP")
+                .with_icon(IconName::Maximize.asset_path()),
+        )?;
+        Ok(())
+    }
+
+    fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
+        self.shared.deactivate();
+        Ok(())
+    }
+
+    fn on_config_changed(&mut self, config: &toml::Value) {
+        self.shared.set_config(SftpConfig::from_toml(Some(config)));
+    }
+
+    fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+        match event {
+            HostEvent::SessionClosed { session_id } => {
+                self.shared.handle_session_closed(*session_id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            HostEvent::SessionOpened { .. }
+            | HostEvent::ActivePaneChanged(_)
+            | HostEvent::LocaleChanged(_) => {
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// GPUI 0.3 UI companion plugin for `pawsh.sftp`.
+pub struct SftpUiPlugin {
+    shared: Arc<SftpSharedState>,
+    ui_refresh_task: Option<Task<()>>,
+}
+
+impl SftpUiPlugin {
+    pub fn with_shared(shared: Arc<SftpSharedState>) -> Self {
+        Self {
+            shared,
+            ui_refresh_task: None,
+        }
+    }
+
+    pub fn shared(&self) -> &Arc<SftpSharedState> {
+        &self.shared
+    }
+
+    fn save_config_action(cfg: &SftpConfig) -> HostAction {
+        HostAction::SavePluginConfig {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            config: cfg.to_toml(),
+        }
+    }
+
+    /// Pure message handler callable both from GPUI `handle_message` and headless unit tests.
+    pub fn process_message(&self, msg: SftpUiMsg) -> Vec<HostAction> {
+        match msg {
+            SftpUiMsg::ToggleDrawer => {
+                let next = !self.shared.is_drawer_open();
+                self.shared.set_drawer_open(next);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetDrawerOpen(open) => {
+                self.shared.set_drawer_open(open);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleQueueExpanded => {
+                self.shared.toggle_queue_expanded();
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleFollowActiveSsh(key) => {
+                let cfg = self.shared.toggle_follow_active_ssh(key);
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleShowHidden(key) => {
+                let cfg = self.shared.toggle_show_hidden(key);
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetSort(key, col) => {
+                let cfg = self.shared.set_sort(key, col);
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::FocusInput {
+                key,
+                input,
+                initial,
+            } => {
+                self.shared.focus_input(key, &input, initial);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CancelInput(key) => {
+                self.shared.cancel_input(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SubmitInput(key) => {
+                self.shared.submit_input(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::AttachBoundSession { key, session_id } => {
+                self.shared.spawn_attach_bound(key, session_id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ConnectStandaloneProfile { key, profile } => {
+                self.shared.spawn_connect_standalone(key, *profile);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ConnectQuickTarget { key, raw } => {
+                self.shared.connect_quick_target(key, &raw);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::Disconnect(key) => {
+                self.shared.disconnect_instance(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RefreshRemote(key) => {
+                self.shared.spawn_refresh_remote(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::NavigateRemote { key, path } => {
+                self.shared.spawn_navigate_remote(key, &path);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RemoteUp(key) => {
+                let snap = self.shared.ensure_instance(key);
+                let parent = remote_parent_path(&snap.remote_dir);
+                self.shared.spawn_navigate_remote(key, &parent);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RemoteHome(key) => {
+                let snap = self.shared.ensure_instance(key);
+                self.shared.spawn_navigate_remote(key, &snap.remote_home);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SelectRemote { key, path } => {
+                self.shared.select_remote(key, path);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RefreshLocal(key) => {
+                self.shared.spawn_refresh_local(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::NavigateLocal { key, path } => {
+                self.shared.navigate_local(key, path);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::LocalUp(key) => {
+                let snap = self.shared.ensure_instance(key);
+                if let Some(parent) = snap.local_dir.parent() {
+                    self.shared.navigate_local(key, parent.to_path_buf());
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::LocalHome(key) => {
+                let home = self.shared.config().initial_local_dir();
+                self.shared.navigate_local(key, home);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SelectLocal { key, path } => {
+                self.shared.select_local(key, path);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::UploadSelected(key) => {
+                let snap = self.shared.ensure_instance(key);
+                if let Some(local_path) = snap.selected_local {
+                    self.shared.spawn_upload(key, local_path);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::UploadPath { key, local_path } => {
+                self.shared.spawn_upload(key, local_path);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::DownloadSelected(key) => {
+                let snap = self.shared.ensure_instance(key);
+                if let Some(entry) = snap.selected_remote_entry().cloned() {
+                    self.shared.spawn_download(key, entry);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::DownloadEntry { key, entry } => {
+                self.shared.spawn_download(key, entry);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RequestDelete { key, entry } => {
+                self.shared.request_delete(key, entry);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CancelDelete(key) => {
+                self.shared.cancel_delete(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ConfirmDelete(key) => {
+                let snap = self.shared.ensure_instance(key);
+                if let Some(entry) = snap.pending_delete {
+                    self.shared.spawn_delete(key, entry);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CancelTransfer(id) => {
+                self.shared.transfers.cancel(id);
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ClearFinishedTransfers => {
+                self.shared.transfers.clear_finished();
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ClearBanner(key) => {
+                self.shared.clear_banner(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenStandaloneTab => vec![HostAction::OpenPluginTab {
+                plugin_id: PluginId::from(PLUGIN_ID),
+                view_id: VIEW_ID_SFTP.to_string(),
+                title: pawsh_core::t("sftp.title").into_owned(),
+                icon_path: Some(IconName::Folder.asset_path().to_string()),
+                bound_session: None,
+            }],
+            SftpUiMsg::OpenStandaloneWindow => vec![HostAction::OpenPluginWindow {
+                plugin_id: PluginId::from(PLUGIN_ID),
+                view_id: VIEW_ID_SFTP.to_string(),
+                title: pawsh_core::t("sftp.title").into_owned(),
+                bound_session: None,
+                width: 1080.0,
+                height: 700.0,
+            }],
+            SftpUiMsg::OpenBoundTab(session_opt) => {
+                let sid = session_opt.or_else(|| self.shared.last_active_ssh_session());
+                let title = sid
+                    .and_then(|id| self.shared.session_registry().get(id)).map_or_else(|| pawsh_core::t("sftp.title").into_owned(), |l| format!("SFTP · {}", l.profile().display_name()));
+                vec![HostAction::OpenPluginTab {
+                    plugin_id: PluginId::from(PLUGIN_ID),
+                    view_id: VIEW_ID_SFTP.to_string(),
+                    title,
+                    icon_path: Some(IconName::Folder.asset_path().to_string()),
+                    bound_session: sid,
+                }]
+            }
+            SftpUiMsg::DockBoundSession(session_opt) => {
+                self.shared.set_drawer_open(true);
+                if let Some(sid) = session_opt.or_else(|| self.shared.last_active_ssh_session()) {
+                    self.shared
+                        .spawn_attach_bound(SftpInstanceKey::BoundDrawer, sid);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+        }
+    }
+
+    /// Pure command handler usable without a live GPUI window.
+    pub fn dispatch_command(
+        &self,
+        command_id: &CommandId,
+        active_session: Option<SessionId>,
+    ) -> Vec<HostAction> {
+        match command_id.as_str() {
+            CMD_TOGGLE_DRAWER => self.process_message(SftpUiMsg::ToggleDrawer),
+            CMD_OPEN_TAB => self.process_message(SftpUiMsg::OpenBoundTab(active_session)),
+            CMD_OPEN_WINDOW => self.process_message(SftpUiMsg::OpenStandaloneWindow),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Pure keyboard handler usable from both GPUI `handle_key_down` and headless unit tests.
+    pub fn process_key_down(&self, keystroke: &Keystroke) -> Option<Vec<HostAction>> {
+        let (key, _input) = self.shared.focused_input()?;
+        match keystroke.key.as_str() {
+            "enter" => {
+                self.shared.submit_input(key);
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            "escape" => {
+                self.shared.cancel_input(key);
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            "backspace" => {
+                self.shared.edit_focused_input(InputEditOp::Backspace);
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                self.shared.edit_focused_input(InputEditOp::Clear);
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            _ if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                // Allow host/window shortcuts such as Ctrl+V / Cmd+V (`PasteClipboard` -> `handle_paste`)
+                // and window-close shortcuts to dispatch normally without being swallowed.
+                None
+            }
+            _ => {
+                if !keystroke.modifiers.alt
+                    && let Some(ref ch) = keystroke.key_char
+                    && !ch.is_empty()
+                    && !ch.chars().all(char::is_control)
+                {
+                    self.shared
+                        .edit_focused_input(InputEditOp::Insert(ch.clone()));
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                // Consume non-shortcut keystrokes while an SFTP text input has focus.
+                Some(Vec::new())
+            }
+        }
+    }
+}
+
+fn is_sftp_tab_active(view: &WorkspaceRenderView<'_>) -> bool {
+    view.tabs
+        .iter()
+        .any(|tab| tab.is_active && tab.transport_id == PLUGIN_ID)
+}
+
+impl SftpUiPlugin {
+    fn ensure_input_context_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return false;
+        }
+        let Some((key, _)) = self.shared.focused_input() else {
+            return false;
+        };
+        match key {
+            SftpInstanceKey::BoundDrawer => {
+                if !self.shared.is_drawer_open() {
+                    self.shared.cancel_input(key);
+                    return false;
+                }
+                true
+            }
+            SftpInstanceKey::BoundTab(_) => {
+                if !is_sftp_tab_active(view) {
+                    self.shared.cancel_input(key);
+                    return false;
+                }
+                true
+            }
+            SftpInstanceKey::Standalone => true,
+        }
+    }
+}
+
+impl UiPlugin for SftpUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        CAPABILITIES
+    }
+
+    fn priority(&self) -> i32 {
+        45
+    }
+
+    fn on_activate(
+        &mut self,
+        config: Option<&toml::Value>,
+        _config_root: &Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        if !self.shared.is_active() {
+            self.shared.activate(config, None);
+        }
+
+        // Revision-gated background repaint loop: zero redraws when idle, responsive during transfers.
+        let shared = Arc::clone(&self.shared);
+        self.ui_refresh_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+            let mut last_rev = shared.revision();
+            loop {
+                let interval = if shared.transfers.active_count() > 0 {
+                    Duration::from_millis(100)
+                } else {
+                    Duration::from_millis(300)
+                };
+                cx.background_executor().timer(interval).await;
+                if !shared.is_active() {
+                    break;
+                }
+                let cur = shared.revision();
+                if cur != last_rev {
+                    last_rev = cur;
+                    // Refresh ALL open windows so standalone SFTP OS windows (`PluginWindowView`)
+                    // repaint live alongside the main workbench drawer/tab.
+                    if cx.update(|_window, app| app.refresh_windows()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }));
+
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.ui_refresh_task = None;
+        self.shared.deactivate();
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        match event {
+            HostEvent::SessionClosed { session_id } => {
+                self.shared.handle_session_closed(*session_id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            HostEvent::ActiveTabChanged(_) => {
+                if let Some((key @ SftpInstanceKey::BoundTab(_), _)) = self.shared.focused_input() {
+                    self.shared.cancel_input(key);
+                }
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            HostEvent::ActivePaneChanged(_) => {
+                if let Some((key, _)) = self.shared.focused_input()
+                    && !matches!(key, SftpInstanceKey::Standalone)
+                {
+                    self.shared.cancel_input(key);
+                }
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            HostEvent::SessionOpened { .. } | HostEvent::LocaleChanged(_) => {
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        self.shared.sync_services(view.services);
+        let active_sid = view
+            .active_session
+            .map(|s| s.id)
+            .filter(|sid| self.shared.session_registry().get(*sid).is_some());
+        self.dispatch_command(command_id, active_sid)
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        let Ok(action) = msg.downcast::<SftpUiMsg>() else {
+            return Vec::new();
+        };
+        self.process_message(*action)
+    }
+
+    fn handle_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        if !self.ensure_input_context_active(view) {
+            return None;
+        }
+        self.process_key_down(keystroke)
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if !self.ensure_input_context_active(view) {
+            return None;
+        }
+        self.shared.focused_input()?;
+        self.shared
+            .edit_focused_input(InputEditOp::Insert(text.to_string()));
+        Some(vec![HostAction::NotifyPluginUi])
+    }
+
+    fn render_titlebar_slot(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if slot != TitlebarSlot::Right || !self.shared.is_active() {
+            return Vec::new();
+        }
+        let theme = view.theme.as_ref();
+        let open = self.shared.is_drawer_open();
+        let active_transfers = self.shared.transfers.active_count();
+        let fg = if open || active_transfers > 0 {
+            theme.accent
+        } else {
+            theme.text_muted
+        };
+        let bg = if open {
+            theme.accent_subtle_bg
+        } else {
+            gpui::transparent_black()
+        };
+        let hover_bg = theme.control_hover_bg;
+        let sink_click = Rc::clone(sink);
+
+        let mut btn = div()
+            .id("sftp-titlebar-toggle")
+            .h(px(26.0))
+            .px(px(7.0))
+            .rounded(px(6.0))
+            .bg(bg)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                sink_click(
+                    HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
+                    window,
+                    cx,
+                );
+            })
+            .child(render_icon(IconName::Folder, ICON_TOOLBAR - 1.0, fg).flex_shrink_0());
+
+        if active_transfers > 0 {
+            btn = btn.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.accent)
+                    .whitespace_nowrap()
+                    .child(SharedString::from(active_transfers.to_string())),
+            );
+        }
+
+        vec![btn.into_any_element()]
+    }
+
+    fn render_right_drawer(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        _window: &Window,
+        sink: &HostActionSink,
+    ) -> Option<SidebarRenderOutput> {
+        if !self.shared.is_active() || !self.shared.is_drawer_open() {
+            return None;
+        }
+        self.shared.sync_services(view.services);
+        let active_sid = view.active_session.map(|s| s.id);
+        self.shared
+            .sync_bound_session_from_view(SftpInstanceKey::BoundDrawer, active_sid);
+
+        let snap = self.shared.snapshot_instance(SftpInstanceKey::BoundDrawer);
+        let transfers = self.shared.transfers.snapshot();
+        let queue_expanded = self.shared.is_queue_expanded();
+        let live_sessions = self.shared.live_ssh_sessions();
+        let saved_profiles = self.shared.saved_profiles();
+        let width_px = self.shared.config().drawer_width_px;
+
+        let element = view::render_drawer(
+            &snap,
+            &transfers,
+            queue_expanded,
+            &live_sessions,
+            &saved_profiles,
+            width_px,
+            view,
+            sink,
+        );
+        Some(SidebarRenderOutput {
+            element,
+            is_animating: false,
+        })
+    }
+
+    fn render_workspace_view(
+        &self,
+        view_id: &str,
+        bound_session: Option<SessionId>,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if !self.shared.is_active() || view_id != VIEW_ID_SFTP {
+            return None;
+        }
+        self.shared.sync_services(view.services);
+        let key = match bound_session {
+            Some(sid) => SftpInstanceKey::BoundTab(sid),
+            None => SftpInstanceKey::Standalone,
+        };
+        self.shared.sync_bound_session_from_view(key, bound_session);
+
+        let snap = self.shared.snapshot_instance(key);
+        let transfers = self.shared.transfers.snapshot();
+        let queue_expanded = self.shared.is_queue_expanded();
+        let live_sessions = self.shared.live_ssh_sessions();
+        let saved_profiles = self.shared.saved_profiles();
+
+        Some(view::render_workspace_view(
+            &snap,
+            &transfers,
+            queue_expanded,
+            &live_sessions,
+            &saved_profiles,
+            view,
+            sink,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::Locale;
+    use pawsh_plugin_api::PluginHost;
+    use pawsh_ssh::{SftpDirEntry, SftpFileKind, SftpMetadata, SshSessionRegistry, TransferProgress};
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    #[test]
+    fn i18n_en_and_zh_cn_bundles_have_exact_key_parity() {
+        let en_keys: HashSet<&str> = SFTP_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: HashSet<&str> = SFTP_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
+        assert_eq!(en_keys.len(), SFTP_BUNDLE_EN.entries.len());
+        assert_eq!(zh_keys.len(), SFTP_BUNDLE_ZH_CN.entries.len());
+        assert_eq!(en_keys, zh_keys);
+        for (_, v) in SFTP_BUNDLE_EN.entries.iter().chain(SFTP_BUNDLE_ZH_CN.entries) {
+            assert_ne!(v.trim(), "");
+        }
+
+        let cmd_en: HashSet<&str> = SFTP_CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let cmd_zh: HashSet<&str> = SFTP_CMD_BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(cmd_en, cmd_zh);
+    }
+
+    #[test]
+    fn remote_paths_permissions_and_quick_connect_helpers_work_accurately() {
+        assert_eq!(normalize_remote_path(""), "/");
+        assert_eq!(normalize_remote_path("/var//log/../www/"), "/var/www");
+        assert_eq!(remote_parent_path("/var/www/app"), "/var/www");
+        assert_eq!(remote_parent_path("/var"), "/");
+        assert_eq!(remote_parent_path("/"), "/");
+
+        let crumbs = remote_breadcrumbs("/srv/app/logs");
+        assert_eq!(
+            crumbs,
+            vec![
+                ("/".into(), "/".into()),
+                ("srv".into(), "/srv".into()),
+                ("app".into(), "/srv/app".into()),
+                ("logs".into(), "/srv/app/logs".into()),
+            ]
+        );
+
+        assert_eq!(format_permissions_rwx(0o755), "rwxr-xr-x");
+        assert_eq!(format_permissions_rwx(0o600), "rw-------");
+        assert_eq!(format_permissions_octal(0o644), "0644");
+        assert_eq!(parse_octal_mode("755"), Some(0o755));
+        assert_eq!(parse_octal_mode("0o0644"), Some(0o644));
+        assert_eq!(parse_octal_mode("999"), None);
+        assert_eq!(parse_octal_mode(""), None);
+
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2_048), "2.0 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+
+        let p1 = parse_quick_connect_target("deploy@prod.example.com:2222").unwrap();
+        assert_eq!(p1.username, "deploy");
+        assert_eq!(p1.host, "prod.example.com");
+        assert_eq!(p1.port, 2222);
+
+        let p2 = parse_quick_connect_target("sftp://ops@[::1]:2200").unwrap();
+        assert_eq!(p2.username, "ops");
+        assert_eq!(p2.host, "::1");
+        assert_eq!(p2.port, 2200);
+
+        assert!(parse_quick_connect_target("").is_err());
+        assert!(parse_quick_connect_target("user@host:0").is_err());
+    }
+
+    #[test]
+    fn transfer_queue_tracks_progress_cancellation_and_clear_finished() {
+        let q = TransferQueue::new();
+        let (id1, tok1) = q.enqueue(
+            TransferDirection::Upload,
+            "archive.tar.gz",
+            PathBuf::from("/tmp/archive.tar.gz"),
+            "/srv/archive.tar.gz",
+            1000,
+        );
+        let (id2, tok2) = q.enqueue(
+            TransferDirection::Download,
+            "db.sql",
+            PathBuf::from("/tmp/db.sql"),
+            "/srv/db.sql",
+            2000,
+        );
+        assert_eq!(q.active_count(), 2);
+
+        q.update_progress(
+            id1,
+            &TransferProgress {
+                bytes_transferred: 500,
+                total_bytes: 1000,
+                current_item: "archive.tar.gz".into(),
+                items_completed: 0,
+                items_total: 1,
+            },
+        );
+        let snap = q.snapshot();
+        let item1 = snap.iter().find(|i| i.id == id1).unwrap();
+        assert!((item1.fraction() - 0.5).abs() < 1e-4);
+
+        assert!(q.cancel(id1));
+        assert!(tok1.is_cancelled());
+        assert!(!tok2.is_cancelled());
+        assert_eq!(q.active_count(), 1);
+
+        q.mark_completed(id2, 2000);
+        assert_eq!(q.active_count(), 0);
+
+        q.clear_finished();
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn dual_bound_and_standalone_instances_stay_isolated_and_sort_accurately() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let shared = Arc::new(SftpSharedState::with_session_registry(reg));
+        let sid = SessionId::new();
+
+        let k_drawer = SftpInstanceKey::BoundDrawer;
+        let k_tab = SftpInstanceKey::BoundTab(sid);
+        let k_standalone = SftpInstanceKey::Standalone;
+
+        let _ = shared.ensure_instance(k_drawer);
+        let _ = shared.ensure_instance(k_tab);
+        let _ = shared.ensure_instance(k_standalone);
+
+        shared.focus_input(
+            k_standalone,
+            &SftpActiveInput::QuickConnect,
+            "alice@box".to_string(),
+        );
+        assert_eq!(
+            shared.focused_input(),
+            Some((k_standalone, SftpActiveInput::QuickConnect))
+        );
+        shared.edit_focused_input(InputEditOp::Insert(":2222".into()));
+        let standalone_snap = shared.ensure_instance(k_standalone);
+        assert_eq!(standalone_snap.quick_connect_draft, "alice@box:2222");
+        assert_eq!(shared.ensure_instance(k_drawer).quick_connect_draft, "");
+
+        // Sorting & hidden filtering check on SftpInstanceSnapshot
+        let mut snap = shared.ensure_instance(k_tab);
+        snap.show_hidden = false;
+        snap.sort_column = SortColumn::Size;
+        snap.sort_ascending = false;
+        snap.remote_entries = vec![
+            SftpDirEntry {
+                name: ".env".into(),
+                path: "/.env".into(),
+                longname: String::new(),
+                metadata: SftpMetadata {
+                    kind: SftpFileKind::File,
+                    size: 9999,
+                    permissions: 0o600,
+                    uid: None,
+                    gid: None,
+                    mtime: None,
+                    atime: None,
+                },
+            },
+            SftpDirEntry {
+                name: "small.txt".into(),
+                path: "/small.txt".into(),
+                longname: String::new(),
+                metadata: SftpMetadata {
+                    kind: SftpFileKind::File,
+                    size: 10,
+                    permissions: 0o644,
+                    uid: None,
+                    gid: None,
+                    mtime: None,
+                    atime: None,
+                },
+            },
+            SftpDirEntry {
+                name: "big.bin".into(),
+                path: "/big.bin".into(),
+                longname: String::new(),
+                metadata: SftpMetadata {
+                    kind: SftpFileKind::File,
+                    size: 500,
+                    permissions: 0o644,
+                    uid: None,
+                    gid: None,
+                    mtime: None,
+                    atime: None,
+                },
+            },
+            SftpDirEntry {
+                name: "dir".into(),
+                path: "/dir".into(),
+                longname: String::new(),
+                metadata: SftpMetadata {
+                    kind: SftpFileKind::Directory,
+                    size: 0,
+                    permissions: 0o755,
+                    uid: None,
+                    gid: None,
+                    mtime: None,
+                    atime: None,
+                },
+            },
+        ];
+
+        let visible: Vec<&str> = snap
+            .visible_remote_entries()
+            .into_iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        // Directories always first, hidden filtered out, files sorted descending by size.
+        assert_eq!(visible, vec!["dir", "big.bin", "small.txt"]);
+    }
+
+    #[test]
+    fn lifecycle_registers_commands_translations_and_dispatches_bound_and_standalone_views() {
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let domain = SftpPlugin::with_shared(Arc::clone(&shared));
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+
+        let mut host = PluginHost::new();
+        let id = host.register(Box::new(domain)).unwrap();
+        assert_eq!(id.as_str(), PLUGIN_ID);
+
+        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        assert!(host.is_active(&id));
+        assert!(host.commands().get(&CommandId::from(CMD_TOGGLE_DRAWER)).is_some());
+        assert!(host.commands().get(&CommandId::from(CMD_OPEN_TAB)).is_some());
+        assert!(host.commands().get(&CommandId::from(CMD_OPEN_WINDOW)).is_some());
+
+        assert_eq!(host.i18n().t("sftp.title"), "SFTP Files");
+        host.i18n().set_locale(Locale::ZhCn);
+        assert_eq!(host.i18n().t("sftp.title"), "SFTP 文件");
+
+        let sid = SessionId::new();
+        let tab_actions = ui.dispatch_command(&CommandId::from(CMD_OPEN_TAB), Some(sid));
+        assert!(matches!(
+            tab_actions.first(),
+            Some(HostAction::OpenPluginTab {
+                view_id,
+                bound_session: Some(bound),
+                ..
+            }) if view_id == VIEW_ID_SFTP && *bound == sid
+        ));
+
+        let win_actions = ui.dispatch_command(&CommandId::from(CMD_OPEN_WINDOW), None);
+        assert!(matches!(
+            win_actions.first(),
+            Some(HostAction::OpenPluginWindow {
+                view_id,
+                bound_session: None,
+                width,
+                height,
+                ..
+            }) if view_id == VIEW_ID_SFTP
+                && (*width - 1080.0).abs() < f32::EPSILON
+                && (*height - 700.0).abs() < f32::EPSILON
+        ));
+
+        let cfg = SftpConfig {
+            show_hidden: true,
+            follow_active_ssh: false,
+            drawer_width_px: 440,
+            default_local_dir: None,
+            sort_column: SortColumn::Modified,
+            sort_ascending: false,
+        };
+        assert_eq!(SftpConfig::from_toml(Some(&cfg.to_toml())), cfg);
+
+        host.deactivate_plugin(&id).unwrap();
+        assert_eq!(host.commands().all(), []);
+        assert!(host.hook_mask().is_empty());
+    }
+
+    #[tokio::test]
+    async fn async_local_directory_refresh_populates_entries_without_blocking() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pawsh-sftp-local-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("hello.txt"), b"hello sftp").unwrap();
+
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.navigate_local(SftpInstanceKey::Standalone, dir.clone());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut names = Vec::new();
+        while tokio::time::Instant::now() < deadline {
+            let snap = shared.ensure_instance(SftpInstanceKey::Standalone);
+            if !snap.local_loading && !snap.local_entries.is_empty() {
+                names = snap
+                    .visible_local_entries()
+                    .into_iter()
+                    .map(|e| e.name.clone())
+                    .collect();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(names, vec!["sub".to_string(), "hello.txt".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_messages_toggle_follow_hidden_sort_and_search_filter() {
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::BoundDrawer;
+
+        let actions = ui.process_message(SftpUiMsg::ToggleFollowActiveSsh(key));
+        assert!(!shared.ensure_instance(key).follow_active_ssh);
+        assert!(matches!(
+            actions.first(),
+            Some(HostAction::SavePluginConfig { .. })
+        ));
+
+        let _ = ui.process_message(SftpUiMsg::ToggleShowHidden(key));
+        assert!(shared.ensure_instance(key).show_hidden);
+
+        let _ = ui.process_message(SftpUiMsg::SetSort(key, SortColumn::Size));
+        assert_eq!(shared.ensure_instance(key).sort_column, SortColumn::Size);
+        assert!(shared.ensure_instance(key).sort_ascending);
+        let _ = ui.process_message(SftpUiMsg::SetSort(key, SortColumn::Size));
+        assert!(!shared.ensure_instance(key).sort_ascending);
+
+        let _ = ui.process_message(SftpUiMsg::FocusInput {
+            key,
+            input: SftpActiveInput::SearchFilter,
+            initial: String::new(),
+        });
+        shared.edit_focused_input(InputEditOp::Insert("nginx".into()));
+        assert_eq!(shared.ensure_instance(key).search_query, "nginx");
+        let _ = ui.process_message(SftpUiMsg::SubmitInput(key));
+        assert!(shared.focused_input().is_none());
+    }
+
+    #[test]
+    fn bound_disconnect_and_error_suppress_auto_reattach_and_unsafe_download_rejected() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let sid = SessionId::new();
+        let profile = pawsh_ssh::SshProfile::new("prod", "10.0.0.1", "ops");
+        let live = pawsh_ssh::LiveSshSession::new_detached(sid, Arc::new(profile));
+        reg.register(live);
+
+        let shared = Arc::new(SftpSharedState::with_session_registry(reg));
+        let key = SftpInstanceKey::BoundTab(sid);
+        let _ = shared.ensure_instance(key);
+        assert!(shared.needs_bound_attach(key, sid));
+
+        // Explicit disconnect sets suppression so sync_bound_session_from_view does not auto-reattach.
+        shared.disconnect_instance(key);
+        assert!(!shared.needs_bound_attach(key, sid));
+        let rev_after_disconnect = shared.revision();
+        shared.sync_bound_session_from_view(key, Some(sid));
+        assert_eq!(shared.revision(), rev_after_disconnect);
+        assert_eq!(
+            shared.ensure_instance(key).connection,
+            SftpConnectionState::Disconnected
+        );
+
+        // Switching to a different SSH session re-allows attachment cleanly.
+        let sid_other = SessionId::new();
+        assert!(shared.needs_bound_attach(key, sid_other));
+
+        // Error state on a bound session suppresses infinite retry storms for that same session.
+        shared.set_bound_error_for_test(key, sid, "subsystem denied");
+        assert!(!shared.needs_bound_attach(key, sid));
+        assert!(shared.needs_bound_attach(key, sid_other));
+
+        // Malicious entry name with path traversal is rejected before queuing any download.
+        let evil_entry = SftpDirEntry {
+            name: "../pwned".to_string(),
+            path: "/tmp/../pwned".to_string(),
+            longname: "-rw-r--r-- 1 ops ops 10 Jan 1 00:00 ../pwned".to_string(),
+            metadata: SftpMetadata {
+                kind: SftpFileKind::File,
+                size: 10,
+                permissions: 0o644,
+                uid: None,
+                gid: None,
+                mtime: None,
+                atime: None,
+            },
+        };
+        shared.spawn_download(key, evil_entry);
+        assert!(shared.transfers.snapshot().is_empty());
+        let banner = shared
+            .ensure_instance(key)
+            .status_banner
+            .expect("unsafe entry name must surface an error banner");
+        assert!(banner.0);
+        assert!(banner.1.contains("unsafe SFTP entry"));
+
+        // Ctrl+V / Cmd+V must NOT be swallowed by `process_key_down` so `PasteClipboard` -> `handle_paste` runs.
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let _ = ui.process_message(SftpUiMsg::FocusInput {
+            key: SftpInstanceKey::Standalone,
+            input: SftpActiveInput::QuickConnect,
+            initial: String::new(),
+        });
+        let ctrl_v = Keystroke::parse("ctrl-v").unwrap();
+        assert!(ui.process_key_down(&ctrl_v).is_none());
+        let cmd_v = Keystroke::parse("cmd-v").unwrap();
+        assert!(ui.process_key_down(&cmd_v).is_none());
+        // Ctrl+U still clears the focused input.
+        shared.edit_focused_input(InputEditOp::Insert("ops@prod".into()));
+        let ctrl_u = Keystroke::parse("ctrl-u").unwrap();
+        assert!(ui.process_key_down(&ctrl_u).is_some());
+        assert_eq!(shared.ensure_instance(SftpInstanceKey::Standalone).quick_connect_draft, "");
+    }
+}
