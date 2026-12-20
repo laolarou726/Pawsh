@@ -99,6 +99,9 @@ pub struct TerminalCanvas {
     on_resize: Option<Rc<dyn Fn(TerminalSize)>>,
     watermark: Option<(SharedString, Hsla)>,
     scrollbar_right_inset: f32,
+    scrollbar_opacity: f32,
+    scrollbar_width: f32,
+    scrollbar_emphasized: bool,
     on_selection_end: Option<SelectionEndCallback>,
 }
 
@@ -132,6 +135,9 @@ impl TerminalCanvas {
             on_resize: None,
             watermark: None,
             scrollbar_right_inset: 0.0,
+            scrollbar_opacity: 1.0,
+            scrollbar_width: 5.0,
+            scrollbar_emphasized: false,
             on_selection_end: None,
         }
     }
@@ -168,6 +174,21 @@ impl TerminalCanvas {
 
     pub const fn scrollbar_right_inset(mut self, inset_px: f32) -> Self {
         self.scrollbar_right_inset = inset_px.max(0.0);
+        self
+    }
+
+    pub const fn scrollbar_opacity(mut self, opacity: f32) -> Self {
+        self.scrollbar_opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    pub const fn scrollbar_width(mut self, width_px: f32) -> Self {
+        self.scrollbar_width = width_px.clamp(3.0, 9.0);
+        self
+    }
+
+    pub const fn scrollbar_emphasized(mut self, emphasized: bool) -> Self {
+        self.scrollbar_emphasized = emphasized;
         self
     }
 
@@ -315,6 +336,9 @@ impl Element for TerminalCanvas {
             &self.theme,
             bounds,
             self.scrollbar_right_inset,
+            self.scrollbar_opacity,
+            self.scrollbar_width,
+            self.scrollbar_emphasized,
         );
 
         let watermark = self.watermark.as_ref().and_then(|(text, color)| {
@@ -725,8 +749,16 @@ fn build_scrollbar_quad(
     theme: &ResolvedTheme,
     bounds: Bounds<Pixels>,
     right_inset_px: f32,
+    opacity: f32,
+    width_px: f32,
+    emphasized: bool,
 ) -> Option<PaintQuad> {
     if snapshot.history_size == 0 && snapshot.display_offset == 0 {
+        return None;
+    }
+
+    let alpha = opacity.clamp(0.0, 1.0);
+    if alpha <= 0.01 {
         return None;
     }
 
@@ -742,20 +774,23 @@ fn build_scrollbar_quad(
     let thumb_y =
         Into::<f32>::into(bounds.origin.y) + track_pad + scroll_fraction * (track_h - thumb_h);
 
-    let thumb_w = if snapshot.display_offset > 0 {
-        6.0
-    } else {
-        4.0
-    };
+    let thumb_w = width_px.clamp(3.0, 9.0);
     let thumb_x = Into::<f32>::into(bounds.origin.x) + Into::<f32>::into(bounds.size.width)
         - thumb_w
         - 3.0
         - right_inset_px;
-    let thumb_color = if snapshot.display_offset > 0 {
-        theme.scrollbar_thumb_hover
+
+    let emphasis_t = if emphasized || snapshot.display_offset > 0 {
+        1.0
     } else {
-        theme.scrollbar_thumb
+        ((thumb_w - 4.0) / 3.0).clamp(0.0, 1.0)
     };
+    let mut thumb_color = pawsh_motion::lerp_hsla(
+        theme.scrollbar_thumb,
+        theme.scrollbar_thumb_hover,
+        emphasis_t,
+    );
+    thumb_color.a *= alpha;
 
     let mut quad = fill(
         Bounds::new(

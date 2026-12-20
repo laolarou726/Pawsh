@@ -44,21 +44,18 @@ impl PawshWorkbench {
             && !ks.modifiers.alt
             && !ks.modifiers.platform
         {
-            if self.state.active_popover.take().is_some() {
-                self.sync_pane_scroll_suppression(cx);
+            if self.state.active_popover.is_some() {
+                self.set_active_popover(None, cx);
                 cx.notify();
                 return;
             }
-            if self.state.active_overlay.take().is_some() {
-                self.sync_pane_scroll_suppression(cx);
+            if self.state.active_overlay.is_some() {
+                self.set_active_overlay(None, cx);
                 cx.notify();
                 return;
             }
             if self.state.settings_open {
-                self.state.settings_open = false;
-                self.settings_motion.set_open(false);
-                self.state.terminal_ui.font_input_focused = false;
-                self.sync_pane_scroll_suppression(cx);
+                self.set_settings_open(false, cx);
                 cx.notify();
                 return;
             }

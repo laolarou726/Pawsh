@@ -4,10 +4,12 @@
 
 use crate::cli::CliLaunchOptions;
 use crate::logging_init::LogRuntime;
+use crate::updater::UpdateManager;
 use gpui::Global;
 use parking_lot::RwLock;
 use pawsh_config::ConfigStore;
 use pawsh_core::{PaneId, SessionId, TabId, WindowId};
+use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{BroadcastTargetInfo, WorkspaceHub};
 use pawsh_term::worker::SessionWorkerHandle;
 use std::collections::HashMap;
@@ -173,9 +175,14 @@ impl WorkspaceHub for WorkspaceHubState {
 pub struct AppSharedContext {
     pub revision: u64,
     pub locale_revision: u64,
+    pub appearance_revision: u64,
+    pub shared_motion_policy: Option<MotionPolicy>,
+    pub ui_reduce_motion: Option<bool>,
+    pub shared_plugin_configs: HashMap<String, toml::Value>,
     pub runtime: Arc<Runtime>,
     pub workspace_hub: Arc<WorkspaceHubState>,
     pub log_runtime: Arc<LogRuntime>,
+    pub updater: Arc<UpdateManager>,
     pub config_store: ConfigStore,
     pub cli_opts: CliLaunchOptions,
 }
@@ -189,6 +196,22 @@ impl AppSharedContext {
 
     pub fn bump_locale_revision(&mut self) {
         self.locale_revision = self.locale_revision.saturating_add(1);
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub fn publish_plugin_config(&mut self, plugin_id: &str, config: toml::Value) {
+        self.shared_plugin_configs
+            .insert(plugin_id.to_string(), config);
+    }
+
+    pub fn bump_appearance_revision(
+        &mut self,
+        motion: MotionPolicy,
+        ui_reduce_motion: Option<bool>,
+    ) {
+        self.shared_motion_policy = Some(motion);
+        self.ui_reduce_motion = ui_reduce_motion;
+        self.appearance_revision = self.appearance_revision.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
     }
 }

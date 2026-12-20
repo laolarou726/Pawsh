@@ -6,25 +6,39 @@ use gpui::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, WindowControlArea, div, px, rgba,
 };
+use pawsh_components::{
+    ButtonVariant, Divider, Icon, IconButton, IconSource, Popover, TabPill, TooltipView,
+};
 use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SplitDirection};
+use pawsh_motion::{
+    MotionChannel, MotionTokens, PopoverEdge, PresencePhase, SpringPreset, with_motion_value,
+};
 use pawsh_plugin_api::{CommandId, HostAction, OverlayId, TitlebarSlot};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
-use pawsh_ui::icons::{
-    ICON_INLINE, ICON_SM, ICON_TOOLBAR, IconName, render_icon, render_icon_path,
-};
+use pawsh_ui::icons::{ICON_INLINE, ICON_SM, ICON_TOOLBAR, IconName, render_icon};
 use pawsh_ui::theme_runtime::{
     GlassTokens, ResolvedTheme, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
-use pawsh_ui::widgets::{overlay_shadow, quiet_icon_button, section_divider};
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 #[cfg(not(target_os = "macos"))]
 use pawsh_ui::window_chrome::NON_MACOS_LEFT_BRAND_INSET;
 use pawsh_ui::window_chrome::{TITLEBAR_HEIGHT, handle_titlebar_drag_mouse_down};
-use pawsh_ui::{HostActionSink, TabSummary, UiExtensionRegistry, WorkspaceRenderView};
+use pawsh_ui::{
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, TabSummary, UiExtensionRegistry,
+    WorkspaceRenderView,
+};
 
 /// Popover ID for Core's local terminal profile switcher dropdown.
 pub const CORE_POPOVER_LOCAL_PROFILES: &str = "pawsh.core.local_profiles";
+
+/// Optional compact update status pill rendered in the titlebar right toolbar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitlebarUpdateBadge {
+    pub label: String,
+    pub ready_to_install: bool,
+    pub downloading: bool,
+}
 
 /// Renders Core's minimal 38px titlebar.
 ///
@@ -34,6 +48,7 @@ pub fn render_core_titlebar(
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &UiExtensionRegistry,
     local_profiles_open: bool,
+    update_badge: Option<&TitlebarUpdateBadge>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
@@ -60,7 +75,12 @@ pub fn render_core_titlebar(
         .relative()
         .on_mouse_down(MouseButton::Left, |ev, window, _| {
             handle_titlebar_drag_mouse_down(ev, window);
-        });
+        })
+        .child(AcrylicBackdrop::new(
+            AcrylicSurfaceKind::DockedPanel,
+            glass.titlebar_bg,
+            &theme.components,
+        ));
 
     // Optional Visual Environment Isolation top-bar color wash (non-interactive; preserves drag areas!).
     if let Some(env) = &env_style
@@ -139,6 +159,19 @@ pub fn render_core_titlebar(
     } else {
         glass.tab_inactive_text
     };
+    let chevron_target = if local_profiles_open { 180.0 } else { 0.0 };
+    let chevron_el = with_motion_value(
+        "titlebar-profile-chevron",
+        div().flex().items_center().justify_center(),
+        chevron_target,
+        view.motion,
+        SpringPreset::Snappy,
+        MotionTokens::DEFAULT.fast,
+        move |wrap, deg| {
+            wrap.child(Icon::new(IconName::ChevronDown, 12.0, menu_icon_fg).rotate_deg(deg))
+        },
+    )
+    .channel(MotionChannel::Control);
     bar = bar.child(
         div()
             .id("titlebar-new-tab-group")
@@ -162,6 +195,16 @@ pub fn render_core_titlebar(
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .tooltip(TooltipView::for_shortcut(
+                        view.i18n.t("core.tooltip.new_local_tab").into_owned(),
+                        if cfg!(target_os = "macos") {
+                            "⌘T"
+                        } else {
+                            "Ctrl+Shift+T"
+                        },
+                        &theme.components,
+                        *view.motion,
+                    ))
                     .hover(move |s| s.bg(plus_hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
@@ -185,6 +228,11 @@ pub fn render_core_titlebar(
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .tooltip(TooltipView::for_text(
+                        view.i18n.t("core.tooltip.terminal_profiles").into_owned(),
+                        &theme.components,
+                        *view.motion,
+                    ))
                     .bg(menu_active_bg)
                     .hover(move |s| s.bg(plus_hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -197,7 +245,7 @@ pub fn render_core_titlebar(
                             cx,
                         );
                     })
-                    .child(render_icon(IconName::ChevronDown, 12.0, menu_icon_fg)),
+                    .child(chevron_el),
             ),
     );
 
@@ -213,25 +261,43 @@ pub fn render_core_titlebar(
             .window_control_area(WindowControlArea::Drag),
     );
 
-    // 5. Right utility toolbar: active plugin right controls + Core Preferences button
+    // 5. Right utility toolbar: active plugin right controls + optional update pill + Core Preferences button
     let right_items = ui_extensions.render_titlebar_slot(TitlebarSlot::Right, view, sink);
-    bar = bar.child(render_right_toolbar(right_items, view, &glass, sink));
+    bar = bar.child(render_right_toolbar(
+        right_items,
+        update_badge,
+        view,
+        &glass,
+        sink,
+    ));
 
     // 6. Platform-specific right window controls (Windows Fluent / Linux CSD)
-    bar = bar.child(render_right_platform_controls(theme, &glass, sink));
+    bar = bar.child(render_right_platform_controls(theme, &glass, view, sink));
 
     bar.into_any_element()
 }
 
 /// Renders the floating local terminal profiles dropdown anchored under the titlebar `+ ▾` button.
+///
+/// Slides smoothly **downward** from the titlebar (`PopoverEdge::Top`) on enter and glides back up
+/// click-through on exit via [`PresencePhase`].
 pub fn render_local_profiles_popover(
     catalog: &LocalProfileCatalog,
     effective_default_id: Option<&str>,
+    presence: (PresencePhase, f32),
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let (phase, progress) = presence;
+    if !phase.is_mounted() {
+        return div().into_any_element();
+    }
+
     let theme = view.theme.as_ref();
+    let comp = &theme.components;
+    let motion = *view.motion;
     let i18n = view.i18n.as_ref();
+    let exiting = phase.is_exiting();
     let hover_bg = theme.control_hover_bg;
     let action_hover_bg = theme.control_active_bg;
 
@@ -276,34 +342,36 @@ pub fn render_local_profiles_popover(
                 .flex()
                 .items_center()
                 .gap(px(2.0))
-                .child(quiet_icon_button(
-                    "profiles-popover-refresh",
-                    IconName::RefreshCw,
-                    ICON_SM,
-                    22.0,
-                    false,
-                    theme,
-                    move |window, cx| {
-                        refresh_sink(
-                            HostAction::InvokeCommand(CommandId::new(
-                                "core.refresh_local_profiles",
-                            )),
-                            window,
-                            cx,
-                        );
-                    },
-                ))
-                .child(quiet_icon_button(
-                    "profiles-popover-close",
-                    IconName::Close,
-                    ICON_SM,
-                    22.0,
-                    false,
-                    theme,
-                    move |window, cx| {
-                        close_sink(HostAction::ClosePopover, window, cx);
-                    },
-                )),
+                .child(
+                    IconButton::new("profiles-popover-refresh", IconName::RefreshCw, comp)
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(22.0)
+                        .icon_size(ICON_SM)
+                        .disabled(exiting)
+                        .tooltip(i18n.t("core.tooltip.refresh_profiles").into_owned())
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            refresh_sink(
+                                HostAction::InvokeCommand(CommandId::new(
+                                    "core.refresh_local_profiles",
+                                )),
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+                .child(
+                    IconButton::new("profiles-popover-close", IconName::Close, comp)
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(22.0)
+                        .icon_size(ICON_SM)
+                        .disabled(exiting)
+                        .tooltip(i18n.t("core.tooltip.close").into_owned())
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            close_sink(HostAction::ClosePopover, window, cx);
+                        }),
+                ),
         );
 
     let mut list = div()
@@ -427,6 +495,12 @@ pub fn render_local_profiles_popover(
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .cursor_pointer()
+                                    .tooltip(TooltipView::for_text(
+                                        i18n.t("core.tooltip.open_in_split").into_owned(),
+                                        comp,
+                                        motion,
+                                    ))
                                     .opacity(0.0)
                                     .group_hover(grp, |s| s.opacity(1.0))
                                     .hover(move |s| s.bg(action_hover_bg))
@@ -455,21 +529,15 @@ pub fn render_local_profiles_popover(
         }
     }
 
-    let card = div()
-        .id("local-profiles-popover")
-        .w(px(popover_w))
-        .p(px(10.0))
-        .rounded(px(10.0))
-        .bg(theme.popover_bg)
-        .border_1()
-        .border_color(theme.subtle_border)
-        .shadow(overlay_shadow(theme))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
+    let popover = Popover::new("local-profiles-popover", comp)
+        .edge(PopoverEdge::Top)
+        .width(popover_w)
+        .padding(10.0)
+        .presence(phase, progress)
+        .motion(motion)
         .child(header)
         .child(list)
-        .child(section_divider(theme))
+        .child(Divider::horizontal(comp))
         .child(
             div()
                 .id("local-profiles-open-settings")
@@ -504,24 +572,25 @@ pub fn render_local_profiles_popover(
                 ),
         );
 
-    let animated =
-        view.motion
-            .wrap_popover_enter("local-profiles-popover-anim", view.reduce_motion, card);
-
     let tab_count = f32::from(u16::try_from(view.tabs.len()).unwrap_or(u16::MAX));
     let max_left = (vp_w - popover_w - 12.0).max(12.0);
     let est_left = (120.0_f32 + tab_count * 140.0).min(max_left);
 
-    div()
+    let mut anchor = div()
         .absolute()
         .top(px(TITLEBAR_HEIGHT + 4.0))
         .left(px(est_left))
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(animated)
-        .into_any_element()
+        .child(popover);
+
+    if !exiting {
+        anchor = anchor
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+    }
+
+    anchor.into_any_element()
 }
 
 fn render_left_platform_inset(theme: &ResolvedTheme) -> AnyElement {
@@ -567,191 +636,100 @@ fn render_tab_pill(
     let tab_num = tab_id.as_u64();
     let is_remote = tab.transport_id != LOCAL_TRANSPORT_ID;
 
-    let group_name = SharedString::from(format!("tab-grp-{tab_num}"));
-    let dot_color = status_dot_color(&tab.connection_state, theme);
-    let icon_color = if is_remote {
-        resolve_color_tag(tab.color_tag.as_deref(), theme).unwrap_or(theme.accent)
-    } else if tab.is_active {
-        theme.text_muted
-    } else {
-        glass.tab_inactive_text
-    };
+    let mut comp_theme = theme.components;
+    comp_theme.elevated = glass.tab_active_bg;
+    comp_theme.border_subtle = glass.subtle_border;
+    comp_theme.specular_rim = glass.specular_top;
+    comp_theme.control_hover = glass.control_hover_bg;
+    comp_theme.text_muted = glass.tab_inactive_text;
+    if !view.window_focused {
+        comp_theme.text = glass.tab_inactive_text;
+    }
 
-    let bg = if tab.is_active {
-        glass.tab_active_bg
+    let env_tab_accent = if tab.is_active {
+        view.active_env_style.and_then(|s| s.tab_accent)
     } else {
-        rgba(0x00000000).into()
+        None
     };
-    let border = if tab.is_active {
-        glass.subtle_border
-    } else {
-        rgba(0x00000000).into()
-    };
-    let label_color = if !view.window_focused {
-        glass.tab_inactive_text
-    } else if tab.is_active {
-        theme.text
-    } else {
-        glass.tab_inactive_text
-    };
+    if let Some(rgb) = env_tab_accent {
+        comp_theme.accent = rgb_to_hsla(rgb, if view.window_focused { 1.0 } else { 0.45 });
+    } else if is_remote && let Some(tag_color) = resolve_color_tag(tab.color_tag.as_deref(), theme)
+    {
+        comp_theme.accent = if view.window_focused {
+            tag_color
+        } else {
+            tag_color.alpha(0.45)
+        };
+    } else if !view.window_focused {
+        comp_theme.accent = rgb_to_hsla(theme.palette.colors.accent, 0.40);
+    }
 
-    let inactive_hover_bg = glass.control_hover_bg;
-    let hover_text = theme.text;
-    let close_hover_bg = glass.control_active_bg;
+    let leading_icon = match &tab.icon_path {
+        Some(path) => IconSource::from(path.clone()),
+        None => IconSource::from(IconName::Terminal),
+    };
 
     let select_sink = sink.clone();
     let mid_close_sink = sink.clone();
     let close_sink = sink.clone();
 
-    let mut pill = div()
-        .id(ElementId::from(("tab-pill", tab_num)))
-        .group(group_name.clone())
-        .relative()
-        .h(px(28.0))
-        .min_w(px(116.0))
-        .max_w(px(210.0))
-        .px(px(9.0))
-        .rounded(px(7.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
+    let mut pill = TabPill::new(
+        ElementId::from(("tab-pill", tab_num)),
+        tab.title.clone(),
+        tab.is_active,
+        &comp_theme,
+    )
+    .icon(leading_icon)
+    .close_icon(IconName::Close)
+    .close_tooltip_with_shortcut(
+        view.i18n.t("core.tooltip.close_tab").into_owned(),
+        if cfg!(target_os = "macos") {
+            "⌘W"
+        } else {
+            "Ctrl+Shift+W"
+        },
+    )
+    .animate_enter(true)
+    .max_width(210.0)
+    .motion(*view.motion)
+    .on_select(move |window, cx| {
+        select_sink(HostAction::SelectTab(tab_id), window, cx);
+    })
+    .on_close(move |window, cx| {
+        close_sink(HostAction::CloseTab(tab_id), window, cx);
+    });
+
+    if is_remote || !matches!(tab.connection_state, ConnectionState::Connected) {
+        pill = pill.status_color(status_dot_color(&tab.connection_state, theme));
+    }
+
+    let badges = ui_extensions.render_tab_badges(tab, view);
+    if !badges.is_empty() {
+        let mut badge_row = div().flex().items_center().gap(px(4.0));
+        for b in badges {
+            badge_row = badge_row.child(b);
+        }
+        pill = pill.badge(badge_row);
+    }
+
+    div()
+        .id(ElementId::from(("tab-wrap", tab_num)))
         .flex_shrink_0()
-        .cursor_pointer()
-        .bg(bg)
-        .border_1()
-        .border_color(border)
+        .min_w(px(116.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
-        })
-        .on_click(move |_ev, window, cx| {
-            select_sink(HostAction::SelectTab(tab_id), window, cx);
         })
         .on_mouse_down(MouseButton::Middle, move |_ev, window, cx| {
             cx.stop_propagation();
             mid_close_sink(HostAction::CloseTab(tab_id), window, cx);
-        });
-
-    if tab.is_active {
-        pill = pill.shadow(glass.tab_shadow());
-    } else {
-        pill = pill.hover(move |s| s.bg(inactive_hover_bg));
-    }
-
-    if tab.is_active {
-        pill = pill.child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(8.0))
-                .right(px(8.0))
-                .h(px(1.0))
-                .bg(glass.specular_top),
-        );
-    }
-
-    // Leading protocol icon (plugin-provided path or Core terminal icon)
-    let leading_icon = match &tab.icon_path {
-        Some(path) => render_icon_path(path.clone(), ICON_INLINE, icon_color),
-        None => render_icon(IconName::Terminal, ICON_INLINE, icon_color),
-    };
-    pill = pill.child(leading_icon);
-
-    // Compact live status dot (shown for remote transports or non-connected local states)
-    if is_remote || !matches!(tab.connection_state, ConnectionState::Connected) {
-        pill = pill.child(
-            div()
-                .w(px(5.5))
-                .h(px(5.5))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(dot_color),
-        );
-    }
-
-    // Tab title
-    let mut title_el = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .text_size(px(12.0))
-        .font_weight(if tab.is_active {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
         })
-        .text_color(label_color)
-        .whitespace_nowrap()
-        .truncate()
-        .child(tab.title.clone());
-    if !tab.is_active {
-        title_el = title_el.group_hover(group_name.clone(), move |s| s.text_color(hover_text));
-    }
-    pill = pill.child(title_el);
-
-    // Optional plugin tab badges (e.g. split pane count from `pawsh.split_panes`)
-    for badge in ui_extensions.render_tab_badges(tab, view) {
-        pill = pill.child(badge);
-    }
-
-    // Close tab micro-button
-    let mut close_btn = div()
-        .id(ElementId::from(("tab-close", tab_num)))
-        .w(px(18.0))
-        .h(px(18.0))
-        .flex_shrink_0()
-        .rounded(px(4.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(move |s| s.bg(close_hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(move |_ev, window, cx| {
-            cx.stop_propagation();
-            close_sink(HostAction::CloseTab(tab_id), window, cx);
-        })
-        .child(render_icon(IconName::Close, ICON_SM, theme.text_muted));
-
-    if !tab.is_active {
-        close_btn = close_btn
-            .opacity(0.0)
-            .group_hover(group_name, |s| s.opacity(1.0));
-    }
-
-    pill = pill.child(close_btn);
-
-    if tab.is_active {
-        let env_tab_accent = view.active_env_style.and_then(|s| s.tab_accent);
-        let accent_bar_color = if let Some(rgb) = env_tab_accent {
-            rgb_to_hsla(rgb, if view.window_focused { 1.0 } else { 0.45 })
-        } else if view.window_focused {
-            theme.accent
-        } else {
-            rgb_to_hsla(theme.palette.colors.accent, 0.40)
-        };
-        pill = pill.child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left(px(10.0))
-                .right(px(10.0))
-                .h(px(1.5))
-                .rounded_full()
-                .bg(accent_bar_color),
-        );
-    }
-
-    view.motion.wrap_fade_in(
-        ElementId::from(("tab-enter", tab_num)),
-        view.motion.fast_duration,
-        view.reduce_motion,
-        pill,
-    )
+        .child(pill)
+        .into_any_element()
 }
 
 fn render_right_toolbar(
     plugin_items: Vec<AnyElement>,
+    update_badge: Option<&TitlebarUpdateBadge>,
     view: &WorkspaceRenderView<'_>,
     glass: &GlassTokens,
     sink: &HostActionSink,
@@ -759,17 +737,6 @@ fn render_right_toolbar(
     let theme = view.theme.as_ref();
     let hover_bg = glass.control_hover_bg;
     let icon_fg = glass.tab_inactive_text;
-
-    let settings_bg = if view.settings_open {
-        glass.control_active_bg
-    } else {
-        rgba(0x00000000).into()
-    };
-    let settings_fg = if view.settings_open {
-        theme.accent
-    } else {
-        icon_fg
-    };
     let settings_sink = sink.clone();
 
     #[cfg(target_os = "macos")]
@@ -849,27 +816,91 @@ fn render_right_toolbar(
         row = row.child(plugin_group);
     }
 
+    if let Some(badge) = update_badge {
+        let badge_rgb = if badge.ready_to_install {
+            theme.palette.colors.success
+        } else {
+            theme.palette.colors.accent
+        };
+        let badge_bg = rgb_to_hsla(badge_rgb, 0.16);
+        let badge_hover = rgb_to_hsla(badge_rgb, 0.25);
+        let badge_border = rgb_to_hsla(badge_rgb, 0.45);
+        let badge_fg = rgb_to_hsla(badge_rgb, 1.0);
+        let badge_icon = if badge.ready_to_install {
+            IconName::Check
+        } else if badge.downloading {
+            IconName::RefreshCw
+        } else {
+            IconName::Download
+        };
+        let badge_sink = sink.clone();
+        row = row.child(
+            div()
+                .id("titlebar-update-badge")
+                .h(px(22.0))
+                .px(px(7.0))
+                .mr(px(3.0))
+                .flex_shrink_0()
+                .rounded(px(6.0))
+                .bg(badge_bg)
+                .border_1()
+                .border_color(badge_border)
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(badge_hover))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_ev, window, cx| {
+                    badge_sink(
+                        HostAction::OpenSettingsTab(crate::core_settings::TAB_ABOUT.to_string()),
+                        window,
+                        cx,
+                    );
+                })
+                .child(render_icon(badge_icon, 11.5, badge_fg))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(badge_fg)
+                        .whitespace_nowrap()
+                        .child(badge.label.clone()),
+                ),
+        );
+    }
+
     // Core Preferences button — ALWAYS visible even in pure Core-only mode.
+    let mut settings_theme = theme.components;
+    settings_theme.control_hover = hover_bg;
+    settings_theme.text_muted = icon_fg;
     row.child(
         div()
-            .id("titlebar-settings")
-            .w(px(28.0))
-            .h(px(26.0))
             .flex_shrink_0()
-            .rounded(px(6.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(settings_bg)
-            .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
-            .on_click(move |_ev, window, cx| {
-                settings_sink(HostAction::ToggleSettings, window, cx);
-            })
-            .child(render_icon(IconName::Settings, ICON_TOOLBAR, settings_fg)),
+            .child(
+                IconButton::new("titlebar-settings", IconName::Settings, &settings_theme)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(26.0)
+                    .icon_size(ICON_TOOLBAR)
+                    .active(view.settings_open)
+                    .tooltip_with_shortcut(
+                        view.i18n.t("core.tooltip.preferences").into_owned(),
+                        if cfg!(target_os = "macos") {
+                            "⌘,"
+                        } else {
+                            "Ctrl+,"
+                        },
+                    )
+                    .motion(*view.motion)
+                    .on_click(move |window, cx| {
+                        settings_sink(HostAction::ToggleSettings, window, cx);
+                    }),
+            ),
     )
     .into_any_element()
 }
@@ -877,8 +908,12 @@ fn render_right_toolbar(
 fn render_right_platform_controls(
     theme: &ResolvedTheme,
     glass: &GlassTokens,
+    view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let i18n = view.i18n.as_ref();
+    let policy = *view.motion;
+    let _ = (i18n, policy);
     #[cfg(target_os = "macos")]
     {
         let _ = (theme, glass, sink);
@@ -919,6 +954,11 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Min)
+                    .tooltip(TooltipView::for_text(
+                        i18n.t("core.tooltip.minimize").into_owned(),
+                        &theme.components,
+                        policy,
+                    ))
                     .hover(move |s| s.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
@@ -936,6 +976,11 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Max)
+                    .tooltip(TooltipView::for_text(
+                        i18n.t("core.tooltip.maximize").into_owned(),
+                        &theme.components,
+                        policy,
+                    ))
                     .hover(move |s| s.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
@@ -954,6 +999,11 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Close)
+                    .tooltip(TooltipView::for_text(
+                        i18n.t("core.tooltip.close_window").into_owned(),
+                        &theme.components,
+                        policy,
+                    ))
                     .hover(move |s| s.bg(close_hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
@@ -1004,6 +1054,11 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Min)
+                    .tooltip(TooltipView::for_text(
+                        i18n.t("core.tooltip.minimize").into_owned(),
+                        &theme.components,
+                        policy,
+                    ))
                     .hover(move |s| s.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
@@ -1022,6 +1077,11 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Max)
+                    .tooltip(TooltipView::for_text(
+                        i18n.t("core.tooltip.maximize").into_owned(),
+                        &theme.components,
+                        policy,
+                    ))
                     .hover(move |s| s.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {
@@ -1041,6 +1101,11 @@ fn render_right_platform_controls(
                     .justify_center()
                     .cursor_pointer()
                     .window_control_area(WindowControlArea::Close)
+                    .tooltip(TooltipView::for_text(
+                        i18n.t("core.tooltip.close_window").into_owned(),
+                        &theme.components,
+                        policy,
+                    ))
                     .hover(move |s| s.bg(close_hover_bg))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_ev, window, cx| {

@@ -12,7 +12,8 @@ use font_plan::{CellMetrics, FontConfigKey, ResolvedFontBundle, pixel_to_cell};
 use gpui::{
     Bounds, ClipboardItem, Context, ElementId, ExternalPaths, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollEvent, ShapedLine, SharedString, Styled, Task, Window, div, point, px,
+    Render, ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task,
+    Window, div, point, px,
 };
 use input::ScrollAccumulator;
 use pawsh_config::TerminalSettings;
@@ -21,6 +22,7 @@ use pawsh_core::{
     MouseButton as TermMouseButton, MouseEventKind, PaneId, RgbColor, RowHighlighter, SessionId,
     TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot,
 };
+use pawsh_motion::{SpringPreset, SpringValue};
 use pawsh_plugin_api::{HookFlags, HostAction};
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::{HostActionSink, MotionPolicy, ResolvedTheme, rgb_to_hsla};
@@ -37,6 +39,92 @@ use tokio::sync::Notify;
 /// Debounce delay before forwarding interactive window/pane resizes to PTY (`SIGWINCH`),
 /// eliminating multi-frame prompt-staircase storms during drags and sidebar transitions.
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(85);
+
+/// Delay before the overlay scrollbar auto-fades when idle at the bottom of scrollback.
+const SCROLLBAR_IDLE_FADE_DELAY: Duration = Duration::from_millis(900);
+
+/// Hit-strip width (px) along the right edge of the terminal canvas for scrollbar hover/drag.
+const SCROLLBAR_HIT_WIDTH_PX: f32 = 14.0;
+
+/// Resolves the effective [`CursorBlinkStyle`] honoring user terminal settings, GPUI/OS
+/// `reduce_motion`, and the active [`MotionPolicy`].
+///
+/// - When `reduce_motion` or `motion.effective_reduced_motion` is active, locks to
+///   [`CursorBlinkStyle::Solid`] (zero blink timers).
+/// - When `!motion.allows_smooth_cursor()` (e.g. Low-End preset or smooth breathing toggled off),
+///   downgrades `SmoothFade`/`Pulse` to [`CursorBlinkStyle::StepBlink`].
+#[inline]
+#[must_use]
+pub fn resolve_effective_blink_style(
+    cursor_blink: bool,
+    configured: CursorBlinkStyle,
+    motion: &MotionPolicy,
+    reduce_motion: bool,
+) -> CursorBlinkStyle {
+    if !cursor_blink || reduce_motion || motion.effective_reduced_motion {
+        return CursorBlinkStyle::Solid;
+    }
+    match configured {
+        CursorBlinkStyle::SmoothFade | CursorBlinkStyle::Pulse
+            if !motion.allows_smooth_cursor() =>
+        {
+            CursorBlinkStyle::StepBlink
+        }
+        other => other,
+    }
+}
+
+/// Resolves the cursor blink timer interval respecting [`MotionPolicy::cursor_tick_cap_ms`].
+#[inline]
+#[must_use]
+pub fn resolve_cursor_tick_interval(
+    style: CursorBlinkStyle,
+    rate_ms: u32,
+    motion: &MotionPolicy,
+) -> Option<Duration> {
+    let base = style.tick_interval(rate_ms)?;
+    match style {
+        CursorBlinkStyle::SmoothFade | CursorBlinkStyle::Pulse => {
+            if let Some(cap_ms) = motion.cursor_tick_cap_ms() {
+                Some(base.max(Duration::from_millis(cap_ms)))
+            } else {
+                Some(base)
+            }
+        }
+        CursorBlinkStyle::StepBlink => Some(base),
+        CursorBlinkStyle::Solid => None,
+    }
+}
+
+/// Computes target `(alpha, width_px)` for the terminal overlay scrollbar respecting [`MotionPolicy`].
+///
+/// - No history (`history_size == 0 && display_offset == 0`) -> `(0.0, 4.0)` (hidden).
+/// - Low-End / Minimal / Off / `reduce_motion` (`!motion.should_animate_control()`) -> static
+///   crisp `5px` bar `(1.0, 5.0)` with zero animation frames or idle fade timers.
+/// - Balanced / Ultra -> auto-fades to `0.0` after ~900ms idle at bottom, stays visible when
+///   `display_offset > 0` or hovered/dragging, and smoothly widens `4px -> 7px` on hover/drag.
+#[inline]
+#[must_use]
+pub fn compute_scrollbar_target(
+    history_size: usize,
+    display_offset: usize,
+    hovered: bool,
+    dragging: bool,
+    recently_scrolled: bool,
+    motion: &MotionPolicy,
+    reduce_motion: bool,
+) -> (f32, f32) {
+    if history_size == 0 && display_offset == 0 {
+        return (0.0, 4.0);
+    }
+    if !motion.should_animate_control() || reduce_motion {
+        return (1.0, 5.0);
+    }
+    let visible = display_offset > 0 || hovered || dragging || recently_scrolled;
+    let alpha = if visible { 1.0 } else { 0.0 };
+    let width = if hovered || dragging { 7.0 } else { 4.0 };
+    (alpha, width)
+}
 
 /// Optional callback notifying the workbench only when a pane's committed grid size changes.
 pub type ResizeNotifyCallback = Rc<dyn Fn(SessionId, TerminalSize, &mut gpui::App)>;
@@ -140,10 +228,16 @@ pub struct TerminalPaneView {
     is_file_drag_over: bool,
     drag_clear_task: Option<Task<()>>,
 
-    // Local mouse selection, scrolling & debounced resize state
+    // Local mouse selection, scrolling, overlay scrollbar & debounced resize state
     scroll_acc: ScrollAccumulator,
     dragging_selection: bool,
     last_drag_cell: Option<(u16, u16)>,
+    scrollbar_hovered: bool,
+    scrollbar_dragging: bool,
+    scrollbar_active: bool,
+    scrollbar_opacity: SpringValue,
+    scrollbar_width: SpringValue,
+    scrollbar_idle_task: Option<Task<()>>,
     initial_layout_done: bool,
     pending_resize: Option<(TerminalSize, Task<()>)>,
 
@@ -207,6 +301,12 @@ impl TerminalPaneView {
             scroll_acc: ScrollAccumulator::default(),
             dragging_selection: false,
             last_drag_cell: None,
+            scrollbar_hovered: false,
+            scrollbar_dragging: false,
+            scrollbar_active: false,
+            scrollbar_opacity: SpringValue::new(0.0, SpringPreset::Smooth),
+            scrollbar_width: SpringValue::new(4.0, SpringPreset::Snappy),
+            scrollbar_idle_task: None,
             initial_layout_done: false,
             pending_resize: None,
             cursor_phase_start: Instant::now(),
@@ -393,18 +493,39 @@ impl TerminalPaneView {
         bold_as_bright: bool,
         cx: &mut Context<Self>,
     ) {
+        let next_reduce_motion = cx.reduce_motion();
         let blink_changed = self.terminal_settings.cursor_blink != terminal_settings.cursor_blink
             || self.terminal_settings.cursor_blink_style != terminal_settings.cursor_blink_style
             || self.terminal_settings.cursor_blink_rate_ms
                 != terminal_settings.cursor_blink_rate_ms
             || self.motion.cursor_tick_interval != motion.cursor_tick_interval
-            || self.motion.smooth_cursor_breathing != motion.smooth_cursor_breathing;
+            || self.motion.smooth_cursor_breathing != motion.smooth_cursor_breathing
+            || self.motion.effective_reduced_motion != motion.effective_reduced_motion
+            || self.motion.enabled != motion.enabled
+            || self.motion.max_fps != motion.max_fps
+            || self.reduce_motion != next_reduce_motion;
 
         self.theme = theme;
         self.motion = motion;
         self.terminal_settings = terminal_settings;
         self.bold_as_bright = bold_as_bright;
-        self.reduce_motion = cx.reduce_motion();
+        self.reduce_motion = next_reduce_motion;
+
+        if !self.motion.should_animate_control() || self.reduce_motion {
+            self.scrollbar_idle_task = None;
+            self.scrollbar_active = false;
+            let (alpha, width) = compute_scrollbar_target(
+                self.snapshot.history_size,
+                self.snapshot.display_offset,
+                self.scrollbar_hovered,
+                self.scrollbar_dragging,
+                false,
+                &self.motion,
+                self.reduce_motion,
+            );
+            self.scrollbar_opacity.snap(alpha);
+            self.scrollbar_width.snap(width);
+        }
 
         if blink_changed {
             self.cursor_phase_start = Instant::now();
@@ -444,10 +565,13 @@ impl TerminalPaneView {
         }
     }
 
-    pub fn set_sidebar_animating(&mut self, animating: bool) {
+    pub fn set_sidebar_animating(&mut self, animating: bool, cx: &mut Context<Self>) {
+        let was_animating = self.sidebar_animating;
         self.sidebar_animating = animating;
         if animating {
             self.pending_resize = None;
+        } else if was_animating {
+            cx.notify();
         }
     }
 
@@ -521,6 +645,7 @@ impl TerminalPaneView {
         if let Some(worker) = &self.worker {
             worker.with_engine(pawsh_term::TerminalEngine::scroll_page_up);
             self.snapshot = worker.latest_snapshot();
+            self.wake_scrollbar(cx);
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
@@ -530,6 +655,7 @@ impl TerminalPaneView {
         if let Some(worker) = &self.worker {
             worker.with_engine(pawsh_term::TerminalEngine::scroll_page_down);
             self.snapshot = worker.latest_snapshot();
+            self.wake_scrollbar(cx);
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
@@ -539,36 +665,137 @@ impl TerminalPaneView {
         if let Some(worker) = &self.worker {
             worker.with_engine(pawsh_term::TerminalEngine::scroll_to_bottom);
             self.snapshot = worker.latest_snapshot();
+            self.wake_scrollbar(cx);
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
     }
 
-    /// Resolves the effective [`CursorBlinkStyle`] honoring both `cursor_blink_style` and
-    /// legacy `cursor_blink == false`.
     #[inline]
-    fn effective_blink_style(&self) -> CursorBlinkStyle {
-        if self.terminal_settings.cursor_blink {
-            self.terminal_settings.cursor_blink_style
-        } else {
-            CursorBlinkStyle::Solid
+    fn scrollbar_right_inset(&self) -> f32 {
+        self.active_env_style
+            .as_ref()
+            .filter(|s| s.border_color.is_some() && s.border_width_px > 0.1)
+            .map_or(0.0, |s| s.border_width_px.clamp(1.0, 4.0) + 1.0)
+    }
+
+    fn is_in_scrollbar_zone(&self, window_pos: Point<Pixels>) -> bool {
+        if self.snapshot.history_size == 0 && self.snapshot.display_offset == 0 {
+            return false;
         }
+        let bounds = self.bounds_cell.get();
+        let bounds_w: f32 = bounds.size.width.into();
+        let bounds_h: f32 = bounds.size.height.into();
+        if bounds_w < 24.0 || bounds_h < 24.0 {
+            return false;
+        }
+        let origin_x: f32 = bounds.origin.x.into();
+        let origin_y: f32 = bounds.origin.y.into();
+        let right_edge = origin_x + bounds_w - self.scrollbar_right_inset();
+        let x: f32 = window_pos.x.into();
+        let y: f32 = window_pos.y.into();
+        x >= right_edge - SCROLLBAR_HIT_WIDTH_PX
+            && x <= right_edge + 2.0
+            && y >= origin_y
+            && y <= origin_y + bounds_h
+    }
+
+    fn sync_scrollbar_targets(&mut self, cx: &Context<Self>) {
+        let (alpha, width) = compute_scrollbar_target(
+            self.snapshot.history_size,
+            self.snapshot.display_offset,
+            self.scrollbar_hovered,
+            self.scrollbar_dragging,
+            self.scrollbar_active,
+            &self.motion,
+            self.reduce_motion,
+        );
+        let now = cx.background_executor().now();
+        self.scrollbar_opacity.set_target(alpha, &self.motion, now);
+        self.scrollbar_width.set_target(width, &self.motion, now);
+    }
+
+    fn wake_scrollbar(&mut self, cx: &mut Context<Self>) {
+        if self.snapshot.history_size == 0 && self.snapshot.display_offset == 0 {
+            self.scrollbar_active = false;
+            self.scrollbar_idle_task = None;
+            return;
+        }
+        if !self.motion.should_animate_control() || self.reduce_motion {
+            self.scrollbar_idle_task = None;
+            self.scrollbar_active = false;
+            return;
+        }
+        self.scrollbar_active = true;
+        self.sync_scrollbar_targets(cx);
+        self.scrollbar_idle_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(SCROLLBAR_IDLE_FADE_DELAY)
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.scrollbar_active = false;
+                pane.scrollbar_idle_task = None;
+                pane.sync_scrollbar_targets(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn scroll_to_scrollbar_y(&mut self, window_y: Pixels, cx: &mut Context<Self>) {
+        let max_offset = self.snapshot.history_size;
+        if max_offset == 0 {
+            return;
+        }
+        let bounds = self.bounds_cell.get();
+        let bounds_h: f32 = bounds.size.height.into();
+        let track_pad = 6.0;
+        let track_h = (bounds_h - track_pad * 2.0).max(24.0);
+        let rel_y = f32::from(window_y) - f32::from(bounds.origin.y) - track_pad;
+        let frac = (rel_y / track_h).clamp(0.0, 1.0);
+        let target_offset = ((1.0 - frac) * max_offset as f32).round() as usize;
+        let current_offset = self.snapshot.display_offset;
+        let delta = target_offset as i32 - current_offset as i32;
+        if delta == 0 {
+            return;
+        }
+        if let Some(worker) = &self.worker {
+            worker.with_engine(|engine| engine.scroll_lines(delta));
+            self.snapshot = worker.latest_snapshot();
+            self.sync_workbench_overlays_if_changed(cx);
+            cx.notify();
+        }
+    }
+
+    /// Resolves the effective [`CursorBlinkStyle`] honoring `cursor_blink`, `MotionPolicy`,
+    /// and OS `reduce_motion`.
+    #[inline]
+    fn effective_blink_style(&self, reduce_motion: bool) -> CursorBlinkStyle {
+        resolve_effective_blink_style(
+            self.terminal_settings.cursor_blink,
+            self.terminal_settings.cursor_blink_style,
+            &self.motion,
+            reduce_motion,
+        )
     }
 
     /// Starts or cancels the per-pane cursor blink timer.
     ///
     /// Runs ONLY when this pane is focused, visible, `effective_blink_style()` is blinking
-    /// (`Solid` schedules **0** background timers), and OS `reduce_motion` is disabled.
+    /// (`Solid` schedules **0** background timers), and OS/policy `reduce_motion` is disabled.
     fn sync_blink_timer(&mut self, cx: &mut Context<Self>) {
-        let style = self.effective_blink_style();
+        let style = self.effective_blink_style(self.reduce_motion);
         let rate_ms = self.terminal_settings.cursor_blink_rate_ms;
 
-        if !self.is_focused || !self.is_visible || self.reduce_motion {
+        if !self.is_focused
+            || !self.is_visible
+            || self.reduce_motion
+            || self.motion.effective_reduced_motion
+        {
             self.blink_task = None;
             return;
         }
 
-        let Some(interval) = style.tick_interval(rate_ms) else {
+        let Some(interval) = resolve_cursor_tick_interval(style, rate_ms, &self.motion) else {
             // `CursorBlinkStyle::Solid` -> 0 idle wakeups!
             self.blink_task = None;
             return;
@@ -579,10 +806,12 @@ impl TerminalPaneView {
                 cx.background_executor().timer(interval).await;
                 let keep_going = this
                     .update(cx, |pane, cx| {
+                        let reduced = cx.reduce_motion();
                         if !pane.is_focused
                             || !pane.is_visible
-                            || !pane.effective_blink_style().is_blinking()
-                            || cx.reduce_motion()
+                            || !pane.effective_blink_style(reduced).is_blinking()
+                            || reduced
+                            || pane.motion.effective_reduced_motion
                         {
                             return;
                         }
@@ -726,12 +955,24 @@ impl TerminalPaneView {
 
         // Lock-free atomic read of terminal mouse reporting flags!
         let mode = worker.mode_flags();
-        if mode.intersects(
+        let mouse_reporting = mode.intersects(
             TerminalModeFlags::MOUSE_REPORT_CLICK
                 | TerminalModeFlags::MOUSE_DRAG
                 | TerminalModeFlags::MOUSE_MOTION,
-        ) && !event.modifiers.shift
-        {
+        ) && !event.modifiers.shift;
+
+        // Grabbing the right-edge overlay scrollbar drags scrollback directly without starting
+        // a terminal text selection.
+        if !mouse_reporting && self.is_in_scrollbar_zone(event.position) {
+            self.scrollbar_dragging = true;
+            self.scrollbar_hovered = true;
+            self.wake_scrollbar(cx);
+            self.scroll_to_scrollbar_y(event.position.y, cx);
+            cx.notify();
+            return;
+        }
+
+        if mouse_reporting {
             let input = TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Press,
                 button: Some(TermMouseButton::Left),
@@ -773,7 +1014,28 @@ impl TerminalPaneView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.dragging_selection || event.pressed_button != Some(MouseButton::Left) {
+        if self.scrollbar_dragging {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.scroll_to_scrollbar_y(event.position.y, cx);
+            } else {
+                self.scrollbar_dragging = false;
+                self.wake_scrollbar(cx);
+                cx.notify();
+            }
+            return;
+        }
+
+        if !self.dragging_selection {
+            let hovered = self.is_in_scrollbar_zone(event.position);
+            if hovered != self.scrollbar_hovered {
+                self.scrollbar_hovered = hovered;
+                self.sync_scrollbar_targets(cx);
+                cx.notify();
+            }
+            return;
+        }
+
+        if event.pressed_button != Some(MouseButton::Left) {
             return;
         }
         let cell = self.local_cell_for_window_pos(event.position);
@@ -792,6 +1054,12 @@ impl TerminalPaneView {
     }
 
     fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.scrollbar_dragging {
+            self.scrollbar_dragging = false;
+            self.wake_scrollbar(cx);
+            changed = true;
+        }
         if self.dragging_selection {
             self.dragging_selection = false;
             self.last_drag_cell = None;
@@ -801,6 +1069,9 @@ impl TerminalPaneView {
             {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
+            changed = true;
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -863,6 +1134,7 @@ impl TerminalPaneView {
 
         worker.with_engine(|engine| engine.scroll_lines(delta_lines));
         self.snapshot = worker.latest_snapshot();
+        self.wake_scrollbar(cx);
         self.sync_workbench_overlays_if_changed(cx);
         cx.notify();
     }
@@ -975,11 +1247,11 @@ impl Render for TerminalPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font_bundle = self.ensure_font_bundle(window);
         let reduce_motion = cx.reduce_motion();
-        let blink_style = self.effective_blink_style();
+        let blink_style = self.effective_blink_style(reduce_motion);
         let cursor_alpha = blink_style.opacity_at(
             self.cursor_phase_start.elapsed().as_secs_f32(),
             self.terminal_settings.cursor_blink_rate_ms,
-            reduce_motion,
+            reduce_motion || self.motion.effective_reduced_motion,
         );
 
         let weak = cx.weak_entity();
@@ -1010,22 +1282,52 @@ impl Render for TerminalPaneView {
             ))
         });
 
-        let scrollbar_right_inset = self
-            .active_env_style
-            .as_ref()
-            .filter(|s| s.border_color.is_some() && s.border_width_px > 0.1)
-            .map_or(0.0, |s| s.border_width_px.clamp(1.0, 4.0) + 1.0);
+        let scrollbar_right_inset = self.scrollbar_right_inset();
 
-        let on_selection_end: Option<SelectionEndCallback> = self.dragging_selection.then(|| {
-            let end_weak = cx.weak_entity();
-            let cb: SelectionEndCallback =
-                Rc::new(move |_window: &mut Window, cx: &mut gpui::App| {
-                    let _ = end_weak.update(cx, |pane, cx| {
-                        pane.finish_selection(cx);
+        let (scrollbar_alpha, scrollbar_width) =
+            if self.snapshot.history_size == 0 && self.snapshot.display_offset == 0 {
+                (0.0, 4.0)
+            } else if !self.motion.should_animate_control() || reduce_motion {
+                (1.0, 5.0)
+            } else {
+                let (target_alpha, target_width) = compute_scrollbar_target(
+                    self.snapshot.history_size,
+                    self.snapshot.display_offset,
+                    self.scrollbar_hovered,
+                    self.scrollbar_dragging,
+                    self.scrollbar_active,
+                    &self.motion,
+                    reduce_motion,
+                );
+                let now = cx.background_executor().now();
+                self.scrollbar_opacity
+                    .set_target(target_alpha, &self.motion, now);
+                self.scrollbar_width
+                    .set_target(target_width, &self.motion, now);
+                let alpha = self
+                    .scrollbar_opacity
+                    .tick_with_cx(window, cx, &self.motion)
+                    .clamp(0.0, 1.0);
+                let width = self
+                    .scrollbar_width
+                    .tick_with_cx(window, cx, &self.motion)
+                    .clamp(3.0, 9.0);
+                (alpha, width)
+            };
+        let scrollbar_emphasized =
+            self.scrollbar_hovered || self.scrollbar_dragging || self.snapshot.display_offset > 0;
+
+        let on_selection_end: Option<SelectionEndCallback> =
+            (self.dragging_selection || self.scrollbar_dragging).then(|| {
+                let end_weak = cx.weak_entity();
+                let cb: SelectionEndCallback =
+                    Rc::new(move |_window: &mut Window, cx: &mut gpui::App| {
+                        let _ = end_weak.update(cx, |pane, cx| {
+                            pane.finish_selection(cx);
+                        });
                     });
-                });
-            cb
-        });
+                cb
+            });
 
         let canvas = TerminalCanvas::new(
             ElementId::from(("terminal-canvas", self.pane_id.as_u64())),
@@ -1044,6 +1346,9 @@ impl Render for TerminalPaneView {
         .highlighter(self.highlighter.clone())
         .watermark(watermark)
         .scrollbar_right_inset(scrollbar_right_inset)
+        .scrollbar_opacity(scrollbar_alpha)
+        .scrollbar_width(scrollbar_width)
+        .scrollbar_emphasized(scrollbar_emphasized)
         .on_selection_end(on_selection_end)
         .on_resize(move |measured| {
             let weak = weak.clone();
@@ -1075,6 +1380,13 @@ impl Render for TerminalPaneView {
                 },
             ))
             .on_drop::<ExternalPaths>(cx.listener(Self::on_external_paths_drop))
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if !*hovered && this.scrollbar_hovered && !this.scrollbar_dragging {
+                    this.scrollbar_hovered = false;
+                    this.sync_scrollbar_targets(cx);
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1166,5 +1478,119 @@ mod overlay_sync_tests {
 
         // Scrolling completely out of view returns to 0 -> triggers ghost-overlay cleanup!
         assert_eq!(visible_blocks_fingerprint(&[]), 0);
+    }
+
+    #[test]
+    fn effective_blink_style_and_tick_respect_motion_policy() {
+        let balanced = MotionPolicy::balanced();
+        assert_eq!(
+            resolve_effective_blink_style(true, CursorBlinkStyle::SmoothFade, &balanced, false),
+            CursorBlinkStyle::SmoothFade
+        );
+        assert_eq!(
+            resolve_effective_blink_style(true, CursorBlinkStyle::Pulse, &balanced, false),
+            CursorBlinkStyle::Pulse
+        );
+        assert_eq!(
+            resolve_cursor_tick_interval(CursorBlinkStyle::SmoothFade, 530, &balanced),
+            Some(Duration::from_millis(33))
+        );
+
+        // Low-End disables smooth cursor breathing -> SmoothFade/Pulse downgrade to StepBlink!
+        let low_end = MotionPolicy::low_end();
+        assert!(!low_end.allows_smooth_cursor());
+        assert!(!low_end.effective_reduced_motion);
+        assert_eq!(
+            resolve_effective_blink_style(true, CursorBlinkStyle::SmoothFade, &low_end, false),
+            CursorBlinkStyle::StepBlink
+        );
+        assert_eq!(
+            resolve_effective_blink_style(true, CursorBlinkStyle::Pulse, &low_end, false),
+            CursorBlinkStyle::StepBlink
+        );
+        assert_eq!(
+            resolve_cursor_tick_interval(CursorBlinkStyle::StepBlink, 530, &low_end),
+            Some(Duration::from_millis(530))
+        );
+
+        // FPS cap (e.g. 20 FPS -> 50ms) slows down smooth cursor tick when smooth cursor is on.
+        let mut settings =
+            pawsh_motion::MotionSettings::from_preset(pawsh_motion::MotionPreset::Balanced);
+        settings.max_fps = Some(20);
+        settings.smooth_cursor_breathing = true;
+        let capped = MotionPolicy::from_settings(&settings, false);
+        assert_eq!(
+            resolve_cursor_tick_interval(CursorBlinkStyle::SmoothFade, 530, &capped),
+            Some(Duration::from_millis(50))
+        );
+
+        // Instant / Off / reduce_motion -> locks to Solid (0 timers).
+        let off = MotionPolicy::instant();
+        assert_eq!(
+            resolve_effective_blink_style(true, CursorBlinkStyle::SmoothFade, &off, false),
+            CursorBlinkStyle::Solid
+        );
+        assert_eq!(
+            resolve_effective_blink_style(true, CursorBlinkStyle::StepBlink, &off, false),
+            CursorBlinkStyle::Solid
+        );
+        assert_eq!(
+            resolve_effective_blink_style(true, CursorBlinkStyle::Pulse, &balanced, true),
+            CursorBlinkStyle::Solid
+        );
+        assert_eq!(
+            resolve_cursor_tick_interval(CursorBlinkStyle::Solid, 530, &off),
+            None
+        );
+    }
+
+    #[test]
+    fn scrollbar_target_auto_fades_on_balanced_and_stays_static_5px_on_low_end_and_off() {
+        let balanced = MotionPolicy::balanced();
+        let low_end = MotionPolicy::low_end();
+        let off = MotionPolicy::instant();
+
+        // No scrollback history -> hidden.
+        assert_eq!(
+            compute_scrollbar_target(0, 0, false, false, false, &balanced, false),
+            (0.0, 4.0)
+        );
+        // Idle at bottom on Balanced -> auto-faded.
+        assert_eq!(
+            compute_scrollbar_target(200, 0, false, false, false, &balanced, false),
+            (0.0, 4.0)
+        );
+        // Recently scrolled on Balanced -> visible thin 4px bar.
+        assert_eq!(
+            compute_scrollbar_target(200, 0, false, false, true, &balanced, false),
+            (1.0, 4.0)
+        );
+        // Scrolled back (display_offset > 0) -> stays visible even when idle.
+        assert_eq!(
+            compute_scrollbar_target(200, 12, false, false, false, &balanced, false),
+            (1.0, 4.0)
+        );
+        // Hovered or dragging -> widens to 7px and stays visible.
+        assert_eq!(
+            compute_scrollbar_target(200, 0, true, false, false, &balanced, false),
+            (1.0, 7.0)
+        );
+        assert_eq!(
+            compute_scrollbar_target(200, 0, false, true, false, &balanced, false),
+            (1.0, 7.0)
+        );
+        // Low-End / Off / reduce_motion -> static crisp 5px bar.
+        assert_eq!(
+            compute_scrollbar_target(200, 0, false, false, false, &low_end, false),
+            (1.0, 5.0)
+        );
+        assert_eq!(
+            compute_scrollbar_target(200, 0, true, false, false, &off, false),
+            (1.0, 5.0)
+        );
+        assert_eq!(
+            compute_scrollbar_target(200, 0, true, false, false, &balanced, true),
+            (1.0, 5.0)
+        );
     }
 }

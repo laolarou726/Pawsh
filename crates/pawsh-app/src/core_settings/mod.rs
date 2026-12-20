@@ -5,20 +5,28 @@
 //! Designed to scale cleanly to 13–30+ plugin settings tabs in both English and `zh-CN`
 //! with zero text overlap, zero horizontal clipping, and zero PTY resize storms.
 
+pub mod about_tab;
 pub mod plugins_tab;
 pub mod terminal_tab;
 
+use crate::updater::{UpdateSnapshot, UpdateStatus};
+pub use about_tab::{CoreUpdateAction, CoreUpdateCallback};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div, point, px,
 };
-use pawsh_config::{LogConfig, UiSettings};
+use pawsh_components::{ButtonVariant, IconButton, IconSource, NavGroupHeader, NavRailItem};
+use pawsh_config::{LogConfig, UiSettings, UpdateSettings};
+use pawsh_motion::{MotionTokens, PageTransitionController, PrepaintMotionElement, PresencePhase};
 use pawsh_plugin_api::{HostAction, PluginState, SettingsTabDescriptor};
 use pawsh_term::LocalProfileCatalog;
-use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, IconName, render_icon, render_icon_path};
-use pawsh_ui::theme_runtime::GlassTokens;
-use pawsh_ui::widgets::quiet_icon_button;
-use pawsh_ui::{HostActionSink, UiExtensionRegistry, WorkspaceRenderView};
+use pawsh_ui::icons::{ICON_TOOLBAR, IconName};
+use pawsh_ui::{
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, UiExtensionRegistry, WhenExt,
+    WorkspaceRenderView,
+};
+use rustc_hash::FxHasher;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 pub use terminal_tab::{CoreTerminalAction, CoreTerminalCallback, CoreTerminalUiState};
 
@@ -32,9 +40,30 @@ const SETTINGS_MODAL_MAX_HEIGHT: f32 = 680.0;
 const SETTINGS_NAV_WIDTH: f32 = 204.0;
 const SETTINGS_NAV_COMPACT_WIDTH: f32 = 184.0;
 const SETTINGS_CONTENT_MAX_WIDTH: f32 = 560.0;
+const SETTINGS_TAB_SLIDE_Y: f32 = 16.0;
+
+/// Stable zero-allocation hash for settings tab slugs used in GPUI tuple `ElementId`s.
+#[inline]
+fn settings_tab_id_hash(tab_id: &str) -> u64 {
+    let mut hasher = FxHasher::default();
+    tab_id.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Stateful motion snapshot passed into [`render_core_settings_modal`] so the modal smoothly
+/// animates both entrance and click-through exit, plus vertical directional tab transitions.
+pub struct SettingsModalMotion<'a> {
+    pub presence_phase: PresencePhase,
+    pub presence_progress: f32,
+    pub page_transition: &'a PageTransitionController<String>,
+}
 
 /// Canonical slug for Core's built-in `Terminal` preferences tab.
 pub const TAB_TERMINAL: &str = "terminal";
+/// Canonical slug for Core's built-in `About` tab (includes version & auto-updater).
+pub const TAB_ABOUT: &str = "about";
+/// Compatibility alias resolving to [`TAB_ABOUT`].
+pub const TAB_UPDATES: &str = "updates";
 /// Canonical slug for Core's built-in `Plugins` manager tab.
 pub const TAB_PLUGINS: &str = "plugins";
 
@@ -62,7 +91,7 @@ impl SettingsNavGroup {
 #[must_use]
 pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGroup {
     match tab.id.as_str() {
-        "themes" | "colors" | "acrylic" => SettingsNavGroup::Appearance,
+        "themes" | "colors" | "acrylic" | "motion" => SettingsNavGroup::Appearance,
         "highlighter" | "intellisense" | "command_blocks" | "telemetry" => SettingsNavGroup::Tools,
         "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" => SettingsNavGroup::Remote,
         _ => {
@@ -73,6 +102,34 @@ pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGr
             }
         }
     }
+}
+
+/// Returns all visible Preferences tab slugs in exact top-to-bottom left-rail display order
+/// so vertical [`PageTransitionController`] slides travel in the natural rail direction.
+#[must_use]
+pub fn ordered_settings_tabs(ui_extensions: &UiExtensionRegistry) -> Vec<&str> {
+    let mut appearance = Vec::new();
+    let mut tools = Vec::new();
+    let mut remote = Vec::new();
+    let mut extensions = Vec::new();
+    for ptab in ui_extensions.settings_tabs() {
+        match classify_settings_tab_group(ptab) {
+            SettingsNavGroup::Appearance => appearance.push(ptab.id.as_str()),
+            SettingsNavGroup::Tools => tools.push(ptab.id.as_str()),
+            SettingsNavGroup::Remote => remote.push(ptab.id.as_str()),
+            SettingsNavGroup::Extensions => extensions.push(ptab.id.as_str()),
+        }
+    }
+    let mut out =
+        Vec::with_capacity(3 + appearance.len() + tools.len() + remote.len() + extensions.len());
+    out.push(TAB_TERMINAL);
+    out.extend(appearance);
+    out.extend(tools);
+    out.extend(remote);
+    out.extend(extensions);
+    out.push(TAB_PLUGINS);
+    out.push(TAB_ABOUT);
+    out
 }
 
 /// Computes responsive `(modal_width, modal_height, nav_rail_width)` from window viewport size.
@@ -108,8 +165,11 @@ pub fn resolve_active_settings_tab<'a>(
     requested: &'a str,
     ui_extensions: &UiExtensionRegistry,
 ) -> &'a str {
-    if requested == TAB_TERMINAL || requested == TAB_PLUGINS {
+    if requested == TAB_TERMINAL || requested == TAB_PLUGINS || requested == TAB_ABOUT {
         return requested;
+    }
+    if requested == TAB_UPDATES {
+        return TAB_ABOUT;
     }
     if ui_extensions
         .settings_tabs()
@@ -122,24 +182,35 @@ pub fn resolve_active_settings_tab<'a>(
 }
 
 /// Renders Core's floating centered Preferences modal with a grouped scrollable left
-/// navigation rail and a spacious scrollable right content pane.
+/// navigation rail, vertical directional tab transitions, and presence-driven enter/exit motion.
 #[allow(clippy::too_many_arguments)]
 pub fn render_core_settings_modal(
     active_tab: &str,
+    modal_motion: &SettingsModalMotion<'_>,
     terminal_ui: &CoreTerminalUiState,
     ui_settings: &UiSettings,
     log_config: &LogConfig,
     log_dir: &Path,
     local_profiles: &LocalProfileCatalog,
+    update_snapshot: &UpdateSnapshot,
+    update_settings: &UpdateSettings,
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &UiExtensionRegistry,
     sink: &HostActionSink,
     on_terminal_action: &CoreTerminalCallback,
+    on_update_action: &CoreUpdateCallback,
 ) -> AnyElement {
+    if !modal_motion.presence_phase.is_mounted() {
+        return div().into_any_element();
+    }
+
     let theme = view.theme.as_ref();
-    let glass = GlassTokens::from_theme(theme);
+    let comp = &theme.components;
+    let motion = *view.motion;
     let i18n = view.i18n.as_ref();
     let effective_tab = resolve_active_settings_tab(active_tab, ui_extensions);
+    let exiting = modal_motion.presence_phase.is_exiting();
+    let presence_p = modal_motion.presence_progress.clamp(0.0, 1.0);
 
     let (modal_w, modal_h, nav_w) = compute_settings_modal_geometry(
         f32::from(view.viewport_size.width),
@@ -203,15 +274,16 @@ pub fn render_core_settings_modal(
                         .child(subtitle),
                 ),
         )
-        .child(quiet_icon_button(
-            "settings-panel-close",
-            IconName::Close,
-            ICON_TOOLBAR,
-            28.0,
-            false,
-            theme,
-            move |window, cx| close_sink(HostAction::CloseSettings, window, cx),
-        ));
+        .child(
+            IconButton::new("settings-panel-close", IconName::Close, comp)
+                .variant(ButtonVariant::Ghost)
+                .box_size(28.0)
+                .icon_size(ICON_TOOLBAR)
+                .disabled(exiting)
+                .tooltip_with_shortcut(i18n.t("core.tooltip.close").into_owned(), "Esc")
+                .motion(motion)
+                .on_click(move |window, cx| close_sink(HostAction::CloseSettings, window, cx)),
+        );
 
     // Grouped Left Navigation Rail (never wraps or collides even with 25+ plugins in EN/zh-CN).
     let mut appearance_tabs = Vec::new();
@@ -233,11 +305,11 @@ pub fn render_core_settings_modal(
         .min_h(px(0.0))
         .w_full()
         .overflow_y_scroll()
-        .px(px(10.0))
-        .py(px(10.0))
+        .px(px(8.0))
+        .py(px(6.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .gap(px(6.0));
 
     // General group (Core built-in Terminal tab)
     let term_label = i18n.t("core.tab.terminal");
@@ -247,18 +319,19 @@ pub fn render_core_settings_modal(
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .child(render_nav_group_header(
+            .child(NavGroupHeader::new(
                 i18n.t("core.prefs.group.general").into_owned(),
-                theme,
+                comp,
             ))
             .child(render_nav_item(
                 TAB_TERMINAL,
                 &term_label,
-                None,
-                Some(IconName::Type),
+                Some(IconSource::from(IconName::Type)),
                 None,
                 effective_tab == TAB_TERMINAL,
-                theme,
+                exiting,
+                comp,
+                motion,
                 sink,
             )),
     );
@@ -272,48 +345,72 @@ pub fn render_core_settings_modal(
         if items.is_empty() {
             continue;
         }
-        let mut section =
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(render_nav_group_header(
-                    i18n.t(group.i18n_key()).into_owned(),
-                    theme,
-                ));
+        let mut section = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(NavGroupHeader::new(
+                i18n.t(group.i18n_key()).into_owned(),
+                comp,
+            ));
         for ptab in items {
+            let icon = ptab.icon_path.as_ref().map(|p| IconSource::from(p.clone()));
             section = section.child(render_nav_item(
                 &ptab.id,
                 &ptab.label,
-                ptab.icon_path.as_deref(),
-                None,
+                icon,
                 None,
                 effective_tab == ptab.id,
-                theme,
+                exiting,
+                comp,
+                motion,
                 sink,
             ));
         }
         nav_scroll = nav_scroll.child(section);
     }
 
-    // Pinned Plugins footer item so plugin management is always 1 click away.
+    // Pinned Plugins & About footer items so plugin management and updates are always 1 click away.
     let plugins_label = i18n.t("core.tab.plugins");
+    let about_label = i18n.t("core.tab.about");
     let plugin_badge = (!view.plugin_descriptors.is_empty()).then(|| count_str.clone());
+    let about_badge: Option<String> = match &update_snapshot.status {
+        UpdateStatus::Available(rel) if !update_settings.is_version_skipped(&rel.version) => {
+            Some(format!("v{}", rel.version))
+        }
+        UpdateStatus::ReadyToInstall(prep) => Some(format!("v{}", prep.release.version)),
+        _ => None,
+    };
     let nav_footer = div()
         .w_full()
         .flex_shrink_0()
-        .p(px(10.0))
+        .p(px(8.0))
         .border_t_1()
         .border_color(theme.divider_hairline)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
         .child(render_nav_item(
             TAB_PLUGINS,
             &plugins_label,
-            None,
-            Some(IconName::Sliders),
+            Some(IconSource::from(IconName::Sliders)),
             plugin_badge.as_deref(),
             effective_tab == TAB_PLUGINS,
-            theme,
+            exiting,
+            comp,
+            motion,
+            sink,
+        ))
+        .child(render_nav_item(
+            TAB_ABOUT,
+            &about_label,
+            Some(IconSource::from(IconName::Pawsh)),
+            about_badge.as_deref(),
+            effective_tab == TAB_ABOUT,
+            exiting,
+            comp,
+            motion,
             sink,
         ));
 
@@ -330,83 +427,155 @@ pub fn render_core_settings_modal(
         .child(nav_scroll)
         .child(nav_footer);
 
-    let tab_body = match effective_tab {
-        TAB_TERMINAL => terminal_tab::render_terminal_tab(
-            terminal_ui,
-            local_profiles,
-            view.terminal_settings,
-            ui_settings,
-            log_config,
-            log_dir,
-            i18n,
-            theme,
-            on_terminal_action,
-        ),
-        TAB_PLUGINS => plugins_tab::render_plugins_tab(view.plugin_descriptors, i18n, theme, sink),
-        other => ui_extensions
-            .render_settings_tab(other, view, sink)
-            .unwrap_or_else(|| {
-                terminal_tab::render_terminal_tab(
-                    terminal_ui,
-                    local_profiles,
-                    view.terminal_settings,
-                    ui_settings,
-                    log_config,
-                    log_dir,
-                    i18n,
-                    theme,
-                    on_terminal_action,
-                )
-            }),
+    let render_tab_body = |slug: &str| -> AnyElement {
+        match slug {
+            TAB_TERMINAL => terminal_tab::render_terminal_tab(
+                terminal_ui,
+                local_profiles,
+                view.terminal_settings,
+                ui_settings,
+                log_config,
+                log_dir,
+                i18n,
+                theme,
+                &motion,
+                on_terminal_action,
+            ),
+            TAB_ABOUT | TAB_UPDATES => about_tab::render_about_tab(
+                update_snapshot,
+                update_settings,
+                active_plugins,
+                view.plugin_descriptors.len(),
+                i18n,
+                theme,
+                on_update_action,
+            ),
+            TAB_PLUGINS => {
+                plugins_tab::render_plugins_tab(view.plugin_descriptors, i18n, theme, &motion, sink)
+            }
+            other => ui_extensions
+                .render_settings_tab(other, view, sink)
+                .unwrap_or_else(|| {
+                    terminal_tab::render_terminal_tab(
+                        terminal_ui,
+                        local_profiles,
+                        view.terminal_settings,
+                        ui_settings,
+                        log_config,
+                        log_dir,
+                        i18n,
+                        theme,
+                        &motion,
+                        on_terminal_action,
+                    )
+                }),
+        }
     };
 
-    let body_wrapped = view.motion.wrap_fade_in(
-        format!("settings-body-{effective_tab}"),
-        view.motion.fast_duration,
-        view.reduce_motion,
+    let build_scroll_pane = |scroll_id: ElementId, slug: &str| {
         div()
-            .w_full()
+            .id(scroll_id)
+            .size_full()
+            .min_h(px(0.0))
             .min_w(px(0.0))
-            .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
-            .child(tab_body),
+            .overflow_y_scroll()
+            .px(px(22.0))
+            .py(px(18.0))
+            .child(
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
+                    .child(render_tab_body(slug)),
+            )
+    };
+
+    let incoming_scroll = build_scroll_pane(
+        ElementId::from(("settings-panel-scroll", settings_tab_id_hash(effective_tab))),
+        effective_tab,
     );
 
-    let scroll_body = div()
-        .id("settings-panel-scroll")
-        .flex_1()
-        .min_h(px(0.0))
-        .min_w(px(0.0))
-        .w_full()
-        .overflow_y_scroll()
-        .px(px(22.0))
-        .py(px(18.0))
-        .child(body_wrapped);
+    let page_transition = modal_motion.page_transition;
+    let content_pane =
+        if let Some(outgoing_slug) = page_transition.outgoing()
+            && outgoing_slug.as_str() != effective_tab
+        {
+            let out_scroll = build_scroll_pane(
+                ElementId::from((
+                    "settings-panel-scroll-out",
+                    settings_tab_id_hash(outgoing_slug),
+                )),
+                outgoing_slug,
+            );
+            let out_y = page_transition.outgoing_offset(SETTINGS_TAB_SLIDE_Y, &motion);
+            let out_alpha = page_transition.outgoing_opacity();
+            let in_y = page_transition.incoming_offset(SETTINGS_TAB_SLIDE_Y, &motion);
+            let in_alpha = page_transition.incoming_opacity();
 
-    let content_pane = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .h_full()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .child(scroll_body);
+            div()
+                .relative()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .overflow_hidden()
+                .child(div().absolute().inset_0().overflow_hidden().child(
+                    PrepaintMotionElement::new(
+                        out_scroll.opacity(out_alpha),
+                        point(px(0.0), px(out_y)),
+                        true,
+                    ),
+                ))
+                .child(
+                    div()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(PrepaintMotionElement::new(
+                            incoming_scroll.opacity(in_alpha),
+                            point(px(0.0), px(in_y)),
+                            true,
+                        )),
+                )
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(incoming_scroll)
+        };
 
-    let modal_card = div()
+    let mut modal_card = div()
         .id("pawsh-settings-panel")
+        .relative()
         .w(px(modal_w))
         .h(px(modal_h))
         .rounded(px(12.0))
-        .bg(theme.modal_bg)
+        .when(!comp.acrylic_blur, |d| d.bg(theme.modal_bg))
         .border_1()
         .border_color(theme.overlay_border)
-        .shadow(glass.z5_shadow())
+        .shadow(comp.modal_shadow(&motion))
         .overflow_hidden()
         .flex()
         .flex_col()
         .text_color(theme.text)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(
+            AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingModal, theme.modal_bg, comp)
+                .radius(12.0),
+        )
+        .when(!comp.acrylic_blur, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.0))
+                    .bg(comp.specular_rim),
+            )
+        })
         .child(header)
         .child(
             div()
@@ -420,173 +589,122 @@ pub fn render_core_settings_modal(
                 .child(content_pane),
         );
 
-    let animated_card =
-        view.motion
-            .wrap_modal_enter("pawsh-settings-modal-enter", view.reduce_motion, modal_card);
+    if !exiting {
+        modal_card = modal_card
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+    }
 
-    let scrim_left_sink = sink.clone();
-    let scrim_right_sink = sink.clone();
-    div()
+    let travel_y = if motion.should_animate_overlay() && motion.page_slide_motion {
+        MotionTokens::DEFAULT.slide_md * (1.0 - presence_p)
+    } else {
+        0.0
+    };
+    let animated_card = PrepaintMotionElement::new(
+        modal_card.opacity(presence_p),
+        point(px(0.0), px(travel_y)),
+        false,
+    );
+
+    let mut scrim = div()
         .id("pawsh-settings-scrim")
         .absolute()
         .inset_0()
-        .bg(theme.modal_scrim)
+        .bg(theme.modal_scrim.alpha(theme.modal_scrim.a * presence_p))
         .flex()
         .items_center()
         .justify_center()
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            cx.stop_propagation();
-            scrim_left_sink(HostAction::CloseSettings, window, cx);
-        })
-        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-            cx.stop_propagation();
-            scrim_right_sink(HostAction::CloseSettings, window, cx);
-        })
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(animated_card)
-        .into_any_element()
+        .child(animated_card);
+
+    if !exiting {
+        let scrim_left_sink = sink.clone();
+        let scrim_right_sink = sink.clone();
+        scrim = scrim
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                scrim_left_sink(HostAction::CloseSettings, window, cx);
+            })
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                cx.stop_propagation();
+                scrim_right_sink(HostAction::CloseSettings, window, cx);
+            })
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+    }
+
+    scrim.into_any_element()
 }
 
 /// Backward-compatible alias for [`render_core_settings_modal`].
 #[allow(clippy::too_many_arguments)]
 pub fn render_core_settings_drawer(
     active_tab: &str,
+    modal_motion: &SettingsModalMotion<'_>,
     terminal_ui: &CoreTerminalUiState,
     ui_settings: &UiSettings,
     log_config: &LogConfig,
     log_dir: &Path,
     local_profiles: &LocalProfileCatalog,
+    update_snapshot: &UpdateSnapshot,
+    update_settings: &UpdateSettings,
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &UiExtensionRegistry,
     sink: &HostActionSink,
     on_terminal_action: &CoreTerminalCallback,
+    on_update_action: &CoreUpdateCallback,
 ) -> AnyElement {
     render_core_settings_modal(
         active_tab,
+        modal_motion,
         terminal_ui,
         ui_settings,
         log_config,
         log_dir,
         local_profiles,
+        update_snapshot,
+        update_settings,
         view,
         ui_extensions,
         sink,
         on_terminal_action,
+        on_update_action,
     )
-}
-
-fn render_nav_group_header(label: String, theme: &pawsh_ui::ResolvedTheme) -> AnyElement {
-    div()
-        .w_full()
-        .px(px(10.0))
-        .pb(px(3.0))
-        .text_size(px(10.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.text_muted)
-        .whitespace_nowrap()
-        .truncate()
-        .child(label)
-        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_nav_item(
     tab_id: &str,
     label: &str,
-    icon_path: Option<&str>,
-    builtin_icon: Option<IconName>,
+    icon: Option<IconSource>,
     trailing_badge: Option<&str>,
     active: bool,
-    theme: &pawsh_ui::ResolvedTheme,
+    disabled: bool,
+    comp: &pawsh_components::ComponentTheme,
+    motion: pawsh_motion::MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let fg = if active { theme.text } else { theme.text_muted };
-    let icon_fg = if active {
-        theme.accent
-    } else {
-        theme.text_muted
-    };
-    let bg = if active {
-        theme.accent_subtle_bg
-    } else {
-        pawsh_ui::rgb_to_hsla(theme.palette.colors.surface, 0.0)
-    };
-    let hover_bg = theme.control_hover_bg;
-    let hover_fg = theme.text;
     let target_tab = tab_id.to_string();
     let click_sink = sink.clone();
+    let mut item = NavRailItem::new(
+        ElementId::from(("settings-nav", settings_tab_id_hash(tab_id))),
+        label.to_string(),
+        active,
+        comp,
+    )
+    .disabled(disabled)
+    .motion(motion)
+    .on_click(move |window, cx| {
+        click_sink(HostAction::OpenSettingsTab(target_tab.clone()), window, cx);
+    });
 
-    let mut btn = div()
-        .id(format!("settings-tab-{tab_id}"))
-        .w_full()
-        .h(px(30.0))
-        .px(px(10.0))
-        .rounded(px(7.0))
-        .flex_shrink_0()
-        .overflow_hidden()
-        .bg(bg)
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .text_size(px(12.0))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(fg)
-        .cursor_pointer()
-        .hover(move |s| {
-            if active {
-                s
-            } else {
-                s.bg(hover_bg).text_color(hover_fg)
-            }
-        })
-        .on_click(move |_, window, cx| {
-            click_sink(HostAction::OpenSettingsTab(target_tab.clone()), window, cx);
-        });
-
-    if let Some(path) = icon_path {
-        btn = btn.child(render_icon_path(path.to_string(), ICON_SM, icon_fg));
-    } else if let Some(ic) = builtin_icon {
-        btn = btn.child(render_icon(ic, ICON_SM, icon_fg));
+    if let Some(ic) = icon {
+        item = item.icon(ic);
     }
-
-    btn = btn.child(
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .whitespace_nowrap()
-            .truncate()
-            .child(label.to_string()),
-    );
-
     if let Some(badge) = trailing_badge {
-        btn = btn.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(5.5))
-                .py(px(1.0))
-                .rounded_full()
-                .bg(if active {
-                    pawsh_ui::rgb_to_hsla(theme.palette.colors.accent, 0.20)
-                } else {
-                    theme.pill_bg
-                })
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if active {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                })
-                .child(badge.to_string()),
-        );
+        item = item.badge(badge.to_string());
     }
 
-    btn.into_any_element()
+    item.into_any_element()
 }
 
 #[cfg(test)]
@@ -634,6 +752,10 @@ mod tests {
             SettingsNavGroup::Appearance
         );
         assert_eq!(
+            classify_settings_tab_group(&sample_tab("motion", 35)),
+            SettingsNavGroup::Appearance
+        );
+        assert_eq!(
             classify_settings_tab_group(&sample_tab("intellisense", 45)),
             SettingsNavGroup::Tools
         );
@@ -644,6 +766,17 @@ mod tests {
         assert_eq!(
             classify_settings_tab_group(&sample_tab("third_party_tool", 80)),
             SettingsNavGroup::Extensions
+        );
+    }
+
+    #[test]
+    fn resolve_active_settings_tab_routes_about_and_updates_alias() {
+        let ui_ext = UiExtensionRegistry::new();
+        assert_eq!(resolve_active_settings_tab(TAB_ABOUT, &ui_ext), TAB_ABOUT);
+        assert_eq!(resolve_active_settings_tab(TAB_UPDATES, &ui_ext), TAB_ABOUT);
+        assert_eq!(
+            resolve_active_settings_tab("missing_plugin_tab", &ui_ext),
+            TAB_TERMINAL
         );
     }
 }

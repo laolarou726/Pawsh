@@ -14,10 +14,12 @@ pub mod view;
 
 pub use i18n::{OOBE_BUNDLES, OOBE_EN, OOBE_I18N_OWNER, OOBE_ZH_CN, ensure_oobe_i18n_registered};
 pub use state::{
-    OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OobeAppearanceMode,
-    OobeColorSwatch, OobeLaunchConfig, OobePluginCategory, OobePluginOption, OobePresetBundle,
-    OobeResult, OobeState, OobeStep, OobeThemeOption, apply_color_overrides,
-    compiled_plugin_options, default_theme_options, full_catalog_plugin_options,
+    OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OOBE_EXIT_BASE_MS,
+    OOBE_MOTION_PRESETS, OobeAppearanceMode, OobeColorSwatch, OobeExitGuard, OobeLaunchConfig,
+    OobePluginCategory, OobePluginOption, OobePresetBundle, OobeResult, OobeState, OobeStep,
+    OobeThemeOption, apply_color_overrides, compiled_plugin_options, default_theme_options,
+    full_catalog_plugin_options, next_oobe_quick_motion_preset, oobe_exit_duration,
+    oobe_motion_preset_hint_key, oobe_motion_preset_label_key, resolve_oobe_motion_policy,
 };
 pub use view::{
     OOBE_MIN_HEIGHT, OOBE_MIN_WIDTH, OOBE_WINDOW_HEIGHT, OOBE_WINDOW_WIDTH, OobeFinishCallback,

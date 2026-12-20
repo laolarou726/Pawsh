@@ -4,28 +4,29 @@
 //! registered plugin, see capability and fault status, toggle individual plugins live
 //! without restarting, or switch between Full and Core-Only modes with one click.
 
-use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use pawsh_components::{
+    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, SectionHeader,
+    Switch, Tone,
 };
-use pawsh_core::{I18nSnapshot, RgbColor};
+use pawsh_core::I18nSnapshot;
+use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{
     HostAction, PluginCapabilities, PluginCategory, PluginDescriptor, PluginState,
 };
 use pawsh_ui::HostActionSink;
 use pawsh_ui::icons::IconName;
-use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
-use pawsh_ui::widgets::{
-    WhenExt, icon_action_button, section_divider, section_header, thumb_shadow,
-};
+use pawsh_ui::theme_runtime::ResolvedTheme;
 
 /// Renders Core's built-in `Plugins` manager tab inside the Preferences drawer.
 pub fn render_plugins_tab(
     descriptors: &[PluginDescriptor],
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let comp = &theme.components;
     let total = descriptors.len();
     let active_count = descriptors
         .iter()
@@ -33,28 +34,14 @@ pub fn render_plugins_tab(
         .count();
 
     if total == 0 {
-        return div()
-            .w_full()
-            .p(px(14.0))
-            .rounded(px(8.0))
-            .bg(theme.control_bg)
-            .border_1()
-            .border_color(theme.subtle_border)
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
+        return Card::new(comp)
+            .padding(14.0)
+            .motion(*motion)
             .child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(i18n.t("core.plugins.pure_core.title").into_owned()),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme.text_muted)
-                    .child(i18n.t("core.plugins.pure_core.desc").into_owned()),
+                EmptyState::new(i18n.t("core.plugins.pure_core.title").into_owned(), comp)
+                    .description(i18n.t("core.plugins.pure_core.desc").into_owned())
+                    .icon(IconName::Sliders)
+                    .motion(*motion),
             )
             .into_any_element();
     }
@@ -81,13 +68,21 @@ pub fn render_plugins_tab(
         .items_center()
         .flex_wrap()
         .gap(px(6.0))
-        .child(icon_action_button(
-            "plugins-enable-all",
-            IconName::Check,
-            i18n.t("core.plugins.enable_all").into_owned(),
-            active_count < total,
-            theme,
-            move |window, cx| {
+        .child(
+            Button::new(
+                "plugins-enable-all",
+                i18n.t("core.plugins.enable_all").into_owned(),
+                comp,
+            )
+            .variant(if active_count < total {
+                ButtonVariant::Subtle
+            } else {
+                ButtonVariant::Secondary
+            })
+            .size(ControlSize::Sm)
+            .icon(IconName::Check)
+            .motion(*motion)
+            .on_click(move |window, cx| {
                 for id in &all_ids_enable {
                     sink_enable_all(
                         HostAction::SetPluginEnabled {
@@ -98,15 +93,19 @@ pub fn render_plugins_tab(
                         cx,
                     );
                 }
-            },
-        ))
-        .child(icon_action_button(
-            "plugins-disable-all",
-            IconName::Close,
-            i18n.t("core.plugins.disable_all").into_owned(),
-            false,
-            theme,
-            move |window, cx| {
+            }),
+        )
+        .child(
+            Button::new(
+                "plugins-disable-all",
+                i18n.t("core.plugins.disable_all").into_owned(),
+                comp,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Close)
+            .motion(*motion)
+            .on_click(move |window, cx| {
                 for id in &all_ids_disable {
                     sink_disable_all(
                         HostAction::SetPluginEnabled {
@@ -117,12 +116,12 @@ pub fn render_plugins_tab(
                         cx,
                     );
                 }
-            },
-        ));
+            }),
+        );
 
     let mut list = div().w_full().flex().flex_col().gap(px(8.0));
     for (idx, desc) in descriptors.iter().enumerate() {
-        list = list.child(render_plugin_card(idx, desc, i18n, theme, sink));
+        list = list.child(render_plugin_card(idx, desc, i18n, theme, motion, sink));
     }
 
     div()
@@ -130,11 +129,10 @@ pub fn render_plugins_tab(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(section_header(
-            i18n.t("core.plugins.section").into_owned(),
-            Some(summary_text.into()),
-            theme,
-        ))
+        .child(
+            SectionHeader::new(i18n.t("core.plugins.section").into_owned(), comp)
+                .trailing(summary_text),
+        )
         .child(
             div()
                 .text_size(px(11.0))
@@ -142,7 +140,7 @@ pub fn render_plugins_tab(
                 .child(i18n.t("core.plugins.caption").into_owned()),
         )
         .child(quick_actions)
-        .child(section_divider(theme))
+        .child(Divider::horizontal(comp))
         .child(list)
         .into_any_element()
 }
@@ -152,71 +150,30 @@ fn render_plugin_card(
     desc: &PluginDescriptor,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let comp = &theme.components;
     let manifest = &desc.manifest;
     let is_active = desc.state == PluginState::Active;
     let is_faulted = desc.state == PluginState::Faulted;
 
-    let (status_label, status_bg, status_fg) = if is_faulted {
-        (
-            i18n.t("core.plugins.faulted").into_owned(),
-            rgb_to_hsla(
-                theme.palette.colors.danger,
-                if theme.palette.is_light { 0.13 } else { 0.16 },
-            ),
-            theme.danger,
-        )
+    let (status_label, status_tone) = if is_faulted {
+        (i18n.t("core.plugins.faulted").into_owned(), Tone::Danger)
     } else if is_active {
-        (
-            i18n.t("core.plugins.active").into_owned(),
-            rgb_to_hsla(
-                theme.palette.colors.success,
-                if theme.palette.is_light { 0.12 } else { 0.15 },
-            ),
-            theme.success,
-        )
+        (i18n.t("core.plugins.active").into_owned(), Tone::Success)
     } else {
-        (
-            i18n.t("core.plugins.disabled").into_owned(),
-            theme.pill_bg,
-            theme.text_muted,
-        )
+        (i18n.t("core.plugins.disabled").into_owned(), Tone::Neutral)
     };
 
     let plugin_id = manifest.id.clone();
     let target_enabled = !desc.enabled;
     let sink_toggle = sink.clone();
 
-    let track_bg = if desc.enabled {
-        theme.accent
-    } else if theme.palette.is_light {
-        rgb_to_hsla(RgbColor::new(24, 28, 42), 0.22)
-    } else {
-        theme.control_active_bg
-    };
-    let track_border = if desc.enabled {
-        rgb_to_hsla(theme.palette.colors.accent, 0.0)
-    } else {
-        theme.subtle_border
-    };
-
-    let toggle = div()
-        .id(("plugin-toggle", idx))
-        .w(px(34.0))
-        .h(px(19.0))
-        .p(px(1.5))
-        .rounded_full()
-        .bg(track_bg)
-        .border_1()
-        .border_color(track_border)
-        .flex()
-        .items_center()
-        .when(desc.enabled, Styled::justify_end)
-        .when(!desc.enabled, Styled::justify_start)
-        .flex_shrink_0()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
+    let toggle = Switch::new(("plugin-toggle", idx), desc.enabled, comp)
+        .size(ControlSize::Sm)
+        .motion(*motion)
+        .on_toggle(move |window, cx| {
             sink_toggle(
                 HostAction::SetPluginEnabled {
                     plugin_id: plugin_id.clone(),
@@ -225,15 +182,7 @@ fn render_plugin_card(
                 window,
                 cx,
             );
-        })
-        .child(
-            div()
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded_full()
-                .bg(rgb_to_hsla(RgbColor::WHITE, 0.98))
-                .shadow(thumb_shadow(theme)),
-        );
+        });
 
     let localized_name = {
         let key = format!("core.plugins.meta.{}.name", manifest.id.as_str());
@@ -258,7 +207,7 @@ fn render_plugin_card(
     let category_label = i18n.t(category_label_key(manifest.category)).into_owned();
     let mut seen_pills: Vec<String> = Vec::with_capacity(8);
     seen_pills.push(category_label.clone());
-    caps_row = caps_row.child(meta_pill(category_label, theme));
+    caps_row = caps_row.child(Badge::new(category_label, comp));
     for cap_key in capability_label_keys(manifest.capabilities) {
         let label = i18n.t(cap_key).into_owned();
         if !seen_pills
@@ -266,22 +215,12 @@ fn render_plugin_card(
             .any(|existing| existing.eq_ignore_ascii_case(&label))
         {
             seen_pills.push(label.clone());
-            caps_row = caps_row.child(meta_pill(label, theme));
+            caps_row = caps_row.child(Badge::new(label, comp));
         }
     }
 
-    let mut card = div()
-        .id(("plugin-card", idx))
+    let mut card_body = div()
         .w_full()
-        .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .border_1()
-        .border_color(if is_faulted {
-            rgb_to_hsla(theme.palette.colors.danger, 0.45)
-        } else {
-            theme.subtle_border
-        })
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -317,19 +256,7 @@ fn render_plugin_card(
                                 .text_color(theme.text_muted)
                                 .child(format!("v{}", manifest.version)),
                         )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(status_bg)
-                                .text_size(px(9.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(status_fg)
-                                .child(status_label),
-                        ),
+                        .child(Badge::new(status_label, comp).tone(status_tone)),
                 )
                 .child(toggle),
         )
@@ -344,36 +271,26 @@ fn render_plugin_card(
         .child(caps_row);
 
     if let Some(reason) = &desc.fault_reason {
-        card = card.child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(px(5.0))
-                .bg(rgb_to_hsla(theme.palette.colors.danger, 0.12))
-                .text_size(px(10.5))
-                .text_color(theme.danger)
-                .child(i18n.t_args("core.plugins.error_prefix", &[("reason", reason)])),
+        card_body = card_body.child(
+            Banner::new(
+                ("plugin-fault", idx),
+                i18n.t_args("core.plugins.error_prefix", &[("reason", reason)]),
+                comp,
+            )
+            .tone(Tone::Danger)
+            .motion(*motion),
         );
     }
 
-    card.into_any_element()
-}
-
-fn meta_pill(label: String, theme: &ResolvedTheme) -> AnyElement {
-    div()
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .px(px(5.0))
-        .py(px(1.5))
-        .rounded(px(4.0))
-        .bg(theme.pill_bg)
-        .text_size(px(9.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text_muted)
-        .child(label)
+    Card::new(comp)
+        .padding(10.0)
+        .tone(if is_faulted {
+            Tone::Danger
+        } else {
+            Tone::Neutral
+        })
+        .motion(*motion)
+        .child(card_body)
         .into_any_element()
 }
 

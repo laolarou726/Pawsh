@@ -113,6 +113,40 @@ pub const OOBE_EN: TranslationBundle = TranslationBundle::new(
         ("theme.blink.step_blink", "Blink"),
         ("theme.blink.smooth_fade", "Fade"),
         ("theme.blink.pulse", "Pulse"),
+        // Motion & Low-End PC Performance
+        ("motion.section", "Animation & Performance"),
+        ("motion.header_label", "Motion: {preset}"),
+        (
+            "motion.header_tooltip",
+            "Click to cycle animation preset (Balanced / Low-End PC / Off)",
+        ),
+        ("motion.preset.ultra", "Full"),
+        ("motion.preset.balanced", "Balanced"),
+        ("motion.preset.low_end", "Low-End"),
+        ("motion.preset.minimal", "Minimal"),
+        ("motion.preset.off", "Off"),
+        (
+            "motion.hint.ultra",
+            "Native Hz · Springs, directional slides & staggered reveals",
+        ),
+        (
+            "motion.hint.balanced",
+            "Smooth springs & directional transitions · Recommended default",
+        ),
+        (
+            "motion.hint.low_end",
+            "30 FPS cap · Simple fades only, no springs or shadows · Best for low-end PCs",
+        ),
+        ("motion.hint.minimal", "30 FPS cap · Ultra-fast light fades"),
+        (
+            "motion.hint.off",
+            "Instant 0ms switches · Zero animation frame overhead",
+        ),
+        (
+            "motion.os_reduced_hint",
+            "OS reduced motion active · Select a preset to override",
+        ),
+        ("summary.motion.badge", "Motion · {preset}"),
         ("theme.terminal_preview.title", "LIVE TERMINAL PREVIEW"),
         ("theme.terminal_preview.tab", "pawsh — ~/workspace"),
         ("theme.terminal_preview.status", "16 modular plugins ready"),
@@ -359,6 +393,37 @@ pub const OOBE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("theme.blink.step_blink", "闪烁"),
         ("theme.blink.smooth_fade", "淡入淡出"),
         ("theme.blink.pulse", "呼吸脉冲"),
+        // Motion & Low-End PC Performance
+        ("motion.section", "动画与性能模式"),
+        ("motion.header_label", "动效：{preset}"),
+        (
+            "motion.header_tooltip",
+            "点击快速切换动画性能模式（均衡 / 低配优化 / 关闭）",
+        ),
+        ("motion.preset.ultra", "全特效"),
+        ("motion.preset.balanced", "均衡"),
+        ("motion.preset.low_end", "低配优化"),
+        ("motion.preset.minimal", "极简"),
+        ("motion.preset.off", "关闭"),
+        (
+            "motion.hint.ultra",
+            "原生刷新率 · 完整弹簧动效、方向滑动与交错入场",
+        ),
+        (
+            "motion.hint.balanced",
+            "流畅弹簧与方向过渡 · 大多数设备的推荐默认",
+        ),
+        (
+            "motion.hint.low_end",
+            "30 FPS 上限 · 仅淡入淡出，禁用弹簧与阴影 · 适合低配电脑与虚拟机",
+        ),
+        ("motion.hint.minimal", "30 FPS 上限 · 极速轻量淡入淡出"),
+        ("motion.hint.off", "零延迟瞬间切换 · 无任何动画帧开销"),
+        (
+            "motion.os_reduced_hint",
+            "检测到系统已开启减弱动态效果 · 点击预设可手动覆盖",
+        ),
+        ("summary.motion.badge", "动效 · {preset}"),
         ("theme.terminal_preview.title", "实时终端预览"),
         ("theme.terminal_preview.tab", "pawsh — ~/workspace"),
         ("theme.terminal_preview.status", "16 个模块化插件已就绪"),

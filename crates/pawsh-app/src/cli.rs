@@ -21,8 +21,12 @@ pub struct CliLaunchOptions {
     pub force_oobe: bool,
     /// Skip the Out-of-Box Experience (OOBE) setup window on first run (`--skip-oobe`).
     pub skip_oobe: bool,
+    /// Disable automatic background GitHub Release update checks (`--no-update-check`).
+    pub no_update_check: bool,
     /// Plugin-owned CLI flags forwarded to active plugins via `HostEvent::CliFlag`.
     pub plugin_flags: Vec<(String, Option<String>)>,
+    /// True when `-V` or `--version` was requested.
+    pub show_version: bool,
     /// True when `-h` or `--help` was requested.
     pub show_help: bool,
 }
@@ -59,6 +63,12 @@ where
         match arg {
             "-h" | "--help" => {
                 opts.show_help = true;
+            }
+            "-V" | "--version" => {
+                opts.show_version = true;
+            }
+            "--no-update-check" => {
+                opts.no_update_check = true;
             }
             "--no-plugins" | "--safe-mode" => {
                 opts.no_plugins = true;
@@ -168,9 +178,11 @@ pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
            --enable-plugin <id>      Enable a plugin for this session\n  \
            --disable-plugin <id>     Disable a plugin for this session\n  \
            --open-settings           Open Preferences slide-over panel on launch\n  \
-           --settings-tab <slug>     Open Preferences directly to a tab (terminal, plugins, ...)\n  \
+           --settings-tab <slug>     Open Preferences directly to a tab (terminal, plugins, about, ...)\n  \
            --oobe                    Open the First-Run Setup (OOBE) wizard on launch\n  \
            --skip-oobe               Skip the First-Run Setup (OOBE) wizard on first launch\n  \
+           --no-update-check         Disable automatic background update checks for this session\n  \
+           -V, --version             Print version\n  \
            -h, --help                Print help\n",
     );
 
@@ -258,8 +270,21 @@ mod tests {
         assert!(help.contains("--no-plugins"));
         assert!(help.contains("--oobe"));
         assert!(help.contains("--skip-oobe"));
+        assert!(help.contains("--no-update-check"));
+        assert!(help.contains("--version"));
         assert!(help.contains("--theme <value>"));
         assert!(help.contains("pawsh.themes"));
+    }
+
+    #[test]
+    fn parses_version_and_no_update_check_flags() {
+        let short = parse_cli_args(["-V"], &[]);
+        assert!(short.show_version);
+        assert!(!short.no_update_check);
+
+        let long = parse_cli_args(["--version", "--no-update-check"], &[]);
+        assert!(long.show_version);
+        assert!(long.no_update_check);
     }
 
     #[test]

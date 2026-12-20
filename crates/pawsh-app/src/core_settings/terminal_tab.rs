@@ -4,17 +4,21 @@
 
 use crate::terminal_pane::font_plan::{build_effective_font_plan, font_from_plan};
 use gpui::{
-    AnyElement, App, Font, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ElementId, Font, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px, relative,
+};
+use pawsh_components::{
+    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, IconButton, NumericStepper,
+    SectionHeader, SegmentedControl, SegmentedItem, TextInput, ToggleRow, Tone,
 };
 use pawsh_config::{LogConfig, TerminalSettings, UiSettings};
 use pawsh_core::{CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
+use pawsh_motion::{
+    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_motion_value,
+};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
-use pawsh_ui::widgets::{
-    icon_action_button, quiet_chip, quiet_icon_button, section_divider, section_header, toggle_row,
-};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -42,6 +46,7 @@ pub enum CoreTerminalAction {
     OpenLogsDirectory,
     OpenSetupWizard,
     SetFontInputFocus(bool),
+    ClearFontInput,
 }
 
 pub type CoreTerminalCallback = Rc<dyn Fn(CoreTerminalAction, &mut Window, &mut App)>;
@@ -75,8 +80,10 @@ pub fn render_terminal_tab(
     log_dir: &Path,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let font_chain = terminal.font_chain();
 
     let cb_bright = on_action.clone();
@@ -89,33 +96,45 @@ pub fn render_terminal_tab(
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(render_language_section(ui_settings, i18n, theme, on_action))
-        .child(section_divider(theme))
+        .child(render_language_section(
+            ui_settings,
+            i18n,
+            theme,
+            motion,
+            on_action,
+        ))
+        .child(Divider::horizontal(comp))
         .child(render_default_profile_section(
             terminal,
             local_profiles,
             i18n,
             theme,
+            motion,
             on_action,
         ))
-        .child(section_divider(theme))
+        .child(Divider::horizontal(comp))
         .child(render_font_fallback_section(
             ui,
             &font_chain,
             terminal.font_size,
             i18n,
             theme,
+            motion,
             on_action,
         ))
-        .child(section_divider(theme))
-        .child(render_font_size_section(terminal, i18n, theme, on_action))
-        .child(render_line_height_section(terminal, i18n, theme, on_action))
-        .child(section_divider(theme))
+        .child(Divider::horizontal(comp))
+        .child(render_font_size_section(
+            terminal, i18n, theme, motion, on_action,
+        ))
+        .child(render_line_height_section(
+            terminal, i18n, theme, motion, on_action,
+        ))
+        .child(Divider::horizontal(comp))
         .child(render_cursor_style_section(
-            terminal, i18n, theme, on_action,
+            terminal, i18n, theme, motion, on_action,
         ))
         .child(render_cursor_blink_section(
-            terminal, i18n, theme, on_action,
+            terminal, i18n, theme, motion, on_action,
         ))
         .child(
             div()
@@ -123,35 +142,43 @@ pub fn render_terminal_tab(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(toggle_row(
-                    "toggle-bold-as-bright",
-                    i18n.t("core.toggle.bold_as_bright").into_owned(),
-                    i18n.t("core.toggle.bold_as_bright_desc").into_owned(),
-                    ui.bold_as_bright,
-                    theme,
-                    move |window, cx| {
+                .child(
+                    ToggleRow::new(
+                        "toggle-bold-as-bright",
+                        i18n.t("core.toggle.bold_as_bright").into_owned(),
+                        ui.bold_as_bright,
+                        comp,
+                    )
+                    .subtitle(i18n.t("core.toggle.bold_as_bright_desc").into_owned())
+                    .motion(*motion)
+                    .on_toggle(move |window, cx| {
                         cb_bright(CoreTerminalAction::SetBoldAsBright(next_bright), window, cx);
-                    },
-                ))
-                .child(toggle_row(
-                    "toggle-copy-on-select",
-                    i18n.t("core.toggle.copy_on_select").into_owned(),
-                    i18n.t("core.toggle.copy_on_select_desc").into_owned(),
-                    terminal.copy_on_select,
-                    theme,
-                    move |window, cx| {
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "toggle-copy-on-select",
+                        i18n.t("core.toggle.copy_on_select").into_owned(),
+                        terminal.copy_on_select,
+                        comp,
+                    )
+                    .subtitle(i18n.t("core.toggle.copy_on_select_desc").into_owned())
+                    .motion(*motion)
+                    .on_toggle(move |window, cx| {
                         cb_copy(CoreTerminalAction::SetCopyOnSelect(next_copy), window, cx);
-                    },
-                )),
+                    }),
+                ),
         )
-        .child(section_divider(theme))
-        .child(render_scrollback_section(terminal, i18n, theme, on_action))
-        .child(section_divider(theme))
-        .child(render_logging_section(
-            log_config, log_dir, i18n, theme, on_action,
+        .child(Divider::horizontal(comp))
+        .child(render_scrollback_section(
+            terminal, i18n, theme, motion, on_action,
         ))
-        .child(section_divider(theme))
-        .child(render_setup_wizard_section(i18n, theme, on_action))
+        .child(Divider::horizontal(comp))
+        .child(render_logging_section(
+            log_config, log_dir, i18n, theme, motion, on_action,
+        ))
+        .child(Divider::horizontal(comp))
+        .child(render_setup_wizard_section(i18n, theme, motion, on_action))
         .into_any_element()
 }
 
@@ -159,8 +186,10 @@ fn render_language_section(
     ui_settings: &UiSettings,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let active_locale = ui_settings.resolved_locale();
     let badge = if ui_settings.locale.is_none() {
         i18n.t_args(
@@ -171,94 +200,41 @@ fn render_language_section(
         active_locale.native_name().to_string()
     };
 
-    let options: [(Option<Locale>, String, &str); 3] = [
-        (
-            None,
-            i18n.t("core.language.follow_system").into_owned(),
-            "auto",
-        ),
-        (Some(Locale::En), Locale::En.native_name().to_string(), "en"),
-        (
-            Some(Locale::ZhCn),
-            Locale::ZhCn.native_name().to_string(),
-            "zh",
-        ),
+    let choices: [Option<Locale>; 3] = [None, Some(Locale::En), Some(Locale::ZhCn)];
+    let active_idx = choices
+        .iter()
+        .position(|&c| c == ui_settings.locale)
+        .unwrap_or(0);
+    let items = vec![
+        SegmentedItem::new(i18n.t("core.language.follow_system").into_owned()),
+        SegmentedItem::new(Locale::En.native_name()),
+        SegmentedItem::new(Locale::ZhCn.native_name()),
     ];
-
-    let mut track = div()
-        .w_full()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .flex()
-        .items_center()
-        .gap(px(2.0));
-
-    for (choice, label, slug) in options {
-        let active = ui_settings.locale == choice;
-        let cb = on_action.clone();
-        track = track.child(
-            div()
-                .id(format!("lang-choice-{slug}"))
-                .flex_1()
-                .min_w(px(0.0))
-                .h(px(26.0))
-                .px(px(6.0))
-                .rounded(px(6.0))
-                .overflow_hidden()
-                .bg(if active {
-                    theme.control_active_bg
-                } else {
-                    rgb_to_hsla(theme.palette.colors.surface, 0.0)
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| {
-                    if active {
-                        s
-                    } else {
-                        s.bg(theme.control_hover_bg)
-                    }
-                })
-                .on_click(move |_, window, cx| {
-                    cb(CoreTerminalAction::SetLocale(choice), window, cx);
-                })
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active { theme.text } else { theme.text_muted })
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(label),
-                ),
-        );
-    }
+    let cb = on_action.clone();
+    let segmented = SegmentedControl::new("term-language-segmented", items, active_idx, comp)
+        .size(ControlSize::Sm)
+        .motion(*motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&choice) = choices.get(idx) {
+                cb(CoreTerminalAction::SetLocale(choice), window, cx);
+            }
+        });
 
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(section_header(
-            i18n.t("core.language.section").into_owned(),
-            Some(badge.into()),
-            theme,
-        ))
+        .child(
+            SectionHeader::new(i18n.t("core.language.section").into_owned(), comp).trailing(badge),
+        )
         .child(
             div()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
                 .child(i18n.t("core.language.caption").into_owned()),
         )
-        .child(track)
+        .child(segmented)
         .into_any_element()
 }
 
@@ -267,8 +243,10 @@ fn render_default_profile_section(
     catalog: &LocalProfileCatalog,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let count_str = catalog.profiles.len().to_string();
     let badge = if catalog.has_windows_terminal_profiles() {
         i18n.t_args("core.profiles.source.wt", &[("count", &count_str)])
@@ -277,7 +255,6 @@ fn render_default_profile_section(
     };
 
     let cb_refresh = on_action.clone();
-    let refresh_hover_text = theme.text;
     let header = div()
         .w_full()
         .flex()
@@ -301,47 +278,21 @@ fn render_default_profile_section(
                         .truncate()
                         .child(i18n.t("core.profiles.section").into_owned()),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(theme.pill_bg)
-                        .text_size(px(9.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(badge),
-                ),
+                .child(Badge::new(badge, comp)),
         )
         .child(
-            div()
-                .id("profiles-settings-refresh")
-                .group("profiles-settings-refresh-grp")
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(5.0))
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.control_hover_bg).text_color(refresh_hover_text))
-                .on_click(move |_, window, cx| {
-                    cb_refresh(CoreTerminalAction::RefreshLocalProfiles, window, cx);
-                })
-                .child(
-                    render_icon(IconName::RefreshCw, 12.0, theme.text_muted)
-                        .group_hover("profiles-settings-refresh-grp", move |s| {
-                            s.text_color(refresh_hover_text)
-                        }),
-                )
-                .child(i18n.t("core.profiles.refresh").into_owned()),
+            Button::new(
+                "profiles-settings-refresh",
+                i18n.t("core.profiles.refresh").into_owned(),
+                comp,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .icon(IconName::RefreshCw)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                cb_refresh(CoreTerminalAction::RefreshLocalProfiles, window, cx);
+            }),
         );
 
     let mut list = div()
@@ -518,18 +469,7 @@ fn render_default_profile_section(
                                     .truncate()
                                     .child(profile.name.clone()),
                             )
-                            .child(
-                                div()
-                                    .px(px(4.5))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .bg(theme.pill_bg)
-                                    .text_size(px(9.0))
-                                    .text_color(theme.text_muted)
-                                    .child(profile.kind.label()),
-                            ),
+                            .child(Badge::new(profile.kind.label(), comp)),
                     )
                     .child(if selected {
                         render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
@@ -566,10 +506,11 @@ fn render_font_fallback_section(
     font_size: f32,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let cb_reset = on_action.clone();
-    let hover_text = theme.text;
     let header = div()
         .w_full()
         .flex()
@@ -588,30 +529,18 @@ fn render_font_fallback_section(
                 .child(i18n.t("core.font.section").into_owned()),
         )
         .child(
-            div()
-                .id("font-chain-reset")
-                .group("font-chain-reset-grp")
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(5.0))
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .cursor_pointer()
-                .hover(move |s| s.bg(theme.control_hover_bg).text_color(hover_text))
-                .on_click(move |_, window, cx| {
-                    cb_reset(CoreTerminalAction::ResetFontChain, window, cx);
-                })
-                .child(
-                    render_icon(IconName::RotateCcw, 12.0, theme.text_muted)
-                        .group_hover("font-chain-reset-grp", move |s| s.text_color(hover_text)),
-                )
-                .child(i18n.t("core.action.reset").into_owned()),
+            Button::new(
+                "font-chain-reset",
+                i18n.t("core.action.reset").into_owned(),
+                comp,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .icon(IconName::RotateCcw)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                cb_reset(CoreTerminalAction::ResetFontChain, window, cx);
+            }),
         );
 
     let caption = div()
@@ -705,23 +634,11 @@ fn render_font_fallback_section(
                                     .truncate()
                                     .child(family.clone()),
                             )
-                            .child(
-                                div()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .bg(theme.pill_bg)
-                                    .text_size(px(9.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_primary {
-                                        theme.accent
-                                    } else {
-                                        theme.text_muted
-                                    })
-                                    .child(role_label),
-                            ),
+                            .child(Badge::new(role_label, comp).tone(if is_primary {
+                                Tone::Accent
+                            } else {
+                                Tone::Neutral
+                            })),
                     ),
             )
             .child(
@@ -730,53 +647,56 @@ fn render_font_fallback_section(
                     .items_center()
                     .gap(px(2.0))
                     .flex_shrink_0()
-                    .child(quiet_icon_button(
-                        format!("font-move-up-{idx}"),
-                        IconName::ArrowUp,
-                        ICON_SM,
-                        22.0,
-                        !can_up,
-                        theme,
-                        move |window, cx| {
-                            cb_up(
-                                CoreTerminalAction::MoveFont {
-                                    from: idx,
-                                    to: idx.saturating_sub(1),
-                                },
-                                window,
-                                cx,
-                            );
-                        },
-                    ))
-                    .child(quiet_icon_button(
-                        format!("font-move-down-{idx}"),
-                        IconName::ArrowDown,
-                        ICON_SM,
-                        22.0,
-                        !can_down,
-                        theme,
-                        move |window, cx| {
-                            cb_down(
-                                CoreTerminalAction::MoveFont {
-                                    from: idx,
-                                    to: idx + 1,
-                                },
-                                window,
-                                cx,
-                            );
-                        },
-                    ))
-                    .child(quiet_icon_button(
-                        format!("font-remove-{idx}"),
-                        IconName::Close,
-                        ICON_SM,
-                        22.0,
-                        !can_remove,
-                        theme,
-                        move |window, cx| {
-                            cb_remove(CoreTerminalAction::RemoveFontAt(idx), window, cx);
-                        },
-                    )),
+                    .child(
+                        IconButton::new(("font-move-up", idx), IconName::ArrowUp, comp)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(22.0)
+                            .icon_size(ICON_SM)
+                            .disabled(!can_up)
+                            .tooltip(i18n.t("core.tooltip.font_move_up").into_owned())
+                            .motion(*motion)
+                            .on_click(move |window, cx| {
+                                cb_up(
+                                    CoreTerminalAction::MoveFont {
+                                        from: idx,
+                                        to: idx.saturating_sub(1),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        IconButton::new(("font-move-down", idx), IconName::ArrowDown, comp)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(22.0)
+                            .icon_size(ICON_SM)
+                            .disabled(!can_down)
+                            .tooltip(i18n.t("core.tooltip.font_move_down").into_owned())
+                            .motion(*motion)
+                            .on_click(move |window, cx| {
+                                cb_down(
+                                    CoreTerminalAction::MoveFont {
+                                        from: idx,
+                                        to: idx + 1,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        IconButton::new(("font-remove", idx), IconName::Close, comp)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(22.0)
+                            .icon_size(ICON_SM)
+                            .disabled(!can_remove)
+                            .tooltip(i18n.t("core.tooltip.font_remove").into_owned())
+                            .motion(*motion)
+                            .on_click(move |window, cx| {
+                                cb_remove(CoreTerminalAction::RemoveFontAt(idx), window, cx);
+                            }),
+                    ),
             );
 
         if idx > 0 {
@@ -787,100 +707,51 @@ fn render_font_fallback_section(
 
     let font_focused = ui.font_input_focused;
     let is_empty_input = ui.font_input.trim().is_empty();
-    let display_text = if font_focused {
-        format!("{}|", ui.font_input)
-    } else if is_empty_input {
-        i18n.t("core.font.input_placeholder").into_owned()
-    } else {
-        ui.font_input.clone()
-    };
-
     let cb_focus = on_action.clone();
+    let cb_clear = on_action.clone();
     let cb_add = on_action.clone();
     let pending_family = ui.font_input.trim().to_string();
 
-    let add_btn: AnyElement = if is_empty_input {
-        let disabled_fg = rgb_to_hsla(theme.palette.colors.text_muted, 0.45);
-        div()
-            .id("add-custom-font-btn")
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .px(px(9.0))
-            .py(px(5.0))
-            .rounded(px(6.0))
-            .bg(theme.control_bg)
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(disabled_fg)
-            .child(render_icon(IconName::Plus, ICON_SM, disabled_fg))
-            .child(i18n.t("core.font.add").into_owned())
-            .into_any_element()
-    } else {
-        icon_action_button(
-            "add-custom-font-btn",
-            IconName::Plus,
-            i18n.t("core.font.add").into_owned(),
-            true,
-            theme,
-            move |window, cx| {
-                if !pending_family.is_empty() {
-                    cb_add(
-                        CoreTerminalAction::AddFontFallback(pending_family.clone()),
-                        window,
-                        cx,
-                    );
-                }
-            },
-        )
-        .into_any_element()
-    };
+    let add_btn = Button::new(
+        "add-custom-font-btn",
+        i18n.t("core.font.add").into_owned(),
+        comp,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Sm)
+    .icon(IconName::Plus)
+    .disabled(is_empty_input)
+    .motion(*motion)
+    .on_click(move |window, cx| {
+        if !pending_family.is_empty() {
+            cb_add(
+                CoreTerminalAction::AddFontFallback(pending_family.clone()),
+                window,
+                cx,
+            );
+        }
+    });
+
+    let font_input_field = TextInput::new("custom-font-input", ui.font_input.clone(), comp)
+        .placeholder(i18n.t("core.font.input_placeholder").into_owned())
+        .focused(font_focused)
+        .size(ControlSize::Sm)
+        .clear_icon(IconName::Close)
+        .clear_tooltip(i18n.t("core.tooltip.clear").into_owned())
+        .motion(*motion)
+        .on_focus(move |window, cx| {
+            cb_focus(CoreTerminalAction::SetFontInputFocus(true), window, cx);
+        })
+        .on_clear(move |window, cx| {
+            cb_clear(CoreTerminalAction::ClearFontInput, window, cx);
+        });
 
     let add_row = div()
         .w_full()
         .flex()
         .items_center()
         .gap(px(6.0))
-        .child(
-            div()
-                .id("custom-font-input")
-                .flex_1()
-                .min_w(px(0.0))
-                .h(px(28.0))
-                .px(px(9.0))
-                .rounded(px(6.0))
-                .overflow_hidden()
-                .bg(theme.control_bg)
-                .border_1()
-                .border_color(if font_focused {
-                    theme.accent
-                } else {
-                    theme.subtle_border
-                })
-                .flex()
-                .items_center()
-                .justify_between()
-                .cursor_text()
-                .on_click(move |_, window, cx| {
-                    cb_focus(CoreTerminalAction::SetFontInputFocus(true), window, cx);
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .text_color(if !font_focused && is_empty_input {
-                            theme.text_muted
-                        } else {
-                            theme.text
-                        })
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(display_text),
-                ),
-        )
+        .child(div().flex_1().min_w(px(0.0)).child(font_input_field))
         .child(add_btn);
 
     let preset_groups = div()
@@ -889,27 +760,30 @@ fn render_font_fallback_section(
         .flex_col()
         .gap(px(8.0))
         .child(render_preset_group(
-            "icon",
+            0,
             i18n.t("core.font.group.icon").into_owned(),
             TerminalSettings::ICON_FONT_PRESETS,
             chain,
             theme,
+            motion,
             on_action,
         ))
         .child(render_preset_group(
-            "mono",
+            1,
             i18n.t("core.font.group.mono").into_owned(),
             TerminalSettings::ENGLISH_MONO_PRESETS,
             chain,
             theme,
+            motion,
             on_action,
         ))
         .child(render_preset_group(
-            "cjk",
+            2,
             i18n.t("core.font.group.cjk").into_owned(),
             TerminalSettings::CJK_FONT_PRESETS,
             chain,
             theme,
+            motion,
             on_action,
         ));
 
@@ -930,74 +804,40 @@ fn render_font_fallback_section(
 }
 
 fn render_preset_group(
-    slug: &'static str,
+    group_idx: usize,
     title: String,
     presets: &[&'static str],
     active_chain: &[String],
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let mut chips = div().w_full().flex().flex_wrap().gap(px(5.0));
-    for &preset in presets {
+    for (idx, &preset) in presets.iter().enumerate() {
         let already_added = active_chain.iter().any(|f| f.eq_ignore_ascii_case(preset));
         let cb = on_action.clone();
         let family_owned = preset.to_string();
-        let fg = if already_added {
-            theme.accent
-        } else {
-            theme.text_muted
-        };
-        let bg = if already_added {
-            theme.accent_subtle_bg
-        } else {
-            theme.control_bg
-        };
-        let hover_bg = theme.control_hover_bg;
+        let chip_key = (group_idx << 8) | idx;
 
-        let group_name = gpui::SharedString::from(format!("font-preset-grp-{slug}-{preset}"));
-        let hover_text = theme.text;
-        let mut icon_el = render_icon(
-            if already_added {
+        let mut chip = Chip::new(("font-preset", chip_key), preset, comp)
+            .size(ControlSize::Sm)
+            .icon(if already_added {
                 IconName::Check
             } else {
                 IconName::Plus
-            },
-            12.0,
-            fg,
-        );
-        if !already_added {
-            icon_el = icon_el.group_hover(group_name.clone(), move |s| s.text_color(hover_text));
-        }
-
-        let mut chip = div()
-            .id(format!("font-preset-{slug}-{preset}"))
-            .group(group_name)
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .px(px(7.0))
-            .py(px(3.5))
-            .rounded(px(6.0))
-            .bg(bg)
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(fg)
-            .child(icon_el)
-            .child(preset);
+            })
+            .active(already_added)
+            .motion(*motion);
 
         if !already_added {
-            chip = chip
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(hover_text))
-                .on_click(move |_, window, cx| {
-                    cb(
-                        CoreTerminalAction::AddFontFallback(family_owned.clone()),
-                        window,
-                        cx,
-                    );
-                });
+            chip = chip.on_click(move |window, cx| {
+                cb(
+                    CoreTerminalAction::AddFontFallback(family_owned.clone()),
+                    window,
+                    cx,
+                );
+            });
         }
         chips = chips.child(chip);
     }
@@ -1203,21 +1043,22 @@ fn render_font_size_section(
     terminal: &TerminalSettings,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let presets: [f32; 5] = [11.0, 12.5, 13.5, 15.0, 18.0];
     let mut chips = div().flex().items_center().flex_wrap().gap(px(5.0));
-    for sz in presets {
+    for (idx, sz) in presets.into_iter().enumerate() {
         let active = (terminal.font_size - sz).abs() < 0.2;
         let cb = on_action.clone();
-        chips = chips.child(quiet_chip(
-            format!("font-size-{}", (sz * 10.0) as u32),
-            format!("{sz:.1} px"),
-            active,
-            false,
-            theme,
-            move |window, cx| cb(CoreTerminalAction::SetFontSize(sz), window, cx),
-        ));
+        chips = chips.child(
+            Chip::new(("font-size-preset", idx), format!("{sz:.1} px"), comp)
+                .size(ControlSize::Sm)
+                .active(active)
+                .motion(*motion)
+                .on_click(move |window, cx| cb(CoreTerminalAction::SetFontSize(sz), window, cx)),
+        );
     }
 
     let cb_dec = on_action.clone();
@@ -1249,45 +1090,28 @@ fn render_font_size_section(
                         .child(i18n.t("core.font.size_section").into_owned()),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .flex_shrink_0()
-                        .child(quiet_icon_button(
-                            "font-size-dec",
-                            IconName::Minimize,
-                            12.0,
-                            22.0,
-                            terminal.font_size <= 10.0,
-                            theme,
-                            move |window, cx| {
-                                cb_dec(CoreTerminalAction::SetFontSize(dec_val), window, cx);
-                            },
-                        ))
-                        .child(
-                            div()
-                                .w(px(50.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .justify_center()
-                                .whitespace_nowrap()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(format!("{:.1} px", terminal.font_size)),
-                        )
-                        .child(quiet_icon_button(
-                            "font-size-inc",
-                            IconName::Plus,
-                            12.0,
-                            22.0,
-                            terminal.font_size >= 24.0,
-                            theme,
-                            move |window, cx| {
-                                cb_inc(CoreTerminalAction::SetFontSize(inc_val), window, cx);
-                            },
-                        )),
+                    NumericStepper::new(
+                        "font-size-stepper",
+                        format!("{:.1} px", terminal.font_size),
+                        IconName::Minimize,
+                        IconName::Plus,
+                        comp,
+                    )
+                    .tooltips(
+                        i18n.t("core.tooltip.decrease").into_owned(),
+                        i18n.t("core.tooltip.increase").into_owned(),
+                    )
+                    .size(ControlSize::Sm)
+                    .min_value_width(50.0)
+                    .can_decrement(terminal.font_size > 10.0)
+                    .can_increment(terminal.font_size < 24.0)
+                    .motion(*motion)
+                    .on_decrement(move |window, cx| {
+                        cb_dec(CoreTerminalAction::SetFontSize(dec_val), window, cx);
+                    })
+                    .on_increment(move |window, cx| {
+                        cb_inc(CoreTerminalAction::SetFontSize(inc_val), window, cx);
+                    }),
                 ),
         )
         .child(chips)
@@ -1298,21 +1122,22 @@ fn render_line_height_section(
     terminal: &TerminalSettings,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let presets: [f32; 5] = [1.10, 1.20, 1.28, 1.45, 1.65];
     let mut chips = div().flex().items_center().flex_wrap().gap(px(5.0));
-    for lh in presets {
+    for (idx, lh) in presets.into_iter().enumerate() {
         let active = (terminal.line_height - lh).abs() < 0.025;
         let cb = on_action.clone();
-        chips = chips.child(quiet_chip(
-            format!("lh-{}", (lh * 100.0) as u32),
-            format!("{lh:.2}×"),
-            active,
-            false,
-            theme,
-            move |window, cx| cb(CoreTerminalAction::SetLineHeight(lh), window, cx),
-        ));
+        chips = chips.child(
+            Chip::new(("lh-preset", idx), format!("{lh:.2}×"), comp)
+                .size(ControlSize::Sm)
+                .active(active)
+                .motion(*motion)
+                .on_click(move |window, cx| cb(CoreTerminalAction::SetLineHeight(lh), window, cx)),
+        );
     }
 
     let cb_dec = on_action.clone();
@@ -1344,45 +1169,28 @@ fn render_line_height_section(
                         .child(i18n.t("core.font.line_height_section").into_owned()),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .flex_shrink_0()
-                        .child(quiet_icon_button(
-                            "lh-dec",
-                            IconName::Minimize,
-                            12.0,
-                            22.0,
-                            terminal.line_height <= 1.10,
-                            theme,
-                            move |window, cx| {
-                                cb_dec(CoreTerminalAction::SetLineHeight(dec_val), window, cx);
-                            },
-                        ))
-                        .child(
-                            div()
-                                .w(px(46.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .justify_center()
-                                .whitespace_nowrap()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(format!("{:.2}×", terminal.line_height)),
-                        )
-                        .child(quiet_icon_button(
-                            "lh-inc",
-                            IconName::Plus,
-                            12.0,
-                            22.0,
-                            terminal.line_height >= 1.80,
-                            theme,
-                            move |window, cx| {
-                                cb_inc(CoreTerminalAction::SetLineHeight(inc_val), window, cx);
-                            },
-                        )),
+                    NumericStepper::new(
+                        "line-height-stepper",
+                        format!("{:.2}×", terminal.line_height),
+                        IconName::Minimize,
+                        IconName::Plus,
+                        comp,
+                    )
+                    .tooltips(
+                        i18n.t("core.tooltip.decrease").into_owned(),
+                        i18n.t("core.tooltip.increase").into_owned(),
+                    )
+                    .size(ControlSize::Sm)
+                    .min_value_width(46.0)
+                    .can_decrement(terminal.line_height > 1.10)
+                    .can_increment(terminal.line_height < 1.80)
+                    .motion(*motion)
+                    .on_decrement(move |window, cx| {
+                        cb_dec(CoreTerminalAction::SetLineHeight(dec_val), window, cx);
+                    })
+                    .on_increment(move |window, cx| {
+                        cb_inc(CoreTerminalAction::SetLineHeight(inc_val), window, cx);
+                    }),
                 ),
         )
         .child(chips)
@@ -1393,125 +1201,153 @@ fn render_cursor_style_section(
     terminal: &TerminalSettings,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = theme.components;
     let options = [
         (
             CursorShape::Block,
-            "block",
             i18n.t("core.cursor.shape.block").into_owned(),
         ),
         (
             CursorShape::Beam,
-            "beam",
             i18n.t("core.cursor.shape.beam").into_owned(),
         ),
         (
             CursorShape::Underline,
-            "underline",
             i18n.t("core.cursor.shape.underline").into_owned(),
         ),
     ];
 
-    let mut track = div()
-        .w_full()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .flex()
-        .items_center()
-        .gap(px(2.0));
+    let active_idx = options
+        .iter()
+        .position(|(shape, _)| *shape == terminal.cursor_style)
+        .unwrap_or(0);
+    let cb = on_action.clone();
+    let count = options.len();
+    let pill_shadow = comp.control_shadow();
+    let hover_bg = comp.control_hover.alpha(0.65);
 
-    for (shape, slug, label) in options {
-        let active = terminal.cursor_style == shape;
-        let cb = on_action.clone();
-        let glyph_color = if active {
-            theme.accent
-        } else {
-            theme.text_muted
-        };
+    let track = with_motion_value(
+        "cursor-style-segmented",
+        div(),
+        active_idx as f32,
+        motion,
+        SpringPreset::Snappy,
+        MotionTokens::DEFAULT.fast,
+        move |track_root, animated_idx| {
+            let n = count as f32;
+            let pos = animated_idx.clamp(0.0, (count - 1) as f32);
+            let sliding_pill = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(pos / n))
+                .w(relative(1.0 / n))
+                .rounded(px(comp.radius_sm))
+                .bg(comp.elevated)
+                .border_1()
+                .border_color(comp.specular_rim)
+                .shadow(pill_shadow);
 
-        let geometric_glyph = match shape {
-            CursorShape::Block => div()
-                .w(px(7.0))
-                .h(px(12.0))
-                .flex_shrink_0()
-                .rounded(px(1.5))
-                .bg(glyph_color)
-                .into_any_element(),
-            CursorShape::Beam => div()
-                .w(px(2.0))
-                .h(px(13.0))
-                .flex_shrink_0()
-                .rounded(px(1.0))
-                .bg(glyph_color)
-                .into_any_element(),
-            _ => div()
-                .w(px(9.0))
-                .h(px(12.0))
-                .flex_shrink_0()
-                .flex()
-                .items_end()
-                .child(div().w_full().h(px(2.0)).rounded(px(1.0)).bg(glyph_color))
-                .into_any_element(),
-        };
-
-        track = track.child(
-            div()
-                .id(format!("cursor-style-{slug}"))
-                .flex_1()
-                .min_w(px(0.0))
-                .h(px(26.0))
-                .px(px(6.0))
-                .rounded(px(6.0))
-                .overflow_hidden()
-                .bg(if active {
-                    theme.control_active_bg
-                } else {
-                    rgb_to_hsla(theme.palette.colors.surface, 0.0)
-                })
+            let mut inner = div()
+                .relative()
+                .w_full()
                 .flex()
                 .items_center()
-                .justify_center()
-                .gap(px(7.0))
-                .cursor_pointer()
-                .hover(move |s| {
-                    if active {
-                        s
-                    } else {
-                        s.bg(theme.control_hover_bg)
-                    }
-                })
-                .on_click(move |_, window, cx| {
-                    cb(CoreTerminalAction::SetCursorStyle(shape), window, cx);
-                })
-                .child(geometric_glyph)
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active { theme.text } else { theme.text_muted })
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(label),
-                ),
-        );
-    }
+                .child(sliding_pill);
+
+            for (idx, (shape, label)) in options.into_iter().enumerate() {
+                let is_active = idx == active_idx;
+                let focus = (1.0 - (pos - idx as f32).abs()).clamp(0.0, 1.0);
+                let glyph_color = lerp_hsla(comp.text_muted, comp.accent, focus);
+                let fg = lerp_hsla(comp.text_muted, comp.text, focus);
+                let item_cb = cb.clone();
+
+                let geometric_glyph = match shape {
+                    CursorShape::Block => div()
+                        .w(px(7.0))
+                        .h(px(12.0))
+                        .flex_shrink_0()
+                        .rounded(px(1.5))
+                        .bg(glyph_color)
+                        .into_any_element(),
+                    CursorShape::Beam => div()
+                        .w(px(2.0))
+                        .h(px(13.0))
+                        .flex_shrink_0()
+                        .rounded(px(1.0))
+                        .bg(glyph_color)
+                        .into_any_element(),
+                    _ => div()
+                        .w(px(9.0))
+                        .h(px(12.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_end()
+                        .child(div().w_full().h(px(2.0)).rounded(px(1.0)).bg(glyph_color))
+                        .into_any_element(),
+                };
+
+                let mut seg = div()
+                    .id(ElementId::from(("cursor-style-opt", idx)))
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(ControlSize::Sm.height_px()))
+                    .px(px(6.0))
+                    .rounded(px(comp.radius_sm))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(7.0))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        item_cb(CoreTerminalAction::SetCursorStyle(shape), window, cx);
+                    })
+                    .child(geometric_glyph)
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .text_size(px(ControlSize::Sm.font_size_px()))
+                            .font_weight(if is_active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(fg)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(label),
+                    );
+                if !is_active {
+                    seg = seg.hover(move |s| s.bg(hover_bg));
+                }
+                inner = inner.child(seg);
+            }
+
+            track_root
+                .w_full()
+                .p(px(2.0))
+                .rounded(px(comp.radius_sm + 2.0))
+                .bg(comp.control_bg)
+                .border_1()
+                .border_color(comp.border_subtle)
+                .child(inner)
+        },
+    )
+    .channel(MotionChannel::Control);
 
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(7.0))
-        .child(section_header(
+        .child(SectionHeader::new(
             i18n.t("core.cursor.style_section").into_owned(),
-            None,
-            theme,
+            &comp,
         ))
         .child(track)
         .into_any_element()
@@ -1521,93 +1357,38 @@ fn render_cursor_blink_section(
     terminal: &TerminalSettings,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let active_style = if terminal.cursor_blink {
         terminal.cursor_blink_style
     } else {
         CursorBlinkStyle::Solid
     };
 
-    let options = [
-        (
-            CursorBlinkStyle::Solid,
-            "solid",
-            i18n.t("core.cursor.blink.solid").into_owned(),
-        ),
-        (
-            CursorBlinkStyle::StepBlink,
-            "step",
-            i18n.t("core.cursor.blink.step_blink").into_owned(),
-        ),
-        (
-            CursorBlinkStyle::SmoothFade,
-            "fade",
-            i18n.t("core.cursor.blink.smooth_fade").into_owned(),
-        ),
-        (
-            CursorBlinkStyle::Pulse,
-            "pulse",
-            i18n.t("core.cursor.blink.pulse").into_owned(),
-        ),
+    let styles = [
+        CursorBlinkStyle::Solid,
+        CursorBlinkStyle::StepBlink,
+        CursorBlinkStyle::SmoothFade,
+        CursorBlinkStyle::Pulse,
     ];
-
-    let mut track = div()
-        .w_full()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .flex()
-        .items_center()
-        .gap(px(2.0));
-
-    for (style, slug, label) in options {
-        let active = active_style == style;
-        let cb = on_action.clone();
-        track = track.child(
-            div()
-                .id(format!("cursor-blink-{slug}"))
-                .flex_1()
-                .min_w(px(0.0))
-                .h(px(26.0))
-                .px(px(6.0))
-                .rounded(px(6.0))
-                .overflow_hidden()
-                .bg(if active {
-                    theme.control_active_bg
-                } else {
-                    rgb_to_hsla(theme.palette.colors.surface, 0.0)
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| {
-                    if active {
-                        s
-                    } else {
-                        s.bg(theme.control_hover_bg)
-                    }
-                })
-                .on_click(move |_, window, cx| {
-                    cb(CoreTerminalAction::SetCursorBlinkStyle(style), window, cx);
-                })
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(11.0))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active { theme.text } else { theme.text_muted })
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(label),
-                ),
-        );
-    }
+    let active_idx = styles.iter().position(|&s| s == active_style).unwrap_or(0);
+    let items = vec![
+        SegmentedItem::new(i18n.t("core.cursor.blink.solid").into_owned()),
+        SegmentedItem::new(i18n.t("core.cursor.blink.step_blink").into_owned()),
+        SegmentedItem::new(i18n.t("core.cursor.blink.smooth_fade").into_owned()),
+        SegmentedItem::new(i18n.t("core.cursor.blink.pulse").into_owned()),
+    ];
+    let cb_style = on_action.clone();
+    let track = SegmentedControl::new("cursor-blink-segmented", items, active_idx, comp)
+        .size(ControlSize::Sm)
+        .motion(*motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&style) = styles.get(idx) {
+                cb_style(CoreTerminalAction::SetCursorBlinkStyle(style), window, cx);
+            }
+        });
 
     let rate_presets: [u32; 4] = [300, 530, 800, 1000];
     let rate_disabled = !active_style.is_blinking();
@@ -1617,16 +1398,18 @@ fn render_cursor_blink_section(
         .items_center()
         .flex_wrap()
         .gap(px(5.0));
-    for ms in rate_presets {
+    for (idx, ms) in rate_presets.into_iter().enumerate() {
         let cb = on_action.clone();
-        rate_chips = rate_chips.child(quiet_chip(
-            format!("blink-rate-{ms}"),
-            format!("{ms} ms"),
-            terminal.cursor_blink_rate_ms == ms && !rate_disabled,
-            rate_disabled,
-            theme,
-            move |window, cx| cb(CoreTerminalAction::SetCursorBlinkRate(ms), window, cx),
-        ));
+        rate_chips = rate_chips.child(
+            Chip::new(("blink-rate-preset", idx), format!("{ms} ms"), comp)
+                .size(ControlSize::Sm)
+                .active(terminal.cursor_blink_rate_ms == ms && !rate_disabled)
+                .disabled(rate_disabled)
+                .motion(*motion)
+                .on_click(move |window, cx| {
+                    cb(CoreTerminalAction::SetCursorBlinkRate(ms), window, cx);
+                }),
+        );
     }
 
     div()
@@ -1634,10 +1417,9 @@ fn render_cursor_blink_section(
         .flex()
         .flex_col()
         .gap(px(7.0))
-        .child(section_header(
+        .child(SectionHeader::new(
             i18n.t("core.cursor.blink_section").into_owned(),
-            None,
-            theme,
+            comp,
         ))
         .child(track)
         .child(
@@ -1652,11 +1434,10 @@ fn render_cursor_blink_section(
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
-                .child(section_header(
-                    i18n.t("core.cursor.blink_rate_section").into_owned(),
-                    Some(format!("{} ms", terminal.cursor_blink_rate_ms).into()),
-                    theme,
-                ))
+                .child(
+                    SectionHeader::new(i18n.t("core.cursor.blink_rate_section").into_owned(), comp)
+                        .trailing(format!("{} ms", terminal.cursor_blink_rate_ms)),
+                )
                 .child(rate_chips),
         )
         .into_any_element()
@@ -1666,8 +1447,10 @@ fn render_scrollback_section(
     terminal: &TerminalSettings,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let presets: [(usize, &str); 4] = [
         (2_000, "2,000"),
         (10_000, "10,000"),
@@ -1680,16 +1463,17 @@ fn render_scrollback_section(
         .items_center()
         .flex_wrap()
         .gap(px(5.0));
-    for (lines, label) in presets {
+    for (idx, (lines, label)) in presets.into_iter().enumerate() {
         let cb = on_action.clone();
-        chips = chips.child(quiet_chip(
-            format!("scrollback-{lines}"),
-            label,
-            terminal.scrollback_lines == lines,
-            false,
-            theme,
-            move |window, cx| cb(CoreTerminalAction::SetScrollbackLines(lines), window, cx),
-        ));
+        chips = chips.child(
+            Chip::new(("scrollback-preset", idx), label, comp)
+                .size(ControlSize::Sm)
+                .active(terminal.scrollback_lines == lines)
+                .motion(*motion)
+                .on_click(move |window, cx| {
+                    cb(CoreTerminalAction::SetScrollbackLines(lines), window, cx);
+                }),
+        );
     }
 
     let count_str = terminal.scrollback_lines.to_string();
@@ -1698,14 +1482,10 @@ fn render_scrollback_section(
         .flex()
         .flex_col()
         .gap(px(7.0))
-        .child(section_header(
-            i18n.t("core.scrollback.section").into_owned(),
-            Some(
-                i18n.t_args("core.scrollback.lines", &[("count", &count_str)])
-                    .into(),
-            ),
-            theme,
-        ))
+        .child(
+            SectionHeader::new(i18n.t("core.scrollback.section").into_owned(), comp)
+                .trailing(i18n.t_args("core.scrollback.lines", &[("count", &count_str)])),
+        )
         .child(chips)
         .into_any_element()
 }
@@ -1715,17 +1495,19 @@ fn render_logging_section(
     log_dir: &Path,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let cb_toggle = on_action.clone();
     let next_enabled = !log_config.enabled;
 
     let levels = [
-        (LogLevel::Error, "error", "core.logging.level.error"),
-        (LogLevel::Warn, "warn", "core.logging.level.warn"),
-        (LogLevel::Info, "info", "core.logging.level.info"),
-        (LogLevel::Debug, "debug", "core.logging.level.debug"),
-        (LogLevel::Trace, "trace", "core.logging.level.trace"),
+        (LogLevel::Error, "core.logging.level.error"),
+        (LogLevel::Warn, "core.logging.level.warn"),
+        (LogLevel::Info, "core.logging.level.info"),
+        (LogLevel::Debug, "core.logging.level.debug"),
+        (LogLevel::Trace, "core.logging.level.trace"),
     ];
 
     let mut level_chips = div()
@@ -1734,16 +1516,15 @@ fn render_logging_section(
         .items_center()
         .flex_wrap()
         .gap(px(5.0));
-    for (lvl, slug, key) in levels {
+    for (idx, (lvl, key)) in levels.into_iter().enumerate() {
         let cb = on_action.clone();
-        level_chips = level_chips.child(quiet_chip(
-            format!("log-level-{slug}"),
-            i18n.t(key).into_owned(),
-            log_config.level == lvl,
-            false,
-            theme,
-            move |window, cx| cb(CoreTerminalAction::SetLogLevel(lvl), window, cx),
-        ));
+        level_chips = level_chips.child(
+            Chip::new(("log-level-preset", idx), i18n.t(key).into_owned(), comp)
+                .size(ControlSize::Sm)
+                .active(log_config.level == lvl)
+                .motion(*motion)
+                .on_click(move |window, cx| cb(CoreTerminalAction::SetLogLevel(lvl), window, cx)),
+        );
     }
 
     let cb_open = on_action.clone();
@@ -1754,25 +1535,27 @@ fn render_logging_section(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(section_header(
-            i18n.t("core.logging.section").into_owned(),
-            Some(log_config.level.as_filter_str().to_uppercase().into()),
-            theme,
-        ))
-        .child(toggle_row(
-            "toggle-file-logging",
-            i18n.t("core.logging.enabled").into_owned(),
-            i18n.t("core.logging.enabled_desc").into_owned(),
-            log_config.enabled,
-            theme,
-            move |window, cx| {
+        .child(
+            SectionHeader::new(i18n.t("core.logging.section").into_owned(), comp)
+                .trailing(log_config.level.as_filter_str().to_uppercase()),
+        )
+        .child(
+            ToggleRow::new(
+                "toggle-file-logging",
+                i18n.t("core.logging.enabled").into_owned(),
+                log_config.enabled,
+                comp,
+            )
+            .subtitle(i18n.t("core.logging.enabled_desc").into_owned())
+            .motion(*motion)
+            .on_toggle(move |window, cx| {
                 cb_toggle(
                     CoreTerminalAction::SetLoggingEnabled(next_enabled),
                     window,
                     cx,
                 );
-            },
-        ))
+            }),
+        )
         .child(
             div()
                 .w_full()
@@ -1789,51 +1572,56 @@ fn render_logging_section(
                 .child(level_chips),
         )
         .child(
-            div()
-                .w_full()
-                .p(px(8.0))
-                .rounded(px(6.0))
-                .bg(theme.control_bg)
-                .border_1()
-                .border_color(theme.subtle_border)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
+            Card::new(comp)
+                .padding(8.0)
+                .radius(6.0)
+                .motion(*motion)
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
+                        .w_full()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(10.0))
-                                .text_color(theme.text_muted)
-                                .child(i18n.t("core.logging.dir_label").into_owned()),
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(theme.text_muted)
+                                        .child(i18n.t("core.logging.dir_label").into_owned()),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w(px(0.0))
+                                        .text_size(px(10.5))
+                                        .text_color(theme.text)
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(dir_display),
+                                ),
                         )
                         .child(
-                            div()
-                                .w_full()
-                                .min_w(px(0.0))
-                                .text_size(px(10.5))
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(dir_display),
+                            Button::new(
+                                "open-logs-dir-btn",
+                                i18n.t("core.logging.open_dir").into_owned(),
+                                comp,
+                            )
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Sm)
+                            .icon(IconName::Terminal)
+                            .motion(*motion)
+                            .on_click(move |window, cx| {
+                                cb_open(CoreTerminalAction::OpenLogsDirectory, window, cx);
+                            }),
                         ),
-                )
-                .child(icon_action_button(
-                    "open-logs-dir-btn",
-                    IconName::Terminal,
-                    i18n.t("core.logging.open_dir").into_owned(),
-                    false,
-                    theme,
-                    move |window, cx| {
-                        cb_open(CoreTerminalAction::OpenLogsDirectory, window, cx);
-                    },
-                )),
+                ),
         )
         .into_any_element()
 }
@@ -1841,49 +1629,51 @@ fn render_logging_section(
 fn render_setup_wizard_section(
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
 ) -> AnyElement {
+    let comp = &theme.components;
     let cb_open = on_action.clone();
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(section_header(
+        .child(SectionHeader::new(
             i18n.t("core.oobe.section").into_owned(),
-            None,
-            theme,
+            comp,
         ))
         .child(
-            div()
-                .w_full()
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(theme.control_bg)
-                .border_1()
-                .border_color(theme.subtle_border)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(i18n.t("core.oobe.desc").into_owned()),
-                )
-                .child(icon_action_button(
-                    "open-setup-wizard-btn",
-                    IconName::Sparkles,
-                    i18n.t("core.oobe.run_btn").into_owned(),
-                    true,
-                    theme,
-                    move |window, cx| {
-                        cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
-                    },
-                )),
+            Card::new(comp).padding(10.0).motion(*motion).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(i18n.t("core.oobe.desc").into_owned()),
+                    )
+                    .child(
+                        Button::new(
+                            "open-setup-wizard-btn",
+                            i18n.t("core.oobe.run_btn").into_owned(),
+                            comp,
+                        )
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Sparkles)
+                        .motion(*motion)
+                        .on_click(move |window, cx| {
+                            cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
+                        }),
+                    ),
+            ),
         )
         .into_any_element()
 }

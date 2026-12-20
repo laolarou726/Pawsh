@@ -10,10 +10,154 @@ use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{
     CursorBlinkStyle, Locale, RgbColor, SurfaceStyle, ThemePalette, ThemeTone, set_global_locale,
 };
+use pawsh_ui::motion::{
+    MotionPolicy, MotionPreset, MotionSettings, ReducedMotionMode, detect_os_reduce_motion,
+};
 use pawsh_ui::{IconName, ResolvedTheme};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Base duration (ms) for the OOBE completion/skip exit lift-and-fade handoff.
+pub const OOBE_EXIT_BASE_MS: u64 = 180;
+
+/// Ordered motion performance presets exposed in the OOBE Step 2 segmented control.
+pub const OOBE_MOTION_PRESETS: [MotionPreset; 4] = [
+    MotionPreset::Ultra,
+    MotionPreset::Balanced,
+    MotionPreset::LowEnd,
+    MotionPreset::Off,
+];
+
+/// Returns the localized short label i18n key for `preset` inside OOBE.
+#[inline]
+#[must_use]
+pub const fn oobe_motion_preset_label_key(preset: MotionPreset) -> &'static str {
+    match preset {
+        MotionPreset::Ultra => "oobe.motion.preset.ultra",
+        MotionPreset::Balanced => "oobe.motion.preset.balanced",
+        MotionPreset::LowEnd => "oobe.motion.preset.low_end",
+        MotionPreset::Minimal => "oobe.motion.preset.minimal",
+        MotionPreset::Off => "oobe.motion.preset.off",
+    }
+}
+
+/// Returns the localized descriptive hint i18n key for `preset` inside OOBE.
+#[inline]
+#[must_use]
+pub const fn oobe_motion_preset_hint_key(preset: MotionPreset) -> &'static str {
+    match preset {
+        MotionPreset::Ultra => "oobe.motion.hint.ultra",
+        MotionPreset::Balanced => "oobe.motion.hint.balanced",
+        MotionPreset::LowEnd => "oobe.motion.hint.low_end",
+        MotionPreset::Minimal => "oobe.motion.hint.minimal",
+        MotionPreset::Off => "oobe.motion.hint.off",
+    }
+}
+
+/// Advances the quick OOBE header motion pill across `Balanced -> LowEnd -> Off -> Ultra -> Balanced`.
+#[inline]
+#[must_use]
+pub const fn next_oobe_quick_motion_preset(current: MotionPreset) -> MotionPreset {
+    match current {
+        MotionPreset::Ultra => MotionPreset::Balanced,
+        MotionPreset::Balanced => MotionPreset::LowEnd,
+        MotionPreset::LowEnd | MotionPreset::Minimal => MotionPreset::Off,
+        MotionPreset::Off => MotionPreset::Ultra,
+    }
+}
+
+/// Resolves the active [`MotionPolicy`] for the OOBE window from persisted [`MotionSettings`],
+/// whether `pawsh.motion` is enabled, Core's `ui.reduce_motion` fallback, and OS reduced motion.
+///
+/// Preserves Pawsh's microkernel invariant: when `motion_plugin_enabled` is `false`
+/// (e.g. `--no-plugins`, `--no-default-features`, or disabled in config/Step 3), falls back
+/// cleanly to [`MotionPolicy::instant`] with zero animation frames.
+#[must_use]
+pub fn resolve_oobe_motion_policy(
+    settings: &MotionSettings,
+    motion_plugin_enabled: bool,
+    core_reduce_motion: Option<bool>,
+    os_reduce_motion: bool,
+) -> MotionPolicy {
+    if !motion_plugin_enabled {
+        return MotionPolicy::instant();
+    }
+    let effective_os_reduce = core_reduce_motion.unwrap_or(os_reduce_motion);
+    MotionPolicy::from_settings(settings, effective_os_reduce)
+}
+
+/// Computes the OOBE completion/skip exit lift-and-fade handoff duration under `policy`.
+///
+/// Returns [`Duration::ZERO`] on `LowEnd`, `Minimal`, `Off`, or reduced motion so low-end
+/// hardware hands off instantaneously to the main workbench.
+#[inline]
+#[must_use]
+pub fn oobe_exit_duration(policy: &MotionPolicy) -> Duration {
+    if !policy.should_animate_oobe_slide() || policy.effective_reduced_motion() {
+        return Duration::ZERO;
+    }
+    policy.scale_duration(Duration::from_millis(OOBE_EXIT_BASE_MS))
+}
+
+/// Re-entrancy guard preventing double-launch or conflicting Finish/Skip triggers while
+/// the OOBE exit handoff animation is in flight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OobeExitGuard {
+    in_flight: Option<bool>,
+    completed: bool,
+}
+
+impl OobeExitGuard {
+    /// Creates an idle exit guard.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            in_flight: None,
+            completed: false,
+        }
+    }
+
+    /// Attempts to begin the completion (`skipped = false`) or skip (`skipped = true`) exit flow.
+    ///
+    /// Returns `true` only on the first trigger; subsequent clicks or keypresses while exiting
+    /// or after completion return `false`.
+    #[inline]
+    pub fn try_begin(&mut self, skipped: bool) -> bool {
+        if self.in_flight.is_some() || self.completed {
+            return false;
+        }
+        self.in_flight = Some(skipped);
+        true
+    }
+
+    /// Marks the exit handoff as finalized and returns the original `skipped` flag once.
+    #[inline]
+    pub fn try_complete(&mut self) -> Option<bool> {
+        if self.completed {
+            return None;
+        }
+        let skipped = self.in_flight.take()?;
+        self.completed = true;
+        Some(skipped)
+    }
+
+    /// Returns `true` once an exit/skip flow has started (in flight or finished).
+    #[inline]
+    #[must_use]
+    pub const fn is_exiting_or_done(self) -> bool {
+        self.in_flight.is_some() || self.completed
+    }
+
+    /// Returns `Some(skipped)` while an exit animation is actively in flight.
+    #[inline]
+    #[must_use]
+    pub const fn pending_skipped(self) -> Option<bool> {
+        self.in_flight
+    }
+}
 
 /// The 4 sequential steps of the Pawsh OOBE setup wizard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -420,7 +564,7 @@ pub const OOBE_CURSOR_PRESETS: [OobeColorSwatch; 5] = [
 ];
 
 /// Final setup payload emitted to the caller when the user finishes or skips OOBE.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OobeResult {
     /// Selected UI language (`None` = follow OS locale).
     pub locale: Option<Locale>,
@@ -446,6 +590,8 @@ pub struct OobeResult {
     pub cursor_blink_style: CursorBlinkStyle,
     /// Explicit per-plugin enable/disable map for all presented plugins.
     pub enabled_plugins: HashMap<String, bool>,
+    /// Updated `pawsh.motion` settings when the user changed the animation preset in OOBE.
+    pub motion_settings: Option<MotionSettings>,
     /// `true` if the user clicked "Skip Setup" / "Skip" rather than "Launch Pawsh".
     pub skipped: bool,
 }
@@ -523,6 +669,14 @@ impl OobeResult {
         config
             .plugins
             .set_raw("pawsh.themes", toml::Value::Table(themes_table));
+
+        if let Some(ref motion_settings) = self.motion_settings
+            && let Err(err) = config
+                .plugins
+                .set_typed("pawsh.motion", &motion_settings.clamped())
+        {
+            tracing::warn!(?err, "failed to serialize OOBE motion settings");
+        }
     }
 
     /// Persists any custom accent / terminal background / cursor color overrides to
@@ -838,6 +992,15 @@ pub struct OobeLaunchConfig {
     pub plugins: Option<Vec<OobePluginOption>>,
     /// Initial cursor blink style (pre-populated from existing `AppConfig` if re-running OOBE).
     pub initial_cursor_blink_style: CursorBlinkStyle,
+    /// Pre-loaded `[plugins.settings."pawsh.motion"]` settings (defaults to `Balanced`).
+    pub initial_motion_settings: MotionSettings,
+    /// Whether `pawsh.motion` is compiled and allowed to animate (false under `--no-plugins` /
+    /// `--no-default-features` / disabled in config -> instant fallback).
+    pub motion_plugin_enabled: bool,
+    /// Optional Core `ui.reduce_motion` accessibility fallback override.
+    pub core_reduce_motion: Option<bool>,
+    /// Detected operating system reduced-motion accessibility preference.
+    pub os_reduce_motion: bool,
 }
 
 impl Default for OobeLaunchConfig {
@@ -850,6 +1013,10 @@ impl Default for OobeLaunchConfig {
             themes: default_theme_options(),
             plugins: None,
             initial_cursor_blink_style: CursorBlinkStyle::StepBlink,
+            initial_motion_settings: MotionSettings::default(),
+            motion_plugin_enabled: cfg!(feature = "plugin-motion"),
+            core_reduce_motion: None,
+            os_reduce_motion: false,
         }
     }
 }
@@ -863,6 +1030,12 @@ impl OobeLaunchConfig {
             .and_then(|v| v.get("use_system_accent"))
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
+        let initial_motion_settings = config
+            .plugins
+            .get_typed::<MotionSettings>("pawsh.motion")
+            .clamped();
+        let motion_plugin_enabled =
+            cfg!(feature = "plugin-motion") && config.plugins.is_enabled("pawsh.motion", true);
         Self {
             initial_locale: config.ui.locale,
             system_tone,
@@ -871,6 +1044,45 @@ impl OobeLaunchConfig {
             themes: default_theme_options(),
             plugins: None,
             initial_cursor_blink_style: config.terminal.cursor_blink_style,
+            initial_motion_settings,
+            motion_plugin_enabled,
+            core_reduce_motion: config.ui.reduce_motion,
+            os_reduce_motion: detect_os_reduce_motion(),
+        }
+    }
+
+    /// Applies CLI launch overrides (`--no-plugins`, `--disable-plugin`, `--enable-plugin`,
+    /// `--reduce-motion`, `--motion-preset <slug>`) cleanly onto this launch config.
+    pub fn apply_cli_motion_overrides(
+        &mut self,
+        no_plugins: bool,
+        enable_plugins: &[String],
+        disable_plugins: &[String],
+        plugin_flags: &[(String, Option<String>)],
+    ) {
+        if no_plugins || disable_plugins.iter().any(|id| id == "pawsh.motion") {
+            self.motion_plugin_enabled = false;
+        } else if cfg!(feature = "plugin-motion")
+            && enable_plugins.iter().any(|id| id == "pawsh.motion")
+        {
+            self.motion_plugin_enabled = true;
+        }
+
+        for (flag, value) in plugin_flags {
+            match flag.as_str() {
+                "--reduce-motion" => {
+                    self.initial_motion_settings.reduced_motion_mode =
+                        ReducedMotionMode::AlwaysReduce;
+                }
+                "--motion-preset" => {
+                    if let Some(slug) = value.as_deref()
+                        && let Some(preset) = MotionPreset::from_slug(slug)
+                    {
+                        self.initial_motion_settings.apply_preset(preset);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -895,6 +1107,16 @@ pub struct OobeState {
     pub cursor_blink_style: CursorBlinkStyle,
     pub plugins: Vec<OobePluginOption>,
     pub enabled_plugins: HashMap<String, bool>,
+    /// Active motion settings live-previewed inside OOBE (persisted when `motion_modified`).
+    pub motion_settings: MotionSettings,
+    /// `true` once the user explicitly chooses a motion preset inside OOBE.
+    pub motion_modified: bool,
+    /// Whether `pawsh.motion` was compiled and allowed at launch.
+    pub motion_plugin_enabled: bool,
+    /// Optional Core `ui.reduce_motion` override from `AppConfig`.
+    pub core_reduce_motion: Option<bool>,
+    /// Latest detected OS reduced-motion preference.
+    pub os_reduce_motion: bool,
 }
 
 impl OobeState {
@@ -938,9 +1160,99 @@ impl OobeState {
             cursor_blink_style: config.initial_cursor_blink_style,
             plugins,
             enabled_plugins: HashMap::new(),
+            motion_settings: config.initial_motion_settings.clamped(),
+            motion_modified: false,
+            motion_plugin_enabled: config.motion_plugin_enabled,
+            core_reduce_motion: config.core_reduce_motion,
+            os_reduce_motion: config.os_reduce_motion,
         };
         state.apply_preset(OobePresetBundle::Recommended);
         state
+    }
+
+    /// Returns whether `pawsh.motion` is effectively active inside the OOBE wizard.
+    #[must_use]
+    pub fn effective_motion_plugin_enabled(&self) -> bool {
+        if !self.motion_plugin_enabled {
+            return false;
+        }
+        if self.plugins.iter().any(|p| p.id == "pawsh.motion") {
+            self.is_plugin_enabled("pawsh.motion")
+        } else {
+            true
+        }
+    }
+
+    /// Resolves the live [`MotionPolicy`] currently governing OOBE transitions and controls.
+    #[must_use]
+    pub fn effective_motion_policy(&self) -> MotionPolicy {
+        resolve_oobe_motion_policy(
+            &self.motion_settings,
+            self.effective_motion_plugin_enabled(),
+            self.core_reduce_motion,
+            self.os_reduce_motion,
+        )
+    }
+
+    /// Returns the effective high-level [`MotionPreset`] displayed in OOBE controls.
+    #[must_use]
+    pub fn effective_motion_preset(&self) -> MotionPreset {
+        let policy = self.effective_motion_policy();
+        if !policy.enabled || policy.effective_reduced_motion() {
+            MotionPreset::Off
+        } else {
+            self.motion_settings
+                .matched_preset()
+                .unwrap_or(self.motion_settings.preset)
+        }
+    }
+
+    /// Returns `true` when OS/Core reduced motion is currently suppressing a non-Off preset.
+    #[must_use]
+    pub fn is_os_reduced_motion_active(&self) -> bool {
+        self.effective_motion_plugin_enabled()
+            && self.motion_settings.preset != MotionPreset::Off
+            && self.motion_settings.reduced_motion_mode == ReducedMotionMode::FollowSystem
+            && self.core_reduce_motion.unwrap_or(self.os_reduce_motion)
+    }
+
+    /// Updates the detected OS reduced-motion state. Returns `true` if the value changed.
+    pub fn set_os_reduce_motion(&mut self, reduced: bool) -> bool {
+        if self.os_reduce_motion == reduced {
+            return false;
+        }
+        self.os_reduce_motion = reduced;
+        true
+    }
+
+    /// Selects a [`MotionPreset`] live inside OOBE, marking settings for persistence.
+    pub fn set_motion_preset(&mut self, preset: MotionPreset) -> MotionPolicy {
+        self.motion_settings.apply_preset(preset);
+        self.motion_modified = true;
+
+        // If the user explicitly picks an animated preset while OS/Core reduced motion is on,
+        // override system reduced-motion so their choice previews immediately.
+        if preset != MotionPreset::Off && self.core_reduce_motion.unwrap_or(self.os_reduce_motion) {
+            self.motion_settings.reduced_motion_mode = ReducedMotionMode::IgnoreSystem;
+        }
+
+        // If `pawsh.motion` was toggled off in Step 3 and the user explicitly chooses an
+        // animated preset via the motion control, re-enable it cleanly.
+        if preset != MotionPreset::Off
+            && self.motion_plugin_enabled
+            && self.plugins.iter().any(|p| p.id == "pawsh.motion")
+        {
+            self.enabled_plugins
+                .insert("pawsh.motion".to_string(), true);
+        }
+
+        self.effective_motion_policy()
+    }
+
+    /// Cycles the quick header motion pill (`Balanced -> LowEnd -> Off -> Ultra -> Balanced`).
+    pub fn cycle_motion_preset(&mut self) -> MotionPolicy {
+        let next = next_oobe_quick_motion_preset(self.effective_motion_preset());
+        self.set_motion_preset(next)
     }
 
     /// Advances one step forward. Returns `true` if the step changed.
@@ -1227,6 +1539,7 @@ impl OobeState {
             cursor_color_override: self.cursor_color_override,
             cursor_blink_style: self.cursor_blink_style,
             enabled_plugins: self.enabled_plugins.clone(),
+            motion_settings: self.motion_modified.then(|| self.motion_settings.clamped()),
             skipped,
         }
     }
@@ -1246,6 +1559,10 @@ mod tests {
             themes: default_theme_options(),
             plugins: Some(full_catalog_plugin_options()),
             initial_cursor_blink_style: CursorBlinkStyle::StepBlink,
+            initial_motion_settings: MotionSettings::from_preset(MotionPreset::Balanced),
+            motion_plugin_enabled: true,
+            core_reduce_motion: None,
+            os_reduce_motion: false,
         })
     }
 
@@ -1404,6 +1721,7 @@ mod tests {
             ui: pawsh_config::UiSettings {
                 locale: Some(Locale::En),
                 oobe_completed: false,
+                reduce_motion: None,
             },
             ..AppConfig::default()
         };
@@ -1513,5 +1831,231 @@ mod tests {
             "use_system_accent without bg/cursor overrides must not write stale theme override files"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn motion_policy_resolution_honors_plugin_enabled_core_override_and_os_reduce_motion() {
+        let balanced = MotionSettings::from_preset(MotionPreset::Balanced);
+        let low_end = MotionSettings::from_preset(MotionPreset::LowEnd);
+
+        // Disabled plugin (e.g. `--no-plugins` or `--no-default-features`) -> always instant.
+        let p_disabled = resolve_oobe_motion_policy(&balanced, false, None, false);
+        assert!(!p_disabled.enabled);
+        assert!(p_disabled.effective_reduced_motion());
+        assert_eq!(oobe_exit_duration(&p_disabled), Duration::ZERO);
+
+        // Enabled plugin + Balanced + no OS reduce -> full springs, slides, stagger, 180ms*0.9 exit.
+        let p_balanced = resolve_oobe_motion_policy(&balanced, true, None, false);
+        assert!(p_balanced.enabled);
+        assert!(p_balanced.should_animate_oobe_slide());
+        assert!(p_balanced.allows_oobe_stagger());
+        assert!(oobe_exit_duration(&p_balanced) > Duration::ZERO);
+
+        // Low-End -> 30fps cap, fade-only (no OOBE slide/stagger), 0ms instant exit handoff.
+        let p_low = resolve_oobe_motion_policy(&low_end, true, None, false);
+        assert!(p_low.enabled);
+        assert_eq!(p_low.max_fps(), Some(30.0));
+        assert!(p_low.should_animate_page());
+        assert!(!p_low.should_animate_oobe_slide());
+        assert!(!p_low.allows_oobe_stagger());
+        assert_eq!(oobe_exit_duration(&p_low), Duration::ZERO);
+
+        // OS reduce motion active under FollowSystem -> instant.
+        let p_os = resolve_oobe_motion_policy(&balanced, true, None, true);
+        assert!(!p_os.enabled);
+        assert!(p_os.effective_reduced_motion());
+
+        // Core `ui.reduce_motion = Some(true)` overrides OS=false -> instant.
+        let p_core_true = resolve_oobe_motion_policy(&balanced, true, Some(true), false);
+        assert!(!p_core_true.enabled);
+
+        // Core `ui.reduce_motion = Some(false)` overrides OS=true -> animated.
+        let p_core_false = resolve_oobe_motion_policy(&balanced, true, Some(false), true);
+        assert!(p_core_false.enabled);
+    }
+
+    #[test]
+    fn motion_preset_changes_live_update_policy_and_persist_to_app_config() {
+        let mut cfg = AppConfig::default();
+        let mut seeded = MotionSettings::from_preset(MotionPreset::LowEnd);
+        seeded.max_fps = Some(30);
+        cfg.plugins
+            .set_typed("pawsh.motion", &seeded)
+            .expect("serialize seeded motion");
+
+        let mut launch = OobeLaunchConfig::from_app_config(&cfg, ThemeTone::Dark);
+        assert_eq!(launch.initial_motion_settings.preset, MotionPreset::LowEnd);
+        assert_eq!(launch.initial_motion_settings.max_fps, Some(30));
+        // Enable plugin explicitly for deterministic testing even under `--no-default-features`.
+        launch.motion_plugin_enabled = true;
+        launch.os_reduce_motion = false;
+        launch.plugins = Some(full_catalog_plugin_options());
+
+        let mut state = OobeState::new(launch);
+        assert!(!state.motion_modified);
+        assert_eq!(state.effective_motion_preset(), MotionPreset::LowEnd);
+        assert!(state.build_result(false).motion_settings.is_none());
+
+        // Cycling LowEnd -> Off immediately snaps policy to instant.
+        let off_policy = state.cycle_motion_preset();
+        assert!(state.motion_modified);
+        assert_eq!(state.effective_motion_preset(), MotionPreset::Off);
+        assert!(!off_policy.enabled);
+
+        // Explicitly choosing LowEnd updates policy and persists to AppConfig on Finish.
+        let low_policy = state.set_motion_preset(MotionPreset::LowEnd);
+        assert!(low_policy.enabled);
+        assert!(!low_policy.should_animate_oobe_slide());
+        assert_eq!(low_policy.max_fps(), Some(30.0));
+
+        // Toggling `pawsh.motion` off in Step 3 drops OOBE live policy to instant.
+        assert_eq!(state.toggle_plugin("pawsh.motion"), Some(false));
+        assert!(!state.effective_motion_policy().enabled);
+        // Selecting Balanced re-enables `pawsh.motion` cleanly.
+        let bal_policy = state.set_motion_preset(MotionPreset::Balanced);
+        assert!(state.is_plugin_enabled("pawsh.motion"));
+        assert!(bal_policy.should_animate_oobe_slide());
+
+        // Persist through OobeResult::apply_to_app_config (and Skip leaves config untouched).
+        let mut skipped_cfg = AppConfig::default();
+        state
+            .build_result(true)
+            .apply_to_app_config(&mut skipped_cfg);
+        assert!(skipped_cfg.plugins.raw_settings("pawsh.motion").is_none());
+
+        let mut out_cfg = AppConfig::default();
+        state.set_motion_preset(MotionPreset::LowEnd);
+        state.build_result(false).apply_to_app_config(&mut out_cfg);
+        let saved: MotionSettings = out_cfg.plugins.get_typed("pawsh.motion");
+        assert!(out_cfg.plugins.raw_settings("pawsh.motion").is_some());
+        assert_eq!(saved.preset, MotionPreset::LowEnd);
+        assert_eq!(saved.max_fps, Some(30));
+        assert!(saved.oobe_simplified);
+    }
+
+    #[test]
+    fn motion_cli_overrides_respect_no_plugins_disable_plugin_and_preset_flags() {
+        let mut launch = OobeLaunchConfig {
+            motion_plugin_enabled: true,
+            ..OobeLaunchConfig::default()
+        };
+        launch.apply_cli_motion_overrides(
+            false,
+            &[],
+            &[],
+            &[("--motion-preset".into(), Some("low_end".into()))],
+        );
+        assert!(launch.motion_plugin_enabled);
+        assert_eq!(launch.initial_motion_settings.preset, MotionPreset::LowEnd);
+
+        launch.apply_cli_motion_overrides(false, &[], &[], &[("--reduce-motion".into(), None)]);
+        assert_eq!(
+            launch.initial_motion_settings.reduced_motion_mode,
+            ReducedMotionMode::AlwaysReduce
+        );
+
+        launch.apply_cli_motion_overrides(false, &[], &["pawsh.motion".into()], &[]);
+        assert!(!launch.motion_plugin_enabled);
+
+        let mut launch2 = OobeLaunchConfig {
+            motion_plugin_enabled: true,
+            ..OobeLaunchConfig::default()
+        };
+        launch2.apply_cli_motion_overrides(true, &[], &[], &[]);
+        assert!(!launch2.motion_plugin_enabled);
+    }
+
+    #[test]
+    fn oobe_exit_guard_prevents_double_launch_and_respects_preset_durations() {
+        let mut guard = OobeExitGuard::new();
+        assert!(!guard.is_exiting_or_done());
+        assert!(guard.try_begin(false));
+        assert!(guard.is_exiting_or_done());
+        assert_eq!(guard.pending_skipped(), Some(false));
+
+        // Rapid double-click or Escape while exiting is rejected.
+        assert!(!guard.try_begin(false));
+        assert!(!guard.try_begin(true));
+
+        // Completes strictly once.
+        assert_eq!(guard.try_complete(), Some(false));
+        assert_eq!(guard.try_complete(), None);
+        assert!(!guard.try_begin(true));
+
+        // Exit durations degrade cleanly to 0ms on LowEnd / Minimal / Off.
+        assert!(oobe_exit_duration(&MotionPolicy::ultra()) >= Duration::from_millis(150));
+        assert!(oobe_exit_duration(&MotionPolicy::balanced()) >= Duration::from_millis(120));
+        assert_eq!(oobe_exit_duration(&MotionPolicy::low_end()), Duration::ZERO);
+        assert_eq!(oobe_exit_duration(&MotionPolicy::minimal()), Duration::ZERO);
+        assert_eq!(oobe_exit_duration(&MotionPolicy::instant()), Duration::ZERO);
+    }
+
+    #[test]
+    fn directional_page_transition_controller_tracks_oobe_steps_and_low_end_degradation() {
+        use pawsh_ui::motion::{PageTransitionController, TransitionDirection};
+        use std::time::Instant;
+
+        let t0 = Instant::now();
+        let balanced = MotionPolicy::balanced();
+        let low_end = MotionPolicy::low_end();
+        let off = MotionPolicy::instant();
+
+        // 1. Balanced: directional horizontal slide + outgoing layer + clean rapid retarget.
+        let mut ctrl = PageTransitionController::new(OobeStep::Language);
+        ctrl.transition_to(
+            OobeStep::ThemeAndColors,
+            TransitionDirection::from_indices(
+                OobeStep::Language.index(),
+                OobeStep::ThemeAndColors.index(),
+            ),
+            &balanced,
+            t0,
+        );
+        assert_eq!(*ctrl.current(), OobeStep::ThemeAndColors);
+        assert_eq!(ctrl.outgoing(), Some(&OobeStep::Language));
+        assert_eq!(ctrl.direction(), TransitionDirection::Forward);
+        assert!(ctrl.incoming_offset(36.0, &balanced) > 0.0);
+
+        // Mid-flight advance, then rapid backward click cleanly bumps epoch and flips direction.
+        ctrl.advance_to(t0 + Duration::from_millis(50));
+        assert!(ctrl.outgoing_offset(36.0, &balanced) < 0.0);
+        let prev_epoch = ctrl.epoch();
+        ctrl.transition_to(
+            OobeStep::Language,
+            TransitionDirection::Backward,
+            &balanced,
+            t0 + Duration::from_millis(50),
+        );
+        assert!(ctrl.epoch() > prev_epoch);
+        assert_eq!(ctrl.direction(), TransitionDirection::Backward);
+        assert_eq!(ctrl.outgoing(), Some(&OobeStep::ThemeAndColors));
+        assert!(ctrl.incoming_offset(36.0, &balanced) < 0.0);
+
+        // Settles cleanly across realistic frame ticks and drops outgoing layer.
+        for frame in 1..=60 {
+            ctrl.advance_to(t0 + Duration::from_millis(50 + frame * 16));
+        }
+        assert!(!ctrl.is_transitioning());
+        assert!(ctrl.outgoing().is_none());
+
+        // 2. LowEnd: animates opacity crossfade with zero horizontal slide travel.
+        let mut low_ctrl = PageTransitionController::new(OobeStep::Language);
+        low_ctrl.transition_to(
+            OobeStep::Plugins,
+            TransitionDirection::Forward,
+            &low_end,
+            t0,
+        );
+        assert!(low_ctrl.is_transitioning());
+        assert_eq!(low_ctrl.outgoing(), Some(&OobeStep::Language));
+        assert_eq!(low_ctrl.incoming_offset(36.0, &low_end), 0.0);
+        assert_eq!(low_ctrl.outgoing_offset(36.0, &low_end), 0.0);
+
+        // 3. Off: instant swap with zero outgoing layer and zero transition state.
+        let mut off_ctrl = PageTransitionController::new(OobeStep::Language);
+        off_ctrl.transition_to(OobeStep::Ready, TransitionDirection::Forward, &off, t0);
+        assert!(!off_ctrl.is_transitioning());
+        assert!(off_ctrl.outgoing().is_none());
+        assert_eq!(*off_ctrl.current(), OobeStep::Ready);
     }
 }

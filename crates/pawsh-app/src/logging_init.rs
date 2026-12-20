@@ -110,13 +110,18 @@ impl LogRuntime {
             .unwrap_or_else(|_| build_filter_for_level(clamped.level));
         let (filter_layer, reload_handle) = reload::Layer::new(env_filter);
 
+        let env_stderr = std::env::var("PAWSH_LOG_STDERR").ok();
+        let stderr_enabled = resolve_stderr_enabled(env_stderr.as_deref(), cfg!(debug_assertions));
+
         let (sink_opt, guard_opt) = match NonBlockingLogSink::new(rot_cfg) {
             Ok((sink, guard)) => (Some(sink), Some(guard)),
             Err(err) => {
-                eprintln!(
-                    "pawsh: failed to initialize rotating file log sink in {}: {err}",
-                    log_dir.display()
-                );
+                if stderr_enabled {
+                    eprintln!(
+                        "pawsh: failed to initialize rotating file log sink in {}: {err}",
+                        log_dir.display()
+                    );
+                }
                 (None, None)
             }
         };
@@ -133,9 +138,8 @@ impl LogRuntime {
                 .with_writer(toggleable)
         });
 
-        let stderr_layer = clamped
-            .stderr_enabled
-            .then(|| fmt::layer().with_target(true).with_writer(io::stderr));
+        let stderr_layer =
+            stderr_enabled.then(|| fmt::layer().with_target(true).with_writer(io::stderr));
 
         let installed = Registry::default()
             .with(filter_layer)
@@ -149,6 +153,7 @@ impl LogRuntime {
                 log_dir = %log_dir.display(),
                 level = %clamped.level,
                 file_logging = clamped.enabled,
+                stderr_logging = stderr_enabled,
                 "Pawsh logging initialized"
             );
         }
@@ -197,6 +202,44 @@ impl LogRuntime {
         }
     }
 
+    /// Installs a panic hook that records panics into the rotating log file and flushes
+    /// buffered records before chaining to the previous hook.
+    pub fn install_panic_hook(runtime: &Arc<Self>) {
+        let weak = Arc::downgrade(runtime);
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let current = std::thread::current();
+            let thread_name = current.name().unwrap_or("<unnamed>");
+            let location = info
+                .location()
+                .map_or_else(|| "<unknown>".to_string(), ToString::to_string);
+            let payload = if let Some(msg) = info.payload().downcast_ref::<&str>() {
+                *msg
+            } else if let Some(msg) = info.payload().downcast_ref::<String>() {
+                msg.as_str()
+            } else {
+                "<non-string panic payload>"
+            };
+
+            if thread_name != "pawsh-log" {
+                tracing::error!(
+                    thread = %thread_name,
+                    location = %location,
+                    payload = %payload,
+                    "Pawsh panic"
+                );
+                if let Some(rt) = weak.upgrade()
+                    && let Some(guard_slot) = rt.guard.try_lock()
+                    && let Some(guard) = guard_slot.as_ref()
+                {
+                    guard.flush();
+                }
+            }
+
+            prev_hook(info);
+        }));
+    }
+
     /// Returns atomic logging telemetry counters, if the file sink is active.
     pub fn stats(&self) -> Option<LogStatsSnapshot> {
         self.sink.as_ref().map(|s| s.stats().snapshot())
@@ -222,6 +265,21 @@ impl LogRuntime {
     }
 }
 
+/// Resolves whether formatted logs should mirror to `stderr`.
+///
+/// An explicit `PAWSH_LOG_STDERR` override takes precedence; otherwise `stderr` logging is
+/// enabled only in debug builds so release builds write strictly to rotating log files.
+pub fn resolve_stderr_enabled(env_override: Option<&str>, is_debug: bool) -> bool {
+    if let Some(raw) = env_override {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => return true,
+            "0" | "false" | "no" | "off" => return false,
+            _ => {}
+        }
+    }
+    is_debug
+}
+
 /// Builds a quiet-by-default [`EnvFilter`] applying `level` to Pawsh crates while keeping
 /// noisy GPU/font dependencies at `warn` unless `Trace` is explicitly requested.
 pub fn build_filter_for_level(level: LogLevel) -> EnvFilter {
@@ -243,6 +301,24 @@ mod tests {
         for lvl in LogLevel::ALL {
             let _ = build_filter_for_level(lvl);
         }
+    }
+
+    #[test]
+    fn resolve_stderr_enabled_respects_profile_and_env_override() {
+        assert!(!resolve_stderr_enabled(None, false));
+        assert!(resolve_stderr_enabled(None, true));
+
+        for truthy in ["1", "true", "TRUE", " yes ", "On"] {
+            assert!(resolve_stderr_enabled(Some(truthy), false));
+            assert!(resolve_stderr_enabled(Some(truthy), true));
+        }
+        for falsy in ["0", "false", "FALSE", " no ", "Off"] {
+            assert!(!resolve_stderr_enabled(Some(falsy), false));
+            assert!(!resolve_stderr_enabled(Some(falsy), true));
+        }
+
+        assert!(!resolve_stderr_enabled(Some("invalid"), false));
+        assert!(resolve_stderr_enabled(Some("invalid"), true));
     }
 
     #[test]

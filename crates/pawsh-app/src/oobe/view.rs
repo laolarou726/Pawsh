@@ -1,38 +1,53 @@
 //! Dedicated 4-step GPUI 0.3 Out-of-Box Experience (OOBE) first-run setup window
-//! (`880 × 620`, custom drag titlebar, responsive & scrollable, live locale & theme preview).
+//! (`880 × 620`, custom drag titlebar, responsive & scrollable, live locale & theme preview,
+//! directional zero-reflow step transitions, reusable `pawsh-components`, and low-end PC presets).
 
 use crate::oobe::i18n::ensure_oobe_i18n_registered;
 use crate::oobe::state::{
-    OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OobeAppearanceMode,
-    OobeLaunchConfig, OobePluginCategory, OobePluginOption, OobePresetBundle, OobeResult,
-    OobeState, OobeStep, OobeThemeOption, dependency_label_key,
+    OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OOBE_MOTION_PRESETS,
+    OobeAppearanceMode, OobeExitGuard, OobeLaunchConfig, OobePluginCategory, OobePluginOption,
+    OobePresetBundle, OobeResult, OobeState, OobeStep, OobeThemeOption, dependency_label_key,
+    oobe_exit_duration, oobe_motion_preset_hint_key, oobe_motion_preset_label_key,
 };
 use crate::terminal_pane::font_plan::{build_effective_font_plan, font_from_plan};
 use crate::workspace_hub::AppSharedContext;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, FocusHandle, Focusable, Font,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowControlArea, WindowHandle, WindowOptions, div, point, px,
-    rgba, size,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions,
+    Window, WindowBackgroundAppearance, WindowControlArea, WindowHandle, WindowOptions, div, point,
+    px, rgba, size,
 };
 use pawsh_config::default_font_fallbacks;
 use pawsh_core::{
     CursorBlinkStyle, I18nSnapshot, Locale, RgbColor, ThemePalette, ThemeTone, global_i18n,
     relative_luminance,
 };
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, EmptyState, Icon, SectionHeader,
+    SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, StepDots, StepItem,
+    Stepper, SwatchPill, Switch, Tone,
+};
 use pawsh_ui::icons::{ICON_INLINE, ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName, render_icon};
-use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme, accent_foreground_rgb, rgb_to_hsla};
-use pawsh_ui::widgets::{WhenExt, thumb_shadow};
+use pawsh_ui::motion::{
+    EasingCurve, MotionChannel, MotionExt, MotionPolicy, MotionPreset, MotionTokens,
+    PageTransitionController, PrepaintMotionElement, PresenceController, SpringPreset,
+    TransitionDirection, TransitionPreset, detect_os_reduce_motion, lerp_f32, lerp_hsla,
+    with_motion_value,
+};
+#[cfg(not(test))]
+use pawsh_ui::spawn_system_accent_watcher;
+use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme, rgb_to_hsla};
+use pawsh_ui::widgets::WhenExt;
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 use pawsh_ui::window_chrome::{
     appearance_tone, handle_titlebar_drag_mouse_down, pawsh_window_options,
     render_client_resize_handles,
 };
-use pawsh_ui::{SystemAccentWatcher, detect_system_accent, spawn_system_accent_watcher};
+use pawsh_ui::{SystemAccentWatcher, detect_system_accent};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Default width of the dedicated OOBE setup window (logical pixels).
 pub const OOBE_WINDOW_WIDTH: f32 = 880.0;
@@ -47,6 +62,9 @@ pub const OOBE_MIN_WIDTH: f32 = 720.0;
 pub const OOBE_MIN_HEIGHT: f32 = 520.0;
 
 const OOBE_TITLEBAR_HEIGHT: f32 = 42.0;
+const OOBE_STEP_SLIDE_PX: f32 = 36.0;
+const OOBE_EXIT_LIFT_PX: f32 = 12.0;
+const PREVIEW_BLEND_BASE_MS: u64 = 180;
 
 /// Callback invoked once when the user completes (`Launch Pawsh`) or skips (`Skip Setup`) OOBE.
 pub type OobeFinishCallback = Box<dyn FnMut(OobeResult, &mut Window, &mut App)>;
@@ -99,10 +117,209 @@ pub fn open_oobe_window(launch: OobeLaunchConfig, on_finish: OobeFinishCallback,
     .detach();
 }
 
+/// Schedules a view re-render at `due`, deduplicating against an already-earlier pending wake
+/// so low-end FPS caps throttle smoothly without spawning redundant timers.
+fn schedule_oobe_wake(
+    slot: &mut Option<(Instant, Task<()>)>,
+    due: Instant,
+    window: &Window,
+    cx: &App,
+) {
+    let now = cx.background_executor().now();
+    if let Some((existing_due, _)) = slot
+        && now < *existing_due
+        && *existing_due <= due
+    {
+        return;
+    }
+    let view = window.current_view();
+    let task = window.spawn(cx, async move |cx| {
+        loop {
+            let delay = due.saturating_duration_since(cx.background_executor().now());
+            if delay.is_zero() {
+                break;
+            }
+            cx.background_executor().timer(delay).await;
+        }
+        let _ = cx.update(move |_, cx| cx.notify(view));
+    });
+    *slot = Some((due, task));
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StepRenderCtx {
+    interactive: bool,
+    allow_stagger: bool,
+    epoch: u64,
+}
+
+impl StepRenderCtx {
+    #[inline]
+    const fn stagger_id(self, prefix: &'static str, slot: u64) -> (&'static str, u64) {
+        (prefix, (self.epoch << 4) | (slot & 0x0F))
+    }
+}
+
+/// Smoothly interpolated Step 2 mini-terminal palette colors (`Hsla`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MiniTerminalColors {
+    term_bg: Hsla,
+    surface: Hsla,
+    border: Hsla,
+    term_fg: Hsla,
+    text_muted: Hsla,
+    accent: Hsla,
+    cursor: Hsla,
+}
+
+impl MiniTerminalColors {
+    fn from_palette(palette: &ThemePalette) -> Self {
+        let c = &palette.colors;
+        Self {
+            term_bg: rgb_to_hsla(c.term_bg, 1.0),
+            surface: rgb_to_hsla(c.surface, 1.0),
+            border: rgb_to_hsla(c.border, 1.0),
+            term_fg: rgb_to_hsla(c.term_fg, 1.0),
+            text_muted: rgb_to_hsla(c.text_muted, 1.0),
+            accent: rgb_to_hsla(c.accent, 1.0),
+            cursor: rgb_to_hsla(c.cursor, 1.0),
+        }
+    }
+
+    fn lerp(a: Self, b: Self, t: f32) -> Self {
+        Self {
+            term_bg: lerp_hsla(a.term_bg, b.term_bg, t),
+            surface: lerp_hsla(a.surface, b.surface, t),
+            border: lerp_hsla(a.border, b.border, t),
+            term_fg: lerp_hsla(a.term_fg, b.term_fg, t),
+            text_muted: lerp_hsla(a.text_muted, b.text_muted, t),
+            accent: lerp_hsla(a.accent, b.accent, t),
+            cursor: lerp_hsla(a.cursor, b.cursor, t),
+        }
+    }
+}
+
+/// Retargetable `Hsla` color transition for Step 2's live mini-terminal preview.
+///
+/// Smoothly morphs background, chrome, text, accent, and cursor colors over `180ms` on
+/// `Ultra`/`Balanced`, and snaps instantaneously on `LowEnd`/`Minimal`/`Off`.
+struct PreviewPaletteBlend {
+    from: MiniTerminalColors,
+    to: MiniTerminalColors,
+    current: MiniTerminalColors,
+    started_at: Option<Instant>,
+    duration: Duration,
+    wake: Option<(Instant, Task<()>)>,
+}
+
+impl PreviewPaletteBlend {
+    fn settled(palette: &ThemePalette) -> Self {
+        let colors = MiniTerminalColors::from_palette(palette);
+        Self {
+            from: colors,
+            to: colors,
+            current: colors,
+            started_at: None,
+            duration: Duration::ZERO,
+            wake: None,
+        }
+    }
+
+    fn retarget(&mut self, palette: &ThemePalette, policy: &MotionPolicy, now: Instant) {
+        let target = MiniTerminalColors::from_palette(palette);
+        if target == self.to {
+            return;
+        }
+        self.advance_to(now);
+        let dur = policy.scale_duration(Duration::from_millis(PREVIEW_BLEND_BASE_MS));
+        if !policy.should_animate_control()
+            || policy.oobe_simplified
+            || policy.effective_reduced_motion()
+            || dur.is_zero()
+        {
+            self.snap_to(target);
+            return;
+        }
+        self.from = self.current;
+        self.to = target;
+        self.duration = dur;
+        self.started_at = Some(now);
+    }
+
+    fn snap_to(&mut self, colors: MiniTerminalColors) {
+        self.from = colors;
+        self.to = colors;
+        self.current = colors;
+        self.started_at = None;
+        self.wake = None;
+    }
+
+    fn advance_to(&mut self, now: Instant) -> MiniTerminalColors {
+        let Some(started) = self.started_at else {
+            return self.current;
+        };
+        let elapsed = now.saturating_duration_since(started).as_secs_f32();
+        let total = self.duration.as_secs_f32().max(0.001);
+        let raw_t = (elapsed / total).clamp(0.0, 1.0);
+        let eased = EasingCurve::EaseOutCubic.evaluate(raw_t);
+        self.current = MiniTerminalColors::lerp(self.from, self.to, eased);
+        if raw_t >= 1.0 {
+            self.snap_to(self.to);
+        }
+        self.current
+    }
+
+    fn tick_with_cx(
+        &mut self,
+        window: &Window,
+        cx: &App,
+        policy: &MotionPolicy,
+    ) -> MiniTerminalColors {
+        if !policy.should_animate_control() || policy.oobe_simplified || cx.reduce_motion() {
+            if self.started_at.is_some() {
+                self.snap_to(self.to);
+            }
+            return self.current;
+        }
+        let now = cx.background_executor().now();
+        let colors = self.advance_to(now);
+        if self.started_at.is_some() {
+            if let Some(interval) = policy.frame_interval() {
+                schedule_oobe_wake(&mut self.wake, now + interval, window, cx);
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        colors
+    }
+
+    #[cfg(test)]
+    fn is_animating(&self) -> bool {
+        self.started_at.is_some()
+    }
+}
+
+/// Active completion/skip exit lift-and-fade state prior to invoking [`OobeFinishCallback`].
+struct OobeExitPhase {
+    started_at: Instant,
+    duration: Duration,
+    wake: Option<(Instant, Task<()>)>,
+    _handoff_task: Task<()>,
+}
+
 /// GPUI 0.3 root view for the 4-step Pawsh OOBE First-Run Setup Window.
 pub struct OobeWindowView {
     state: OobeState,
     theme: Arc<ResolvedTheme>,
+    motion: MotionPolicy,
+    previous_global_motion: Option<MotionPolicy>,
+    previous_reduce_motion: bool,
+    page_transition: PageTransitionController<OobeStep>,
+    back_presence: PresenceController,
+    follow_pair_presence: PresenceController,
+    preview_blend: PreviewPaletteBlend,
+    exit_guard: OobeExitGuard,
+    exit_phase: Option<OobeExitPhase>,
     on_finish: Option<OobeFinishCallback>,
     focus_handle: FocusHandle,
     cursor_phase_start: Instant,
@@ -113,7 +330,7 @@ pub struct OobeWindowView {
 }
 
 impl OobeWindowView {
-    /// Creates a new [`OobeWindowView`], syncing live OS appearance and i18n bundles immediately.
+    /// Creates a new [`OobeWindowView`], syncing live OS appearance, motion policy, and i18n.
     pub fn new(
         mut launch: OobeLaunchConfig,
         on_finish: OobeFinishCallback,
@@ -125,8 +342,34 @@ impl OobeWindowView {
         if launch.system_accent.is_none() {
             launch.system_accent = detect_system_accent();
         }
+        if let Some(shared) = cx.try_global::<AppSharedContext>() {
+            let cli = &shared.cli_opts;
+            launch.apply_cli_motion_overrides(
+                cli.no_plugins,
+                &cli.enable_plugins,
+                &cli.disable_plugins,
+                &cli.plugin_flags,
+            );
+        }
+
+        let previous_global_motion = cx.try_global::<MotionPolicy>().copied();
+        let previous_reduce_motion = cx.reduce_motion();
+
         let state = OobeState::new(launch);
         let theme = state.resolve_preview_theme();
+        let motion = state.effective_motion_policy();
+        cx.set_global(motion);
+        cx.set_reduce_motion(motion.effective_reduced_motion());
+
+        let page_transition = PageTransitionController::new(state.step);
+        let back_presence = PresenceController::new(!state.step.is_first(), &motion)
+            .with_spring(SpringPreset::Snappy);
+        let follow_pair_presence = PresenceController::new(
+            state.appearance_mode == OobeAppearanceMode::FollowSystem,
+            &motion,
+        )
+        .with_spring(SpringPreset::Smooth);
+        let preview_blend = PreviewPaletteBlend::settled(&state.preview_palette());
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -134,52 +377,80 @@ impl OobeWindowView {
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             let next_tone = appearance_tone(window.appearance());
             let next_accent = detect_system_accent();
-            let mut changed = false;
+            let next_os_reduce = detect_os_reduce_motion();
+            let mut theme_changed = false;
+            let mut motion_changed = false;
+
             if this.state.system_tone != next_tone {
                 this.state.set_system_tone(next_tone);
-                changed = true;
+                theme_changed = true;
             }
             if this.state.system_accent != next_accent {
                 this.state.set_system_accent(next_accent);
-                changed = true;
+                theme_changed = true;
             }
-            if changed {
-                this.refresh_theme();
+            if this.state.set_os_reduce_motion(next_os_reduce) {
+                motion_changed = true;
+            }
+            if motion_changed {
+                this.sync_motion(cx);
+            }
+            if theme_changed {
+                this.refresh_theme(cx);
+            }
+            if theme_changed || motion_changed {
                 cx.notify();
             }
         });
 
-        let (accent_tx, mut accent_rx) = tokio::sync::mpsc::unbounded_channel::<Option<RgbColor>>();
-        let system_accent_watcher = Some(spawn_system_accent_watcher(move |next_accent| {
-            let _ = accent_tx.send(next_accent);
-        }));
-        let system_accent_task = cx.spawn(async move |this, cx| {
-            loop {
-                let next = std::future::poll_fn(|wcx| accent_rx.poll_recv(wcx)).await;
-                let Some(mut latest_accent) = next else {
-                    break;
-                };
-                while let Ok(newer) = accent_rx.try_recv() {
-                    latest_accent = newer;
+        #[cfg(not(test))]
+        let (system_accent_watcher, system_accent_task) = {
+            let (accent_tx, mut accent_rx) =
+                tokio::sync::mpsc::unbounded_channel::<Option<RgbColor>>();
+            let watcher = Some(spawn_system_accent_watcher(move |next_accent| {
+                let _ = accent_tx.send(next_accent);
+            }));
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    let next = std::future::poll_fn(|wcx| accent_rx.poll_recv(wcx)).await;
+                    let Some(mut latest_accent) = next else {
+                        break;
+                    };
+                    while let Ok(newer) = accent_rx.try_recv() {
+                        latest_accent = newer;
+                    }
+                    let still_alive = this
+                        .update(cx, |view, cx| {
+                            if view.state.system_accent != latest_accent {
+                                view.state.set_system_accent(latest_accent);
+                                view.refresh_theme(cx);
+                                cx.notify();
+                            }
+                        })
+                        .is_ok();
+                    if !still_alive {
+                        break;
+                    }
                 }
-                let still_alive = this
-                    .update(cx, |view, cx| {
-                        if view.state.system_accent != latest_accent {
-                            view.state.set_system_accent(latest_accent);
-                            view.refresh_theme();
-                            cx.notify();
-                        }
-                    })
-                    .is_ok();
-                if !still_alive {
-                    break;
-                }
-            }
-        });
+            });
+            (watcher, task)
+        };
+        #[cfg(test)]
+        let (system_accent_watcher, system_accent_task) =
+            (None::<SystemAccentWatcher>, cx.spawn(async move |_, _| {}));
 
         let mut view = Self {
             state,
             theme,
+            motion,
+            previous_global_motion,
+            previous_reduce_motion,
+            page_transition,
+            back_presence,
+            follow_pair_presence,
+            preview_blend,
+            exit_guard: OobeExitGuard::new(),
+            exit_phase: None,
             on_finish: Some(on_finish),
             focus_handle,
             cursor_phase_start: Instant::now(),
@@ -197,11 +468,34 @@ impl OobeWindowView {
         &self.state
     }
 
-    fn refresh_theme(&mut self) {
+    /// Returns the active [`MotionPolicy`] currently driving OOBE transitions and controls.
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.motion
+    }
+
+    fn sync_motion(&mut self, cx: &mut Context<Self>) {
+        self.motion = self.state.effective_motion_policy();
+        cx.set_global(self.motion);
+        cx.set_reduce_motion(self.motion.effective_reduced_motion());
+        self.back_presence.sync_policy(&self.motion);
+        self.follow_pair_presence.sync_policy(&self.motion);
+        if !self.motion.should_animate_page() {
+            self.page_transition.snap_to(self.state.step);
+        }
+        self.sync_preview_blink_timer(cx);
+    }
+
+    fn refresh_theme(&mut self, cx: &mut Context<Self>) {
         self.theme = self.state.resolve_preview_theme();
+        let now = cx.background_executor().now();
+        self.preview_blend
+            .retarget(&self.state.preview_palette(), &self.motion, now);
     }
 
     fn set_locale(&mut self, locale: Option<Locale>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.set_locale(locale);
         window.set_window_title(&global_i18n().t("oobe.window.title"));
         if cx.has_global::<AppSharedContext>() {
@@ -211,71 +505,142 @@ impl OobeWindowView {
     }
 
     fn set_appearance_mode(&mut self, mode: OobeAppearanceMode, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.set_appearance_mode(mode);
-        self.refresh_theme();
+        let now = cx.background_executor().now();
+        self.follow_pair_presence
+            .set_open_at(mode == OobeAppearanceMode::FollowSystem, now);
+        self.refresh_theme(cx);
         cx.notify();
     }
 
     fn set_follow_preview_tone(&mut self, tone: ThemeTone, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.set_follow_preview_tone(tone);
-        self.refresh_theme();
+        self.refresh_theme(cx);
         cx.notify();
     }
 
     fn select_theme(&mut self, theme_id: &str, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         if self.state.select_theme(theme_id) {
-            self.refresh_theme();
+            let now = cx.background_executor().now();
+            self.follow_pair_presence.set_open_at(
+                self.state.appearance_mode == OobeAppearanceMode::FollowSystem,
+                now,
+            );
+            self.refresh_theme(cx);
             cx.notify();
         }
     }
 
     fn set_use_system_accent(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.set_use_system_accent(enabled);
-        self.refresh_theme();
+        self.refresh_theme(cx);
         cx.notify();
     }
 
     fn set_accent_override(&mut self, color: Option<RgbColor>, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.set_accent_override(color);
-        self.refresh_theme();
+        self.refresh_theme(cx);
         cx.notify();
     }
 
     fn set_bg_override(&mut self, color: Option<RgbColor>, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.bg_override = color;
-        self.refresh_theme();
+        self.refresh_theme(cx);
         cx.notify();
     }
 
     fn set_cursor_override(&mut self, color: Option<RgbColor>, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.cursor_color_override = color;
-        self.refresh_theme();
+        self.refresh_theme(cx);
         cx.notify();
     }
 
     fn set_cursor_blink_style(&mut self, style: CursorBlinkStyle, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.cursor_blink_style = style;
         self.cursor_phase_start = Instant::now();
         self.sync_preview_blink_timer(cx);
         cx.notify();
     }
 
+    fn set_motion_preset(&mut self, preset: MotionPreset, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() || !self.state.motion_plugin_enabled {
+            return;
+        }
+        self.state.set_motion_preset(preset);
+        self.sync_motion(cx);
+        cx.notify();
+    }
+
+    fn cycle_motion_preset(&mut self, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() || !self.state.motion_plugin_enabled {
+            return;
+        }
+        self.state.cycle_motion_preset();
+        self.sync_motion(cx);
+        cx.notify();
+    }
+
+    /// Resolves effective Step 2 preview cursor blink style respecting `MotionPolicy`.
+    fn effective_preview_blink_style(&self) -> CursorBlinkStyle {
+        if self.motion.effective_reduced_motion() {
+            return CursorBlinkStyle::Solid;
+        }
+        match self.state.cursor_blink_style {
+            CursorBlinkStyle::SmoothFade | CursorBlinkStyle::Pulse
+                if !self.motion.allows_smooth_cursor() =>
+            {
+                CursorBlinkStyle::StepBlink
+            }
+            other => other,
+        }
+    }
+
     /// Drives the live mini-terminal cursor preview animation while on Step 2.
     ///
     /// Schedules zero background timers on other steps, for [`CursorBlinkStyle::Solid`],
-    /// or when OS `reduce_motion` is enabled.
+    /// or when reduced motion / `Off` preset is active, and honors low-end FPS caps.
     fn sync_preview_blink_timer(&mut self, cx: &mut Context<Self>) {
-        if self.state.step != OobeStep::ThemeAndColors || cx.reduce_motion() {
+        if self.exit_guard.is_exiting_or_done()
+            || self.state.step != OobeStep::ThemeAndColors
+            || cx.reduce_motion()
+            || self.motion.effective_reduced_motion()
+        {
             self.preview_blink_task = None;
             return;
         }
-        let Some(interval) = self
-            .state
-            .cursor_blink_style
-            .tick_interval(CursorBlinkStyle::DEFAULT_PERIOD_MS)
+        let eff_style = self.effective_preview_blink_style();
+        let Some(base_interval) = eff_style.tick_interval(CursorBlinkStyle::DEFAULT_PERIOD_MS)
         else {
             self.preview_blink_task = None;
             return;
+        };
+        let interval = match self.motion.cursor_tick_cap_ms() {
+            Some(cap_ms) => base_interval.max(Duration::from_millis(cap_ms)),
+            None => base_interval,
         };
 
         let task = cx.spawn(async move |this, cx| {
@@ -283,9 +648,11 @@ impl OobeWindowView {
                 cx.background_executor().timer(interval).await;
                 let keep_going = this
                     .update(cx, |view, cx| {
-                        if view.state.step != OobeStep::ThemeAndColors
-                            || !view.state.cursor_blink_style.is_blinking()
+                        if view.exit_guard.is_exiting_or_done()
+                            || view.state.step != OobeStep::ThemeAndColors
+                            || !view.effective_preview_blink_style().is_blinking()
                             || cx.reduce_motion()
+                            || view.motion.effective_reduced_motion()
                         {
                             view.preview_blink_task = None;
                             return false;
@@ -303,63 +670,144 @@ impl OobeWindowView {
     }
 
     fn apply_preset(&mut self, preset: OobePresetBundle, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.apply_preset(preset);
+        self.sync_motion(cx);
         cx.notify();
     }
 
     fn enable_all_plugins(&mut self, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         self.state.enable_all_plugins();
+        self.sync_motion(cx);
         cx.notify();
     }
 
     fn toggle_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         if self.state.toggle_plugin(plugin_id).is_some() {
+            if plugin_id == "pawsh.motion" {
+                self.sync_motion(cx);
+            }
             cx.notify();
         }
     }
 
+    fn transition_to_step(&mut self, next: OobeStep, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() || self.state.step == next {
+            return;
+        }
+        let prev = self.state.step;
+        let dir = TransitionDirection::from_indices(prev.index(), next.index());
+        let now = cx.background_executor().now();
+        self.state.go_to_step(next);
+        self.page_transition
+            .transition_to(next, dir, &self.motion, now);
+        self.back_presence.set_open_at(!next.is_first(), now);
+        if next == OobeStep::ThemeAndColors {
+            self.cursor_phase_start = Instant::now();
+            self.follow_pair_presence
+                .set_immediate(self.state.appearance_mode == OobeAppearanceMode::FollowSystem);
+            self.preview_blend.snap_to(MiniTerminalColors::from_palette(
+                &self.state.preview_palette(),
+            ));
+        }
+        self.sync_preview_blink_timer(cx);
+        cx.notify();
+    }
+
     fn go_next_or_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         if self.state.step.is_last() {
             self.finish(false, window, cx);
-        } else if self.state.next_step() {
-            if self.state.step == OobeStep::ThemeAndColors {
-                self.cursor_phase_start = Instant::now();
-            }
-            self.sync_preview_blink_timer(cx);
-            cx.notify();
+        } else if let Some(next) = self.state.step.next() {
+            self.transition_to_step(next, cx);
         }
     }
 
     fn go_prev(&mut self, cx: &mut Context<Self>) {
-        if self.state.prev_step() {
-            if self.state.step == OobeStep::ThemeAndColors {
-                self.cursor_phase_start = Instant::now();
-            }
-            self.sync_preview_blink_timer(cx);
-            cx.notify();
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
+        if let Some(prev) = self.state.step.prev() {
+            self.transition_to_step(prev, cx);
         }
     }
 
     fn go_to_step(&mut self, step: OobeStep, cx: &mut Context<Self>) {
-        if self.state.step != step {
-            self.state.go_to_step(step);
-            if self.state.step == OobeStep::ThemeAndColors {
-                self.cursor_phase_start = Instant::now();
-            }
-            self.sync_preview_blink_timer(cx);
-            cx.notify();
-        }
+        self.transition_to_step(step, cx);
     }
 
+    /// Initiates the completion (`skipped = false`) or skip (`skipped = true`) exit handoff.
+    ///
+    /// Plays a crisp `180ms` lift-and-fade on `Ultra`/`Balanced` before handing off to
+    /// `PawshWorkbench`, degrades to `0ms` instant handoff on `LowEnd`/`Minimal`/`Off`, and
+    /// strictly prevents double-launch on rapid double-clicks.
     fn finish(&mut self, skipped: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.exit_guard.try_begin(skipped) {
+            return;
+        }
+        self.preview_blink_task = None;
+
+        let exit_dur = if cx.reduce_motion() {
+            Duration::ZERO
+        } else {
+            oobe_exit_duration(&self.motion)
+        };
+        if exit_dur.is_zero() {
+            self.complete_exit(window, cx);
+            return;
+        }
+
+        let started_at = cx.background_executor().now();
+        let window_handle = window.window_handle();
+        let weak = cx.weak_entity();
+        let handoff_task = cx.spawn(async move |_this, cx| {
+            cx.background_executor().timer(exit_dur).await;
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = weak.update(cx, |view, cx| view.complete_exit(window, cx));
+            });
+        });
+
+        self.exit_phase = Some(OobeExitPhase {
+            started_at,
+            duration: exit_dur,
+            wake: None,
+            _handoff_task: handoff_task,
+        });
+        cx.notify();
+    }
+
+    fn complete_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(skipped) = self.exit_guard.try_complete() else {
+            return;
+        };
+        self.exit_phase = None;
         let Some(mut cb) = self.on_finish.take() else {
             return;
         };
+        if skipped {
+            if let Some(prev_policy) = self.previous_global_motion {
+                cx.set_global(prev_policy);
+            }
+            cx.set_reduce_motion(self.previous_reduce_motion);
+        }
         let result = self.state.build_result(skipped);
         cb(result, window, cx);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() {
+            return;
+        }
         let mods = &event.keystroke.modifiers;
         if mods.control || mods.alt || mods.platform {
             return;
@@ -381,6 +829,21 @@ impl OobeWindowView {
         }
     }
 
+    fn wrap_stagger<E: Styled + IntoElement + 'static>(
+        &self,
+        id: impl Into<ElementId>,
+        index: usize,
+        dy: f32,
+        ctx: StepRenderCtx,
+        el: E,
+    ) -> AnyElement {
+        if ctx.allow_stagger && self.motion.allows_oobe_stagger() {
+            el.motion_stagger(id, &self.motion, index, dy)
+        } else {
+            el.into_any_element()
+        }
+    }
+
     fn render_titlebar(
         &self,
         i18n: &I18nSnapshot,
@@ -388,9 +851,9 @@ impl OobeWindowView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.as_ref();
-        let hover_bg = glass.control_hover_bg;
-        let text_color = theme.text;
-        let muted = theme.text_muted;
+        let ct = &theme.components;
+        let policy = self.motion;
+        let is_exiting = self.exit_guard.is_exiting_or_done();
 
         let mut bar = div()
             .id("oobe-titlebar")
@@ -466,35 +929,72 @@ impl OobeWindowView {
                 .window_control_area(WindowControlArea::Drag),
         );
 
-        // Right-side Skip Setup pill button
+        // Right-side compact Low-End / Motion quick-cycle pill (accessible from Step 1 onward)
+        if self.state.motion_plugin_enabled {
+            let preset = self.state.effective_motion_preset();
+            let preset_name = i18n.t(oobe_motion_preset_label_key(preset));
+            let label = i18n.t_args("oobe.motion.header_label", &[("preset", &preset_name)]);
+            let icon = match preset {
+                MotionPreset::Ultra | MotionPreset::Balanced => IconName::Sparkles,
+                MotionPreset::LowEnd | MotionPreset::Minimal => IconName::Zap,
+                MotionPreset::Off => IconName::Sliders,
+            };
+            let is_low_power = matches!(
+                preset,
+                MotionPreset::LowEnd | MotionPreset::Minimal | MotionPreset::Off
+            );
+            let weak = cx.weak_entity();
+            let motion_btn = Button::new("oobe-header-motion", label, ct)
+                .variant(if is_low_power {
+                    ButtonVariant::Subtle
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .size(ControlSize::Xs)
+                .icon(icon)
+                .disabled(is_exiting)
+                .tooltip(i18n.t("oobe.motion.header_tooltip").into_owned())
+                .motion(policy)
+                .on_click(move |_, cx| {
+                    let _ = weak.update(cx, OobeWindowView::cycle_motion_preset);
+                });
+
+            bar = bar.child(
+                div()
+                    .mr(px(4.0))
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(motion_btn),
+            );
+        }
+
+        // Right-side Skip Setup button
+        let weak_skip = cx.weak_entity();
+        let skip_btn = Button::new(
+            "oobe-header-skip",
+            i18n.t("oobe.action.skip_setup").into_owned(),
+            ct,
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Xs)
+        .disabled(is_exiting)
+        .motion(policy)
+        .on_click(move |window, cx| {
+            let _ = weak_skip.update(cx, |this, cx| this.finish(true, window, cx));
+        });
+
         bar = bar.child(
             div()
-                .id("oobe-header-skip")
-                .h(px(26.0))
-                .px(px(10.0))
                 .mr(px(if cfg!(target_os = "macos") { 12.0 } else { 8.0 }))
-                .rounded(px(6.0))
                 .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(muted)
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(text_color))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.finish(true, window, cx);
-                }))
-                .child(i18n.t("oobe.action.skip_setup").into_owned()),
+                .child(skip_btn),
         );
 
         // Non-macOS Window Close button
         #[cfg(not(target_os = "macos"))]
         {
-            let close_hover_bg: gpui::Hsla = if cfg!(target_os = "windows") {
+            let close_hover_bg: Hsla = if cfg!(target_os = "windows") {
                 rgba(0xE81123FF).into()
             } else {
                 rgb_to_hsla(theme.palette.colors.danger, 0.88)
@@ -523,6 +1023,11 @@ impl OobeWindowView {
                 .justify_center()
                 .cursor_pointer()
                 .window_control_area(WindowControlArea::Close)
+                .tooltip(pawsh_ui::components::TooltipView::for_text(
+                    i18n.t("core.tooltip.close_window").into_owned(),
+                    ct,
+                    policy,
+                ))
                 .hover(move |s| s.bg(close_hover_bg))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, window, _| window.remove_window())
@@ -539,115 +1044,34 @@ impl OobeWindowView {
     fn render_stepper(&self, i18n: &I18nSnapshot, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.as_ref();
         let active_idx = self.state.step.index();
-        let accent_fg = theme.accent_fg;
-        let hover_bg = theme.control_hover_bg;
+        let is_exiting = self.exit_guard.is_exiting_or_done();
 
-        let mut row = div()
-            .w_full()
-            .max_w(px(760.0))
-            .mx_auto()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0));
+        let steps: Vec<StepItem> = OobeStep::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(idx, step)| {
+                StepItem::new(i18n.t(step.short_label_key()).into_owned())
+                    .completed(idx < active_idx)
+                    .disabled(is_exiting)
+            })
+            .collect();
 
-        for (idx, step) in OobeStep::ALL.into_iter().enumerate() {
-            let is_current = idx == active_idx;
-            let is_done = idx < active_idx;
-
-            let circle_bg = if is_current || is_done {
-                theme.accent
-            } else {
-                theme.control_active_bg
-            };
-            let circle_fg = if is_current || is_done {
-                accent_fg
-            } else {
-                theme.text_muted
-            };
-            let label_color = if is_current {
-                theme.text
-            } else if is_done {
-                theme.accent
-            } else {
-                theme.text_muted
-            };
-
-            let badge = div()
-                .w(px(22.0))
-                .h(px(22.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(circle_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(if is_done {
-                    render_icon(IconName::Check, 12.0, circle_fg).into_any_element()
-                } else {
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(circle_fg)
-                        .child(step.number().to_string())
-                        .into_any_element()
-                });
-
-            let step_btn = div()
-                .id(ElementId::from(("oobe-step-pill", idx)))
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
-                .flex_shrink_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(7.0))
-                .bg(if is_current {
-                    theme.accent_subtle_bg
-                } else {
-                    rgba(0x00000000).into()
-                })
-                .cursor_pointer()
-                .hover(move |s| if is_current { s } else { s.bg(hover_bg) })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.go_to_step(step, cx);
-                }))
-                .child(badge)
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(if is_current {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(label_color)
-                        .whitespace_nowrap()
-                        .child(i18n.t(step.short_label_key()).into_owned()),
-                );
-
-            row = row.child(step_btn);
-
-            if idx + 1 < OobeStep::ALL.len() {
-                let connector_color = if is_done {
-                    rgb_to_hsla(theme.palette.colors.accent, 0.55)
-                } else {
-                    theme.divider_hairline
-                };
-                row = row.child(
-                    div()
-                        .flex_1()
-                        .min_w(px(12.0))
-                        .h(px(1.5))
-                        .rounded_full()
-                        .bg(connector_color),
-                );
+        let weak = cx.weak_entity();
+        let stepper = Stepper::new(
+            "oobe-stepper-track",
+            steps,
+            active_idx,
+            IconName::Check,
+            &theme.components,
+        )
+        .motion(self.motion)
+        .on_step_click(move |idx, _, cx| {
+            if let Some(step) = OobeStep::ALL.get(idx).copied() {
+                let _ = weak.update(cx, |this, cx| this.go_to_step(step, cx));
             }
-        }
+        });
 
-        div()
+        let bar = div()
             .w_full()
             .flex_shrink_0()
             .overflow_hidden()
@@ -656,13 +1080,25 @@ impl OobeWindowView {
             .bg(theme.surface)
             .border_b_1()
             .border_color(theme.divider_hairline)
-            .child(row)
-            .into_any_element()
+            .child(div().w_full().max_w(px(760.0)).mx_auto().child(stepper));
+
+        if self.motion.should_animate_oobe_slide() {
+            bar.motion_enter(
+                "oobe-stepper-entrance",
+                &self.motion,
+                TransitionPreset::Slide { dx: 0.0, dy: -6.0 },
+            )
+        } else {
+            bar.motion_enter(
+                "oobe-stepper-entrance",
+                &self.motion,
+                TransitionPreset::Fade,
+            )
+        }
     }
 
-    fn render_step_heading(&self, i18n: &I18nSnapshot) -> AnyElement {
+    fn render_step_heading(&self, step: OobeStep, i18n: &I18nSnapshot) -> AnyElement {
         let theme = self.theme.as_ref();
-        let step = self.state.step;
 
         div()
             .w_full()
@@ -685,8 +1121,33 @@ impl OobeWindowView {
             .into_any_element()
     }
 
-    fn render_step_language(&self, i18n: &I18nSnapshot, cx: &mut Context<Self>) -> AnyElement {
+    fn render_step_body(
+        &self,
+        step: OobeStep,
+        ctx: StepRenderCtx,
+        preview_colors: MiniTerminalColors,
+        i18n: &I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match step {
+            OobeStep::Language => self.render_step_language(ctx, i18n, cx),
+            OobeStep::ThemeAndColors => {
+                self.render_step_theme_and_colors(ctx, preview_colors, i18n, cx)
+            }
+            OobeStep::Plugins => self.render_step_plugins(ctx, i18n, cx),
+            OobeStep::Ready => self.render_step_ready(ctx, i18n, cx),
+        }
+    }
+
+    fn render_step_language(
+        &self,
+        ctx: StepRenderCtx,
+        i18n: &I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let policy = self.motion;
         let detected = Locale::detect_system();
         let auto_badge = i18n.t_args(
             "oobe.lang.follow_system.badge",
@@ -735,20 +1196,9 @@ impl OobeWindowView {
             .gap(px(14.0));
 
         let active_badge_text = i18n.t("oobe.lang.selected_badge").into_owned();
-        let hover_bg = theme.control_hover_bg;
 
-        for (choice, slug, title, desc, preview, icon) in cards {
+        for (idx, (choice, slug, title, desc, preview, icon)) in cards.into_iter().enumerate() {
             let selected = self.state.locale == choice;
-            let card_bg = if selected {
-                theme.accent_subtle_bg
-            } else {
-                theme.control_bg
-            };
-            let card_border = if selected {
-                theme.accent
-            } else {
-                theme.subtle_border
-            };
             let emblem_bg = if selected {
                 theme.accent
             } else {
@@ -790,50 +1240,37 @@ impl OobeWindowView {
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
+                .pr(px(22.0))
                 .child(emblem);
 
             if selected {
                 top_row = top_row.child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(theme.accent)
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(render_icon(IconName::Check, 11.0, theme.accent_fg))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.accent_fg)
-                                .whitespace_nowrap()
-                                .child(active_badge_text.clone()),
-                        ),
+                    Badge::new(active_badge_text.clone(), ct)
+                        .tone(Tone::Accent)
+                        .solid(true),
                 );
             }
 
-            let card = div()
-                .id(format!("oobe-lang-card-{slug}"))
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .p(px(16.0))
-                .rounded(px(12.0))
-                .bg(card_bg)
-                .border_1()
-                .border_color(card_border)
+            let mut card = SelectableCard::new(format!("oobe-lang-card-{slug}"), selected, ct)
+                .padding(16.0)
+                .radius(12.0)
+                .check_icon(IconName::Check)
+                .motion(policy);
+
+            if ctx.interactive {
+                let weak = cx.weak_entity();
+                card = card.on_click(move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_locale(choice, window, cx));
+                });
+            }
+
+            let card_inner = div()
+                .w_full()
+                .h_full()
                 .flex()
                 .flex_col()
                 .justify_between()
                 .gap(px(14.0))
-                .cursor_pointer()
-                .hover(move |s| if selected { s } else { s.bg(hover_bg) })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_locale(choice, window, cx);
-                }))
                 .child(top_row)
                 .child(
                     div()
@@ -878,97 +1315,113 @@ impl OobeWindowView {
                         .child(preview),
                 );
 
-            cards_row = cards_row.child(card);
+            let card_slot = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .child(card.child(card_inner));
+
+            cards_row = cards_row.child(self.wrap_stagger(
+                ctx.stagger_id("oobe-s1-card", (idx + 1) as u64),
+                idx + 1,
+                10.0,
+                ctx,
+                card_slot,
+            ));
         }
 
         // Welcome hero emblem strip
-        let hero_banner = div()
-            .w_full()
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.subtle_border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(14.0))
+        let hero_banner = Card::new(ct)
+            .padding(16.0)
+            .radius(12.0)
+            .motion(policy)
             .child(
                 div()
-                    .w(px(46.0))
-                    .h(px(46.0))
-                    .rounded(px(12.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent_subtle_bg)
-                    .border_1()
-                    .border_color(rgb_to_hsla(theme.palette.colors.accent, 0.35))
+                    .w_full()
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .justify_center()
-                    .child(render_icon(IconName::Pawsh, 24.0, theme.accent)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
+                    .gap(px(14.0))
                     .child(
                         div()
-                            .text_size(px(18.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.text)
-                            .truncate()
-                            .child(i18n.t("oobe.step.1.title").into_owned()),
+                            .w(px(46.0))
+                            .h(px(46.0))
+                            .rounded(px(12.0))
+                            .flex_shrink_0()
+                            .bg(theme.accent_subtle_bg)
+                            .border_1()
+                            .border_color(rgb_to_hsla(theme.palette.colors.accent, 0.35))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(IconName::Pawsh, 24.0, theme.accent)),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(theme.text_muted)
-                            .child(i18n.t("oobe.step.1.subtitle").into_owned()),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(18.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.text)
+                                    .truncate()
+                                    .child(i18n.t("oobe.step.1.title").into_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_muted)
+                                    .child(i18n.t("oobe.step.1.subtitle").into_owned()),
+                            ),
                     ),
             );
 
-        let keyboard_tip = div()
-            .w_full()
-            .px(px(12.0))
-            .py(px(9.0))
-            .rounded(px(8.0))
-            .bg(theme.control_bg)
-            .border_1()
-            .border_color(theme.subtle_border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .child(render_icon(IconName::Command, ICON_SM, theme.accent))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(11.5))
-                    .text_color(theme.text_muted)
-                    .child(i18n.t("oobe.lang.live_hint").into_owned()),
-            );
+        let keyboard_tip = Banner::new(
+            "oobe-lang-tip",
+            i18n.t("oobe.lang.live_hint").into_owned(),
+            ct,
+        )
+        .tone(Tone::Neutral)
+        .icon(IconName::Command)
+        .motion(policy);
 
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(18.0))
-            .child(hero_banner)
+            .child(self.wrap_stagger(
+                ctx.stagger_id("oobe-s1-hero", 0),
+                0,
+                8.0,
+                ctx,
+                div().w_full().child(hero_banner),
+            ))
             .child(cards_row)
-            .child(keyboard_tip)
+            .child(self.wrap_stagger(
+                ctx.stagger_id("oobe-s1-tip", 4),
+                4,
+                6.0,
+                ctx,
+                div().w_full().child(keyboard_tip),
+            ))
             .into_any_element()
     }
 
     fn render_step_theme_and_colors(
         &self,
+        ctx: StepRenderCtx,
+        preview_colors: MiniTerminalColors,
         i18n: &I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let policy = self.motion;
         let preview_tone = self.state.preview_tone();
         let tone_str = match preview_tone {
             ThemeTone::Dark => i18n.t("oobe.theme.tone.dark"),
@@ -986,55 +1439,27 @@ impl OobeWindowView {
             )
         };
 
-        // 1. Appearance Mode segmented selector
-        let mut mode_track = div()
-            .p(px(3.0))
-            .rounded(px(9.0))
-            .bg(theme.control_bg)
-            .border_1()
-            .border_color(theme.subtle_border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(3.0));
-
-        let hover_bg = theme.control_hover_bg;
-        for mode in OobeAppearanceMode::ALL {
-            let active = self.state.appearance_mode == mode;
-            mode_track = mode_track.child(
-                div()
-                    .id(format!("oobe-mode-{}", mode.slug()))
-                    .h(px(28.0))
-                    .px(px(12.0))
-                    .rounded(px(6.0))
-                    .flex_shrink_0()
-                    .bg(if active {
-                        theme.accent
-                    } else {
-                        rgba(0x00000000).into()
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if active {
-                        theme.accent_fg
-                    } else {
-                        theme.text_muted
-                    })
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(move |s| if active { s } else { s.bg(hover_bg) })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_appearance_mode(mode, cx);
-                    }))
-                    .child(i18n.t(mode.label_key()).into_owned()),
-            );
+        // 1. Appearance Mode segmented selector (spring-gliding active pill)
+        let mode_items: Vec<SegmentedItem> = OobeAppearanceMode::ALL
+            .into_iter()
+            .map(|mode| SegmentedItem::new(i18n.t(mode.label_key()).into_owned()))
+            .collect();
+        let active_mode_idx = OobeAppearanceMode::ALL
+            .iter()
+            .position(|&m| m == self.state.appearance_mode)
+            .unwrap_or(0);
+        let mut mode_ctrl =
+            SegmentedControl::new("oobe-appearance-mode", mode_items, active_mode_idx, ct)
+                .pill_style(SegmentedPillStyle::Accent)
+                .size(ControlSize::Sm)
+                .motion(policy);
+        if ctx.interactive {
+            let weak = cx.weak_entity();
+            mode_ctrl = mode_ctrl.on_change(move |idx, _, cx| {
+                if let Some(&mode) = OobeAppearanceMode::ALL.get(idx) {
+                    let _ = weak.update(cx, |this, cx| this.set_appearance_mode(mode, cx));
+                }
+            });
         }
 
         let mode_bar = div()
@@ -1045,23 +1470,16 @@ impl OobeWindowView {
             .items_center()
             .justify_between()
             .gap(px(10.0))
-            .child(mode_track)
+            .child(div().w(px(330.0)).flex_shrink_0().child(mode_ctrl))
             .child(
-                div()
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(theme.accent_subtle_bg)
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .whitespace_nowrap()
-                    .child(preview_badge),
+                Badge::new(preview_badge, ct)
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Sm),
             );
 
-        // 2. Follow-System paired Light/Dark quick-preview strip
-        let follow_pair_strip = if self.state.appearance_mode == OobeAppearanceMode::FollowSystem {
+        // 2. Follow-System paired Light/Dark quick-preview strip (animated presence reveal)
+        let follow_p = self.follow_pair_presence.clamped_value();
+        let follow_pair_strip = if self.follow_pair_presence.is_visible() {
             let dark_name = self
                 .state
                 .find_theme(&self.state.dark_theme_id)
@@ -1071,16 +1489,12 @@ impl OobeWindowView {
                 .find_theme(&self.state.light_theme_id)
                 .map_or_else(|| self.state.light_theme_id.clone(), |t| t.name.clone());
             let previewing_dark = preview_tone == ThemeTone::Dark;
+            let strip_interactive = ctx.interactive && self.follow_pair_presence.target_open();
 
-            Some(
+            let strip_card = Card::new(ct).padding(8.0).radius(9.0).motion(policy).child(
                 div()
                     .w_full()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(9.0))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.subtle_border)
+                    .px(px(4.0))
                     .flex()
                     .flex_row()
                     .flex_wrap()
@@ -1108,6 +1522,7 @@ impl OobeWindowView {
                                 format!("{}: {}", i18n.t("oobe.theme.pair.dark_label"), dark_name),
                                 previewing_dark,
                                 ThemeTone::Dark,
+                                strip_interactive,
                                 cx,
                             ))
                             .child(self.render_pair_preview_pill(
@@ -1119,9 +1534,28 @@ impl OobeWindowView {
                                 ),
                                 !previewing_dark,
                                 ThemeTone::Light,
+                                strip_interactive,
                                 cx,
                             )),
                     ),
+            );
+
+            let dy = if policy.should_animate_oobe_slide() {
+                (1.0 - follow_p) * -6.0
+            } else {
+                0.0
+            };
+            let mut container = div().w_full().overflow_hidden().opacity(follow_p);
+            if follow_p < 0.999 {
+                container = container.h(px(lerp_f32(0.0, 44.0, follow_p)));
+            }
+            Some(
+                PrepaintMotionElement::new(
+                    container.child(strip_card),
+                    point(px(0.0), px(dy)),
+                    true,
+                )
+                .into_any_element(),
             )
         } else {
             None
@@ -1149,7 +1583,13 @@ impl OobeWindowView {
                 .items_stretch()
                 .gap(px(8.0));
             for (col_idx, opt) in chunk.iter().enumerate() {
-                row = row.child(self.render_theme_card(row_idx * cols + col_idx, opt, i18n, cx));
+                row = row.child(self.render_theme_card(
+                    row_idx * cols + col_idx,
+                    opt,
+                    ctx.interactive,
+                    i18n,
+                    cx,
+                ));
             }
             for _ in chunk.len()..cols {
                 row = row.child(div().flex_1().min_w_0());
@@ -1157,27 +1597,44 @@ impl OobeWindowView {
             grid = grid.child(row);
         }
 
-        // 4. Color Customization Strip (Accents + Terminal BG + Cursor Color + Cursor Blink)
-        let customization = self.render_color_customization_strip(i18n, cx);
+        // 4. Color Customization + Motion Preset Strip
+        let customization = self.render_color_customization_strip(ctx.interactive, i18n, cx);
 
-        // 5. Live Mini Terminal Preview Box
-        let terminal_preview = self.render_live_terminal_preview(i18n, cx);
+        // 5. Live Mini Terminal Preview Box (with smooth Hsla color blending)
+        let terminal_preview = self.render_live_terminal_preview(preview_colors, i18n, cx);
 
-        let mut body = div()
+        let mut header_block = div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(self.render_step_heading(i18n))
+            .child(self.render_step_heading(OobeStep::ThemeAndColors, i18n))
             .child(mode_bar);
-
         if let Some(strip) = follow_pair_strip {
-            body = body.child(strip);
+            header_block = header_block.child(strip);
         }
 
-        body.child(grid)
-            .child(customization)
-            .child(terminal_preview)
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(self.wrap_stagger(ctx.stagger_id("oobe-s2-head", 0), 0, 8.0, ctx, header_block))
+            .child(self.wrap_stagger(ctx.stagger_id("oobe-s2-grid", 1), 1, 10.0, ctx, grid))
+            .child(self.wrap_stagger(
+                ctx.stagger_id("oobe-s2-cust", 2),
+                2,
+                10.0,
+                ctx,
+                div().w_full().child(customization),
+            ))
+            .child(self.wrap_stagger(
+                ctx.stagger_id("oobe-s2-term", 3),
+                3,
+                10.0,
+                ctx,
+                div().w_full().child(terminal_preview),
+            ))
             .into_any_element()
     }
 
@@ -1187,56 +1644,33 @@ impl OobeWindowView {
         label: String,
         active: bool,
         tone: ThemeTone,
+        interactive: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = self.theme.as_ref();
-        let hover_bg = theme.control_hover_bg;
-        div()
-            .id(id)
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
-            .flex_shrink_0()
-            .bg(if active {
-                theme.accent_subtle_bg
-            } else {
-                theme.control_bg
-            })
-            .border_1()
-            .border_color(if active {
-                theme.accent
-            } else {
-                theme.subtle_border
-            })
-            .text_size(px(10.5))
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(if active {
-                theme.accent
-            } else {
-                theme.text_muted
-            })
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(move |s| if active { s } else { s.bg(hover_bg) })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_follow_preview_tone(tone, cx);
-            }))
-            .child(label)
-            .into_any_element()
+        let mut chip = Chip::new(id, label, &self.theme.components)
+            .active(active)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(self.motion);
+        if interactive {
+            let weak = cx.weak_entity();
+            chip = chip.on_click(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_follow_preview_tone(tone, cx));
+            });
+        }
+        chip.into_any_element()
     }
 
     fn render_theme_card(
         &self,
         card_idx: usize,
         opt: &OobeThemeOption,
+        interactive: bool,
         i18n: &I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.as_ref();
+        let ct = &theme.components;
         let is_dark_pair = opt.tone == ThemeTone::Dark && self.state.dark_theme_id == opt.id;
         let is_light_pair = opt.tone == ThemeTone::Light && self.state.light_theme_id == opt.id;
         let is_previewed = self.state.preview_theme_id() == opt.id;
@@ -1245,22 +1679,6 @@ impl OobeWindowView {
             OobeAppearanceMode::Dark => is_dark_pair,
             OobeAppearanceMode::Light => is_light_pair,
         };
-
-        let card_bg = if is_previewed {
-            theme.accent_subtle_bg
-        } else if is_selected {
-            theme.control_active_bg
-        } else {
-            theme.control_bg
-        };
-        let card_border = if is_previewed {
-            theme.accent
-        } else if is_selected {
-            rgb_to_hsla(theme.palette.colors.accent, 0.55)
-        } else {
-            theme.subtle_border
-        };
-        let hover_bg = theme.control_hover_bg;
 
         let badge_text = if self.state.appearance_mode == OobeAppearanceMode::FollowSystem {
             if is_dark_pair {
@@ -1331,85 +1749,83 @@ impl OobeWindowView {
                     .bg(rgb_to_hsla(c.accent, 0.95)),
             );
 
-        let target_id = opt.id.clone();
+        let mut card = SelectableCard::new(
+            ElementId::from(("oobe-theme-card", card_idx)),
+            is_previewed || is_selected,
+            ct,
+        )
+        .padding(10.0)
+        .radius(10.0)
+        .motion(self.motion);
+
+        if interactive {
+            let target_id = opt.id.clone();
+            let weak = cx.weak_entity();
+            card = card.on_click(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.select_theme(&target_id, cx));
+            });
+        }
+
+        let badge = Badge::new(badge_text, ct)
+            .tone(if is_selected {
+                Tone::Accent
+            } else {
+                Tone::Neutral
+            })
+            .solid(is_previewed);
 
         div()
-            .id(ElementId::from(("oobe-theme-card", card_idx)))
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
-            .p(px(10.0))
-            .rounded(px(10.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(card_border)
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .cursor_pointer()
-            .hover(move |s| if is_previewed { s } else { s.bg(hover_bg) })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_theme(&target_id, cx);
-            }))
             .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.0))
-                            .font_weight(if is_selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(theme.text)
-                            .truncate()
-                            .child(opt.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(1.5))
-                            .rounded(px(4.0))
-                            .flex_shrink_0()
-                            .bg(if is_selected {
-                                theme.accent
-                            } else {
-                                theme.pill_bg
-                            })
-                            .text_size(px(9.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if is_selected {
-                                theme.accent_fg
-                            } else {
-                                theme.text_muted
-                            })
-                            .whitespace_nowrap()
-                            .child(badge_text),
-                    ),
+                card.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(12.0))
+                                        .font_weight(if is_selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(opt.name.clone()),
+                                )
+                                .child(badge),
+                        )
+                        .child(preview_strip),
+                ),
             )
-            .child(preview_strip)
             .into_any_element()
     }
 
     fn render_color_customization_strip(
         &self,
+        interactive: bool,
         i18n: &I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.as_ref();
-        let hover_bg = theme.control_hover_bg;
+        let ct = &theme.components;
+        let policy = self.motion;
 
-        // Accent color swatches: "System Accent" (when OS accent detected or already enabled)
-        // right beside "Theme Default" + curated manual swatches
+        // Accent color swatches: "System Accent" + curated swatches using SwatchPill
         let mut accent_row = div()
             .w_full()
             .flex()
@@ -1424,26 +1840,36 @@ impl OobeWindowView {
                 i18n.t("oobe.theme.accent.system"),
                 sys_rgb.to_hex()
             );
-            accent_row = accent_row.child(self.render_swatch_pill(
-                "oobe-accent-system".to_string(),
-                label,
-                sys_rgb,
-                active,
-                cx.listener(|this, _, _, cx| {
-                    this.set_use_system_accent(true, cx);
-                }),
-            ));
+            let mut pill =
+                SwatchPill::new("oobe-accent-system", rgb_to_hsla(sys_rgb, 1.0), active, ct)
+                    .label(label)
+                    .check_icon(IconName::Check)
+                    .motion(policy);
+            if interactive {
+                let weak = cx.weak_entity();
+                pill = pill.on_click(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_use_system_accent(true, cx));
+                });
+            }
+            accent_row = accent_row.child(pill);
         } else if self.state.use_system_accent {
             let fallback_rgb = self.state.active_base_palette().colors.accent;
-            accent_row = accent_row.child(self.render_swatch_pill(
-                "oobe-accent-system".to_string(),
-                i18n.t("oobe.theme.accent.system").into_owned(),
-                fallback_rgb,
+            let mut pill = SwatchPill::new(
+                "oobe-accent-system",
+                rgb_to_hsla(fallback_rgb, 1.0),
                 true,
-                cx.listener(|this, _, _, cx| {
-                    this.set_use_system_accent(true, cx);
-                }),
-            ));
+                ct,
+            )
+            .label(i18n.t("oobe.theme.accent.system").into_owned())
+            .check_icon(IconName::Check)
+            .motion(policy);
+            if interactive {
+                let weak = cx.weak_entity();
+                pill = pill.on_click(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_use_system_accent(true, cx));
+                });
+            }
+            accent_row = accent_row.child(pill);
         }
         for swatch in OOBE_ACCENT_SWATCHES {
             let active =
@@ -1451,15 +1877,23 @@ impl OobeWindowView {
             let dot_rgb = swatch
                 .color
                 .unwrap_or_else(|| self.state.active_base_palette().colors.accent);
-            accent_row = accent_row.child(self.render_swatch_pill(
-                format!("oobe-accent-{}", swatch.slug),
-                i18n.t(swatch.label_key).into_owned(),
-                dot_rgb,
+            let mut pill = SwatchPill::new(
+                SharedString::from(format!("oobe-accent-{}", swatch.slug)),
+                rgb_to_hsla(dot_rgb, 1.0),
                 active,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_accent_override(swatch.color, cx);
-                }),
-            ));
+                ct,
+            )
+            .label(i18n.t(swatch.label_key).into_owned())
+            .check_icon(IconName::Check)
+            .motion(policy);
+            if interactive {
+                let weak = cx.weak_entity();
+                let color = swatch.color;
+                pill = pill.on_click(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_accent_override(color, cx));
+                });
+            }
+            accent_row = accent_row.child(pill);
         }
 
         // Terminal Background tint presets
@@ -1475,15 +1909,23 @@ impl OobeWindowView {
             let dot_rgb = swatch
                 .color
                 .unwrap_or_else(|| self.state.active_base_palette().colors.term_bg);
-            bg_row = bg_row.child(self.render_swatch_pill(
-                format!("oobe-bg-{}", swatch.slug),
-                i18n.t(swatch.label_key).into_owned(),
-                dot_rgb,
+            let mut pill = SwatchPill::new(
+                SharedString::from(format!("oobe-bg-{}", swatch.slug)),
+                rgb_to_hsla(dot_rgb, 1.0),
                 active,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_bg_override(swatch.color, cx);
-                }),
-            ));
+                ct,
+            )
+            .label(i18n.t(swatch.label_key).into_owned())
+            .check_icon(IconName::Check)
+            .motion(policy);
+            if interactive {
+                let weak = cx.weak_entity();
+                let color = swatch.color;
+                pill = pill.on_click(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_bg_override(color, cx));
+                });
+            }
+            bg_row = bg_row.child(pill);
         }
 
         // Cursor tint presets (including "Match Accent" convenience swatch)
@@ -1495,110 +1937,93 @@ impl OobeWindowView {
             .flex_wrap()
             .items_center()
             .gap(px(6.0));
-
         for swatch in OOBE_CURSOR_PRESETS {
             let active = self.state.cursor_color_override == swatch.color;
             let dot_rgb = swatch
                 .color
                 .unwrap_or_else(|| self.state.active_base_palette().colors.cursor);
-            cursor_row = cursor_row.child(self.render_swatch_pill(
-                format!("oobe-cursor-{}", swatch.slug),
-                i18n.t(swatch.label_key).into_owned(),
-                dot_rgb,
+            let mut pill = SwatchPill::new(
+                SharedString::from(format!("oobe-cursor-{}", swatch.slug)),
+                rgb_to_hsla(dot_rgb, 1.0),
                 active,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_cursor_override(swatch.color, cx);
-                }),
-            ));
+                ct,
+            )
+            .label(i18n.t(swatch.label_key).into_owned())
+            .check_icon(IconName::Check)
+            .motion(policy);
+            if interactive {
+                let weak = cx.weak_entity();
+                let color = swatch.color;
+                pill = pill.on_click(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_cursor_override(color, cx));
+                });
+            }
+            cursor_row = cursor_row.child(pill);
         }
-        // Match Accent pill (only highlight if it's not identical to one of the fixed swatches)
         let match_accent_active = self.state.cursor_color_override == Some(effective_accent)
             && !OOBE_CURSOR_PRESETS
                 .iter()
                 .any(|s| s.color == Some(effective_accent));
-        cursor_row = cursor_row.child(self.render_swatch_pill(
-            "oobe-cursor-match-accent".to_string(),
-            i18n.t("oobe.theme.cursor.accent").into_owned(),
-            effective_accent,
+        let mut match_pill = SwatchPill::new(
+            "oobe-cursor-match-accent",
+            rgb_to_hsla(effective_accent, 1.0),
             match_accent_active,
-            cx.listener(move |this, _, _, cx| {
-                let accent = this.state.preview_palette().colors.accent;
-                this.set_cursor_override(Some(accent), cx);
-            }),
-        ));
+            ct,
+        )
+        .label(i18n.t("oobe.theme.cursor.accent").into_owned())
+        .check_icon(IconName::Check)
+        .motion(policy);
+        if interactive {
+            let weak = cx.weak_entity();
+            match_pill = match_pill.on_click(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    let accent = this.state.preview_palette().colors.accent;
+                    this.set_cursor_override(Some(accent), cx);
+                });
+            });
+        }
+        cursor_row = cursor_row.child(match_pill);
 
-        // Cursor blink animation pills
-        let mut blink_row = div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.0));
-        for style in CursorBlinkStyle::ALL {
-            let active = self.state.cursor_blink_style == style;
-            let key = match style {
-                CursorBlinkStyle::Solid => "oobe.theme.blink.solid",
-                CursorBlinkStyle::StepBlink => "oobe.theme.blink.step_blink",
-                CursorBlinkStyle::SmoothFade => "oobe.theme.blink.smooth_fade",
-                CursorBlinkStyle::Pulse => "oobe.theme.blink.pulse",
-            };
-            blink_row = blink_row.child(
-                div()
-                    .id(format!("oobe-blink-{}", style.label()))
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .flex_shrink_0()
-                    .bg(if active {
-                        theme.accent_subtle_bg
-                    } else {
-                        theme.control_bg
-                    })
-                    .border_1()
-                    .border_color(if active {
-                        theme.accent
-                    } else {
-                        theme.subtle_border
-                    })
-                    .text_size(px(11.0))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if active {
-                        theme.accent
-                    } else {
-                        theme.text_muted
-                    })
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(move |s| if active { s } else { s.bg(hover_bg) })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_cursor_blink_style(style, cx);
-                    }))
-                    .child(i18n.t(key).into_owned()),
-            );
+        // Cursor blink animation segmented control
+        let blink_items: Vec<SegmentedItem> = CursorBlinkStyle::ALL
+            .into_iter()
+            .map(|style| {
+                let key = match style {
+                    CursorBlinkStyle::Solid => "oobe.theme.blink.solid",
+                    CursorBlinkStyle::StepBlink => "oobe.theme.blink.step_blink",
+                    CursorBlinkStyle::SmoothFade => "oobe.theme.blink.smooth_fade",
+                    CursorBlinkStyle::Pulse => "oobe.theme.blink.pulse",
+                };
+                SegmentedItem::new(i18n.t(key).into_owned())
+            })
+            .collect();
+        let active_blink_idx = CursorBlinkStyle::ALL
+            .iter()
+            .position(|&s| s == self.state.cursor_blink_style)
+            .unwrap_or(1);
+        let mut blink_ctrl =
+            SegmentedControl::new("oobe-blink-segmented", blink_items, active_blink_idx, ct)
+                .pill_style(SegmentedPillStyle::Elevated)
+                .size(ControlSize::Xs)
+                .motion(policy);
+        if interactive {
+            let weak = cx.weak_entity();
+            blink_ctrl = blink_ctrl.on_change(move |idx, _, cx| {
+                if let Some(&style) = CursorBlinkStyle::ALL.get(idx) {
+                    let _ = weak.update(cx, |this, cx| this.set_cursor_blink_style(style, cx));
+                }
+            });
         }
 
-        div()
+        let mut card_col = div()
             .w_full()
-            .p(px(12.0))
-            .rounded(px(10.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.subtle_border)
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .child(i18n.t("oobe.theme.customize.section").into_owned()),
-            )
+            .child(SectionHeader::new(
+                i18n.t("oobe.theme.customize.section").into_owned(),
+                ct,
+            ))
             .child(labeled_customization_row(
                 i18n.t("oobe.theme.accent.label").into_owned(),
                 accent_row.into_any_element(),
@@ -1616,101 +2041,112 @@ impl OobeWindowView {
             ))
             .child(labeled_customization_row(
                 i18n.t("oobe.theme.blink.label").into_owned(),
-                blink_row.into_any_element(),
+                div().max_w(px(360.0)).child(blink_ctrl).into_any_element(),
                 theme,
-            ))
+            ));
+
+        // Motion & Low-End PC Performance row (shown whenever motion plugin is compiled & allowed)
+        if self.state.motion_plugin_enabled {
+            let eff_preset = self.state.effective_motion_preset();
+            let motion_items: Vec<SegmentedItem> = OOBE_MOTION_PRESETS
+                .into_iter()
+                .map(|p| {
+                    let icon = match p {
+                        MotionPreset::Ultra | MotionPreset::Balanced => IconName::Sparkles,
+                        MotionPreset::LowEnd | MotionPreset::Minimal => IconName::Zap,
+                        MotionPreset::Off => IconName::Sliders,
+                    };
+                    SegmentedItem::new(i18n.t(oobe_motion_preset_label_key(p)).into_owned())
+                        .icon(icon)
+                })
+                .collect();
+            let active_motion_idx = match eff_preset {
+                MotionPreset::Ultra => 0,
+                MotionPreset::Balanced => 1,
+                MotionPreset::LowEnd | MotionPreset::Minimal => 2,
+                MotionPreset::Off => 3,
+            };
+            let mut motion_ctrl =
+                SegmentedControl::new("oobe-motion-segmented", motion_items, active_motion_idx, ct)
+                    .pill_style(SegmentedPillStyle::Elevated)
+                    .size(ControlSize::Xs)
+                    .motion(policy);
+            if interactive {
+                let weak = cx.weak_entity();
+                motion_ctrl = motion_ctrl.on_change(move |idx, _, cx| {
+                    if let Some(&preset) = OOBE_MOTION_PRESETS.get(idx) {
+                        let _ = weak.update(cx, |this, cx| this.set_motion_preset(preset, cx));
+                    }
+                });
+            }
+
+            let hint_key = if self.state.is_os_reduced_motion_active() {
+                "oobe.motion.os_reduced_hint"
+            } else {
+                oobe_motion_preset_hint_key(eff_preset)
+            };
+            let motion_block = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(div().max_w(px(420.0)).child(motion_ctrl))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .child(i18n.t(hint_key).into_owned()),
+                );
+            card_col = card_col.child(labeled_customization_row(
+                i18n.t("oobe.motion.section").into_owned(),
+                motion_block.into_any_element(),
+                theme,
+            ));
+        }
+
+        Card::new(ct)
+            .padding(12.0)
+            .radius(10.0)
+            .motion(policy)
+            .child(card_col)
             .into_any_element()
     }
 
-    fn render_swatch_pill(
+    fn render_live_terminal_preview(
         &self,
-        id: String,
-        label: String,
-        swatch_rgb: RgbColor,
-        active: bool,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        colors: MiniTerminalColors,
+        i18n: &I18nSnapshot,
+        cx: &App,
     ) -> AnyElement {
-        let theme = self.theme.as_ref();
-        let hover_bg = theme.control_hover_bg;
-        let check_fg = rgb_to_hsla(accent_foreground_rgb(swatch_rgb), 1.0);
-
-        div()
-            .id(SharedString::from(id))
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(7.0))
-            .flex_shrink_0()
-            .bg(if active {
-                theme.accent_subtle_bg
-            } else {
-                theme.control_bg
-            })
-            .border_1()
-            .border_color(if active {
-                theme.accent
-            } else {
-                theme.subtle_border
-            })
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| if active { s } else { s.bg(hover_bg) })
-            .on_click(on_click)
-            .child(
-                div()
-                    .w(px(13.0))
-                    .h(px(13.0))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(rgb_to_hsla(swatch_rgb, 1.0))
-                    .border_1()
-                    .border_color(swatch_dot_border(swatch_rgb, theme))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(active, |d| {
-                        d.child(render_icon(IconName::Check, 9.0, check_fg))
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if active { theme.text } else { theme.text_muted })
-                    .whitespace_nowrap()
-                    .child(label),
-            )
-            .into_any_element()
-    }
-
-    fn render_live_terminal_preview(&self, i18n: &I18nSnapshot, cx: &App) -> AnyElement {
         let preview_palette = self.state.preview_palette();
-        let cursor_opacity = self.state.cursor_blink_style.opacity_at(
+        let eff_blink = self.effective_preview_blink_style();
+        let cursor_opacity = eff_blink.opacity_at(
             self.cursor_phase_start.elapsed().as_secs_f32(),
             CursorBlinkStyle::DEFAULT_PERIOD_MS,
-            cx.reduce_motion(),
+            cx.reduce_motion() || self.motion.effective_reduced_motion(),
         );
         render_mini_terminal_box(
             &preview_palette,
-            self.state.cursor_blink_style,
+            colors,
+            eff_blink,
             cursor_opacity,
             i18n,
             &self.theme,
         )
     }
 
-    fn render_step_plugins(&self, i18n: &I18nSnapshot, cx: &mut Context<Self>) -> AnyElement {
+    fn render_step_plugins(
+        &self,
+        ctx: StepRenderCtx,
+        i18n: &I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let policy = self.motion;
         let total = self.state.plugins.len();
         let enabled = self.state.enabled_plugin_count();
         let active_preset = self.state.active_preset();
-        let hover_bg = theme.control_hover_bg;
 
         if total == 0 {
             return div()
@@ -1718,32 +2154,20 @@ impl OobeWindowView {
                 .flex()
                 .flex_col()
                 .gap(px(16.0))
-                .child(self.render_step_heading(i18n))
+                .child(self.render_step_heading(OobeStep::Plugins, i18n))
                 .child(
-                    div()
-                        .w_full()
-                        .p(px(22.0))
-                        .rounded(px(12.0))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.subtle_border)
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(render_icon(IconName::Terminal, 26.0, theme.accent))
+                    Card::new(ct)
+                        .padding(10.0)
+                        .radius(12.0)
+                        .motion(policy)
                         .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(i18n.t("oobe.plugins.core_only.title").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.text_muted)
-                                .child(i18n.t("oobe.plugins.core_only.desc").into_owned()),
+                            EmptyState::new(
+                                i18n.t("oobe.plugins.core_only.title").into_owned(),
+                                ct,
+                            )
+                            .description(i18n.t("oobe.plugins.core_only.desc").into_owned())
+                            .icon(IconName::Terminal)
+                            .motion(policy),
                         ),
                 )
                 .into_any_element();
@@ -1759,76 +2183,45 @@ impl OobeWindowView {
 
         for preset in OobePresetBundle::ALL {
             let is_active = active_preset == Some(preset);
-            presets_row = presets_row.child(
-                div()
-                    .id(format!("oobe-preset-{preset:?}"))
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .rounded(px(7.0))
-                    .flex_shrink_0()
-                    .bg(if is_active {
-                        theme.accent
-                    } else {
-                        theme.control_bg
-                    })
-                    .border_1()
-                    .border_color(if is_active {
-                        theme.accent
-                    } else {
-                        theme.subtle_border
-                    })
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if is_active {
-                        theme.accent_fg
-                    } else {
-                        theme.text
-                    })
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(move |s| if is_active { s } else { s.bg(hover_bg) })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_preset(preset, cx);
-                    }))
-                    .child(i18n.t(preset.label_key()).into_owned()),
-            );
+            let mut btn = Button::new(
+                SharedString::from(format!("oobe-preset-{preset:?}")),
+                i18n.t(preset.label_key()).into_owned(),
+                ct,
+            )
+            .variant(if is_active {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            })
+            .size(ControlSize::Sm)
+            .motion(policy);
+            if ctx.interactive {
+                let weak = cx.weak_entity();
+                btn = btn.on_click(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.apply_preset(preset, cx));
+                });
+            }
+            presets_row = presets_row.child(btn);
         }
 
-        // Dedicated "All On" quick action pill
+        // Dedicated "All On" quick action chip
         let all_on = enabled == total;
-        presets_row = presets_row.child(
-            div()
-                .id("oobe-preset-all-on")
-                .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(7.0))
-                .flex_shrink_0()
-                .bg(if all_on {
-                    theme.accent_subtle_bg
-                } else {
-                    theme.control_bg
-                })
-                .border_1()
-                .border_color(if all_on {
-                    theme.accent
-                } else {
-                    theme.subtle_border
-                })
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if all_on {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                })
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.enable_all_plugins(cx);
-                }))
-                .child(i18n.t("oobe.plugins.preset.all_on").into_owned()),
-        );
+        let mut all_on_chip = Chip::new(
+            "oobe-preset-all-on",
+            i18n.t("oobe.plugins.preset.all_on").into_owned(),
+            ct,
+        )
+        .active(all_on)
+        .bordered(true)
+        .size(ControlSize::Sm)
+        .motion(policy);
+        if ctx.interactive {
+            let weak = cx.weak_entity();
+            all_on_chip = all_on_chip.on_click(move |_, cx| {
+                let _ = weak.update(cx, OobeWindowView::enable_all_plugins);
+            });
+        }
+        presets_row = presets_row.child(all_on_chip);
 
         let enabled_str = enabled.to_string();
         let total_str = total.to_string();
@@ -1847,21 +2240,14 @@ impl OobeWindowView {
             .gap(px(8.0))
             .child(presets_row)
             .child(
-                div()
-                    .px(px(9.0))
-                    .py(px(4.0))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(theme.accent_subtle_bg)
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .whitespace_nowrap()
-                    .child(count_label),
+                Badge::new(count_label, ct)
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Sm),
             );
 
-        // Categorized 2-column plugin grid
+        // Categorized 2-column plugin grid (stagger categories, never individual 16 rows)
         let mut categories_col = div().w_full().flex().flex_col().gap(px(14.0));
+        let mut visible_cat_ix = 0usize;
         for category in OobePluginCategory::ALL {
             let items: Vec<(usize, &OobePluginOption)> = self
                 .state
@@ -1873,6 +2259,7 @@ impl OobeWindowView {
             if items.is_empty() {
                 continue;
             }
+            visible_cat_ix += 1;
             let (cat_enabled, cat_total) = self.state.category_counts(category);
             let cat_en_s = cat_enabled.to_string();
             let cat_tot_s = cat_total.to_string();
@@ -1881,43 +2268,9 @@ impl OobeWindowView {
                 &[("enabled", &cat_en_s), ("total", &cat_tot_s)],
             );
 
-            let cat_header = div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .min_w_0()
-                        .child(render_icon(category.icon(), ICON_SM, theme.accent))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .child(i18n.t(category.label_key()).into_owned()),
-                        ),
-                )
-                .child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(1.5))
-                        .rounded(px(4.0))
-                        .flex_shrink_0()
-                        .bg(theme.pill_bg)
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .whitespace_nowrap()
-                        .child(cat_count),
-                );
+            let cat_header = SectionHeader::new(i18n.t(category.label_key()).into_owned(), ct)
+                .icon(category.icon())
+                .trailing(cat_count);
 
             let mut cat_grid = div().w_full().flex().flex_col().gap(px(8.0));
             for pair in items.chunks(2) {
@@ -1928,7 +2281,8 @@ impl OobeWindowView {
                     .items_stretch()
                     .gap(px(8.0));
                 for &(idx, plugin) in pair {
-                    row = row.child(self.render_plugin_card(idx, plugin, i18n, cx));
+                    row =
+                        row.child(self.render_plugin_card(idx, plugin, ctx.interactive, i18n, cx));
                 }
                 if pair.len() == 1 {
                     row = row.child(div().flex_1().min_w_0());
@@ -1936,24 +2290,36 @@ impl OobeWindowView {
                 cat_grid = cat_grid.child(row);
             }
 
-            categories_col = categories_col.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.0))
-                    .child(cat_header)
-                    .child(cat_grid),
-            );
+            let cat_block = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .child(cat_header)
+                .child(cat_grid);
+            categories_col = categories_col.child(self.wrap_stagger(
+                ctx.stagger_id("oobe-s3-cat", visible_cat_ix as u64),
+                visible_cat_ix,
+                8.0,
+                ctx,
+                cat_block,
+            ));
         }
+
+        let top_block = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(self.render_step_heading(OobeStep::Plugins, i18n))
+            .child(toolbar);
 
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(self.render_step_heading(i18n))
-            .child(toolbar)
+            .child(self.wrap_stagger(ctx.stagger_id("oobe-s3-top", 0), 0, 8.0, ctx, top_block))
             .child(categories_col)
             .into_any_element()
     }
@@ -1962,24 +2328,14 @@ impl OobeWindowView {
         &self,
         idx: usize,
         plugin: &OobePluginOption,
+        interactive: bool,
         i18n: &I18nSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let policy = self.motion;
         let enabled = self.state.is_plugin_enabled(&plugin.id);
-        let plugin_id = plugin.id.clone();
-        let hover_bg = theme.control_hover_bg;
-
-        let card_bg = if enabled {
-            theme.surface
-        } else {
-            theme.control_bg
-        };
-        let card_border = if enabled {
-            rgb_to_hsla(theme.palette.colors.accent, 0.42)
-        } else {
-            theme.subtle_border
-        };
 
         let icon_box = div()
             .w(px(28.0))
@@ -2004,35 +2360,11 @@ impl OobeWindowView {
                 },
             ));
 
-        let toggle = div()
-            .w(px(32.0))
-            .h(px(18.0))
-            .p(px(2.0))
-            .rounded_full()
-            .flex_shrink_0()
-            .bg(if enabled {
-                theme.accent
-            } else {
-                theme.control_active_bg
-            })
-            .border_1()
-            .border_color(if enabled {
-                theme.accent
-            } else {
-                theme.elevated_border
-            })
-            .flex()
-            .items_center()
-            .when(enabled, Styled::justify_end)
-            .when(!enabled, Styled::justify_start)
-            .child(
-                div()
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .rounded_full()
-                    .bg(rgb_to_hsla(RgbColor::WHITE, 0.98))
-                    .shadow(thumb_shadow(theme)),
-            );
+        // Reusable spring-animated Switch (passive inside clickable SelectableCard)
+        let toggle = Switch::new(("oobe-plugin-sw", idx), enabled, ct)
+            .size(ControlSize::Sm)
+            .passive()
+            .motion(policy);
 
         // Tags row: Recommended badge + feature tags + dependency badges
         let mut tags_row = div()
@@ -2045,34 +2377,13 @@ impl OobeWindowView {
 
         if plugin.recommended {
             tags_row = tags_row.child(
-                div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(4.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent_subtle_bg)
-                    .text_size(px(9.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .whitespace_nowrap()
-                    .child(i18n.t("oobe.plugins.badge.recommended").into_owned()),
+                Badge::new(i18n.t("oobe.plugins.badge.recommended").into_owned(), ct)
+                    .tone(Tone::Accent),
             );
         }
 
         for tag_key in &plugin.feature_tags {
-            tags_row = tags_row.child(
-                div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(4.0))
-                    .flex_shrink_0()
-                    .bg(theme.pill_bg)
-                    .text_size(px(9.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_muted)
-                    .whitespace_nowrap()
-                    .child(i18n.t(tag_key).into_owned()),
-            );
+            tags_row = tags_row.child(Badge::new(i18n.t(tag_key).into_owned(), ct));
         }
 
         for dep_id in &plugin.dependencies {
@@ -2080,95 +2391,92 @@ impl OobeWindowView {
             let dep_name = i18n.t(dependency_label_key(dep_id));
             let dep_text =
                 i18n.t_args("oobe.plugins.badge.requires", &[("dep", dep_name.as_ref())]);
-            tags_row = tags_row.child(
-                div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(4.0))
-                    .flex_shrink_0()
-                    .bg(if dep_missing {
-                        rgb_to_hsla(theme.palette.colors.warning, 0.16)
-                    } else {
-                        theme.pill_bg
-                    })
-                    .text_size(px(9.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if dep_missing {
-                        theme.warning
-                    } else {
-                        theme.text_muted
-                    })
-                    .whitespace_nowrap()
-                    .child(dep_text),
-            );
+            tags_row = tags_row.child(Badge::new(dep_text, ct).tone(if dep_missing {
+                Tone::Warning
+            } else {
+                Tone::Neutral
+            }));
+        }
+
+        let mut card = SelectableCard::new(ElementId::from(("oobe-plugin-card", idx)), enabled, ct)
+            .padding(10.0)
+            .radius(10.0)
+            .motion(policy);
+
+        if interactive {
+            let plugin_id = plugin.id.clone();
+            let weak = cx.weak_entity();
+            card = card.on_click(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.toggle_plugin(&plugin_id, cx));
+            });
         }
 
         div()
-            .id(ElementId::from(("oobe-plugin-card", idx)))
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
-            .p(px(10.0))
-            .rounded(px(10.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(card_border)
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_plugin(&plugin_id, cx);
-            }))
             .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(icon_box)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .truncate()
-                                    .child(i18n.t(&plugin.name_key).into_owned()),
-                            ),
-                    )
-                    .child(toggle),
+                card.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(icon_box)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .truncate()
+                                                .child(i18n.t(&plugin.name_key).into_owned()),
+                                        ),
+                                )
+                                .child(toggle),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .truncate()
+                                .child(i18n.t(&plugin.desc_key).into_owned()),
+                        )
+                        .child(tags_row),
+                ),
             )
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .child(i18n.t(&plugin.desc_key).into_owned()),
-            )
-            .child(tags_row)
             .into_any_element()
     }
 
-    fn render_step_ready(&self, i18n: &I18nSnapshot, cx: &mut Context<Self>) -> AnyElement {
+    fn render_step_ready(
+        &self,
+        ctx: StepRenderCtx,
+        i18n: &I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme.as_ref();
-        let hover_bg = theme.control_hover_bg;
+        let ct = &theme.components;
+        let policy = self.motion;
 
         // Language summary string
         let resolved_locale = self.state.resolved_locale();
@@ -2181,7 +2489,7 @@ impl OobeWindowView {
             resolved_locale.native_name().to_string()
         };
 
-        // Theme summary mode badge + full pair/theme name (never truncated at 880px)
+        // Theme summary mode badge + full pair/theme name
         let dark_name = self
             .state
             .find_theme(&self.state.dark_theme_id)
@@ -2227,169 +2535,178 @@ impl OobeWindowView {
         }
 
         if self.state.use_system_accent {
-            color_badges = color_badges.child(summary_pill(
-                i18n.t("oobe.summary.theme.system_accent").into_owned(),
-                true,
-                theme,
-            ));
+            color_badges = color_badges.child(
+                Badge::new(i18n.t("oobe.summary.theme.system_accent").into_owned(), ct)
+                    .tone(Tone::Accent),
+            );
         } else if self.state.accent_override.is_some() {
-            color_badges = color_badges.child(summary_pill(
-                i18n.t("oobe.summary.theme.custom_accent").into_owned(),
-                true,
-                theme,
-            ));
+            color_badges = color_badges.child(
+                Badge::new(i18n.t("oobe.summary.theme.custom_accent").into_owned(), ct)
+                    .tone(Tone::Accent),
+            );
         }
         if self.state.bg_override.is_some() {
-            color_badges = color_badges.child(summary_pill(
+            color_badges = color_badges.child(Badge::new(
                 i18n.t("oobe.summary.theme.custom_bg").into_owned(),
-                false,
-                theme,
+                ct,
             ));
         }
         if self.state.cursor_color_override.is_some() {
-            color_badges = color_badges.child(summary_pill(
+            color_badges = color_badges.child(Badge::new(
                 i18n.t("oobe.summary.theme.custom_cursor").into_owned(),
-                false,
-                theme,
+                ct,
             ));
+        }
+        if self.state.motion_plugin_enabled {
+            let preset_name = i18n.t(oobe_motion_preset_label_key(
+                self.state.effective_motion_preset(),
+            ));
+            let motion_badge =
+                i18n.t_args("oobe.summary.motion.badge", &[("preset", &preset_name)]);
+            color_badges = color_badges.child(Badge::new(motion_badge, ct).tone(Tone::Accent));
         }
 
         let edit_label = i18n.t("oobe.action.edit").into_owned();
 
-        // Top 2-column summary cards (Language | Theme & Colors)
-        let lang_card = div()
-            .flex_1()
-            .min_w_0()
-            .p(px(14.0))
-            .rounded(px(12.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.subtle_border)
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(render_icon(IconName::Sparkles, ICON_INLINE, theme.accent))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_muted)
-                                    .truncate()
-                                    .child(i18n.t("oobe.summary.language.title").into_owned()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("oobe-summary-edit-lang")
-                            .px(px(7.0))
-                            .py(px(2.5))
-                            .rounded(px(5.0))
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent)
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.go_to_step(OobeStep::Language, cx);
-                            }))
-                            .child(edit_label.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .truncate()
-                    .child(lang_value),
-            );
+        let make_edit_btn = |id: &'static str, step: OobeStep, cx: &mut Context<Self>| {
+            let mut btn = Button::new(id, edit_label.clone(), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .motion(policy);
+            if ctx.interactive {
+                let weak = cx.weak_entity();
+                btn = btn.on_click(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.go_to_step(step, cx));
+                });
+            }
+            btn
+        };
 
-        let theme_card = div()
-            .flex_1()
-            .min_w_0()
-            .p(px(14.0))
-            .rounded(px(12.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.subtle_border)
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(render_icon(IconName::Palette, ICON_INLINE, theme.accent))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_muted)
-                                    .whitespace_nowrap()
-                                    .child(i18n.t("oobe.summary.theme.title").into_owned()),
-                            )
-                            .child(summary_pill(mode_badge_label, true, theme)),
-                    )
-                    .child(
-                        div()
-                            .id("oobe-summary-edit-theme")
-                            .px(px(7.0))
-                            .py(px(2.5))
-                            .rounded(px(5.0))
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent)
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.go_to_step(OobeStep::ThemeAndColors, cx);
-                            }))
-                            .child(edit_label.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(theme_value),
-            )
-            .child(color_badges);
+        // Top 2-column summary cards (Language | Theme & Colors)
+        let lang_card = div().flex_1().min_w_0().child(
+            Card::new(ct)
+                .padding(14.0)
+                .radius(12.0)
+                .motion(policy)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .child(render_icon(
+                                            IconName::Sparkles,
+                                            ICON_INLINE,
+                                            theme.accent,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_muted)
+                                                .truncate()
+                                                .child(
+                                                    i18n.t("oobe.summary.language.title")
+                                                        .into_owned(),
+                                                ),
+                                        ),
+                                )
+                                .child(make_edit_btn(
+                                    "oobe-summary-edit-lang",
+                                    OobeStep::Language,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(lang_value),
+                        ),
+                ),
+        );
+
+        let theme_card = div().flex_1().min_w_0().child(
+            Card::new(ct)
+                .padding(14.0)
+                .radius(12.0)
+                .motion(policy)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .child(render_icon(
+                                            IconName::Palette,
+                                            ICON_INLINE,
+                                            theme.accent,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_muted)
+                                                .whitespace_nowrap()
+                                                .child(
+                                                    i18n.t("oobe.summary.theme.title").into_owned(),
+                                                ),
+                                        )
+                                        .child(Badge::new(mode_badge_label, ct).tone(Tone::Accent)),
+                                )
+                                .child(make_edit_btn(
+                                    "oobe-summary-edit-theme",
+                                    OobeStep::ThemeAndColors,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(theme_value),
+                        )
+                        .child(color_badges),
+                ),
+        );
 
         // Plugins summary card
         let enabled_list: Vec<&OobePluginOption> = self
@@ -2426,136 +2743,149 @@ impl OobeWindowView {
                 .gap(px(6.0));
             for plugin in enabled_list {
                 chips = chips.child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .flex_shrink_0()
-                        .bg(theme.control_bg)
-                        .border_1()
-                        .border_color(theme.subtle_border)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(render_icon(plugin.icon(), 12.0, theme.accent))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .child(i18n.t(&plugin.name_key).into_owned()),
-                        ),
+                    Badge::new(i18n.t(&plugin.name_key).into_owned(), ct)
+                        .icon(plugin.icon())
+                        .bordered(true)
+                        .size(ControlSize::Sm),
                 );
             }
             chips.into_any_element()
         };
 
-        let plugins_card = div()
-            .w_full()
-            .p(px(14.0))
-            .rounded(px(12.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.subtle_border)
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
+        let plugins_card = Card::new(ct)
+            .padding(14.0)
+            .radius(12.0)
+            .motion(policy)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .child(render_icon(
+                                        IconName::Sliders,
+                                        ICON_INLINE,
+                                        theme.accent,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text_muted)
+                                            .whitespace_nowrap()
+                                            .child(
+                                                i18n.t("oobe.summary.plugins.title").into_owned(),
+                                            ),
+                                    )
+                                    .child(Badge::new(preset_name, ct).tone(Tone::Accent))
+                                    .child(Badge::new(count_pill, ct)),
+                            )
+                            .child(make_edit_btn(
+                                "oobe-summary-edit-plugins",
+                                OobeStep::Plugins,
+                                cx,
+                            )),
+                    )
+                    .child(plugins_body),
+            );
+
+        // Celebratory banner with animated GPU-scaled checkmark pop-in
+        let accent_bg = theme.accent;
+        let accent_fg = theme.accent_fg;
+        let check_emblem = if ctx.allow_stagger && policy.should_animate_oobe_slide() {
+            with_motion_value(
+                ("oobe-ready-check-pop", ctx.epoch),
+                div(),
+                1.0,
+                &policy,
+                SpringPreset::Bouncy,
+                MotionTokens::DEFAULT.normal,
+                move |wrap, t| {
+                    let scale = lerp_f32(0.55, 1.0, t.clamp(0.0, 1.12));
+                    let alpha = t.clamp(0.0, 1.0);
+                    wrap.w(px(44.0))
+                        .h(px(44.0))
+                        .rounded(px(12.0))
+                        .flex_shrink_0()
+                        .bg(accent_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::Check, 22.0, accent_fg)
+                                .scale(scale)
+                                .alpha(alpha),
+                        )
+                },
+            )
+            .from(0.0)
+            .channel(MotionChannel::Page)
+            .into_any_element()
+        } else {
+            div()
+                .w(px(44.0))
+                .h(px(44.0))
+                .rounded(px(12.0))
+                .flex_shrink_0()
+                .bg(accent_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::Check, 22.0, accent_fg))
+                .into_any_element()
+        };
+
+        let ready_banner = Card::new(ct)
+            .tone(Tone::Accent)
+            .padding(16.0)
+            .radius(12.0)
+            .motion(policy)
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
+                    .gap(px(14.0))
+                    .child(check_emblem)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(render_icon(IconName::Sliders, ICON_INLINE, theme.accent))
+                            .flex_col()
+                            .gap(px(3.0))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_muted)
-                                    .whitespace_nowrap()
-                                    .child(i18n.t("oobe.summary.plugins.title").into_owned()),
+                                    .text_size(px(18.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.text)
+                                    .truncate()
+                                    .child(i18n.t("oobe.step.4.title").into_owned()),
                             )
-                            .child(summary_pill(preset_name, true, theme))
-                            .child(summary_pill(count_pill, false, theme)),
-                    )
-                    .child(
-                        div()
-                            .id("oobe-summary-edit-plugins")
-                            .px(px(7.0))
-                            .py(px(2.5))
-                            .rounded(px(5.0))
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent)
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.go_to_step(OobeStep::Plugins, cx);
-                            }))
-                            .child(edit_label),
-                    ),
-            )
-            .child(plugins_body);
-
-        // Celebratory banner
-        let ready_banner = div()
-            .w_full()
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(theme.accent_subtle_bg)
-            .border_1()
-            .border_color(rgb_to_hsla(theme.palette.colors.accent, 0.42))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(14.0))
-            .child(
-                div()
-                    .w(px(44.0))
-                    .h(px(44.0))
-                    .rounded(px(12.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(render_icon(IconName::Check, 22.0, theme.accent_fg)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .text_size(px(18.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.text)
-                            .truncate()
-                            .child(i18n.t("oobe.step.4.title").into_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.text_muted)
-                            .child(i18n.t("oobe.step.4.subtitle").into_owned()),
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_muted)
+                                    .child(i18n.t("oobe.step.4.subtitle").into_owned()),
+                            ),
                     ),
             );
 
@@ -2576,7 +2906,13 @@ impl OobeWindowView {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(ready_banner)
+            .child(self.wrap_stagger(
+                ctx.stagger_id("oobe-s4-banner", 0),
+                0,
+                8.0,
+                ctx,
+                div().w_full().child(ready_banner),
+            ))
             .child(
                 div()
                     .w_full()
@@ -2584,81 +2920,87 @@ impl OobeWindowView {
                     .flex_row()
                     .items_stretch()
                     .gap(px(12.0))
-                    .child(lang_card)
-                    .child(theme_card),
+                    .child(self.wrap_stagger(
+                        ctx.stagger_id("oobe-s4-lang", 1),
+                        1,
+                        10.0,
+                        ctx,
+                        lang_card,
+                    ))
+                    .child(self.wrap_stagger(
+                        ctx.stagger_id("oobe-s4-theme", 2),
+                        2,
+                        10.0,
+                        ctx,
+                        theme_card,
+                    )),
             )
-            .child(plugins_card)
-            .child(launch_hint)
+            .child(self.wrap_stagger(
+                ctx.stagger_id("oobe-s4-plugins", 3),
+                3,
+                10.0,
+                ctx,
+                div().w_full().child(plugins_card),
+            ))
+            .child(self.wrap_stagger(ctx.stagger_id("oobe-s4-hint", 4), 4, 6.0, ctx, launch_hint))
             .into_any_element()
     }
 
     fn render_footer(&self, i18n: &I18nSnapshot, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.as_ref();
-        let hover_bg = theme.control_hover_bg;
-        let is_first = self.state.step.is_first();
+        let ct = &theme.components;
+        let policy = self.motion;
         let is_last = self.state.step.is_last();
-        let primary_fg = theme.accent_fg;
-        let primary_hover = rgb_to_hsla(theme.palette.colors.accent, 0.88);
-        let text_color = theme.text;
+        let is_exiting = self.exit_guard.is_exiting_or_done();
 
-        // Left: Back button (hidden on Step 1)
-        let left_slot = if is_first {
-            div().w(px(88.0)).flex_shrink_0().into_any_element()
-        } else {
-            div()
-                .id("oobe-footer-back")
-                .h(px(34.0))
-                .px(px(14.0))
-                .rounded(px(8.0))
-                .flex_shrink_0()
-                .bg(theme.control_bg)
-                .border_1()
-                .border_color(theme.subtle_border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.go_prev(cx);
-                }))
-                .child(i18n.t("oobe.action.back").into_owned())
-                .into_any_element()
-        };
-
-        // Center: Interactive step dots
-        let mut dots = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .flex_shrink_0();
-        for (idx, step) in OobeStep::ALL.into_iter().enumerate() {
-            let active = self.state.step == step;
-            dots = dots.child(
-                div()
-                    .id(ElementId::from(("oobe-dot", idx)))
-                    .h(px(6.0))
-                    .w(if active { px(20.0) } else { px(6.0) })
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(if active {
-                        theme.accent
-                    } else {
-                        theme.control_active_bg
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.go_to_step(step, cx);
-                    })),
-            );
+        // Left: Smoothly animated Back button presence (keeps centered StepDots rock-steady)
+        let back_p = self.back_presence.clamped_value();
+        let mut left_slot = div().min_w(px(88.0)).flex_shrink_0().flex().items_center();
+        if self.back_presence.is_visible() {
+            let back_interactive = !is_exiting && self.back_presence.target_open();
+            let weak_back = cx.weak_entity();
+            let mut back_btn = Button::new(
+                "oobe-footer-back",
+                i18n.t("oobe.action.back").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Md)
+            .disabled(!back_interactive)
+            .motion(policy);
+            if back_interactive {
+                back_btn = back_btn.on_click(move |_, cx| {
+                    let _ = weak_back.update(cx, OobeWindowView::go_prev);
+                });
+            }
+            let dx = if policy.should_animate_oobe_slide() {
+                (1.0 - back_p) * -10.0
+            } else {
+                0.0
+            };
+            left_slot = left_slot.child(PrepaintMotionElement::new(
+                div().opacity(back_p).child(back_btn),
+                point(px(dx), px(0.0)),
+                false,
+            ));
         }
 
-        // Right: Skip link + Primary Next / Launch Pawsh button
+        // Center: Spring-morphing StepDots (6px circle <-> 20px capsule)
+        let weak_dots = cx.weak_entity();
+        let dots = StepDots::new(
+            "oobe-step-dots",
+            OobeStep::ALL.len(),
+            self.state.step.index(),
+            ct,
+        )
+        .motion(policy)
+        .on_select(move |idx, _, cx| {
+            if let Some(step) = OobeStep::ALL.get(idx).copied() {
+                let _ = weak_dots.update(cx, |this, cx| this.go_to_step(step, cx));
+            }
+        });
+
+        // Right: Skip button + Primary Next / Launch Pawsh CTA with mode crossfade & Step 4 halo
         let primary_label = if is_last {
             i18n.t("oobe.action.launch").into_owned()
         } else {
@@ -2670,58 +3012,51 @@ impl OobeWindowView {
             IconName::ChevronRight
         };
 
+        let weak_skip = cx.weak_entity();
+        let skip_btn = Button::new(
+            "oobe-footer-skip",
+            i18n.t("oobe.action.skip").into_owned(),
+            ct,
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Md)
+        .disabled(is_exiting)
+        .motion(policy)
+        .on_click(move |window, cx| {
+            let _ = weak_skip.update(cx, |this, cx| this.finish(true, window, cx));
+        });
+
+        let weak_primary = cx.weak_entity();
+        let primary_btn = Button::new("oobe-footer-primary", primary_label, ct)
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Md)
+            .trailing_icon(primary_icon)
+            .disabled(is_exiting)
+            .motion(policy)
+            .on_click(move |window, cx| {
+                let _ = weak_primary.update(cx, |this, cx| this.go_next_or_finish(window, cx));
+            });
+
+        let primary_wrapped = policy.wrap_fade_in(
+            ("oobe-primary-cta-mode", usize::from(is_last)),
+            policy.fast_duration,
+            policy.effective_reduced_motion(),
+            div()
+                .rounded(px(ControlSize::Md.radius_px()))
+                .when(is_last && policy.allows_animated_shadows(), |d| {
+                    d.shadow(ct.focus_halo_shadow(0.95))
+                })
+                .child(primary_btn),
+        );
+
         let right_slot = div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(10.0))
             .flex_shrink_0()
-            .child(
-                div()
-                    .id("oobe-footer-skip")
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_muted)
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(text_color))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.finish(true, window, cx);
-                    }))
-                    .child(i18n.t("oobe.action.skip").into_owned()),
-            )
-            .child(
-                div()
-                    .id("oobe-footer-primary")
-                    .h(px(34.0))
-                    .px(px(16.0))
-                    .rounded(px(8.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.0))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(primary_fg)
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(primary_hover))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go_next_or_finish(window, cx);
-                    }))
-                    .child(primary_label)
-                    .child(render_icon(primary_icon, ICON_SM, primary_fg)),
-            );
+            .child(skip_btn)
+            .child(primary_wrapped);
 
         div()
             .w_full()
@@ -2751,29 +3086,104 @@ impl Focusable for OobeWindowView {
 
 impl Render for OobeWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let policy = self.motion;
         let i18n = global_i18n().snapshot();
         let glass = GlassTokens::from_theme(&self.theme);
+
+        // Advance stateful motion controllers deterministically with FPS-cap awareness.
+        self.page_transition.tick_with_cx(window, cx, &policy);
+        self.back_presence.tick_with_cx(window, cx, &policy, false);
+        self.follow_pair_presence
+            .tick_with_cx(window, cx, &policy, false);
+        let preview_colors = self.preview_blend.tick_with_cx(window, cx, &policy);
+
+        // Advance completion/skip exit lift-and-fade phase when active.
+        let (exit_opacity, exit_dy) = if let Some(exit) = self.exit_phase.as_mut() {
+            let now = cx.background_executor().now();
+            let elapsed = now.saturating_duration_since(exit.started_at).as_secs_f32();
+            let total = exit.duration.as_secs_f32().max(0.001);
+            let raw_t = (elapsed / total).clamp(0.0, 1.0);
+            let eased = EasingCurve::EaseInCubic.evaluate(raw_t);
+            if raw_t < 1.0 {
+                if let Some(interval) = policy.frame_interval() {
+                    schedule_oobe_wake(&mut exit.wake, now + interval, window, cx);
+                } else {
+                    window.request_animation_frame();
+                }
+            }
+            ((1.0 - eased).clamp(0.0, 1.0), -OOBE_EXIT_LIFT_PX * eased)
+        } else {
+            (1.0, 0.0)
+        };
 
         let titlebar = self.render_titlebar(&i18n, &glass, cx);
         let stepper = self.render_stepper(&i18n, cx);
         let footer = self.render_footer(&i18n, cx);
 
-        let step_content = match self.state.step {
-            OobeStep::Language => self.render_step_language(&i18n, cx),
-            OobeStep::ThemeAndColors => self.render_step_theme_and_colors(&i18n, cx),
-            OobeStep::Plugins => self.render_step_plugins(&i18n, cx),
-            OobeStep::Ready => self.render_step_ready(&i18n, cx),
+        let epoch = self.page_transition.epoch();
+        let slide_base = if policy.should_animate_oobe_slide() {
+            OOBE_STEP_SLIDE_PX
+        } else {
+            0.0
         };
+        let in_dx = self.page_transition.incoming_offset(slide_base, &policy);
+        let in_alpha = self.page_transition.incoming_opacity();
 
-        let scroll_body = div()
-            .id(ElementId::from((
-                "oobe-step-scroll",
-                self.state.step.index(),
-            )))
+        let mut step_stage = div()
+            .id("oobe-step-stage")
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
+            .overflow_hidden();
+
+        // Outgoing step layer: non-interactive, clipped, zero-reflow slide + faster clear fade.
+        if let Some(&out_step) = self.page_transition.outgoing() {
+            let out_dx = self.page_transition.outgoing_offset(slide_base, &policy);
+            let out_alpha = self.page_transition.outgoing_opacity();
+            let out_ctx = StepRenderCtx {
+                interactive: false,
+                allow_stagger: false,
+                epoch,
+            };
+            let out_content = self.render_step_body(out_step, out_ctx, preview_colors, &i18n, cx);
+            let out_layer = div()
+                .id(("oobe-step-outgoing", out_step.index()))
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .opacity(out_alpha)
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(800.0))
+                        .mx_auto()
+                        .px(px(28.0))
+                        .py(px(20.0))
+                        .child(out_content),
+                );
+            step_stage = step_stage.child(PrepaintMotionElement::new(
+                out_layer,
+                point(px(out_dx), px(0.0)),
+                true,
+            ));
+        }
+
+        // Active (incoming) step layer: unique step+epoch scroll ID avoids scroll-offset leaks.
+        let in_ctx = StepRenderCtx {
+            interactive: !self.exit_guard.is_exiting_or_done(),
+            allow_stagger: true,
+            epoch,
+        };
+        let step_content =
+            self.render_step_body(self.state.step, in_ctx, preview_colors, &i18n, cx);
+        let scroll_key = (epoch << 3) | (self.state.step.index() as u64);
+        let scroll_body = div()
+            .id(ElementId::from(("oobe-step-scroll", scroll_key)))
+            .size_full()
+            .min_h_0()
             .overflow_y_scroll()
+            .opacity(in_alpha)
             .child(
                 div()
                     .w_full()
@@ -2783,6 +3193,24 @@ impl Render for OobeWindowView {
                     .py(px(20.0))
                     .child(step_content),
             );
+
+        step_stage = step_stage.child(PrepaintMotionElement::new(
+            scroll_body,
+            point(px(in_dx), px(0.0)),
+            true,
+        ));
+
+        let body_shell = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .opacity(exit_opacity)
+            .child(stepper)
+            .child(step_stage)
+            .child(footer);
 
         div()
             .id("pawsh-oobe-root")
@@ -2796,16 +3224,18 @@ impl Render for OobeWindowView {
             .text_color(self.theme.text)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(titlebar)
-            .child(stepper)
-            .child(scroll_body)
-            .child(footer)
+            .child(PrepaintMotionElement::new(
+                body_shell,
+                point(px(0.0), px(exit_dy)),
+                false,
+            ))
             .children(render_client_resize_handles(window))
     }
 }
 
 /// Computes a contrast-aware border ring for circular color swatches so white swatches stay
 /// crisp on Light surfaces and near-black swatches stay crisp on Dark surfaces.
-fn swatch_dot_border(swatch_rgb: RgbColor, theme: &ResolvedTheme) -> gpui::Hsla {
+fn swatch_dot_border(swatch_rgb: RgbColor, theme: &ResolvedTheme) -> Hsla {
     let lum = relative_luminance(swatch_rgb);
     if theme.palette.is_light {
         let alpha = if lum > 0.65 { 0.34 } else { 0.16 };
@@ -2837,29 +3267,6 @@ fn labeled_customization_row(
         .into_any_element()
 }
 
-fn summary_pill(label: String, accented: bool, theme: &ResolvedTheme) -> AnyElement {
-    div()
-        .px(px(7.0))
-        .py(px(2.0))
-        .rounded(px(5.0))
-        .flex_shrink_0()
-        .bg(if accented {
-            theme.accent_subtle_bg
-        } else {
-            theme.pill_bg
-        })
-        .text_size(px(10.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(if accented {
-            theme.accent
-        } else {
-            theme.text_muted
-        })
-        .whitespace_nowrap()
-        .child(label)
-        .into_any_element()
-}
-
 fn preview_mono_font() -> Font {
     let chain = default_font_fallbacks();
     let plan = build_effective_font_plan(
@@ -2879,12 +3286,12 @@ fn preview_mono_font() -> Font {
 
 fn render_mini_terminal_box(
     palette: &ThemePalette,
+    colors: MiniTerminalColors,
     blink_style: CursorBlinkStyle,
     cursor_opacity: f32,
     i18n: &I18nSnapshot,
     ui_theme: &ResolvedTheme,
 ) -> AnyElement {
-    let c = &palette.colors;
     let a = &palette.ansi;
     let mono = preview_mono_font();
 
@@ -2900,8 +3307,8 @@ fn render_mini_terminal_box(
         .rounded(px(10.0))
         .overflow_hidden()
         .border_1()
-        .border_color(rgb_to_hsla(c.border, 0.80))
-        .bg(rgb_to_hsla(c.term_bg, 1.0))
+        .border_color(colors.border.alpha(0.80))
+        .bg(colors.term_bg)
         .flex()
         .flex_col()
         // Mini terminal chrome bar
@@ -2910,9 +3317,9 @@ fn render_mini_terminal_box(
                 .w_full()
                 .h(px(28.0))
                 .px(px(10.0))
-                .bg(rgb_to_hsla(c.surface, 1.0))
+                .bg(colors.surface)
                 .border_b_1()
-                .border_color(rgb_to_hsla(c.border, 0.55))
+                .border_color(colors.border.alpha(0.55))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -2958,7 +3365,7 @@ fn render_mini_terminal_box(
                             div()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb_to_hsla(c.text_muted, 1.0))
+                                .text_color(colors.text_muted)
                                 .truncate()
                                 .child(i18n.t("oobe.theme.terminal_preview.tab").into_owned()),
                         ),
@@ -2975,10 +3382,10 @@ fn render_mini_terminal_box(
                                 .px(px(6.0))
                                 .py(px(1.5))
                                 .rounded(px(4.0))
-                                .bg(rgb_to_hsla(c.accent, 0.16))
+                                .bg(colors.accent.alpha(0.16))
                                 .text_size(px(9.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb_to_hsla(c.accent, 1.0))
+                                .text_color(colors.accent)
                                 .whitespace_nowrap()
                                 .child(palette.name.clone()),
                         )
@@ -2990,7 +3397,7 @@ fn render_mini_terminal_box(
                                 .bg(ui_theme.pill_bg)
                                 .text_size(px(9.5))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb_to_hsla(c.text_muted, 1.0))
+                                .text_color(colors.text_muted)
                                 .whitespace_nowrap()
                                 .child(i18n.t(blink_key).into_owned()),
                         ),
@@ -3018,7 +3425,7 @@ fn render_mini_terminal_box(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_color(rgb_to_hsla(c.accent, 1.0))
+                                .text_color(colors.accent)
                                 .font_weight(FontWeight::BOLD)
                                 .whitespace_nowrap()
                                 .child("❯"),
@@ -3039,7 +3446,7 @@ fn render_mini_terminal_box(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_color(rgb_to_hsla(c.term_fg, 1.0))
+                                .text_color(colors.term_fg)
                                 .truncate()
                                 .child("pawsh status --plugins"),
                         ),
@@ -3063,7 +3470,7 @@ fn render_mini_terminal_box(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_color(rgb_to_hsla(c.term_fg, 0.92))
+                                .text_color(colors.term_fg.alpha(0.92))
                                 .truncate()
                                 .child(i18n.t("oobe.theme.terminal_preview.status").into_owned()),
                         )
@@ -3084,14 +3491,14 @@ fn render_mini_terminal_box(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_color(rgb_to_hsla(c.accent, 1.0))
+                                .text_color(colors.accent)
                                 .font_weight(FontWeight::BOLD)
                                 .whitespace_nowrap()
                                 .child("❯"),
                         )
                         .child(
                             div()
-                                .text_color(rgb_to_hsla(c.term_fg, 1.0))
+                                .text_color(colors.term_fg)
                                 .whitespace_nowrap()
                                 .child("ssh prod-eu-01"),
                         )
@@ -3101,7 +3508,7 @@ fn render_mini_terminal_box(
                                 .h(px(14.0))
                                 .rounded(px(2.0))
                                 .flex_shrink_0()
-                                .bg(rgb_to_hsla(c.cursor, cursor_opacity)),
+                                .bg(colors.cursor.alpha(cursor_opacity)),
                         ),
                 ),
         )
@@ -3112,6 +3519,7 @@ fn render_mini_terminal_box(
 mod tests {
     use super::*;
     use pawsh_core::contrast_ratio;
+    use pawsh_ui::theme_runtime::accent_foreground_rgb;
 
     #[test]
     fn accent_button_fg_meets_wcag_aa_across_core_light_and_dark_themes() {
@@ -3151,5 +3559,189 @@ mod tests {
         let obsidian_on_dark = swatch_dot_border(RgbColor::from_u32(0x090B10), &dark);
         let accent_on_dark = swatch_dot_border(RgbColor::from_u32(0x60A5FA), &dark);
         assert!(obsidian_on_dark.a > accent_on_dark.a);
+    }
+
+    #[test]
+    fn preview_palette_blend_interpolates_smoothly_on_balanced_and_snaps_on_low_end() {
+        let dark = ThemePalette::core_default();
+        let light = ThemePalette::core_light_default();
+        let t0 = Instant::now();
+
+        let mut blend = PreviewPaletteBlend::settled(&dark);
+        assert!(!blend.is_animating());
+
+        // Balanced: smoothly interpolates Hsla between dark and light palettes.
+        let balanced = MotionPolicy::balanced();
+        blend.retarget(&light, &balanced, t0);
+        assert!(blend.is_animating());
+        let mid = blend.advance_to(t0 + Duration::from_millis(60));
+        let dark_c = MiniTerminalColors::from_palette(&dark);
+        let light_c = MiniTerminalColors::from_palette(&light);
+        assert!(mid.term_bg.l > dark_c.term_bg.l && mid.term_bg.l < light_c.term_bg.l);
+
+        let done = blend.advance_to(t0 + Duration::from_millis(500));
+        assert!(!blend.is_animating());
+        assert_eq!(done.term_bg, light_c.term_bg);
+
+        // Low-End & Off: snap immediately with zero animation frames.
+        for policy in [MotionPolicy::low_end(), MotionPolicy::instant()] {
+            blend.retarget(&dark, &policy, t0);
+            assert!(!blend.is_animating());
+            assert_eq!(blend.current.term_bg, dark_c.term_bg);
+            blend.retarget(&light, &policy, t0);
+            assert!(!blend.is_animating());
+            assert_eq!(blend.current.term_bg, light_c.term_bg);
+        }
+    }
+
+    #[gpui::test]
+    fn oobe_window_view_renders_all_steps_transitions_motion_presets_and_exit_handoff(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::oobe::state::{default_theme_options, full_catalog_plugin_options};
+        use pawsh_ui::motion::MotionSettings;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let finished_results: Rc<RefCell<Vec<OobeResult>>> = Rc::new(RefCell::new(Vec::new()));
+        let results_sink = Rc::clone(&finished_results);
+
+        let launch = OobeLaunchConfig {
+            initial_locale: Some(Locale::En),
+            system_tone: ThemeTone::Dark,
+            system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+            initial_use_system_accent: false,
+            themes: default_theme_options(),
+            plugins: Some(full_catalog_plugin_options()),
+            initial_cursor_blink_style: CursorBlinkStyle::Solid,
+            initial_motion_settings: MotionSettings::from_preset(MotionPreset::Balanced),
+            motion_plugin_enabled: true,
+            core_reduce_motion: None,
+            os_reduce_motion: false,
+        };
+
+        let win = cx.open_window(size(px(OOBE_WINDOW_WIDTH), px(OOBE_WINDOW_HEIGHT)), {
+            move |window, cx| {
+                let sink = Rc::clone(&results_sink);
+                let cb: OobeFinishCallback = Box::new(move |result, _window, _cx| {
+                    sink.borrow_mut().push(result);
+                });
+                OobeWindowView::new(launch, cb, window, cx)
+            }
+        });
+        cx.run_until_parked();
+
+        // 1. Initial Step 1 renders cleanly and syncs Balanced global MotionPolicy.
+        let global_policy = cx.update(|cx| MotionPolicy::from_cx(cx));
+        assert!(global_policy.enabled);
+        assert!(global_policy.should_animate_oobe_slide());
+        assert!(!cx.update(|cx| cx.reduce_motion()));
+
+        // 2. Forward step transition (Language -> ThemeAndColors) mounts outgoing + incoming layers.
+        win.update(cx, |view, _window, cx| {
+            view.go_to_step(OobeStep::ThemeAndColors, cx);
+            assert_eq!(view.state().step, OobeStep::ThemeAndColors);
+            assert!(view.page_transition.is_transitioning());
+            assert_eq!(view.page_transition.outgoing(), Some(&OobeStep::Language));
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // Advance realistic GPUI animation frames past transition settle and verify Step 2 theme
+        // switching blends smoothly.
+        for _ in 0..45 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        win.update(cx, |view, _window, cx| {
+            assert!(!view.page_transition.is_transitioning());
+            assert!(view.page_transition.outgoing().is_none());
+            let opposite_mode = if view.state().preview_tone() == ThemeTone::Light {
+                OobeAppearanceMode::Dark
+            } else {
+                OobeAppearanceMode::Light
+            };
+            view.set_appearance_mode(opposite_mode, cx);
+            assert!(view.preview_blend.is_animating());
+            view.go_to_step(OobeStep::Plugins, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // 3. Switch live to Low-End PC preset -> 30fps cap, fade-only (no horizontal slide).
+        win.update(cx, |view, _window, cx| {
+            view.set_motion_preset(MotionPreset::LowEnd, cx);
+            assert_eq!(view.motion_policy().max_fps(), Some(30.0));
+            assert!(!view.motion_policy().should_animate_oobe_slide());
+            view.go_to_step(OobeStep::Ready, cx);
+            assert!(view.page_transition.is_transitioning());
+            assert_eq!(
+                view.page_transition
+                    .incoming_offset(OOBE_STEP_SLIDE_PX, &view.motion_policy()),
+                0.0
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // 4. Switch live to Off preset -> reduce_motion = true, instant step swap & zero new RAFs.
+        win.update(cx, |view, _window, cx| {
+            view.set_motion_preset(MotionPreset::Off, cx);
+            assert!(!view.motion_policy().enabled);
+            assert!(cx.reduce_motion());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // Drain any RAFs queued from the earlier Balanced frames, then transition under Off.
+        let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        win.update(cx, |view, _window, cx| {
+            view.go_to_step(OobeStep::ThemeAndColors, cx);
+            assert!(!view.page_transition.is_transitioning());
+            assert!(view.page_transition.outgoing().is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let off_rafs = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert_eq!(
+            off_rafs, 0,
+            "Off preset must schedule zero animation frames"
+        );
+
+        // 5. Switch back to Balanced, reach Ready, and double-trigger finish -> exit handoff runs
+        //    once without double-launching and persists updated MotionSettings.
+        win.update(cx, |view, window, cx| {
+            view.set_motion_preset(MotionPreset::Balanced, cx);
+            view.go_to_step(OobeStep::Ready, cx);
+            view.finish(false, window, cx);
+            // Rapid double-click must be ignored by OobeExitGuard.
+            view.finish(false, window, cx);
+            view.finish(true, window, cx);
+            assert!(view.exit_phase.is_some());
+            assert!(view.exit_guard.is_exiting_or_done());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(
+            finished_results.borrow().is_empty(),
+            "finish callback waits for the 180ms Balanced exit handoff"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        let results = finished_results.borrow();
+        assert_eq!(
+            results.len(),
+            1,
+            "double-launch guard must invoke callback once"
+        );
+        assert!(!results[0].skipped);
+        assert_eq!(
+            results[0].motion_settings.as_ref().map(|m| m.preset),
+            Some(MotionPreset::Balanced)
+        );
     }
 }

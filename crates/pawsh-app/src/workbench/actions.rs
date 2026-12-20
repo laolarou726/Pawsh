@@ -1,7 +1,10 @@
 //! Core GPUI actions, dynamic plugin keybinding synchronization, Core command palette
 //! registration, and the unified deferred [`HostAction`] / [`CoreTerminalAction`] dispatcher.
 
-use crate::core_settings::{CoreTerminalAction, TAB_PLUGINS, TAB_TERMINAL};
+use crate::core_settings::{
+    CoreTerminalAction, CoreUpdateAction, TAB_ABOUT, TAB_PLUGINS, TAB_TERMINAL,
+};
+use crate::updater::{ApplyOutcome, UpdateManager};
 use crate::workbench::PawshWorkbench;
 use crate::workbench::titlebar::CORE_POPOVER_LOCAL_PROFILES;
 use crate::workspace_hub::AppSharedContext;
@@ -120,6 +123,14 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_description("Launch the guided language, theme, color, and plugin setup wizard")
             .with_category("Preferences")
             .with_icon(IconName::Sparkles.asset_path()),
+        CommandSpec::new("core.check_updates", owner.clone(), "Check for Updates…")
+            .with_description("Check GitHub Releases for a newer version of Pawsh")
+            .with_category("Preferences")
+            .with_icon(IconName::RefreshCw.asset_path()),
+        CommandSpec::new("core.open_about", owner.clone(), "About Pawsh")
+            .with_description("View Pawsh version, build details, license, and update settings")
+            .with_category("Preferences")
+            .with_icon(IconName::Pawsh.asset_path()),
         CommandSpec::new("core.clear_scrollback", owner.clone(), "Clear Scrollback")
             .with_description("Clear scrollback history in the focused terminal")
             .with_category("Terminal")
@@ -345,8 +356,7 @@ impl PawshWorkbench {
                     .as_ref()
                     .is_some_and(|p| p.as_str() == CORE_POPOVER_LOCAL_PROFILES)
                 {
-                    self.state.active_popover = None;
-                    self.sync_pane_scroll_suppression(cx);
+                    self.set_active_popover(None, cx);
                 }
                 self.open_new_tab(&target, window, cx);
             }
@@ -390,8 +400,7 @@ impl PawshWorkbench {
                     .as_ref()
                     .is_some_and(|p| p.as_str() == CORE_POPOVER_LOCAL_PROFILES)
                 {
-                    self.state.active_popover = None;
-                    self.sync_pane_scroll_suppression(cx);
+                    self.set_active_popover(None, cx);
                 }
                 if let Some((pane_id, _)) = self.state.active_pane_and_session() {
                     let chosen = target.unwrap_or_else(|| self.state.default_local_target());
@@ -435,80 +444,59 @@ impl PawshWorkbench {
                 }
             }
             HostAction::OpenOverlay(id) => {
-                self.state.active_popover = None;
-                self.state.active_overlay = Some(id);
+                self.set_active_popover(None, cx);
+                self.set_active_overlay(Some(id), cx);
                 self.state.terminal_ui.font_input_focused = false;
-                self.sync_pane_scroll_suppression(cx);
                 cx.notify();
             }
             HostAction::CloseOverlay => {
-                if self.state.active_overlay.take().is_some() {
-                    self.sync_pane_scroll_suppression(cx);
+                if self.state.active_overlay.is_some() {
+                    self.set_active_overlay(None, cx);
                     cx.notify();
                 }
             }
             HostAction::ToggleOverlay(id) => {
-                self.state.active_popover = None;
+                self.set_active_popover(None, cx);
                 if self.state.active_overlay.as_ref() == Some(&id) {
-                    self.state.active_overlay = None;
+                    self.set_active_overlay(None, cx);
                 } else {
-                    self.state.active_overlay = Some(id);
+                    self.set_active_overlay(Some(id), cx);
                     self.state.terminal_ui.font_input_focused = false;
                 }
-                self.sync_pane_scroll_suppression(cx);
                 cx.notify();
             }
             HostAction::OpenPopover(id) => {
-                self.state.active_overlay = None;
-                self.state.active_popover = Some(id);
-                self.sync_pane_scroll_suppression(cx);
+                self.set_active_overlay(None, cx);
+                self.set_active_popover(Some(id), cx);
                 cx.notify();
             }
             HostAction::ClosePopover => {
-                if self.state.active_popover.take().is_some() {
-                    self.sync_pane_scroll_suppression(cx);
+                if self.state.active_popover.is_some() {
+                    self.set_active_popover(None, cx);
                     cx.notify();
                 }
             }
             HostAction::TogglePopover(id) => {
                 if self.state.active_popover.as_ref() == Some(&id) {
-                    self.state.active_popover = None;
+                    self.set_active_popover(None, cx);
                 } else {
-                    self.state.active_overlay = None;
-                    self.state.active_popover = Some(id);
+                    self.set_active_overlay(None, cx);
+                    self.set_active_popover(Some(id), cx);
                 }
-                self.sync_pane_scroll_suppression(cx);
                 cx.notify();
             }
             HostAction::ToggleSettings => {
                 let next = !self.state.settings_open;
-                self.state.settings_open = next;
-                self.settings_motion.set_open(next);
-                if next {
-                    self.state.active_popover = None;
-                    self.state.active_overlay = None;
-                } else {
-                    self.state.terminal_ui.font_input_focused = false;
-                }
-                self.sync_pane_scroll_suppression(cx);
+                self.set_settings_open(next, cx);
                 cx.notify();
             }
             HostAction::OpenSettingsTab(slug) => {
-                self.state.active_popover = None;
-                self.state.active_overlay = None;
-                self.state.settings_open = true;
-                self.settings_motion.set_open(true);
-                self.state.active_settings_tab = slug;
-                self.state.terminal_ui.font_input_focused = false;
-                self.sync_pane_scroll_suppression(cx);
+                self.open_settings_tab(slug, cx);
                 cx.notify();
             }
             HostAction::CloseSettings => {
                 if self.state.settings_open {
-                    self.state.settings_open = false;
-                    self.settings_motion.set_open(false);
-                    self.state.terminal_ui.font_input_focused = false;
-                    self.sync_pane_scroll_suppression(cx);
+                    self.set_settings_open(false, cx);
                     cx.notify();
                 }
             }
@@ -521,6 +509,13 @@ impl PawshWorkbench {
                     .plugins
                     .set_raw(plugin_id.as_str(), config.clone());
                 self.plugin_host.notify_config_changed(&plugin_id, &config);
+                if cx.has_global::<AppSharedContext>() {
+                    let pid = plugin_id.as_str().to_string();
+                    let cfg_clone = config;
+                    cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                        shared.publish_plugin_config(&pid, cfg_clone);
+                    });
+                }
                 self.schedule_debounced_save(cx);
             }
             HostAction::SetLocale(locale) => {
@@ -538,7 +533,7 @@ impl PawshWorkbench {
             HostAction::NotifyAppearanceChanged => {
                 self.refresh_appearance(window, cx);
                 self.broadcast_host_event(&HostEvent::AppearanceChanged, queue, window, cx);
-                Self::bump_shared_ui_revision(cx);
+                self.bump_shared_appearance_revision(cx);
             }
             HostAction::RefreshWindowSurface => {
                 self.ui_extensions
@@ -678,6 +673,7 @@ impl PawshWorkbench {
             HostAction::WindowClose => {
                 self.workspace_hub.unregister_window(self.state.window_id);
                 Self::bump_shared_ui_revision(cx);
+                crate::workbench::backdrop_blur::remove_window_backdrop_blur(window, cx);
                 self.sessions.close_all();
                 window.remove_window();
             }
@@ -718,6 +714,20 @@ impl PawshWorkbench {
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_ui_revision();
             });
+        }
+        cx.refresh_windows();
+    }
+
+    pub(crate) fn bump_shared_appearance_revision(&mut self, cx: &mut Context<Self>) {
+        let motion = self.motion;
+        let ui_reduce = self.state.config.ui.reduce_motion;
+        if cx.has_global::<AppSharedContext>() {
+            let mut next_rev = self.last_seen_appearance_rev;
+            cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                shared.bump_appearance_revision(motion, ui_reduce);
+                next_rev = shared.appearance_revision;
+            });
+            self.last_seen_appearance_rev = next_rev;
         }
         cx.refresh_windows();
     }
@@ -793,7 +803,7 @@ impl PawshWorkbench {
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);
         self.schedule_debounced_save(cx);
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_appearance_revision(cx);
         cx.notify();
     }
 
@@ -850,6 +860,15 @@ impl PawshWorkbench {
             }
             "core.open_oobe" => {
                 self.open_oobe_setup_window(window, cx);
+                return;
+            }
+            "core.check_updates" => {
+                self.updater.check_now(true);
+                queue.push_back(HostAction::OpenSettingsTab(TAB_ABOUT.to_string()));
+                return;
+            }
+            "core.open_about" | "core.open_updates" => {
+                queue.push_back(HostAction::OpenSettingsTab(TAB_ABOUT.to_string()));
                 return;
             }
             "core.clear_scrollback" => {
@@ -1007,11 +1026,96 @@ impl PawshWorkbench {
             CoreTerminalAction::SetFontInputFocus(focused) => {
                 self.state.terminal_ui.font_input_focused = focused;
             }
+            CoreTerminalAction::ClearFontInput => {
+                self.state.terminal_ui.font_input.clear();
+            }
         }
 
         if update_panes {
             self.push_appearance_to_all_panes(cx);
         }
+        if persist {
+            self.schedule_debounced_save(cx);
+        }
+        cx.notify();
+    }
+
+    /// Handles actions emitted by Core's built-in `Updates` preferences tab.
+    pub fn handle_core_update_action(
+        &mut self,
+        action: CoreUpdateAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut persist = false;
+        match action {
+            CoreUpdateAction::CheckNow => {
+                self.updater.check_now(true);
+            }
+            CoreUpdateAction::DownloadUpdate => {
+                self.updater.start_download();
+            }
+            CoreUpdateAction::CancelDownload => {
+                self.updater.cancel_download();
+            }
+            CoreUpdateAction::InstallAndRestart => {
+                let rx = self.updater.install_ready_update();
+                cx.spawn(async move |this, cx| {
+                    if let Ok(outcome) = rx.await {
+                        let _ = this.update(cx, |wb, cx| match outcome {
+                            Ok(ApplyOutcome::RestartRequired) => {
+                                wb.workspace_hub.unregister_window(wb.state.window_id);
+                                wb.plugin_host.shutdown_all();
+                                wb.sessions.close_all();
+                                wb.log_runtime.flush();
+                                cx.quit();
+                            }
+                            Ok(ApplyOutcome::ManualActionRequired { .. }) | Err(_) => {
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
+            CoreUpdateAction::SkipVersion(ver) => {
+                self.state.config.update.skipped_version = Some(ver);
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::ClearSkippedVersion => {
+                self.state.config.update.skipped_version = None;
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::SetAutoCheck(enabled) => {
+                self.state.config.update.auto_check = enabled;
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::SetChannel(channel) => {
+                self.state.config.update.channel = channel;
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::SetIntervalHours(hours) => {
+                self.state.config.update.check_interval_hours = hours;
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::OpenReleaseUrl(url) => {
+                self.updater.open_release_url(&url);
+            }
+            CoreUpdateAction::RevealFile(path) => {
+                UpdateManager::reveal_file(&path);
+            }
+            CoreUpdateAction::CopyCommand(cmd) => {
+                if !cmd.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                }
+            }
+        }
+
         if persist {
             self.schedule_debounced_save(cx);
         }

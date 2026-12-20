@@ -7,6 +7,7 @@
 //! structural/chrome transitions (tab switch, title change, state change, settings, plugins).
 
 pub mod actions;
+pub mod backdrop_blur;
 pub mod input;
 pub mod plugin_window;
 pub mod state;
@@ -15,7 +16,8 @@ pub mod titlebar;
 use crate::bootstrap::create_builtin_plugins;
 use crate::cli::CliLaunchOptions;
 use crate::core_settings::{
-    CoreTerminalCallback, render_core_settings_modal, resolve_active_settings_tab,
+    CoreTerminalCallback, CoreUpdateCallback, SettingsModalMotion, TAB_ABOUT,
+    ordered_settings_tabs, render_core_settings_modal, resolve_active_settings_tab,
 };
 use crate::i18n::init_app_i18n;
 use crate::logging_init::LogRuntime;
@@ -25,6 +27,7 @@ use crate::oobe::{
 use crate::power_monitor::{PowerMonitorGuard, PowerNetEvent, spawn_power_monitor};
 use crate::session_manager::SessionManager;
 use crate::terminal_pane::{FileHoverCallback, OverlaySyncCallback, TerminalPaneView};
+use crate::updater::{UpdateManager, UpdateStatus};
 use crate::workspace_hub::{AppSharedContext, WindowSessionEntry, WorkspaceHubState};
 use actions::{
     OpenProfile1, OpenProfile2, OpenProfile3, OpenProfile4, OpenProfile5, OpenProfile6,
@@ -33,19 +36,24 @@ use actions::{
     sync_keybindings, sync_local_profile_commands,
 };
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, px, size,
+    AnimationExt, AnyElement, AppContext, Bounds, Context, ElementId, Entity, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px, size,
 };
+use pawsh_components::{Toast, Tone, TooltipView};
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{
-    CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState, EnvironmentVisualStyle,
-    LayoutNode, NoticeLevel, PaneId, PluginId, RgbColor, RowHighlighter, SessionControlEvent,
-    SessionId, SessionNotice, SessionTarget, SplitDirection, TabId, TerminalSize, ThemeTone,
-    TransportControl, global_i18n,
+    BackdropMode, CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState,
+    EnvironmentVisualStyle, LayoutNode, NoticeLevel, PaneId, PluginId, RgbColor, RowHighlighter,
+    SessionControlEvent, SessionId, SessionNotice, SessionTarget, SplitDirection, TabId,
+    TerminalSize, ThemeTone, TransportControl, global_i18n,
+};
+use pawsh_motion::{
+    MotionExt, MotionTokens, PageTransitionController, PrepaintMotionElement, PresenceController,
+    PresenceSlot, TransitionDirection, TransitionPreset, detect_os_reduce_motion,
 };
 use pawsh_plugin_api::{
-    AsyncRuntimeService, HookFlags, HostAction, HostEvent, PluginHost, PluginState,
+    AsyncRuntimeService, HookFlags, HostAction, HostEvent, OverlayId, PluginHost, PluginState,
     TerminalBarDock, WorkspaceHub,
 };
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
@@ -54,9 +62,10 @@ use pawsh_ui::window_chrome::{
     gpui_background_appearance, pawsh_window_options, render_client_resize_handles,
 };
 use pawsh_ui::{
-    ActiveCursorContext, AnimatedPresence, HostActionSink, MotionPolicy, PaneOverlayContext,
-    ResolvedTheme, SystemAccentWatcher, UiExtensionRegistry, WorkspaceRenderView, appearance_tone,
-    detect_system_accent, host_action_sink, rgb_to_hsla, spawn_system_accent_watcher,
+    AcrylicBackdrop, AcrylicSurfaceKind, ActiveCursorContext, HostActionSink, MotionPolicy,
+    PaneOverlayContext, ResolvedTheme, SystemAccentWatcher, UiExtensionRegistry, WhenExt,
+    WorkspaceRenderView, appearance_tone, detect_system_accent, host_action_sink, rgb_to_hsla,
+    spawn_system_accent_watcher,
 };
 use plugin_window::PluginWindowView;
 use state::{ActiveSessionNotice, CoreSessionMeta, CoreState, WorkspaceTab, layout_leaves};
@@ -65,6 +74,39 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
+
+/// Snapshot payload kept mounted inside [`PawshWorkbench::notice_slot`] while a session
+/// notice toast animates in and smoothly exits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NoticeToastItem {
+    seq: u64,
+    message: String,
+    level: NoticeLevel,
+}
+
+/// Resolves the runtime [`MotionPolicy`] from active UI plugins, live OS reduced-motion state,
+/// and Core's `[ui].reduce_motion` accessibility fallback override.
+///
+/// - Core `Some(true)` forces [`MotionPolicy::instant()`] regardless of plugin settings.
+/// - Core `Some(false)` ignores the OS reduced-motion flag when querying plugins (while still
+///   respecting explicit plugin `Off` / `AlwaysReduce` or pure Core `--no-default-features`).
+/// - Core `None` forwards `os_reduce_motion` directly to `ui_extensions.resolve_motion_policy_for`.
+#[must_use]
+pub fn resolve_workbench_motion_policy(
+    ui_extensions: &UiExtensionRegistry,
+    os_reduce_motion: bool,
+    config_reduce_motion: Option<bool>,
+) -> MotionPolicy {
+    if config_reduce_motion == Some(true) {
+        return MotionPolicy::instant();
+    }
+    let effective_os_reduce = match config_reduce_motion {
+        Some(false) => false,
+        Some(true) => true,
+        None => os_reduce_motion,
+    };
+    ui_extensions.resolve_motion_policy_for(effective_os_reduce)
+}
 
 /// Root GPUI view assembling Core chrome and any active plugin contributions.
 pub struct PawshWorkbench {
@@ -75,24 +117,36 @@ pub struct PawshWorkbench {
     pub pane_views: HashMap<PaneId, Entity<TerminalPaneView>>,
     pub theme: Arc<ResolvedTheme>,
     pub motion: MotionPolicy,
+    pub os_reduce_motion: bool,
     pub system_tone: ThemeTone,
     pub system_accent: Option<RgbColor>,
-    pub settings_motion: AnimatedPresence,
+    pub settings_motion: PresenceController,
+    pub settings_page_transition: PageTransitionController<String>,
+    popover_slot: PresenceSlot<OverlayId>,
+    overlay_slot: PresenceSlot<OverlayId>,
+    notice_slot: PresenceSlot<NoticeToastItem>,
+    notice_seq: u64,
+    initial_reveal_duration: Option<Duration>,
     pub focus_handle: FocusHandle,
     pub workspace_hub: Arc<WorkspaceHubState>,
     pub log_runtime: Arc<LogRuntime>,
+    pub updater: Arc<UpdateManager>,
     active_highlighter: Option<Arc<dyn RowHighlighter>>,
+    backdrop_blur_cache: backdrop_blur::BackdropBlurCache,
     last_seen_locale_rev: u64,
+    last_seen_appearance_rev: u64,
     save_debounce_task: Option<Task<()>>,
     notice_dismiss_task: Option<Task<()>>,
     profile_refresh_task: Option<Task<()>>,
     _appearance_sub: Subscription,
+    _activation_sub: Subscription,
     _global_sub: Option<Subscription>,
     _control_pump_task: Task<()>,
     _power_monitor_task: Task<()>,
     _power_monitor_guard: PowerMonitorGuard,
     _system_accent_task: Task<()>,
     _system_accent_watcher: Option<SystemAccentWatcher>,
+    _update_watch_task: Task<()>,
 }
 
 impl Drop for PawshWorkbench {
@@ -116,30 +170,47 @@ impl PawshWorkbench {
         init_app_i18n(config.ui.locale);
         register_core_commands(plugin_host.commands_mut());
 
-        // Reuse shared process-wide Tokio runtime, WorkspaceHub, and LogRuntime when present.
-        let (sessions, mut control_rx, workspace_hub, log_runtime, initial_locale_rev) =
-            if cx.has_global::<AppSharedContext>() {
-                let shared = cx.global::<AppSharedContext>();
-                let (mgr, rx) = SessionManager::with_runtime(Arc::clone(&shared.runtime));
-                (
-                    mgr,
-                    rx,
-                    Arc::clone(&shared.workspace_hub),
-                    Arc::clone(&shared.log_runtime),
-                    shared.locale_revision,
-                )
-            } else {
-                let (mgr, rx) =
-                    SessionManager::new().expect("failed to initialize Pawsh Tokio I/O runtime");
-                let log_dir = config.logging.effective_log_dir(config_store.root_dir());
-                (
-                    mgr,
-                    rx,
-                    Arc::new(WorkspaceHubState::new()),
-                    LogRuntime::noop(log_dir, config.logging.enabled),
-                    0,
-                )
-            };
+        // Reuse shared process-wide Tokio runtime, WorkspaceHub, LogRuntime, and UpdateManager when present.
+        let (
+            sessions,
+            mut control_rx,
+            workspace_hub,
+            log_runtime,
+            updater,
+            initial_locale_rev,
+            initial_appearance_rev,
+        ) = if cx.has_global::<AppSharedContext>() {
+            let shared = cx.global::<AppSharedContext>();
+            let (mgr, rx) = SessionManager::with_runtime(Arc::clone(&shared.runtime));
+            (
+                mgr,
+                rx,
+                Arc::clone(&shared.workspace_hub),
+                Arc::clone(&shared.log_runtime),
+                Arc::clone(&shared.updater),
+                shared.locale_revision,
+                shared.appearance_revision,
+            )
+        } else {
+            let (mgr, rx) =
+                SessionManager::new().expect("failed to initialize Pawsh Tokio I/O runtime");
+            let log_dir = config.logging.effective_log_dir(config_store.root_dir());
+            let fallback_updater = UpdateManager::new(
+                Arc::clone(mgr.runtime()),
+                config_store.root_dir(),
+                &config.update,
+                true,
+            );
+            (
+                mgr,
+                rx,
+                Arc::new(WorkspaceHubState::new()),
+                LogRuntime::noop(log_dir, config.logging.enabled),
+                fallback_updater,
+                0,
+                0,
+            )
+        };
 
         // Ensure core runtime services (`AsyncRuntimeService`, `Arc<dyn WorkspaceHub>`) are
         // registered BEFORE activating plugins so telemetry/broadcast/SFTP/tunnels resolve them.
@@ -212,7 +283,14 @@ impl PawshWorkbench {
         startup_actions.extend(ui_extensions.handle_event(&initial_accent_ev, window, cx));
 
         let theme = ui_extensions.resolve_appearance_for(system_tone, system_accent);
-        let motion = ui_extensions.resolve_motion_policy();
+        let os_reduce_motion = detect_os_reduce_motion();
+        let motion = resolve_workbench_motion_policy(
+            &ui_extensions,
+            os_reduce_motion,
+            config.ui.reduce_motion,
+        );
+        cx.set_global(motion);
+        cx.set_reduce_motion(motion.effective_reduced_motion);
         let active_highlighter = ui_extensions.provide_row_highlighter();
         ui_extensions.apply_window_surface(window, theme.palette.is_light);
 
@@ -227,16 +305,28 @@ impl PawshWorkbench {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        let settings_motion = AnimatedPresence::new(state.settings_open, &motion);
+        let settings_motion = PresenceController::for_overlay(state.settings_open, &motion);
+        let initial_tab_slug =
+            resolve_active_settings_tab(&state.active_settings_tab, &ui_extensions).to_string();
+        let settings_page_transition = PageTransitionController::new(initial_tab_slug);
+        let popover_slot = PresenceSlot::new(&motion);
+        let overlay_slot = PresenceSlot::new(&motion);
+        let notice_slot = PresenceSlot::new(&motion);
+        let initial_reveal_duration = (motion.should_animate_overlay()
+            && !motion.oobe_simplified
+            && !motion.fast_duration.is_zero())
+        .then_some(motion.fast_duration);
 
-        // Observe OS Light/Dark appearance changes live (Feature 2), also refreshing OS accent
-        // color on platforms where appearance changes notify accent updates.
+        // Observe OS Light/Dark appearance & reduced-motion changes live (Feature 2), also
+        // refreshing OS accent color on platforms where appearance changes notify accent updates.
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             let next_tone = appearance_tone(window.appearance());
             let next_accent = detect_system_accent();
+            let next_reduce = detect_os_reduce_motion();
             let tone_changed = this.system_tone != next_tone;
             let accent_changed = this.system_accent != next_accent;
-            if tone_changed || accent_changed {
+            let reduce_changed = this.os_reduce_motion != next_reduce;
+            if tone_changed || accent_changed || reduce_changed {
                 let mut follow = VecDeque::new();
                 if tone_changed {
                     this.system_tone = next_tone;
@@ -258,28 +348,79 @@ impl PawshWorkbench {
                         cx,
                     );
                 }
+                if reduce_changed {
+                    this.os_reduce_motion = next_reduce;
+                }
                 this.refresh_appearance(window, cx);
                 if !follow.is_empty() {
                     this.dispatch_host_actions(follow.into(), window, cx);
                 }
-                Self::bump_shared_ui_revision(cx);
+                this.bump_shared_appearance_revision(cx);
             }
         });
 
-        // Observe cross-window global updates (live locale sync across multiple Pawsh windows).
+        // Re-check OS reduced-motion preference whenever the user switches back into Pawsh.
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            let next_reduce = detect_os_reduce_motion();
+            if this.os_reduce_motion != next_reduce {
+                this.os_reduce_motion = next_reduce;
+                this.refresh_appearance(window, cx);
+                this.bump_shared_appearance_revision(cx);
+            }
+        });
+
+        // Observe cross-window global updates (live locale + appearance/motion sync across sibling windows).
         let global_sub = cx.has_global::<AppSharedContext>().then(|| {
             cx.observe_global::<AppSharedContext>(|this, cx| {
-                let rev = cx.global::<AppSharedContext>().locale_revision;
-                if rev != this.last_seen_locale_rev {
-                    this.last_seen_locale_rev = rev;
-                    this.ui_extensions.refresh_settings_tabs();
-                    let active_locale = global_i18n().locale();
-                    let _ = this
-                        .plugin_host
-                        .dispatch_host_event(&HostEvent::LocaleChanged(active_locale));
-                }
-                cx.notify();
-            })
+                    let (
+                        locale_rev,
+                        appearance_rev,
+                        shared_motion,
+                        shared_ui_reduce,
+                        shared_configs,
+                    ) = {
+                        let shared = cx.global::<AppSharedContext>();
+                        let appearance_changed =
+                            shared.appearance_revision != this.last_seen_appearance_rev;
+                        let configs = if appearance_changed {
+                            shared
+                                .shared_plugin_configs
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect::<Vec<_>>()
+                        } else {
+                            Vec::new()
+                        };
+                        (
+                            shared.locale_revision,
+                            shared.appearance_revision,
+                            shared.shared_motion_policy,
+                            shared.ui_reduce_motion,
+                            configs,
+                        )
+                    };
+                    if locale_rev != this.last_seen_locale_rev {
+                        this.last_seen_locale_rev = locale_rev;
+                        this.ui_extensions.refresh_settings_tabs();
+                        let active_locale = global_i18n().locale();
+                        let _ = this
+                            .plugin_host
+                            .dispatch_host_event(&HostEvent::LocaleChanged(active_locale));
+                    }
+                    if appearance_rev != this.last_seen_appearance_rev {
+                        this.last_seen_appearance_rev = appearance_rev;
+                        this.apply_cross_window_appearance_sync(
+                            shared_motion,
+                            shared_ui_reduce,
+                            shared_configs,
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                })
         });
 
         // Single unified low-frequency control event pump across all sessions (never PTY output!).
@@ -361,6 +502,40 @@ impl PawshWorkbench {
             }
         });
 
+        let mut update_rev_rx = updater.subscribe();
+        let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        sessions.runtime().handle().spawn(async move {
+            while update_rev_rx.changed().await.is_ok() {
+                if upd_tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        let update_window_handle = window.window_handle();
+        let update_watch_task = cx.spawn(async move |this, cx| {
+            loop {
+                let next = std::future::poll_fn(|wcx| upd_rx.poll_recv(wcx)).await;
+                if next.is_none() {
+                    break;
+                }
+                while upd_rx.try_recv().is_ok() {}
+                let still_alive = update_window_handle
+                    .update(cx, |_, _window, cx| {
+                        let _ = this.update(cx, |wb, cx| {
+                            if let Some(ts) = wb.updater.take_pending_last_checked() {
+                                wb.state.config.update.last_checked_epoch_secs = Some(ts);
+                                wb.schedule_debounced_save(cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .is_ok();
+                if !still_alive {
+                    break;
+                }
+            }
+        });
+
         let mut wb = Self {
             state,
             sessions,
@@ -369,24 +544,36 @@ impl PawshWorkbench {
             pane_views: HashMap::new(),
             theme,
             motion,
+            os_reduce_motion,
             system_tone,
             system_accent,
             settings_motion,
+            settings_page_transition,
+            popover_slot,
+            overlay_slot,
+            notice_slot,
+            notice_seq: 0,
+            initial_reveal_duration,
             focus_handle,
             workspace_hub,
             log_runtime,
+            updater,
             active_highlighter,
+            backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
             last_seen_locale_rev: initial_locale_rev,
+            last_seen_appearance_rev: initial_appearance_rev,
             save_debounce_task: None,
             notice_dismiss_task: None,
             profile_refresh_task: None,
             _appearance_sub: appearance_sub,
+            _activation_sub: activation_sub,
             _global_sub: global_sub,
             _control_pump_task: control_pump_task,
             _power_monitor_task: power_monitor_task,
             _power_monitor_guard: power_guard,
             _system_accent_task: system_accent_task,
             _system_accent_watcher: system_accent_watcher,
+            _update_watch_task: update_watch_task,
         };
 
         // Mount and spawn the startup local shell pane immediately.
@@ -468,6 +655,15 @@ impl PawshWorkbench {
         Rc::new(move |action, window, cx| {
             let _ = weak.update(cx, |wb, cx| {
                 wb.handle_core_terminal_action(action, window, cx);
+            });
+        })
+    }
+
+    fn make_update_settings_callback(cx: &Context<Self>) -> CoreUpdateCallback {
+        let weak = cx.weak_entity();
+        Rc::new(move |action, window, cx| {
+            let _ = weak.update(cx, |wb, cx| {
+                wb.handle_core_update_action(action, window, cx);
             });
         })
     }
@@ -644,17 +840,133 @@ impl PawshWorkbench {
     }
 
     /// Recomputes `Arc<ResolvedTheme>` + `MotionPolicy` from active plugins (honoring OS
-    /// `system_tone` and `system_accent` for follow-system appearance), updates the OS window
-    /// backdrop, and pushes the new appearance to every isolated `TerminalPaneView`.
+    /// `system_tone`, `system_accent`, and `os_reduce_motion`), syncs GPUI global motion state,
+    /// updates the OS window backdrop, and pushes the new appearance to every isolated
+    /// `TerminalPaneView`.
     pub fn refresh_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.os_reduce_motion = detect_os_reduce_motion();
         self.theme = self
             .ui_extensions
             .resolve_appearance_for(self.system_tone, self.system_accent);
-        self.motion = self.ui_extensions.resolve_motion_policy();
-        self.settings_motion.sync_policy(&self.motion);
+        self.motion = resolve_workbench_motion_policy(
+            &self.ui_extensions,
+            self.os_reduce_motion,
+            self.state.config.ui.reduce_motion,
+        );
+        cx.set_global(self.motion);
+        cx.set_reduce_motion(self.motion.effective_reduced_motion);
+        self.settings_motion.sync_overlay_policy(&self.motion);
         self.ui_extensions
             .apply_window_surface(window, self.theme.palette.is_light);
         self.push_appearance_to_all_panes(cx);
+        cx.notify();
+    }
+
+    /// Applies cross-window motion & appearance config changes published via [`AppSharedContext`]
+    /// from a sibling window without triggering an echo loop.
+    fn apply_cross_window_appearance_sync(
+        &mut self,
+        shared_motion: Option<MotionPolicy>,
+        shared_ui_reduce: Option<bool>,
+        shared_configs: Vec<(String, toml::Value)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.config.ui.reduce_motion = shared_ui_reduce;
+        for (pid, cfg) in shared_configs {
+            self.state.config.plugins.set_raw(&pid, cfg.clone());
+            self.plugin_host
+                .notify_config_changed(&PluginId::new(pid), &cfg);
+        }
+        self.os_reduce_motion = detect_os_reduce_motion();
+        self.theme = self
+            .ui_extensions
+            .resolve_appearance_for(self.system_tone, self.system_accent);
+        let resolved_motion = resolve_workbench_motion_policy(
+            &self.ui_extensions,
+            self.os_reduce_motion,
+            self.state.config.ui.reduce_motion,
+        );
+        self.motion = shared_motion.unwrap_or(resolved_motion);
+        cx.set_global(self.motion);
+        cx.set_reduce_motion(self.motion.effective_reduced_motion);
+        self.settings_motion.sync_overlay_policy(&self.motion);
+        self.push_appearance_to_all_panes(cx);
+    }
+
+    /// Updates the active Z4 popover and drives its [`PresenceSlot`] enter/exit animation.
+    pub(crate) fn set_active_popover(&mut self, next: Option<OverlayId>, cx: &mut Context<Self>) {
+        self.state.active_popover.clone_from(&next);
+        let now = cx.background_executor().now();
+        self.popover_slot.set_target(next, now, &self.motion);
+        self.sync_pane_scroll_suppression(cx);
+    }
+
+    /// Updates the active Z5 modal overlay and drives its [`PresenceSlot`] enter/exit animation.
+    pub(crate) fn set_active_overlay(&mut self, next: Option<OverlayId>, cx: &mut Context<Self>) {
+        self.state.active_overlay.clone_from(&next);
+        let now = cx.background_executor().now();
+        self.overlay_slot.set_target(next, now, &self.motion);
+        self.sync_pane_scroll_suppression(cx);
+    }
+
+    /// Opens or closes the Preferences modal cleanly via [`PresenceController`].
+    pub(crate) fn set_settings_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.state.settings_open = open;
+        let now = cx.background_executor().now();
+        self.settings_motion.sync_overlay_policy(&self.motion);
+        self.settings_motion.set_open_at(open, now);
+        if open {
+            self.set_active_popover(None, cx);
+            self.set_active_overlay(None, cx);
+            let effective =
+                resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
+                    .to_string();
+            self.settings_page_transition.snap_to(effective);
+        } else {
+            self.state.terminal_ui.font_input_focused = false;
+            self.sync_pane_scroll_suppression(cx);
+        }
+    }
+
+    /// Navigates Preferences to `slug`, opening the modal if closed or playing a directional
+    /// vertical [`PageTransitionController`] transition when already open.
+    pub(crate) fn open_settings_tab(&mut self, slug: String, cx: &mut Context<Self>) {
+        let was_open = self.state.settings_open;
+        let resolved_next = resolve_active_settings_tab(&slug, &self.ui_extensions).to_string();
+        self.state.active_settings_tab = slug;
+        self.state.terminal_ui.font_input_focused = false;
+        self.set_active_popover(None, cx);
+        self.set_active_overlay(None, cx);
+
+        let now = cx.background_executor().now();
+        if was_open {
+            let order = ordered_settings_tabs(&self.ui_extensions);
+            let from_idx = order
+                .iter()
+                .position(|&s| s == self.settings_page_transition.current().as_str())
+                .unwrap_or(0);
+            let to_idx = order
+                .iter()
+                .position(|&s| s == resolved_next.as_str())
+                .unwrap_or(0);
+            let dir = TransitionDirection::from_indices(from_idx, to_idx);
+            self.settings_page_transition
+                .transition_to(resolved_next, dir, &self.motion, now);
+        } else {
+            self.state.settings_open = true;
+            self.settings_motion.sync_overlay_policy(&self.motion);
+            self.settings_motion.set_open_at(true, now);
+            self.settings_page_transition.snap_to(resolved_next);
+        }
+        self.sync_pane_scroll_suppression(cx);
+    }
+
+    /// Dismisses the active session notice toast smoothly via [`PresenceSlot`].
+    pub(crate) fn dismiss_active_notice(&mut self, cx: &mut Context<Self>) {
+        self.state.active_notice = None;
+        self.notice_dismiss_task = None;
+        let now = cx.background_executor().now();
+        self.notice_slot.set_target(None, now, &self.motion);
         cx.notify();
     }
 
@@ -683,7 +995,7 @@ impl PawshWorkbench {
         if !follow.is_empty() {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_appearance_revision(cx);
     }
 
     /// Refreshes the active custom [`RowHighlighter`] and pushes it to all open terminal panes.
@@ -843,14 +1155,11 @@ impl PawshWorkbench {
     /// Opens the guided 4-step OOBE Setup Wizard from Preferences or Command Palette
     /// and applies any saved choices live onto this running workbench window.
     pub fn open_oobe_setup_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.active_popover = None;
-        self.state.active_overlay = None;
+        self.set_active_popover(None, cx);
+        self.set_active_overlay(None, cx);
         if self.state.settings_open {
-            self.state.settings_open = false;
-            self.settings_motion.set_open(false);
-            self.state.terminal_ui.font_input_focused = false;
+            self.set_settings_open(false, cx);
         }
-        self.sync_pane_scroll_suppression(cx);
         cx.notify();
 
         let mut launch = OobeLaunchConfig::from_app_config(&self.state.config, self.system_tone);
@@ -925,9 +1234,12 @@ impl PawshWorkbench {
             let Some(&desired) = result.enabled_plugins.get(plugin_id.as_str()) else {
                 continue;
             };
-            if plugin_id.as_str() == "pawsh.themes" && desired && was_active {
-                // Reload `pawsh.themes` cleanly to pick up updated active/dark/light theme IDs
-                // and newly persisted `themes/<id>.toml` color overrides with zero plugin coupling.
+            if matches!(plugin_id.as_str(), "pawsh.themes" | "pawsh.motion")
+                && desired
+                && was_active
+            {
+                // Reload `pawsh.themes` / `pawsh.motion` cleanly to pick up updated active theme,
+                // newly persisted color overrides, or OOBE motion preset with zero plugin coupling.
                 self.set_plugin_enabled_live(plugin_id.clone(), false, &mut follow, window, cx);
                 self.set_plugin_enabled_live(plugin_id, true, &mut follow, window, cx);
             } else if desired != was_active {
@@ -942,7 +1254,7 @@ impl PawshWorkbench {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
         self.schedule_debounced_save(cx);
-        Self::bump_shared_ui_revision(cx);
+        self.bump_shared_appearance_revision(cx);
         cx.notify();
     }
 
@@ -1039,11 +1351,20 @@ impl PawshWorkbench {
             NoticeLevel::Warning | NoticeLevel::Error => Duration::from_millis(6500),
         };
         let expires_at = Instant::now() + ttl;
+        self.notice_seq = self.notice_seq.saturating_add(1);
+        let toast_item = NoticeToastItem {
+            seq: self.notice_seq,
+            message: notice.message.clone(),
+            level: notice.level,
+        };
         self.state.active_notice = Some(ActiveSessionNotice {
             session_id,
             notice,
             expires_at,
         });
+        let now = cx.background_executor().now();
+        self.notice_slot
+            .set_target(Some(toast_item), now, &self.motion);
         self.notice_dismiss_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ttl).await;
             let _ = this.update(cx, |wb, cx| {
@@ -1053,8 +1374,7 @@ impl PawshWorkbench {
                     .as_ref()
                     .is_some_and(|n| Instant::now() >= n.expires_at)
                 {
-                    wb.state.active_notice = None;
-                    cx.notify();
+                    wb.dismiss_active_notice(cx);
                 }
             });
         }));
@@ -1809,7 +2129,18 @@ impl Render for PawshWorkbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sink = Self::make_action_sink(cx);
         let term_cb = Self::make_terminal_settings_callback(cx);
+        let update_cb = Self::make_update_settings_callback(cx);
+        let update_snap = self.updater.snapshot();
         let reduce_motion = cx.reduce_motion();
+
+        // Advance presence & page-transition controllers for this frame (0 frames when settled or Off).
+        let settings_progress = self
+            .settings_motion
+            .tick_with_cx(window, cx, &self.motion, true);
+        let settings_phase = self.settings_motion.phase();
+        let popover_progress = self.popover_slot.tick_with_cx(window, cx, &self.motion);
+        let overlay_progress = self.overlay_slot.tick_with_cx(window, cx, &self.motion);
+        let notice_progress = self.notice_slot.tick_with_cx(window, cx, &self.motion);
 
         // Build lightweight read-only workspace view once per workbench chrome render.
         let i18n = global_i18n().snapshot();
@@ -1822,6 +2153,15 @@ impl Render for PawshWorkbench {
         let active_settings_tab =
             resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
                 .to_string();
+
+        if settings_phase.is_mounted() {
+            if self.settings_page_transition.current().as_str() != active_settings_tab.as_str() {
+                self.settings_page_transition
+                    .snap_to(active_settings_tab.clone());
+            }
+            self.settings_page_transition
+                .tick_with_cx(window, cx, &self.motion);
+        }
 
         let view = WorkspaceRenderView {
             window_id: self.state.window_id,
@@ -1859,8 +2199,44 @@ impl Render for PawshWorkbench {
             .active_popover
             .as_ref()
             .is_some_and(|p| p.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES);
-        let titlebar =
-            titlebar::render_core_titlebar(&view, &self.ui_extensions, local_profiles_open, &sink);
+        let titlebar_update_badge = match &update_snap.status {
+            UpdateStatus::Available(rel)
+                if !self.state.config.update.is_version_skipped(&rel.version) =>
+            {
+                Some(titlebar::TitlebarUpdateBadge {
+                    label: format!("v{}", rel.version),
+                    ready_to_install: false,
+                    downloading: false,
+                })
+            }
+            UpdateStatus::Downloading {
+                downloaded_bytes,
+                total_bytes,
+                ..
+            } => {
+                let pct = total_bytes.filter(|&t| t > 0).map_or(0, |t| {
+                    ((*downloaded_bytes as f64 / t as f64) * 100.0).round() as u32
+                });
+                Some(titlebar::TitlebarUpdateBadge {
+                    label: format!("{pct}%"),
+                    ready_to_install: false,
+                    downloading: true,
+                })
+            }
+            UpdateStatus::ReadyToInstall(prep) => Some(titlebar::TitlebarUpdateBadge {
+                label: format!("v{}", prep.release.version),
+                ready_to_install: true,
+                downloading: false,
+            }),
+            _ => None,
+        };
+        let titlebar = titlebar::render_core_titlebar(
+            &view,
+            &self.ui_extensions,
+            local_profiles_open,
+            titlebar_update_badge.as_ref(),
+            &sink,
+        );
 
         // 2. Active Plugin Left Sidebars & Right Drawers (0 work when none active)
         let sidebars = self.ui_extensions.render_sidebars(&view, window, &sink);
@@ -1870,7 +2246,7 @@ impl Render for PawshWorkbench {
         let drawer_animating =
             sidebars.iter().any(|s| s.is_animating) || right_drawers.iter().any(|d| d.is_animating);
         for pane in self.pane_views.values() {
-            pane.update(cx, |p, _cx| p.set_sidebar_animating(drawer_animating));
+            pane.update(cx, |p, cx| p.set_sidebar_animating(drawer_animating, cx));
         }
 
         // 3. Top & Bottom Terminal Accessory Bars (e.g. Telemetry, Multi-Window Broadcast)
@@ -1944,7 +2320,7 @@ impl Render for PawshWorkbench {
 
         let workspace_area: AnyElement = if let Some(active_tab) = self.state.active_tab_ref() {
             if let Some(pv) = &active_tab.plugin_view {
-                ui_ext_ref
+                let plugin_el = ui_ext_ref
                     .render_workspace_view_for_plugin(
                         &pv.plugin_id,
                         &pv.view_id,
@@ -1963,7 +2339,12 @@ impl Render for PawshWorkbench {
                             .text_color(self.theme.text_muted)
                             .child(i18n.t("core.plugin_view.unavailable").into_owned())
                             .into_any_element()
-                    })
+                    });
+                div().size_full().child(plugin_el).motion_enter(
+                    ElementId::from(("plugin-tab-reveal", active_tab.id.as_u64())),
+                    &self.motion,
+                    TransitionPreset::Fade,
+                )
             } else {
                 let mut leaf_fn = render_leaf_with_overlays;
                 let layout_el = ui_ext_ref.render_workspace_layout(
@@ -1994,50 +2375,110 @@ impl Render for PawshWorkbench {
             div().size_full().bg(self.theme.term_bg).into_any_element()
         };
 
-        // 5. Core Preferences Floating Centered Modal (never squeezes terminal or overflows tabs!)
-        let settings_modal = self.state.settings_open.then(|| {
+        // 5. Core Preferences Floating Centered Modal (presence-driven enter & click-through exit!)
+        let settings_modal = settings_phase.is_mounted().then(|| {
+            let modal_motion = SettingsModalMotion {
+                presence_phase: settings_phase,
+                presence_progress: settings_progress,
+                page_transition: &self.settings_page_transition,
+            };
             render_core_settings_modal(
                 &active_settings_tab,
+                &modal_motion,
                 &self.state.terminal_ui,
                 &self.state.config.ui,
                 &self.state.config.logging,
                 self.log_runtime.log_dir(),
                 &self.state.local_profiles,
+                &update_snap,
+                &self.state.config.update,
                 &view,
                 &self.ui_extensions,
                 &sink,
                 &term_cb,
+                &update_cb,
             )
         });
 
         // 6. Optional Bottom Status Bar (completely omitted when `pawsh.status_bar` is disabled!)
         let bottom_bar = self.ui_extensions.render_bottom_bar(&view, &sink);
 
-        // 7. Floating Popover & Modal Overlays (0 work when none active)
-        let popover_el = if self
-            .state
-            .active_popover
-            .as_ref()
-            .is_some_and(|id| id.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES)
-        {
-            Some(titlebar::render_local_profiles_popover(
-                &self.state.local_profiles,
-                self.state.effective_default_profile_id(),
-                &view,
-                &sink,
-            ))
-        } else {
-            self.state
-                .active_popover
-                .as_ref()
-                .and_then(|id| self.ui_extensions.render_overlay(id, &view, &sink))
-        };
+        // Publish downsampled blurred workspace snapshot before painting floating modals/popovers/toasts.
+        backdrop_blur::sync_window_backdrop_blur(
+            &mut self.backdrop_blur_cache,
+            &self.theme,
+            self.state.active_tab_ref(),
+            &self.pane_views,
+            !sidebars.is_empty(),
+            !right_drawers.is_empty(),
+            bottom_bar.is_some(),
+            window,
+            cx,
+        );
 
-        let overlay_el = self
-            .state
-            .active_overlay
-            .as_ref()
-            .and_then(|id| self.ui_extensions.render_overlay(id, &view, &sink));
+        // 7. Floating Popover & Modal Overlays via PresenceSlot (smooth click-through exits!)
+        let popover_phase = self.popover_slot.phase();
+        let popover_exiting = self.popover_slot.is_exiting();
+        let popover_el = self.popover_slot.rendered().and_then(|rendered_id| {
+            if rendered_id.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES {
+                Some(titlebar::render_local_profiles_popover(
+                    &self.state.local_profiles,
+                    self.state.effective_default_profile_id(),
+                    (popover_phase, popover_progress),
+                    &view,
+                    &sink,
+                ))
+            } else {
+                self.ui_extensions
+                    .render_overlay(rendered_id, &view, &sink)
+                    .map(|el| {
+                        if popover_exiting {
+                            let p = popover_progress.clamp(0.0, 1.0);
+                            let exit_dy = if self.motion.should_animate_overlay()
+                                && self.motion.page_slide_motion
+                            {
+                                MotionTokens::DEFAULT.slide_sm * (1.0 - p)
+                            } else {
+                                0.0
+                            };
+                            PrepaintMotionElement::new(
+                                div().absolute().inset_0().opacity(p).child(el),
+                                point(px(0.0), px(exit_dy)),
+                                false,
+                            )
+                            .into_any_element()
+                        } else {
+                            el
+                        }
+                    })
+            }
+        });
+
+        let overlay_exiting = self.overlay_slot.is_exiting();
+        let overlay_el = self.overlay_slot.rendered().and_then(|rendered_id| {
+            self.ui_extensions
+                .render_overlay(rendered_id, &view, &sink)
+                .map(|el| {
+                    if overlay_exiting {
+                        let p = overlay_progress.clamp(0.0, 1.0);
+                        let exit_dy = if self.motion.should_animate_overlay()
+                            && self.motion.page_slide_motion
+                        {
+                            MotionTokens::DEFAULT.slide_sm * (1.0 - p)
+                        } else {
+                            0.0
+                        };
+                        PrepaintMotionElement::new(
+                            div().absolute().inset_0().opacity(p).child(el),
+                            point(px(0.0), px(exit_dy)),
+                            false,
+                        )
+                        .into_any_element()
+                    } else {
+                        el
+                    }
+                })
+        });
 
         // 8. Responsive Simultaneous Panel Clamping: guarantee the terminal viewport never
         //    crushes below `min_center_w` even when SSH sidebar + SFTP right drawer are both open.
@@ -2085,75 +2526,154 @@ impl Render for PawshWorkbench {
             .relative()
             .child(workspace_area);
 
-        // Subtle non-blocking seamless reconnect / session notice pill (Feature 13).
+        // Subtle non-blocking seamless reconnect / session notice toast (Feature 13).
         // Anchored top-right inside the workspace viewport (clear of Telemetry top bar,
         // Broadcast bottom bar, bottom-right Env/SCP badges, and right scrollbar).
-        if let Some(active_notice) = &self.state.active_notice {
-            let notice = &active_notice.notice;
-            let accent_rgb = match notice.level {
-                NoticeLevel::Info => self.theme.palette.colors.accent,
-                NoticeLevel::Success => self.theme.palette.colors.success,
-                NoticeLevel::Warning => self.theme.palette.colors.warning,
-                NoticeLevel::Error => self.theme.palette.colors.danger,
+        if let Some(notice_item) = self.notice_slot.rendered().cloned() {
+            let notice_phase = self.notice_slot.phase();
+            let notice_exiting = self.notice_slot.is_exiting();
+            let (tone, icon) = match notice_item.level {
+                NoticeLevel::Info => (Tone::Accent, IconName::Wifi),
+                NoticeLevel::Success => (Tone::Success, IconName::Check),
+                NoticeLevel::Warning => (Tone::Warning, IconName::ShieldAlert),
+                NoticeLevel::Error => (Tone::Danger, IconName::ShieldAlert),
             };
             let weak_dismiss = cx.weak_entity();
+            let mut toast = Toast::new(
+                ElementId::from(("pawsh-session-notice-toast", notice_item.seq)),
+                notice_item.message,
+                &self.theme.components,
+            )
+            .tone(tone)
+            .icon(icon)
+            .close_icon(IconName::Close)
+            .dismiss_tooltip(i18n.t("core.tooltip.dismiss").into_owned())
+            .presence(notice_phase, notice_progress)
+            .motion(self.motion);
+            if !notice_exiting {
+                toast = toast.on_dismiss(move |_window, cx| {
+                    let _ = weak_dismiss.update(cx, |wb, cx| {
+                        wb.dismiss_active_notice(cx);
+                    });
+                });
+            }
+            let mut toast_anchor = div().absolute().top(px(12.0)).right(px(18.0)).child(toast);
+            if !notice_exiting {
+                toast_anchor =
+                    toast_anchor.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            }
+            viewport_box = viewport_box.child(toast_anchor);
+        } else if let Some(release) = update_snap.should_show_toast(&self.state.config.update) {
+            let accent_rgb = self.theme.palette.colors.accent;
+            let open_sink = sink.clone();
+            let weak_dismiss = cx.weak_entity();
+            let dismiss_ver = release.version.clone();
+            let toast_msg = i18n.t_args(
+                "core.updates.toast_message",
+                &[("version", &release.version)],
+            );
+            let update_btn_label = i18n.t("core.updates.toast_action").into_owned();
+            let update_toast = div()
+                .id("pawsh-update-toast")
+                .relative()
+                .overflow_hidden()
+                .max_w(px(360.0))
+                .px(px(11.0))
+                .py(px(7.0))
+                .rounded(px(8.0))
+                .when(!self.theme.components.acrylic_blur, |d| {
+                    d.bg(self.theme.popover_bg)
+                })
+                .border_1()
+                .border_color(rgb_to_hsla(accent_rgb, 0.55))
+                .shadow(overlay_shadow(&self.theme))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    AcrylicBackdrop::new(
+                        AcrylicSurfaceKind::FloatingPopover,
+                        self.theme.popover_bg,
+                        &self.theme.components,
+                    )
+                    .radius(8.0),
+                )
+                .child(render_icon(
+                    IconName::Download,
+                    ICON_SM,
+                    rgb_to_hsla(accent_rgb, 1.0),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.5))
+                        .text_color(self.theme.text)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(toast_msg),
+                )
+                .child(
+                    div()
+                        .id("pawsh-update-toast-open")
+                        .flex_shrink_0()
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
+                        .bg(self.theme.accent_subtle_bg)
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(self.theme.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb_to_hsla(accent_rgb, 0.24)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            open_sink(
+                                HostAction::OpenSettingsTab(TAB_ABOUT.to_string()),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(update_btn_label),
+                )
+                .child(
+                    div()
+                        .id("pawsh-update-toast-dismiss")
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded(px(4.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .tooltip(TooltipView::for_text(
+                            i18n.t("core.tooltip.dismiss").into_owned(),
+                            &self.theme.components,
+                            self.motion,
+                        ))
+                        .hover(|s| s.bg(self.theme.control_hover_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _window, cx| {
+                            let _ = weak_dismiss.update(cx, |wb, cx| {
+                                wb.updater.dismiss_banner_for(&dismiss_ver);
+                                cx.notify();
+                            });
+                        })
+                        .child(render_icon(IconName::Close, ICON_SM, self.theme.text_muted)),
+                )
+                .motion_enter(
+                    "pawsh-update-toast-enter",
+                    &self.motion,
+                    TransitionPreset::ToastEnter,
+                );
             viewport_box = viewport_box.child(
                 div()
-                    .id("pawsh-session-notice-toast")
                     .absolute()
                     .top(px(12.0))
                     .right(px(18.0))
-                    .max_w(px(360.0))
-                    .px(px(11.0))
-                    .py(px(7.0))
-                    .rounded(px(8.0))
-                    .bg(self.theme.popover_bg)
-                    .border_1()
-                    .border_color(rgb_to_hsla(accent_rgb, 0.55))
-                    .shadow(overlay_shadow(&self.theme))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .w(px(7.0))
-                            .h(px(7.0))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(rgb_to_hsla(accent_rgb, 1.0)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(11.5))
-                            .text_color(self.theme.text)
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(notice.message.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("pawsh-notice-dismiss")
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .rounded(px(4.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(self.theme.control_hover_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, _window, cx| {
-                                let _ = weak_dismiss.update(cx, |wb, cx| {
-                                    wb.state.active_notice = None;
-                                    cx.notify();
-                                });
-                            })
-                            .child(render_icon(IconName::Close, ICON_SM, self.theme.text_muted)),
-                    ),
+                    .child(update_toast),
             );
         }
 
@@ -2209,6 +2729,7 @@ impl Render for PawshWorkbench {
         }
 
         // Root window container with Core + dynamic plugin GPUI action bindings
+        let opaque_mode = self.theme.surface_style.backdrop_mode == BackdropMode::Opaque;
         let mut root = div()
             .id("pawsh-root")
             .track_focus(&self.focus_handle)
@@ -2217,7 +2738,7 @@ impl Render for PawshWorkbench {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(self.theme.window_bg)
+            .when(opaque_mode, |d| d.bg(self.theme.window_bg))
             .text_color(self.theme.text)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::act_quit))
@@ -2352,28 +2873,394 @@ impl Render for PawshWorkbench {
         }
 
         if let Some(pop) = popover_el {
-            let dismiss_left_sink = sink.clone();
-            let dismiss_right_sink = sink.clone();
-            root = root.child(
-                div()
-                    .id("pawsh-popover-layer")
-                    .absolute()
-                    .inset_0()
+            let mut pop_layer = div()
+                .id("pawsh-popover-layer")
+                .absolute()
+                .inset_0()
+                .child(pop);
+            if !popover_exiting {
+                let dismiss_left_sink = sink.clone();
+                let dismiss_right_sink = sink.clone();
+                pop_layer = pop_layer
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         dismiss_left_sink(HostAction::ClosePopover, window, cx);
                     })
                     .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                         dismiss_right_sink(HostAction::ClosePopover, window, cx);
                     })
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .child(pop),
-            );
+                    .on_scroll(|_, _, cx| cx.stop_propagation());
+            }
+            root = root.child(pop_layer);
         }
 
         if let Some(modal) = overlay_el {
             root = root.child(modal);
         }
 
-        root.children(render_client_resize_handles(window))
+        let assembled = root.children(render_client_resize_handles(window));
+        if let Some(reveal_dur) = self.initial_reveal_duration {
+            let anim = self
+                .motion
+                .build_animation(reveal_dur, self.motion.panel_easing);
+            assembled
+                .with_animation("pawsh-workbench-initial-reveal", anim, |el, t| {
+                    el.opacity(t.clamp(0.0, 1.0))
+                })
+                .into_any_element()
+        } else {
+            assembled.into_any_element()
+        }
+    }
+}
+
+#[cfg(test)]
+mod motion_policy_tests {
+    use super::*;
+    use pawsh_plugin_api::PluginCapabilities;
+    use pawsh_ui::UiPlugin;
+
+    struct StubMotionPlugin;
+
+    impl UiPlugin for StubMotionPlugin {
+        fn id(&self) -> PluginId {
+            PluginId::new("pawsh.motion.stub")
+        }
+
+        fn capabilities(&self) -> PluginCapabilities {
+            PluginCapabilities::MOTION_EFFECTS
+        }
+
+        fn provide_motion_policy(&self) -> Option<MotionPolicy> {
+            Some(MotionPolicy::balanced())
+        }
+
+        fn provide_motion_policy_for(&self, os_reduce_motion: bool) -> Option<MotionPolicy> {
+            if os_reduce_motion {
+                Some(MotionPolicy::instant())
+            } else {
+                Some(MotionPolicy::balanced())
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_workbench_motion_policy_honors_core_override_and_no_plugin_fallback() {
+        // Without any motion plugin (pure Core / --no-default-features), always resolves instant.
+        let empty = UiExtensionRegistry::new();
+        assert_eq!(
+            resolve_workbench_motion_policy(&empty, false, None),
+            MotionPolicy::instant()
+        );
+        assert_eq!(
+            resolve_workbench_motion_policy(&empty, false, Some(false)),
+            MotionPolicy::instant()
+        );
+        assert_eq!(
+            resolve_workbench_motion_policy(&empty, true, Some(true)),
+            MotionPolicy::instant()
+        );
+
+        // Verify StubMotionPlugin honors os_reduce_motion directly.
+        let stub = StubMotionPlugin;
+        assert!(stub.provide_motion_policy_for(false).unwrap().enabled);
+        assert!(!stub.provide_motion_policy_for(true).unwrap().enabled);
+    }
+
+    struct AppChromeHarnessView {
+        policy: MotionPolicy,
+        theme: Arc<ResolvedTheme>,
+        ui_ext: UiExtensionRegistry,
+        settings_motion: PresenceController,
+        settings_pages: PageTransitionController<String>,
+        popover_slot: PresenceSlot<OverlayId>,
+        notice_slot: PresenceSlot<NoticeToastItem>,
+        active_tab: String,
+    }
+
+    impl Render for AppChromeHarnessView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let settings_progress =
+                self.settings_motion
+                    .tick_with_cx(window, cx, &self.policy, true);
+            let settings_phase = self.settings_motion.phase();
+            if settings_phase.is_mounted() {
+                self.settings_pages.tick_with_cx(window, cx, &self.policy);
+            }
+            let popover_progress = self.popover_slot.tick_with_cx(window, cx, &self.policy);
+            let notice_progress = self.notice_slot.tick_with_cx(window, cx, &self.policy);
+
+            let i18n = global_i18n().snapshot();
+            let term_settings = pawsh_config::TerminalSettings::default();
+            let ui_settings = pawsh_config::UiSettings::default();
+            let log_config = pawsh_config::LogConfig::default();
+            let update_settings = pawsh_config::UpdateSettings::default();
+            let update_snap = crate::updater::UpdateSnapshot {
+                current_version: env!("CARGO_PKG_VERSION").to_string(),
+                platform: crate::updater::RuntimePlatform::current(),
+                install_kind: crate::updater::InstallKind::Development,
+                repo: String::new(),
+                releases_url: String::new(),
+                status: UpdateStatus::Idle,
+                banner_dismissed_version: None,
+            };
+            let term_ui = crate::core_settings::CoreTerminalUiState::default();
+            let catalog = pawsh_term::LocalProfileCatalog::default();
+            let commands = pawsh_plugin_api::CommandRegistry::new();
+            let services = pawsh_plugin_api::ServiceRegistry::new();
+            let tab_id = TabId::new();
+            let tabs = vec![pawsh_ui::TabSummary {
+                id: tab_id,
+                title: "Shell".to_string(),
+                transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+                icon_path: None,
+                color_tag: None,
+                connection_state: ConnectionState::Connected,
+                pane_count: 1,
+                is_active: true,
+            }];
+            let view = WorkspaceRenderView {
+                window_id: pawsh_core::WindowId::new(),
+                theme: &self.theme,
+                motion: &self.policy,
+                i18n: &i18n,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &term_settings,
+                tabs: &tabs,
+                active_tab: tab_id,
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: window.viewport_size(),
+                active_overlay: None,
+                active_popover: self.popover_slot.target(),
+                settings_open: self.settings_motion.target_open(),
+                active_settings_tab: Some(self.active_tab.as_str()),
+                reduce_motion: cx.reduce_motion(),
+                commands: &commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            };
+            let sink = host_action_sink(|_, _, _| {});
+            let term_cb: CoreTerminalCallback = Rc::new(|_, _, _| {});
+            let upd_cb: CoreUpdateCallback = Rc::new(|_, _, _| {});
+
+            let mut root = div().size_full().relative().flex().flex_col().child(
+                titlebar::render_core_titlebar(
+                    &view,
+                    &self.ui_ext,
+                    self.popover_slot.target().is_some(),
+                    None,
+                    &sink,
+                ),
+            );
+
+            if settings_phase.is_mounted() {
+                let modal_motion = SettingsModalMotion {
+                    presence_phase: settings_phase,
+                    presence_progress: settings_progress,
+                    page_transition: &self.settings_pages,
+                };
+                root = root.child(render_core_settings_modal(
+                    &self.active_tab,
+                    &modal_motion,
+                    &term_ui,
+                    &ui_settings,
+                    &log_config,
+                    std::path::Path::new("."),
+                    &catalog,
+                    &update_snap,
+                    &update_settings,
+                    &view,
+                    &self.ui_ext,
+                    &sink,
+                    &term_cb,
+                    &upd_cb,
+                ));
+            }
+
+            if self.popover_slot.rendered().is_some() {
+                root = root.child(titlebar::render_local_profiles_popover(
+                    &catalog,
+                    None,
+                    (self.popover_slot.phase(), popover_progress),
+                    &view,
+                    &sink,
+                ));
+            }
+
+            if let Some(item) = self.notice_slot.rendered().cloned() {
+                root = root.child(
+                    Toast::new(
+                        ElementId::from(("test-notice", item.seq)),
+                        item.message,
+                        &self.theme.components,
+                    )
+                    .tone(Tone::Success)
+                    .presence(self.notice_slot.phase(), notice_progress)
+                    .motion(self.policy),
+                );
+            }
+
+            root
+        }
+    }
+
+    #[gpui::test]
+    fn app_chrome_settings_popover_and_toast_animate_and_snap_cleanly_across_policies(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // 1. Ultra policy: modal enter/exit, vertical page transition, popover & toast slots work.
+        let ultra = MotionPolicy::ultra();
+        cx.update(|cx| {
+            cx.set_global(ultra);
+            cx.set_reduce_motion(false);
+        });
+        let win = cx.open_window(size(px(960.0), px(640.0)), move |_, _| {
+            AppChromeHarnessView {
+                policy: ultra,
+                theme: ResolvedTheme::core_default(),
+                ui_ext: UiExtensionRegistry::new(),
+                settings_motion: PresenceController::for_overlay(false, &ultra),
+                settings_pages: PageTransitionController::new(
+                    crate::core_settings::TAB_TERMINAL.to_string(),
+                ),
+                popover_slot: PresenceSlot::new(&ultra),
+                notice_slot: PresenceSlot::new(&ultra),
+                active_tab: crate::core_settings::TAB_TERMINAL.to_string(),
+            }
+        });
+        cx.run_until_parked();
+
+        // Open Settings modal, switch tab Terminal -> Plugins, open Local Profiles popover, show Toast.
+        win.update(cx, |v, _, cx| {
+            let now = cx.background_executor().now();
+            v.settings_motion.set_open_at(true, now);
+            v.active_tab = crate::core_settings::TAB_PLUGINS.to_string();
+            v.settings_pages.transition_to(
+                v.active_tab.clone(),
+                TransitionDirection::Forward,
+                &v.policy,
+                now,
+            );
+            v.popover_slot.set_target(
+                Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                now,
+                &v.policy,
+            );
+            v.notice_slot.set_target(
+                Some(NoticeToastItem {
+                    seq: 1,
+                    message: "Reconnected".to_string(),
+                    level: NoticeLevel::Success,
+                }),
+                now,
+                &v.policy,
+            );
+            cx.notify();
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // Advance time until settled.
+        for _ in 0..40 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        win.update(cx, |v, _, _| {
+            assert_eq!(
+                v.settings_motion.phase(),
+                pawsh_motion::PresencePhase::Entered
+            );
+            assert!(!v.settings_pages.is_transitioning());
+            assert!(v.popover_slot.rendered().is_some());
+            assert!(v.notice_slot.rendered().is_some());
+        })
+        .unwrap();
+
+        // Close Settings, Popover, and Toast -> remain mounted while exiting, then unmount cleanly!
+        win.update(cx, |v, _, cx| {
+            let now = cx.background_executor().now();
+            v.settings_motion.set_open_at(false, now);
+            v.popover_slot.set_target(None, now, &v.policy);
+            v.notice_slot.set_target(None, now, &v.policy);
+            cx.notify();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        win.update(cx, |v, _, _| {
+            assert!(v.settings_motion.phase().is_exiting());
+            assert!(v.popover_slot.is_exiting());
+            assert!(v.notice_slot.is_exiting());
+        })
+        .unwrap();
+
+        for _ in 0..45 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        win.update(cx, |v, _, _| {
+            assert!(!v.settings_motion.phase().is_mounted());
+            assert!(v.popover_slot.rendered().is_none());
+            assert!(v.notice_slot.rendered().is_none());
+        })
+        .unwrap();
+
+        // 2. Off / Instant policy: immediate snaps with zero animation frames!
+        let off = MotionPolicy::instant();
+        cx.update(|cx| {
+            cx.set_global(off);
+            cx.set_reduce_motion(true);
+        });
+        let off_win = cx.open_window(size(px(960.0), px(640.0)), move |_, _| {
+            AppChromeHarnessView {
+                policy: off,
+                theme: ResolvedTheme::core_default(),
+                ui_ext: UiExtensionRegistry::new(),
+                settings_motion: PresenceController::for_overlay(false, &off),
+                settings_pages: PageTransitionController::new(
+                    crate::core_settings::TAB_TERMINAL.to_string(),
+                ),
+                popover_slot: PresenceSlot::new(&off),
+                notice_slot: PresenceSlot::new(&off),
+                active_tab: crate::core_settings::TAB_TERMINAL.to_string(),
+            }
+        });
+        cx.run_until_parked();
+
+        off_win
+            .update(cx, |v, _, cx| {
+                let now = cx.background_executor().now();
+                v.settings_motion.set_open_at(true, now);
+                v.popover_slot.set_target(
+                    Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                    now,
+                    &v.policy,
+                );
+                v.notice_slot.set_target(
+                    Some(NoticeToastItem {
+                        seq: 2,
+                        message: "Instant".to_string(),
+                        level: NoticeLevel::Info,
+                    }),
+                    now,
+                    &v.policy,
+                );
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let off_frames = off_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert_eq!(off_frames, 0, "Off policy must schedule 0 animation frames");
     }
 }

@@ -5,6 +5,7 @@
 use pawsh_app::bootstrap::create_builtin_plugins;
 use pawsh_app::cli::parse_cli_args;
 use pawsh_app::workbench::actions::{CORE_OWNER_ID, register_core_commands};
+use pawsh_app::workbench::resolve_workbench_motion_policy;
 use pawsh_app::workbench::state::{CoreSessionMeta, CoreState, layout_leaves};
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{
@@ -65,6 +66,22 @@ fn core_only_mode_has_zero_plugin_overhead_and_preserves_sessions() {
     assert_eq!(
         motion.cursor_tick_interval,
         MotionPolicy::instant().cursor_tick_interval
+    );
+    assert_eq!(
+        ui_ext.resolve_motion_policy_for(false),
+        MotionPolicy::instant()
+    );
+    assert_eq!(
+        ui_ext.resolve_motion_policy_for(true),
+        MotionPolicy::instant()
+    );
+    assert_eq!(
+        resolve_workbench_motion_policy(&ui_ext, false, None),
+        MotionPolicy::instant()
+    );
+    assert_eq!(
+        resolve_workbench_motion_policy(&ui_ext, false, Some(false)),
+        MotionPolicy::instant()
     );
 
     // Core CLI `--no-plugins` / `--safe-mode` parsing.
@@ -253,6 +270,7 @@ username = "deploy"
 ))]
 mod full_plugin_suite {
     use super::*;
+    use pawsh_app::core_settings::{SettingsNavGroup, classify_settings_tab_group};
     use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER};
     use pawsh_app::session_manager::create_shared_io_runtime;
     use pawsh_app::terminal_pane::prep::CachedRowVisual;
@@ -362,6 +380,13 @@ mod full_plugin_suite {
                 .iter()
                 .any(|u| u.id().as_str() == "pawsh.window_effects" && u.settings_tabs().len() == 1)
         );
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.motion"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "motion"
+                && classify_settings_tab_group(&u.settings_tabs()[0])
+                    == SettingsNavGroup::Appearance
+        }));
         assert!(
             ui_plugins
                 .iter()
@@ -385,6 +410,8 @@ mod full_plugin_suite {
             "--theme",
             "--backdrop",
             "--opacity",
+            "--reduce-motion",
+            "--motion-preset",
             "--open-sidebar",
             "--no-sidebar",
             "--open-quick-connect",
@@ -919,5 +946,81 @@ mod full_plugin_suite {
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn motion_plugin_contributes_settings_tab_cli_flags_and_instant_fallback() {
+        let root = temp_config_dir("motion-integration");
+        let (motion_domain, motion_ui) = pawsh_plugin_motion::create_plugin();
+
+        let mut host = PluginHost::new();
+        host.register(motion_domain)
+            .expect("register pawsh.motion domain plugin");
+
+        // Verify CLI flags registered at init().
+        let flags: Vec<&str> = host.cli_flags().iter().map(|f| f.flag).collect();
+        assert!(flags.contains(&"--reduce-motion"));
+        assert!(flags.contains(&"--motion-preset"));
+
+        let parsed = parse_cli_args(
+            ["--motion-preset", "low_end", "--reduce-motion"],
+            host.cli_flags(),
+        );
+        assert!(
+            parsed
+                .plugin_flags
+                .iter()
+                .any(|(f, v)| f == "--motion-preset" && v.as_deref() == Some("low_end"))
+        );
+        assert!(
+            parsed
+                .plugin_flags
+                .iter()
+                .any(|(f, _)| f == "--reduce-motion")
+        );
+
+        // Verify `"motion"` settings tab metadata & Appearance group classification.
+        let tabs = motion_ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, "motion");
+        assert_eq!(
+            classify_settings_tab_group(&tabs[0]),
+            SettingsNavGroup::Appearance
+        );
+
+        // Activate domain plugin and verify OS reduce-motion-aware policy resolution.
+        host.activate_configured(&PluginsConfig::default(), &root);
+        let active_policy = motion_ui
+            .provide_motion_policy_for(false)
+            .expect("active motion plugin provides MotionPolicy");
+        assert!(active_policy.enabled);
+        assert!(!active_policy.effective_reduced_motion);
+
+        let os_reduced_policy = motion_ui
+            .provide_motion_policy_for(true)
+            .expect("FollowSystem + OS reduce_motion resolves policy");
+        assert!(!os_reduced_policy.enabled);
+        assert!(os_reduced_policy.effective_reduced_motion);
+
+        // When `pawsh.motion` is deactivated / not active in UiExtensionRegistry, fallback is instant.
+        host.deactivate_plugin(&PluginId::new("pawsh.motion"))
+            .expect("deactivate motion plugin");
+        assert!(
+            host.commands()
+                .all()
+                .iter()
+                .all(|c| c.owner.as_str() != "pawsh.motion")
+        );
+        let empty_ui = UiExtensionRegistry::new();
+        assert_eq!(
+            empty_ui.resolve_motion_policy_for(false),
+            MotionPolicy::instant()
+        );
+        assert_eq!(
+            resolve_workbench_motion_policy(&empty_ui, false, None),
+            MotionPolicy::instant()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

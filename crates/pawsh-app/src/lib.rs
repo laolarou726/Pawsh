@@ -13,5 +13,6 @@ pub mod oobe;
 pub mod power_monitor;
 pub mod session_manager;
 pub mod terminal_pane;
+pub mod updater;
 pub mod workbench;
 pub mod workspace_hub;

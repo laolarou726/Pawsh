@@ -14,9 +14,10 @@ use gpui::{
     MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
     WeakEntity, Window, WindowControlArea, div, px, rgba,
 };
-use pawsh_core::{PluginId, SessionId, global_i18n};
+use pawsh_core::{BackdropMode, PluginId, SessionId, global_i18n};
+use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset};
 use pawsh_plugin_api::HostAction;
-use pawsh_ui::host_action_sink;
+use pawsh_ui::components::TooltipView;
 use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, IconName, render_icon};
 #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 use pawsh_ui::theme_runtime::rgb_to_hsla;
@@ -26,8 +27,10 @@ use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 #[cfg(not(target_os = "macos"))]
 use pawsh_ui::window_chrome::NON_MACOS_LEFT_BRAND_INSET;
 use pawsh_ui::window_chrome::{
-    TITLEBAR_HEIGHT, handle_titlebar_drag_mouse_down, render_client_resize_handles,
+    TITLEBAR_HEIGHT, apply_surface_backdrop, handle_titlebar_drag_mouse_down,
+    render_client_resize_handles,
 };
+use pawsh_ui::{AcrylicBackdrop, AcrylicSurfaceKind, WhenExt, host_action_sink};
 
 /// Standalone window mounting a plugin's `UiPlugin::render_workspace_view` full-bleed.
 pub struct PluginWindowView {
@@ -36,6 +39,7 @@ pub struct PluginWindowView {
     view_id: String,
     title: String,
     bound_session: Option<SessionId>,
+    last_backdrop: Option<BackdropMode>,
     focus_handle: FocusHandle,
     _global_sub: Subscription,
     _owner_sub: Option<Subscription>,
@@ -67,6 +71,7 @@ impl PluginWindowView {
             view_id,
             title,
             bound_session,
+            last_backdrop: None,
             focus_handle,
             _global_sub: global_sub,
             _owner_sub: owner_sub,
@@ -164,13 +169,21 @@ impl Render for PluginWindowView {
                 },
             );
 
+        let mode = theme.surface_style.backdrop_mode;
+        if self.last_backdrop != Some(mode) {
+            apply_surface_backdrop(window, &theme.surface_style, theme.palette.is_light);
+            self.last_backdrop = Some(mode);
+        }
+
         let glass = GlassTokens::from_theme(&theme);
-        let titlebar = render_standalone_titlebar(&self.title, &theme, &glass);
+        let policy = MotionPolicy::from_cx(cx);
+        let titlebar = render_standalone_titlebar(&self.title, &theme, &glass, policy);
 
         let body = content.unwrap_or_else(|| {
             let msg = global_i18n().t("core.plugin_view.unavailable").into_owned();
             div()
                 .size_full()
+                .bg(theme.window_bg)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -179,6 +192,11 @@ impl Render for PluginWindowView {
                 .child(msg)
                 .into_any_element()
         });
+        let revealed_body = div().size_full().child(body).motion_enter(
+            "plugin-window-reveal",
+            &policy,
+            TransitionPreset::Fade,
+        );
 
         div()
             .id("pawsh-plugin-window-root")
@@ -188,7 +206,7 @@ impl Render for PluginWindowView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(theme.window_bg)
+            .when(mode == BackdropMode::Opaque, |d| d.bg(theme.window_bg))
             .text_color(theme.text)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::act_paste))
@@ -200,7 +218,7 @@ impl Render for PluginWindowView {
                     .min_h(px(0.0))
                     .w_full()
                     .overflow_hidden()
-                    .child(body),
+                    .child(revealed_body),
             )
             .children(render_client_resize_handles(window))
     }
@@ -210,9 +228,13 @@ fn render_standalone_titlebar(
     title: &str,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
+    policy: MotionPolicy,
 ) -> AnyElement {
+    let i18n = global_i18n().snapshot();
+    let _ = (&i18n, policy);
     let mut bar = div()
         .id("plugin-win-titlebar")
+        .relative()
         .h(px(TITLEBAR_HEIGHT))
         .w_full()
         .overflow_hidden()
@@ -224,7 +246,12 @@ fn render_standalone_titlebar(
         .border_color(glass.divider)
         .on_mouse_down(MouseButton::Left, |ev, window, _| {
             handle_titlebar_drag_mouse_down(ev, window);
-        });
+        })
+        .child(AcrylicBackdrop::new(
+            AcrylicSurfaceKind::DockedPanel,
+            glass.titlebar_bg,
+            &theme.components,
+        ));
 
     #[cfg(target_os = "macos")]
     {
@@ -309,6 +336,11 @@ fn render_standalone_titlebar(
                         .justify_center()
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Min)
+                        .tooltip(TooltipView::for_text(
+                            i18n.t("core.tooltip.minimize").into_owned(),
+                            &theme.components,
+                            policy,
+                        ))
                         .hover(move |s| s.bg(hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.minimize_window())
@@ -324,6 +356,11 @@ fn render_standalone_titlebar(
                         .justify_center()
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Max)
+                        .tooltip(TooltipView::for_text(
+                            i18n.t("core.tooltip.maximize").into_owned(),
+                            &theme.components,
+                            policy,
+                        ))
                         .hover(move |s| s.bg(hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.zoom_window())
@@ -340,6 +377,11 @@ fn render_standalone_titlebar(
                         .justify_center()
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Close)
+                        .tooltip(TooltipView::for_text(
+                            i18n.t("core.tooltip.close_window").into_owned(),
+                            &theme.components,
+                            policy,
+                        ))
                         .hover(move |s| s.bg(close_hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.remove_window())
@@ -388,6 +430,11 @@ fn render_standalone_titlebar(
                         .justify_center()
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Min)
+                        .tooltip(TooltipView::for_text(
+                            i18n.t("core.tooltip.minimize").into_owned(),
+                            &theme.components,
+                            policy,
+                        ))
                         .hover(move |s| s.bg(hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.minimize_window())
@@ -404,6 +451,11 @@ fn render_standalone_titlebar(
                         .justify_center()
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Max)
+                        .tooltip(TooltipView::for_text(
+                            i18n.t("core.tooltip.maximize").into_owned(),
+                            &theme.components,
+                            policy,
+                        ))
                         .hover(move |s| s.bg(hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.zoom_window())
@@ -421,6 +473,11 @@ fn render_standalone_titlebar(
                         .justify_center()
                         .cursor_pointer()
                         .window_control_area(WindowControlArea::Close)
+                        .tooltip(TooltipView::for_text(
+                            i18n.t("core.tooltip.close_window").into_owned(),
+                            &theme.components,
+                            policy,
+                        ))
                         .hover(move |s| s.bg(close_hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.remove_window())

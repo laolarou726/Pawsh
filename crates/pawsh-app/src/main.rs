@@ -4,6 +4,8 @@
 //! [`pawsh_app::bootstrap`], parses Core + plugin CLI flags, registers SVG assets,
 //! opens the GPUI 0.3 window (`app_id: "pawsh"`), and mounts [`PawshWorkbench`].
 
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
+
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, QuitMode, WindowBackgroundAppearance, px, size,
 };
@@ -13,13 +15,16 @@ use pawsh_app::i18n::init_app_i18n;
 use pawsh_app::logging_init::LogRuntime;
 use pawsh_app::oobe::{OobeFinishCallback, OobeLaunchConfig, open_oobe_window_async};
 use pawsh_app::session_manager::create_shared_io_runtime;
+use pawsh_app::updater::UpdateManager;
 use pawsh_app::workbench::PawshWorkbench;
 use pawsh_app::workspace_hub::{AppSharedContext, WorkspaceHubState};
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{BackdropMode, ThemeTone};
+use pawsh_motion::{MotionPolicy, detect_os_reduce_motion};
 use pawsh_plugin_api::{AsyncRuntimeService, PluginHost, WorkspaceHub};
 use pawsh_ui::window_chrome::{gpui_background_appearance, pawsh_window_options};
 use pawsh_ui::{PawshAssets, UiExtensionRegistry};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Determines the initial OS window background appearance before the window is created
@@ -141,6 +146,27 @@ fn spawn_main_workbench_window(
     cx.activate(true);
 }
 
+#[cfg(target_os = "windows")]
+fn attach_parent_console_if_needed() {
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> isize;
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+
+    // SAFETY: `GetStdHandle` and `AttachConsole` accept scalar parameters and do not borrow
+    // Rust memory; we only attach when stdout has no valid redirected or inherited handle.
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        if handle == 0 || handle == -1 {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
     let config_store = ConfigStore::default_location();
     let config = config_store.load_config_or_default();
@@ -150,6 +176,7 @@ fn main() {
 
     // 2. Initialize non-blocking rotating file logging runtime (kept alive until exit).
     let log_runtime = LogRuntime::init(&config.logging, config_store.root_dir());
+    LogRuntime::install_panic_hook(&log_runtime);
 
     // 3. Build shared multi-window I/O runtime & cross-window WorkspaceHub service.
     let shared_runtime =
@@ -179,10 +206,39 @@ fn main() {
 
     let cli_opts = parse_cli_args(std::env::args().skip(1), plugin_host.cli_flags());
     if cli_opts.show_help {
-        print!("{}", format_help(plugin_host.cli_flags()));
+        use std::io::Write as _;
+
+        #[cfg(target_os = "windows")]
+        attach_parent_console_if_needed();
+
+        let help = format_help(plugin_host.cli_flags());
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(help.as_bytes());
+        let _ = stdout.flush();
         log_runtime.flush();
         std::process::exit(0);
     }
+    if cli_opts.show_version {
+        use std::io::Write as _;
+
+        #[cfg(target_os = "windows")]
+        attach_parent_console_if_needed();
+
+        let ver = format!("pawsh {}\n", env!("CARGO_PKG_VERSION"));
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(ver.as_bytes());
+        let _ = stdout.flush();
+        log_runtime.flush();
+        std::process::exit(0);
+    }
+
+    let updater = UpdateManager::new(
+        Arc::clone(&shared_runtime),
+        config_store.root_dir(),
+        &config.update,
+        cli_opts.no_update_check,
+    );
+    updater.start_background_scheduler();
 
     let assets = PawshAssets::new();
     assets.register_plugin_assets(plugin_host.svg_assets());
@@ -200,12 +256,22 @@ fn main() {
         .with_assets(assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
+            let startup_os_reduce = detect_os_reduce_motion();
+            let startup_reduce = config.ui.reduce_motion.unwrap_or(startup_os_reduce);
+            cx.set_global(MotionPolicy::instant());
+            cx.set_reduce_motion(startup_reduce);
+
             cx.set_global(AppSharedContext {
                 revision: 1,
                 locale_revision: 1,
+                appearance_revision: 1,
+                shared_motion_policy: None,
+                ui_reduce_motion: config.ui.reduce_motion,
+                shared_plugin_configs: HashMap::new(),
                 runtime: shared_runtime,
                 workspace_hub,
                 log_runtime,
+                updater,
                 config_store: shared_config_store,
                 cli_opts: shared_cli_opts,
             });
