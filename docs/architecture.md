@@ -33,13 +33,29 @@ Layer 1 (Core Runtime, Config & Plugin Contracts — Zero UI)
         russh 0.66 async SshTransport (bounded streams), ~/.ssh/config loader,
         ~/.ssh/known_hosts verification, SshPromptBroker, SSH domain types
 
-Layer 2 (Shared GPUI 0.3 Primitives & UI Extension Contracts)
-  └── crates/pawsh-ui             ──► pawsh-core, pawsh-config, pawsh-plugin-api, gpui
-        ResolvedTheme (O(1) [Hsla; 256] LUT + theme_gen), GlassTokens, MotionPolicy,
-        AnimatedPresence, PawshAssets + 39 SVG icons (incl. IconName::Pawsh),
-        window_chrome (app_id: "pawsh", frameless drag/CSD resize, opaque/backdrop helpers),
-        quiet reusable widgets, UiPlugin trait, UiExtensionRegistry (active-only indices),
-        HostActionSink, DispatchPluginCommand
+Layer 2 (Reusable GPUI 0.3 Motion/Component Libraries & Platform UI Facade)
+  ├── Layer 2a: crates/pawsh-motion      ──► gpui, serde   [ZERO pawsh-* deps]
+  │     Pure easing curves & cubic-bezier solver, analytic velocity-preserving springs
+  │     (SpringPreset/SpringSpec), MotionTokens, MotionSettings & low-end PC presets
+  │     (Ultra/Balanced/LowEnd/Minimal/Off), Global MotionPolicy, OS reduced-motion
+  │     detection (Win32 SPI_GETCLIENTAREAANIMATION / macOS / GNOME / KDE), zero-relayout
+  │     PrepaintMotionElement, retargetable per-ElementId MotionValueElement (with max_fps
+  │     cap), MotionExt presets, PresenceController, PresenceSlot, PageTransitionController,
+  │     SpringValue, StaggerGroup, FrameBudgetSampler
+  ├── Layer 2b: crates/pawsh-components  ──► gpui, pawsh-motion   [ZERO pawsh-* domain/plugin deps]
+  │     Standalone reusable GPUI 0.3 UI component kit driven by ComponentTheme tokens &
+  │     MotionPolicy context: Button/IconButton/SplitButton/Chip, Switch/ToggleRow/Checkbox,
+  │     SegmentedControl (spring-gliding pill), Slider/GradientSlider/NumericStepper,
+  │     TextInput/SearchInput/SecretInput, Card/SelectableCard/Badge/StatusDot/Banner/
+  │     EmptyState/SwatchPill/ProgressBar, TabPill/NavRailItem/Stepper/StepDots/BreadcrumbBar,
+  │     Modal/Popover/Tooltip/Toast/DrawerContainer/CollapsibleSection/ListRow
+  └── Layer 2c: crates/pawsh-ui          ──► pawsh-core, pawsh-config, pawsh-plugin-api,
+                                             pawsh-motion, pawsh-components, gpui
+        ResolvedTheme (O(1) [Hsla; 256] LUT + precomputed ComponentTheme), GlassTokens,
+        PawshAssets + 39 SVG icons (IconName -> IconSource), window_chrome (app_id: "pawsh",
+        frameless drag/CSD resize, opaque/backdrop helpers), re-exports of pawsh-motion &
+        pawsh-components, UiPlugin trait (incl. provide_motion_policy_for), UiExtensionRegistry
+        (active-only indices), HostActionSink, DispatchPluginCommand
 
 Layer 3 (Independently Toggleable Built-in Plugins — Zero Cross-Plugin Coupling)
   ├── plugins/pawsh-plugin-ssh             ──► pawsh-core, pawsh-config, pawsh-plugin-api, pawsh-ui, pawsh-ssh
@@ -48,14 +64,21 @@ Layer 3 (Independently Toggleable Built-in Plugins — Zero Cross-Plugin Couplin
   ├── plugins/pawsh-plugin-themes          ──► pawsh-core, pawsh-config, pawsh-plugin-api, pawsh-ui
   ├── plugins/pawsh-plugin-window-effects  ──► pawsh-core, pawsh-config, pawsh-plugin-api, pawsh-ui
   ├── plugins/pawsh-plugin-command-palette ──► pawsh-core, pawsh-plugin-api, pawsh-ui
-  └── plugins/pawsh-plugin-motion          ──► pawsh-core, pawsh-config, pawsh-plugin-api, pawsh-ui
+  └── plugins/pawsh-plugin-motion          ──► pawsh-core, pawsh-motion, pawsh-plugin-api, pawsh-ui
+  (+ Wave 2 optional plugins: telemetry, broadcast, command-blocks, intellisense, highlighter,
+     ssh-tunnels, sftp, scp, env-isolation)
 
 Layer 4 (Thin Composition Root & Core Application Shell)
-  └── crates/pawsh-app            ──► pawsh-core, pawsh-config, pawsh-term, pawsh-plugin-api, pawsh-ui
-                                      [+ 7 optional feature-gated plugins in bootstrap.rs ONLY]
+  └── crates/pawsh-app            ──► pawsh-core, pawsh-config, pawsh-term, pawsh-plugin-api,
+                                      pawsh-motion, pawsh-components, pawsh-ui
+                                      [+ 16 optional feature-gated plugins in bootstrap.rs ONLY]
 ```
 
-> **Compile-Time Isolation Proof:** `cargo tree -p pawsh-app --no-default-features` contains **zero** references to `pawsh-ssh`, `russh`, or any `pawsh-plugin-*` crate.
+> **Compile-Time Isolation Proof:**
+> - `cargo tree -p pawsh-motion` has **zero** `pawsh-*` dependencies.
+> - `cargo tree -p pawsh-components` depends only on `pawsh-motion` among workspace crates (zero domain/config/plugin coupling).
+> - `cargo tree -p pawsh-config` has **zero** `gpui` dependency.
+> - `cargo tree -p pawsh-app --no-default-features` contains **zero** references to `pawsh-ssh`, `russh`, or any `pawsh-plugin-*` crate.
 
 ---
 
@@ -79,7 +102,7 @@ When all plugins are disabled (`Preferences -> Plugins -> Disable All`, `--no-pl
 | `pawsh-plugin-themes` | `pawsh.themes` | `plugin-themes` | 8 curated built-in themes (`Pawsh Obsidian`, `Tokyo Night`, `Catppuccin Mocha/Latte`, `Dracula`, `Nord`, `Rosé Pine`, `Gruvbox Dark`), `themes/*.toml` custom persistence (lazy-loaded on activate), `Themes` & 32-slot `Colors` Studio tabs, WCAG badges, Quick Theme Switcher (`Cmd+Alt+T`). |
 | `pawsh-plugin-window-effects` | `pawsh.window_effects` | `plugin-window-effects` | OS-native Acrylic / Vibrancy / Transparent / Opaque backdrop modes, live window & chrome opacity sliders, terminal padding, focus glow, dim unfocused panes, Quick Acrylic popover (`Cmd+Alt+U`). Deactivating automatically restores `WindowBackgroundAppearance::Opaque`. |
 | `pawsh-plugin-command-palette` | `pawsh.command_palette` | `plugin-command-palette` | Raycast/Linear-style `560px` Command Palette & Quick Connect modal (`Cmd+K` / `Cmd+Shift+P`) fuzzy-searching all active commands and all active `QuickConnectProvider`s (works seamlessly even when `pawsh.ssh` is disabled). |
-| `pawsh-plugin-motion` | `pawsh.motion` | `plugin-motion` | Easing curves (`ease_out_cubic`, `spring_soft`), panel/modal/popover glide animations, and 30fps sine-breathing cursor (automatically honoring OS `reduce_motion`). |
+| `pawsh-plugin-motion` | `pawsh.motion` | `plugin-motion` | `Motion` Preferences tab (`Appearance`, priority `35`) backed by `pawsh-motion`: 5 performance presets (`Ultra`, `Balanced`, `Low-End PC`, `Minimal`, `Off`), live interactive preview sandbox, OS reduced-motion mode (`Follow OS` / `Always Reduce` / `Ignore OS`), duration multiplier (`0.25×..=2.0×`), FPS cap (`Native` / `60` / `30` / `20`), granular low-end toggles (springs, controls, page slides, stagger, drawers, overlays, simplified OOBE, shadows, smooth breathing cursor), commands, and `--reduce-motion` / `--motion-preset` CLI flags. Deactivating falls back to `MotionPolicy::instant()`. |
 
 ---
 
