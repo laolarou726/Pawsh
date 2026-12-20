@@ -391,6 +391,6 @@ mod tests {
         assert_eq!(imp_hits[0].badge.as_deref(), Some("ssh_config"));
 
         // Command queries (`>...`) return no SSH entries
-        assert!(provider.search_entries(">split").is_empty());
+        assert_eq!(provider.search_entries(">split"), []);
     }
 }

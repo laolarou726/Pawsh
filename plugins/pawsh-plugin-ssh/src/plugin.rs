@@ -3,7 +3,8 @@
 
 use crate::quick_connect::SshQuickConnectProvider;
 use crate::{
-    CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_NEW_HOST, CMD_RECONNECT, CMD_TOGGLE_SIDEBAR, PLUGIN_ID,
+    CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_NEW_HOST, CMD_RECONNECT, CMD_SYNC_SSH_CONFIG,
+    CMD_TOGGLE_SIDEBAR, PLUGIN_ID,
 };
 use async_trait::async_trait;
 use parking_lot::RwLock;
@@ -11,15 +12,22 @@ use pawsh_core::{PluginId, SessionId, SessionTarget, SessionTransport, Transport
 use pawsh_plugin_api::{
     CommandSpec, HookFlags, KeybindingSpec, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, TransportProvider,
+    PluginResult, RemoteCommandRunner, TransportProvider,
 };
 use pawsh_ssh::{
-    ProfileId, SSH_TRANSPORT_ID, SshConfigLoader, SshProfile, SshProfileSource, SshTransport,
+    AgentDiscovery, CredentialPolicy, CredentialStore, DiscoveredAgent, ProfileId,
+    ProfileJumpHostResolver, ReconnectPolicy, SSH_TRANSPORT_ID, SshConfigLoader, SshConfigSync,
+    SshConfigWatchSnapshot, SshProfile, SshProfileSource, SshSessionRegistry, SshTransport,
+    SystemCredentialStore, SystemFido2Provider, VaultStatus,
 };
 use pawsh_ui::SIDEBAR_DEFAULT_WIDTH;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Returns the complete capability set declared by both [`SshPlugin`] and [`crate::SshUiPlugin`].
 pub const fn ssh_capabilities() -> PluginCapabilities {
@@ -31,11 +39,120 @@ pub const fn ssh_capabilities() -> PluginCapabilities {
         .union(PluginCapabilities::SIDEBAR_UI)
         .union(PluginCapabilities::STATUS_BAR_UI)
         .union(PluginCapabilities::OVERLAY_UI)
+        .union(PluginCapabilities::SETTINGS_UI)
         .union(PluginCapabilities::SESSION_HOOKS)
         .union(PluginCapabilities::CONFIG_STORAGE)
         .union(PluginCapabilities::CLI_FLAGS)
+        .union(PluginCapabilities::SERVICES)
         .union(PluginCapabilities::NETWORK_IO)
         .union(PluginCapabilities::FILESYSTEM_READ)
+}
+
+/// [`RemoteCommandRunner`] implementation backed by [`SshSessionRegistry`] so peer plugins
+/// (e.g. `pawsh.telemetry`) execute lightweight non-PTY probes over live SSH sessions with
+/// zero compile-time coupling to `pawsh-ssh`.
+pub struct SshRemoteCommandRunner {
+    registry: Arc<SshSessionRegistry>,
+}
+
+impl SshRemoteCommandRunner {
+    pub fn new(registry: Arc<SshSessionRegistry>) -> Self {
+        Self { registry }
+    }
+}
+
+impl RemoteCommandRunner for SshRemoteCommandRunner {
+    fn supports_session(&self, session_id: SessionId) -> bool {
+        self.registry
+            .get(session_id)
+            .is_some_and(|session| session.is_connected())
+    }
+
+    fn exec<'a>(
+        &'a self,
+        session_id: SessionId,
+        command: &'a str,
+        timeout: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>> {
+        let registry = Arc::clone(&self.registry);
+        Box::pin(async move {
+            let live = registry.get(session_id).ok_or(TransportError::Closed)?;
+            let output = live.exec_oneshot(command, timeout).await?;
+            let stdout = output.stdout_lossy();
+            if output.exit_status.is_some_and(|code| code != 0) && stdout.trim().is_empty() {
+                let stderr = output.stderr_lossy();
+                let detail = stderr.trim();
+                return Err(TransportError::ConnectionFailed(if detail.is_empty() {
+                    format!("remote command exited with status {}", output.exit_status.unwrap_or(1))
+                } else {
+                    detail.to_string()
+                }));
+            }
+            Ok(stdout)
+        })
+    }
+}
+
+/// Non-secret credential vault preferences stored under
+/// `[plugins.settings."pawsh.ssh".credentials]`.
+///
+/// Plaintext passwords and key passphrases are NEVER stored in TOML.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshCredentialSettings {
+    /// Store & retrieve SSH passwords and key passphrases via the OS credential manager.
+    pub use_system_store: bool,
+    /// Pre-check "Save in <OS Vault>" on interactive SSH password and passphrase prompts.
+    pub save_by_default: bool,
+    /// Require OS user verification (e.g. Windows Hello) before unlocking stored secrets.
+    pub require_os_verification: bool,
+}
+
+impl Default for SshCredentialSettings {
+    fn default() -> Self {
+        Self {
+            use_system_store: true,
+            save_by_default: true,
+            require_os_verification: true,
+        }
+    }
+}
+
+/// Non-secret two-way `~/.ssh/config` sync preferences stored under
+/// `[plugins.settings."pawsh.ssh".ssh_config_sync]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshConfigSyncSettings {
+    /// Enable bidirectional sync (write edits/deletions back to `~/.ssh/config` and reconcile external edits).
+    pub enabled: bool,
+    /// Watch `~/.ssh/config` and `Include`d files/directories for external changes.
+    pub auto_watch: bool,
+    /// Default the "Sync with ~/.ssh/config" toggle to ON when creating new SSH hosts in the UI.
+    pub sync_new_hosts: bool,
+    /// Optional explicit OpenSSH config file path override (defaults to `~/.ssh/config`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<PathBuf>,
+}
+
+impl Default for SshConfigSyncSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_watch: true,
+            sync_new_hosts: true,
+            config_path: None,
+        }
+    }
+}
+
+/// Live status summary displayed in the SSH sidebar and Preferences tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshConfigSyncStatus {
+    pub config_path: Option<PathBuf>,
+    pub watched_file_count: usize,
+    pub synced_saved_count: usize,
+    pub imported_only_count: usize,
+    pub last_error: Option<String>,
 }
 
 /// Persisted TOML settings under `[plugins.settings."pawsh.ssh"]`.
@@ -44,6 +161,9 @@ pub const fn ssh_capabilities() -> PluginCapabilities {
 pub struct SshPluginConfig {
     pub sidebar_open: bool,
     pub sidebar_width: f32,
+    pub credentials: SshCredentialSettings,
+    pub reconnect: ReconnectPolicy,
+    pub ssh_config_sync: SshConfigSyncSettings,
     pub hosts: Vec<SshProfile>,
 }
 
@@ -52,6 +172,9 @@ impl Default for SshPluginConfig {
         Self {
             sidebar_open: true,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
+            credentials: SshCredentialSettings::default(),
+            reconnect: ReconnectPolicy::default(),
+            ssh_config_sync: SshConfigSyncSettings::default(),
             hosts: Vec::new(),
         }
     }
@@ -77,11 +200,18 @@ impl SshPluginConfig {
 
 /// Thread-safe state shared between [`SshPlugin`] (domain / `QuickConnectProvider`)
 /// and [`crate::SshUiPlugin`] (GPUI foreground thread).
-#[derive(Debug)]
 pub struct SshSharedState {
     pub active: bool,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
+    pub credentials_settings: SshCredentialSettings,
+    pub reconnect_policy: ReconnectPolicy,
+    pub credential_store: Arc<dyn CredentialStore>,
+    pub vault_status: VaultStatus,
+    /// Cached SSH agents discovered on this machine (OpenSSH pipe / 1Password / Pageant / Unix sock).
+    pub discovered_agents: Vec<DiscoveredAgent>,
+    /// In-memory cache of `account_key -> exists` for instant non-blocking UI badges.
+    pub saved_credential_hints: HashMap<String, bool>,
     pub saved_profiles: Vec<Arc<SshProfile>>,
     pub imported_profiles: Vec<Arc<SshProfile>>,
     /// Monotonically incremented whenever `saved_profiles` or `imported_profiles` mutates,
@@ -89,6 +219,32 @@ pub struct SshSharedState {
     pub profiles_version: u64,
     /// Optional explicit SSH config path override (used by deterministic unit tests).
     pub ssh_config_path_override: Option<PathBuf>,
+    /// Persisted two-way `~/.ssh/config` sync preferences.
+    pub ssh_config_sync: SshConfigSyncSettings,
+    /// Live two-way sync status shown in sidebar and Preferences tab.
+    pub ssh_config_sync_status: SshConfigSyncStatus,
+    /// Cached snapshot of `~/.ssh/config` and `Include`d files/dirs for cheap external-edit polling.
+    pub ssh_watch_snapshot: SshConfigWatchSnapshot,
+    pub ssh_watched_files: Vec<PathBuf>,
+    pub ssh_watched_dirs: Vec<PathBuf>,
+}
+
+impl std::fmt::Debug for SshSharedState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshSharedState")
+            .field("active", &self.active)
+            .field("sidebar_open", &self.sidebar_open)
+            .field("sidebar_width", &self.sidebar_width)
+            .field("credentials_settings", &self.credentials_settings)
+            .field("vault_backend", &self.credential_store.backend_name())
+            .field("vault_status", &self.vault_status)
+            .field("ssh_config_sync", &self.ssh_config_sync)
+            .field("ssh_config_sync_status", &self.ssh_config_sync_status)
+            .field("saved_profiles_len", &self.saved_profiles.len())
+            .field("imported_profiles_len", &self.imported_profiles.len())
+            .field("profiles_version", &self.profiles_version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for SshSharedState {
@@ -97,10 +253,21 @@ impl Default for SshSharedState {
             active: false,
             sidebar_open: true,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
+            credentials_settings: SshCredentialSettings::default(),
+            reconnect_policy: ReconnectPolicy::default(),
+            credential_store: SystemCredentialStore::default_store(),
+            vault_status: VaultStatus::static_default_for_platform(),
+            discovered_agents: Vec::new(),
+            saved_credential_hints: HashMap::new(),
             saved_profiles: Vec::new(),
             imported_profiles: Vec::new(),
             profiles_version: 0,
             ssh_config_path_override: None,
+            ssh_config_sync: SshConfigSyncSettings::default(),
+            ssh_config_sync_status: SshConfigSyncStatus::default(),
+            ssh_watch_snapshot: SshConfigWatchSnapshot::default(),
+            ssh_watched_files: Vec::new(),
+            ssh_watched_dirs: Vec::new(),
         }
     }
 }
@@ -109,6 +276,9 @@ impl SshSharedState {
     pub fn apply_config(&mut self, cfg: SshPluginConfig) {
         self.sidebar_open = cfg.sidebar_open;
         self.sidebar_width = cfg.sidebar_width.clamp(210.0, 380.0);
+        self.credentials_settings = cfg.credentials;
+        self.reconnect_policy = cfg.reconnect;
+        self.ssh_config_sync = cfg.ssh_config_sync;
         self.saved_profiles = cfg
             .hosts
             .into_iter()
@@ -124,31 +294,338 @@ impl SshSharedState {
         SshPluginConfig {
             sidebar_open: self.sidebar_open,
             sidebar_width: self.sidebar_width,
+            credentials: self.credentials_settings,
+            reconnect: self.reconnect_policy,
+            ssh_config_sync: self.ssh_config_sync.clone(),
             hosts: self.saved_profiles.iter().map(|p| (**p).clone()).collect(),
         }
     }
 
-    /// Lazily loads `~/.ssh/config` (or `ssh_config_path_override` in tests) into `imported_profiles`.
-    pub fn reload_ssh_config(&mut self) {
-        let loaded = match &self.ssh_config_path_override {
-            Some(path) => SshConfigLoader::load_from_path(path),
-            None => SshConfigLoader::load_default(),
-        };
-        match loaded {
-            Ok(profiles) => {
-                self.imported_profiles = profiles.into_iter().map(Arc::new).collect();
-                self.bump_version();
-            }
-            Err(err) => {
-                tracing::warn!(?err, "failed to load ~/.ssh/config");
-            }
+    /// Returns the effective OpenSSH config path (test override -> configured override -> `~/.ssh/config`).
+    pub fn effective_ssh_config_path(&self) -> Option<PathBuf> {
+        self.ssh_config_path_override
+            .clone()
+            .or_else(|| self.ssh_config_sync.config_path.clone())
+            .or_else(SshConfigLoader::default_path)
+    }
+
+    /// Returns `true` when newly created SSH hosts should default to syncing with `~/.ssh/config`.
+    pub fn should_sync_new_hosts(&self) -> bool {
+        self.ssh_config_sync.enabled && self.ssh_config_sync.sync_new_hosts
+    }
+
+    /// Probes local system & 1Password SSH agents into `discovered_agents`.
+    pub fn refresh_discovered_agents(&mut self) {
+        self.discovered_agents = AgentDiscovery::probe_all();
+    }
+
+    /// Returns all known profiles (saved + imported `~/.ssh/config`) for `ProxyJump` alias resolution.
+    pub fn all_profiles_for_jump_resolution(&self) -> Vec<SshProfile> {
+        let mut all =
+            Vec::with_capacity(self.saved_profiles.len() + self.imported_profiles.len());
+        all.extend(self.saved_profiles.iter().map(|p| (**p).clone()));
+        all.extend(self.imported_profiles.iter().map(|p| (**p).clone()));
+        all
+    }
+
+    pub fn credential_policy(&self) -> CredentialPolicy {
+        CredentialPolicy {
+            enabled: self.credentials_settings.use_system_store,
+            require_os_verification: self.credentials_settings.require_os_verification,
         }
     }
 
-    /// Drops cached `~/.ssh/config` entries when deactivated so disabled SSH uses zero memory.
+    /// Returns `true` if another saved profile (other than `excluded_id`) targets the same
+    /// normalized `(host, port, username)` SSH password key.
+    pub fn has_other_profile_sharing_password(
+        &self,
+        excluded_id: &ProfileId,
+        host: &str,
+        port: u16,
+        username: &str,
+    ) -> bool {
+        let target_key = pawsh_ssh::CredentialKey::password(host, port, username).account_key();
+        self.saved_profiles.iter().any(|p| {
+            &p.id != excluded_id
+                && pawsh_ssh::CredentialKey::password(&p.host, p.port, &p.username).account_key()
+                    == target_key
+        })
+    }
+
+    /// Lazily loads and reconciles `~/.ssh/config` (and `Include`d files) with `saved_profiles`
+    /// and `imported_profiles`. Returns `true` when `saved_profiles` changed and should be persisted.
+    pub fn reconcile_from_ssh_config(&mut self) -> bool {
+        let Some(main_path) = self.effective_ssh_config_path() else {
+            self.ssh_config_sync_status.config_path = None;
+            return false;
+        };
+
+        let result = match SshConfigLoader::load_with_metadata_if_exists(&main_path) {
+            Ok(res) => res,
+            Err(err) => {
+                tracing::warn!(?err, "failed to load ~/.ssh/config");
+                self.ssh_config_sync_status.config_path = Some(main_path);
+                self.ssh_config_sync_status.last_error = Some(err.to_string());
+                return false;
+            }
+        };
+
+        let mut external_by_alias: HashMap<String, SshProfile> = HashMap::new();
+        for ext in &result.profiles {
+            if let Some(ref alias) = ext.ssh_config_alias {
+                external_by_alias
+                    .entry(alias.clone())
+                    .or_insert_with(|| ext.clone());
+            }
+        }
+
+        let mut saved_changed = false;
+        let mut linked_aliases: HashSet<String> = HashSet::new();
+        if self.ssh_config_sync.enabled {
+            let mut next_saved = Vec::with_capacity(self.saved_profiles.len());
+            for arc_profile in self.saved_profiles.drain(..) {
+                if !arc_profile.sync_with_ssh_config {
+                    next_saved.push(arc_profile);
+                    continue;
+                }
+                let Some(alias) = arc_profile.ssh_config_alias.as_deref() else {
+                    next_saved.push(arc_profile);
+                    continue;
+                };
+                if let Some(ext) = external_by_alias.get(alias) {
+                    linked_aliases.insert(alias.to_string());
+                    let mut updated = (*arc_profile).clone();
+                    if SshConfigSync::merge_external_into_saved(&mut updated, ext) {
+                        saved_changed = true;
+                        next_saved.push(Arc::new(updated));
+                    } else {
+                        next_saved.push(arc_profile);
+                    }
+                } else {
+                    // External deletion propagated to synced saved profile.
+                    saved_changed = true;
+                }
+            }
+            self.saved_profiles = next_saved;
+        } else {
+            for p in &self.saved_profiles {
+                if p.sync_with_ssh_config
+                    && let Some(ref alias) = p.ssh_config_alias
+                {
+                    linked_aliases.insert(alias.clone());
+                }
+            }
+        }
+
+        // Deduplicate imported_profiles against aliases already owned by synced saved_profiles.
+        self.imported_profiles = result
+            .profiles
+            .into_iter()
+            .filter(|ext| {
+                ext.ssh_config_alias
+                    .as_deref()
+                    .is_none_or(|a| !linked_aliases.contains(a))
+            })
+            .map(Arc::new)
+            .collect();
+
+        self.ssh_watched_files = result.watched_files;
+        self.ssh_watched_dirs = result.watched_dirs;
+        self.ssh_watch_snapshot = SshConfigWatchSnapshot::capture(
+            &main_path,
+            &self.ssh_watched_files,
+            &self.ssh_watched_dirs,
+        );
+        self.ssh_config_sync_status = SshConfigSyncStatus {
+            config_path: Some(main_path),
+            watched_file_count: self.ssh_watched_files.len(),
+            synced_saved_count: self
+                .saved_profiles
+                .iter()
+                .filter(|p| p.sync_with_ssh_config && p.ssh_config_alias.is_some())
+                .count(),
+            imported_only_count: self.imported_profiles.len(),
+            last_error: None,
+        };
+        self.bump_version();
+        saved_changed
+    }
+
+    /// Lazily loads `~/.ssh/config` (or `ssh_config_path_override` in tests) into `imported_profiles`.
+    pub fn reload_ssh_config(&mut self) {
+        let _ = self.reconcile_from_ssh_config();
+    }
+
+    /// Upserts a saved profile and, when two-way sync is enabled for both the plugin and this
+    /// profile, writes it back to the linked OpenSSH hosts file (or main `~/.ssh/config`).
+    pub fn upsert_profile_with_sync(
+        &mut self,
+        mut profile: SshProfile,
+        previous_alias: Option<&str>,
+        previous_file: Option<&Path>,
+    ) {
+        let home_dir = SshConfigLoader::default_path()
+            .and_then(|p| p.parent()?.parent().map(Path::to_path_buf));
+        if self.ssh_config_sync.enabled && profile.sync_with_ssh_config {
+            let target_file = profile
+                .ssh_config_file
+                .clone()
+                .or_else(|| previous_file.map(Path::to_path_buf))
+                .or_else(|| self.effective_ssh_config_path());
+            if let Some(path) = target_file {
+                match SshConfigSync::upsert_profile_to_file(
+                    &path,
+                    &profile,
+                    previous_alias,
+                    home_dir.as_deref(),
+                ) {
+                    Ok(alias) => {
+                        profile.ssh_config_alias = Some(alias);
+                        profile.ssh_config_file = Some(path);
+                        self.ssh_config_sync_status.last_error = None;
+                    }
+                    Err(err) => {
+                        tracing::warn!(?err, "failed to sync SSH host to config file");
+                        self.ssh_config_sync_status.last_error = Some(err.to_string());
+                    }
+                }
+            }
+        } else if !profile.sync_with_ssh_config {
+            // Unlinking from ~/.ssh/config keeps the file entry intact and drops the link.
+            profile.ssh_config_alias = None;
+            profile.ssh_config_file = None;
+        }
+
+        self.upsert_saved_profile(profile);
+        let _ = self.reconcile_from_ssh_config();
+    }
+
+    /// Deletes a saved or imported SSH profile and removes its `Host` entry from the backing
+    /// OpenSSH config file when two-way sync is enabled. Returns `true` when `saved_profiles` changed.
+    pub fn delete_profile_with_sync(&mut self, id: &ProfileId) -> bool {
+        if let Some(pos) = self.saved_profiles.iter().position(|p| &p.id == id) {
+            let removed = self.saved_profiles.remove(pos);
+            if self.ssh_config_sync.enabled
+                && removed.sync_with_ssh_config
+                && let Some(alias) = removed.ssh_config_alias.as_deref()
+                && let Some(path) = removed
+                    .ssh_config_file
+                    .clone()
+                    .or_else(|| self.effective_ssh_config_path())
+            {
+                if let Err(err) = SshConfigSync::delete_alias_from_file(&path, alias) {
+                    tracing::warn!(?err, "failed to delete SSH host from config file");
+                    self.ssh_config_sync_status.last_error = Some(err.to_string());
+                } else {
+                    self.ssh_config_sync_status.last_error = None;
+                }
+            }
+            self.bump_version();
+            let _ = self.reconcile_from_ssh_config();
+            return true;
+        }
+
+        if self.ssh_config_sync.enabled
+            && let Some(imported) = self.imported_profiles.iter().find(|p| &p.id == id).cloned()
+            && let Some(alias) = imported.ssh_config_alias.as_deref()
+            && let Some(path) = imported
+                .ssh_config_file
+                .clone()
+                .or_else(|| self.effective_ssh_config_path())
+        {
+            match SshConfigSync::delete_alias_from_file(&path, alias) {
+                Ok(_) => {
+                    self.ssh_config_sync_status.last_error = None;
+                    let _ = self.reconcile_from_ssh_config();
+                }
+                Err(err) => {
+                    tracing::warn!(?err, "failed to delete imported SSH host from config file");
+                    self.ssh_config_sync_status.last_error = Some(err.to_string());
+                }
+            }
+        }
+        false
+    }
+
+    /// Writes every saved profile to the effective `~/.ssh/config` file and reconciles.
+    /// Returns `true` if `saved_profiles` changed.
+    pub fn push_all_saved_to_ssh_config(&mut self) -> bool {
+        if !self.ssh_config_sync.enabled {
+            return false;
+        }
+        let Some(main_path) = self.effective_ssh_config_path() else {
+            return false;
+        };
+        let home_dir = SshConfigLoader::default_path()
+            .and_then(|p| p.parent()?.parent().map(Path::to_path_buf));
+        let mut any_changed = false;
+        let mut first_error: Option<String> = None;
+
+        for slot in &mut self.saved_profiles {
+            let mut updated = (**slot).clone();
+            let target_path = updated
+                .ssh_config_file
+                .clone()
+                .unwrap_or_else(|| main_path.clone());
+            let prev_alias = updated.ssh_config_alias.clone();
+            match SshConfigSync::upsert_profile_to_file(
+                &target_path,
+                &updated,
+                prev_alias.as_deref(),
+                home_dir.as_deref(),
+            ) {
+                Ok(alias) => {
+                    updated.sync_with_ssh_config = true;
+                    updated.ssh_config_alias = Some(alias);
+                    updated.ssh_config_file = Some(target_path);
+                    *slot = Arc::new(updated);
+                    any_changed = true;
+                }
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err.to_string());
+                    }
+                }
+            }
+        }
+
+        let reconciled_saved_change = self.reconcile_from_ssh_config();
+        if let Some(err) = first_error {
+            self.ssh_config_sync_status.last_error = Some(err);
+        }
+        any_changed || reconciled_saved_change
+    }
+
+    /// Checks whether `~/.ssh/config` or any watched `Include` file/dir changed since the last
+    /// reconciliation. Returns `None` when unchanged, or `Some(saved_changed)` after reconciling.
+    pub fn poll_ssh_config_changes(&mut self) -> Option<bool> {
+        if !self.ssh_config_sync.enabled || !self.ssh_config_sync.auto_watch {
+            return None;
+        }
+        let main_path = self.effective_ssh_config_path()?;
+        let current = SshConfigWatchSnapshot::capture(
+            &main_path,
+            &self.ssh_watched_files,
+            &self.ssh_watched_dirs,
+        );
+        if current == self.ssh_watch_snapshot {
+            return None;
+        }
+        Some(self.reconcile_from_ssh_config())
+    }
+
+    /// Drops cached `~/.ssh/config` entries and credential hints when deactivated so disabled SSH uses zero memory.
     pub fn clear_ephemeral(&mut self) {
         self.imported_profiles.clear();
         self.imported_profiles.shrink_to_fit();
+        self.saved_credential_hints.clear();
+        self.saved_credential_hints.shrink_to_fit();
+        self.discovered_agents.clear();
+        self.discovered_agents.shrink_to_fit();
+        self.ssh_watched_files.clear();
+        self.ssh_watched_dirs.clear();
+        self.ssh_watch_snapshot = SshConfigWatchSnapshot::default();
+        self.ssh_config_sync_status = SshConfigSyncStatus::default();
         self.bump_version();
     }
 
@@ -170,11 +647,11 @@ impl SshSharedState {
     pub fn delete_saved_profile(&mut self, id: &ProfileId) -> bool {
         let before = self.saved_profiles.len();
         self.saved_profiles.retain(|p| &p.id != id);
-        if self.saved_profiles.len() != before {
+        if self.saved_profiles.len() == before {
+            false
+        } else {
             self.bump_version();
             true
-        } else {
-            false
         }
     }
 
@@ -197,8 +674,15 @@ impl SshSharedState {
 }
 
 /// [`TransportProvider`] constructing pure-Rust [`SshTransport`] instances for scheme `"ssh"`.
-#[derive(Default)]
-pub struct SshTransportProvider;
+pub struct SshTransportProvider {
+    shared: Arc<RwLock<SshSharedState>>,
+}
+
+impl SshTransportProvider {
+    pub fn new(shared: Arc<RwLock<SshSharedState>>) -> Self {
+        Self { shared }
+    }
+}
 
 #[async_trait]
 impl TransportProvider for SshTransportProvider {
@@ -211,7 +695,24 @@ impl TransportProvider for SshTransportProvider {
         session_id: SessionId,
         target: &SessionTarget,
     ) -> Result<Box<dyn SessionTransport>, TransportError> {
-        let transport = SshTransport::from_target(session_id, target)?;
+        let (store, policy, default_reconnect, jump_profiles) = {
+            let st = self.shared.read();
+            (
+                Arc::clone(&st.credential_store),
+                st.credential_policy(),
+                st.reconnect_policy,
+                st.all_profiles_for_jump_resolution(),
+            )
+        };
+        let profile = SshProfile::from_session_target(target)?;
+        let effective_reconnect = profile.reconnect.unwrap_or(default_reconnect);
+        let transport = SshTransport::new(session_id, profile)
+            .with_credential_store(store)
+            .with_credential_policy(policy)
+            .with_session_registry(Arc::clone(SshSessionRegistry::global()))
+            .with_jump_resolver(Arc::new(ProfileJumpHostResolver::new(jump_profiles)))
+            .with_fido2_provider(SystemFido2Provider::default_provider())
+            .with_reconnect_policy(effective_reconnect);
         Ok(Box::new(transport))
     }
 }
@@ -247,6 +748,7 @@ impl PawshPlugin for SshPlugin {
     }
 
     fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(crate::i18n::BUNDLES);
         ctx.register_cli_flag(
             CLI_OPEN_SIDEBAR,
             false,
@@ -266,10 +768,18 @@ impl PawshPlugin for SshPlugin {
             let mut st = self.shared.write();
             st.apply_config(cfg);
             st.reload_ssh_config();
+            st.refresh_discovered_agents();
             st.active = true;
         }
 
-        ctx.register_transport(Arc::new(SshTransportProvider))?;
+        // Publish cross-plugin SSH services (consumed by telemetry, SFTP, SCP, Tunnels).
+        let registry = Arc::clone(SshSessionRegistry::global());
+        let runner: Arc<dyn RemoteCommandRunner> =
+            Arc::new(SshRemoteCommandRunner::new(Arc::clone(&registry)));
+        ctx.register_service::<Arc<dyn RemoteCommandRunner>>(Arc::new(runner))?;
+        ctx.register_service::<SshSessionRegistry>(registry)?;
+
+        ctx.register_transport(Arc::new(SshTransportProvider::new(Arc::clone(&self.shared))))?;
         ctx.register_quick_connect(Arc::new(SshQuickConnectProvider::new(Arc::clone(
             &self.shared,
         ))))?;
@@ -301,10 +811,18 @@ impl PawshPlugin for SshPlugin {
                 .with_shortcut_hints("⌘⇧R", "^⇧R"),
         )?;
 
+        ctx.register_command(
+            CommandSpec::new(CMD_SYNC_SSH_CONFIG, PLUGIN_ID, "Sync ~/.ssh/config")
+                .with_description("Reconcile saved SSH hosts and ~/.ssh/config now")
+                .with_category("SSH")
+                .with_icon("icons/refresh-cw.svg"),
+        )?;
+
         ctx.subscribe_hooks(
             HookFlags::ON_TRANSPORT_INTERACTION
                 | HookFlags::ON_SESSION_CLOSED
-                | HookFlags::ON_STATE_CHANGED,
+                | HookFlags::ON_STATE_CHANGED
+                | HookFlags::ON_LOCALE_CHANGED,
         )?;
 
         Ok(())
@@ -366,11 +884,11 @@ mod tests {
         // Before activation: CLI flags registered, but zero ~/.ssh/config I/O happened!
         assert!(host.cli_flags().iter().any(|f| f.flag == CLI_OPEN_SIDEBAR));
         assert!(host.cli_flags().iter().any(|f| f.flag == CLI_NO_SIDEBAR));
-        assert!(shared.read().imported_profiles.is_empty());
+        assert_eq!(shared.read().imported_profiles, []);
         assert!(host.transport_provider("ssh").is_none());
 
         // Activate plugin via host (triggers lazy ~/.ssh/config load + transport/command/QC registration)
-        host.activate_plugin(&id, &Default::default(), &dir)
+        host.activate_plugin(&id, &pawsh_plugin_api::PluginsConfig::default(), &dir)
             .unwrap();
         assert!(host.is_active(&id));
         assert!(host.transport_provider("ssh").is_some());
@@ -391,6 +909,9 @@ mod tests {
         let mut saved_cfg = SshPluginConfig {
             sidebar_open: false,
             sidebar_width: 280.0,
+            credentials: SshCredentialSettings::default(),
+            reconnect: ReconnectPolicy::default(),
+            ssh_config_sync: SshConfigSyncSettings::default(),
             hosts: vec![SshProfile::new("prod-web", "10.0.0.1", "ubuntu")],
         };
         saved_cfg.hosts[0].favorite = true;
@@ -431,7 +952,7 @@ mod tests {
         {
             let st = shared.read();
             assert!(!st.active);
-            assert!(st.imported_profiles.is_empty());
+            assert_eq!(st.imported_profiles, []);
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -463,5 +984,191 @@ favorite = true
         let reencoded = parsed.to_toml_value();
         let roundtripped = SshPluginConfig::from_toml_value(Some(&reencoded));
         assert_eq!(roundtripped, parsed);
+        assert!(parsed.credentials.use_system_store);
+        assert!(parsed.credentials.save_by_default);
+        assert!(parsed.credentials.require_os_verification);
+    }
+
+    #[test]
+    fn ssh_plugin_config_roundtrips_custom_credential_settings_without_secrets() {
+        let raw = r#"
+sidebar_open = true
+sidebar_width = 264.0
+
+[credentials]
+use_system_store = true
+save_by_default = false
+require_os_verification = false
+
+[[hosts]]
+id = "app-1"
+name = "App Server"
+host = "app.internal"
+username = "ops"
+auth = { type = "password" }
+"#;
+        let val: toml::Value = toml::from_str(raw).unwrap();
+        let parsed = SshPluginConfig::from_toml_value(Some(&val));
+        assert!(parsed.credentials.use_system_store);
+        assert!(!parsed.credentials.save_by_default);
+        assert!(!parsed.credentials.require_os_verification);
+
+        let reencoded = parsed.to_toml_value();
+        let roundtripped = SshPluginConfig::from_toml_value(Some(&reencoded));
+        assert_eq!(roundtripped, parsed);
+    }
+
+    #[test]
+    fn activate_registers_remote_command_runner_and_session_registry_and_purges_on_deactivate() {
+        let dir = unique_temp_dir("services");
+        let shared = Arc::new(RwLock::new(SshSharedState {
+            ssh_config_path_override: Some(dir.join("missing_config")),
+            ..Default::default()
+        }));
+
+        let mut host = PluginHost::new();
+        let id = host.register(Box::new(SshPlugin::new(shared))).unwrap();
+        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_none());
+        assert!(host.services().get::<SshSessionRegistry>().is_none());
+
+        host.activate_plugin(&id, &pawsh_plugin_api::PluginsConfig::default(), &dir).unwrap();
+        let runner = host
+            .services()
+            .get::<Arc<dyn RemoteCommandRunner>>()
+            .expect("RemoteCommandRunner must be registered");
+        assert!(!runner.supports_session(SessionId::new()));
+        assert!(host.services().get::<SshSessionRegistry>().is_some());
+
+        host.deactivate_plugin(&id).unwrap();
+        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_none());
+        assert!(host.services().get::<SshSessionRegistry>().is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_way_sync_create_dedup_external_edit_rename_include_and_delete() {
+        let dir = unique_temp_dir("two-way");
+        let conf_d = dir.join("config.d");
+        fs::create_dir_all(&conf_d).unwrap();
+        let main_cfg = dir.join("config");
+        let work_cfg = conf_d.join("work.conf");
+
+        fs::write(
+            &main_cfg,
+            "Include config.d/*.conf\n\nHost * \n    ServerAliveInterval 60\n",
+        )
+        .unwrap();
+        fs::write(
+            &work_cfg,
+            "Host corp-api\n    HostName 10.5.0.1\n    User corp\n    SetEnv TEAM=core\n",
+        )
+        .unwrap();
+
+        let mut st = SshSharedState {
+            ssh_config_path_override: Some(main_cfg.clone()),
+            ..Default::default()
+        };
+        assert!(!st.reconcile_from_ssh_config());
+        assert_eq!(st.imported_profiles.len(), 1);
+        assert_eq!(st.imported_profiles[0].name, "corp-api");
+
+        // 1. Create a synced saved host -> written to main_cfg before `Host *`, deduplicated from imported.
+        let mut web = SshProfile::new("prod web", "10.0.1.20", "deploy");
+        web.port = 2222;
+        web.favorite = true;
+        web.group = Some("Prod".to_string());
+        web.notes = Some("Keep me".to_string());
+        web.sync_with_ssh_config = true;
+        let web_id = web.id.clone();
+        st.upsert_profile_with_sync(web, None, None);
+
+        assert_eq!(st.saved_profiles.len(), 1);
+        assert_eq!(st.saved_profiles[0].ssh_config_alias.as_deref(), Some("prod-web"));
+        assert!(
+            !st.imported_profiles
+                .iter()
+                .any(|p| p.ssh_config_alias.as_deref() == Some("prod-web"))
+        );
+        let main_text = fs::read_to_string(&main_cfg).unwrap();
+        assert!(main_text.find("Host prod-web").unwrap() < main_text.find("Host *").unwrap());
+
+        // 2. External edit on main_cfg preserves Pawsh-only fields (`favorite`, `group`, `notes`).
+        let updated_main = main_text.replace("10.0.1.20", "10.0.1.99").replace("2222", "2200");
+        fs::write(&main_cfg, updated_main).unwrap();
+        assert_eq!(st.poll_ssh_config_changes(), Some(true));
+        let synced_web = st.saved_profiles.iter().find(|p| p.id == web_id).unwrap();
+        assert_eq!(synced_web.host, "10.0.1.99");
+        assert_eq!(synced_web.port, 2200);
+        assert!(synced_web.favorite);
+        assert_eq!(synced_web.group.as_deref(), Some("Prod"));
+        assert_eq!(synced_web.notes.as_deref(), Some("Keep me"));
+
+        // 3. Editing an Include-d imported host edits only `work.conf` and preserves `SetEnv`.
+        let corp = st
+            .imported_profiles
+            .iter()
+            .find(|p| p.ssh_config_alias.as_deref() == Some("corp-api"))
+            .unwrap()
+            .as_ref()
+            .clone();
+        let mut corp_edited = corp.clone();
+        corp_edited.name = "corp-gateway".to_string();
+        corp_edited.host = "10.5.0.50".to_string();
+        corp_edited.ssh_config_alias = Some("corp-gateway".to_string());
+        corp_edited.sync_with_ssh_config = true;
+        st.upsert_profile_with_sync(
+            corp_edited,
+            corp.ssh_config_alias.as_deref(),
+            corp.ssh_config_file.as_deref(),
+        );
+        let work_text = fs::read_to_string(&work_cfg).unwrap();
+        assert!(work_text.contains("Host corp-gateway"));
+        assert!(work_text.contains("10.5.0.50"));
+        assert!(work_text.contains("SetEnv TEAM=core"));
+        assert!(!fs::read_to_string(&main_cfg).unwrap().contains("corp-gateway"));
+
+        // 4. Delete saved synced host removes it from `main_cfg`.
+        assert!(st.delete_profile_with_sync(&web_id));
+        assert!(!fs::read_to_string(&main_cfg).unwrap().contains("Host prod-web"));
+
+        // 5. External deletion of `corp-gateway` removes synced saved profile on poll.
+        fs::write(&work_cfg, "").unwrap();
+        assert_eq!(st.poll_ssh_config_changes(), Some(true));
+        assert_eq!(st.saved_profiles, []);
+
+        // 6. Read-only mode when sync disabled: upsert/delete never touch `main_cfg`.
+        fs::write(&main_cfg, "Host ro-box\n    HostName 10.9.0.1\n    User ro\n").unwrap();
+        st.ssh_config_sync.enabled = false;
+        st.reconcile_from_ssh_config();
+        assert_eq!(st.imported_profiles.len(), 1);
+        let ro_id = st.imported_profiles[0].id.clone();
+        let _ = st.delete_profile_with_sync(&ro_id);
+        assert!(fs::read_to_string(&main_cfg).unwrap().contains("Host ro-box"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssh_plugin_config_roundtrips_sync_settings_and_defaults_legacy() {
+        let legacy_toml = "
+sidebar_open = true
+sidebar_width = 264.0
+";
+        let legacy: toml::Value = toml::from_str(legacy_toml).unwrap();
+        let parsed_legacy = SshPluginConfig::from_toml_value(Some(&legacy));
+        assert!(parsed_legacy.ssh_config_sync.enabled);
+        assert!(parsed_legacy.ssh_config_sync.auto_watch);
+        assert!(parsed_legacy.ssh_config_sync.sync_new_hosts);
+        assert!(parsed_legacy.ssh_config_sync.config_path.is_none());
+
+        let mut cfg = parsed_legacy;
+        cfg.ssh_config_sync.enabled = false;
+        cfg.ssh_config_sync.auto_watch = false;
+        cfg.ssh_config_sync.sync_new_hosts = false;
+        cfg.ssh_config_sync.config_path = Some(PathBuf::from("/tmp/custom_ssh_config"));
+        let encoded = cfg.to_toml_value();
+        let roundtripped = SshPluginConfig::from_toml_value(Some(&encoded));
+        assert_eq!(roundtripped.ssh_config_sync, cfg.ssh_config_sync);
     }
 }

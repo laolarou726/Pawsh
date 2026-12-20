@@ -14,7 +14,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, px, rgba,
 };
 use pawsh_plugin_api::HostAction;
-use pawsh_ssh::{SSH_TRANSPORT_ID, SshProfile};
+use pawsh_ssh::{EnvironmentPreset, SSH_TRANSPORT_ID, SshEnvironmentTag, SshProfile};
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_EMPTY, ICON_INLINE, ICON_SM,
     ICON_TOOLBAR, IconName, ResolvedTheme, WorkspaceRenderView, render_icon, resolve_color_tag,
@@ -25,18 +25,27 @@ use std::sync::Arc;
 
 /// Renders the collapsible translucent SSH & Sessions sidebar using pre-computed
 /// [`SidebarFilterCache`] indices and `Arc<SshProfile>` handles.
+#[allow(clippy::too_many_arguments)]
 pub fn render_ssh_sidebar(
     width: f32,
     saved_profiles: &[Arc<SshProfile>],
     imported_profiles: &[Arc<SshProfile>],
     cache: &SidebarFilterCache,
     ui_state: &SshUiState,
+    sync_enabled: bool,
+    sync_error: Option<&str>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = view.theme;
     let glass = GlassTokens::from_theme(theme);
-    let width = width.clamp(210.0, 380.0);
+    let vw = f32::from(view.viewport_size.width);
+    let max_sidebar_w = if vw.is_finite() && vw > 420.0 {
+        (vw * 0.42).clamp(210.0, 380.0)
+    } else {
+        380.0
+    };
+    let width = width.clamp(210.0, max_sidebar_w);
     let query = ui_state.sidebar_filter.trim();
     let query_lower = if query.is_empty() {
         String::new()
@@ -93,20 +102,24 @@ pub fn render_ssh_sidebar(
                 cx,
             );
         })
-        .child(render_icon(
-            IconName::Search,
-            ICON_INLINE,
-            if search_focused {
-                theme.accent
-            } else {
-                theme.text_muted
-            },
-        ));
+        .child(
+            render_icon(
+                IconName::Search,
+                ICON_INLINE,
+                if search_focused {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                },
+            )
+            .flex_shrink_0(),
+        );
 
     let search_content = if ui_state.sidebar_filter.is_empty() {
         div()
             .flex_1()
             .min_w(px(0.0))
+            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
@@ -115,6 +128,7 @@ pub fn render_ssh_sidebar(
                     .w(px(1.5))
                     .h(px(13.0))
                     .mr(px(2.0))
+                    .flex_shrink_0()
                     .bg(theme.accent)
                     .into_any_element()
             } else {
@@ -122,10 +136,12 @@ pub fn render_ssh_sidebar(
             })
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .text_size(px(12.0))
                     .text_color(theme.text_muted)
                     .truncate()
-                    .child("Filter hosts…"),
+                    .child(view.t("ssh.sidebar.filter_placeholder").into_owned()),
             )
     } else {
         div()
@@ -137,6 +153,8 @@ pub fn render_ssh_sidebar(
             .overflow_hidden()
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .text_size(px(12.0))
                     .text_color(theme.text)
                     .truncate()
@@ -238,6 +256,59 @@ pub fn render_ssh_sidebar(
         .flex_col()
         .gap(px(12.0));
 
+    // Optional dismissible SSH config sync error banner
+    if let Some(err) = sync_error {
+        let dismiss_sink = Rc::clone(sink);
+        let dismiss_hover = glass.control_hover_bg;
+        let msg = view.t_args("ssh.sidebar.sync_error_prefix", &[("error", err)]);
+        scroll = scroll.child(
+            div()
+                .mx(px(8.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(glass.danger_tint)
+                .border_1()
+                .border_color(glass.danger_border)
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(10.5))
+                        .text_color(theme.danger)
+                        .child(msg),
+                )
+                .child(
+                    div()
+                        .id("ssh-sidebar-sync-error-dismiss")
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .flex_shrink_0()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(move |s| s.bg(dismiss_hover))
+                        .on_click(move |_ev, window, cx| {
+                            dismiss_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SshUiMessage::DismissSshSyncError,
+                                ),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(render_icon(IconName::Close, ICON_SM, theme.danger)),
+                ),
+        );
+    }
+
     // 1. Active Sessions section
     if !filtered_sessions.is_empty() {
         let mut sec = div()
@@ -245,7 +316,7 @@ pub fn render_ssh_sidebar(
             .flex_col()
             .gap(px(2.0))
             .child(render_section_header(
-                "Active Sessions",
+                &view.t("ssh.sidebar.active_sessions"),
                 filtered_sessions.len(),
                 theme,
             ));
@@ -262,7 +333,7 @@ pub fn render_ssh_sidebar(
             .flex_col()
             .gap(px(2.0))
             .child(render_section_header(
-                "Saved Hosts",
+                &view.t("ssh.sidebar.saved_hosts"),
                 saved_indices.len(),
                 theme,
             ));
@@ -271,6 +342,7 @@ pub fn render_ssh_sidebar(
                 sec = sec.child(render_profile_row(
                     profile,
                     false,
+                    sync_enabled,
                     cache.saved_group(pos),
                     theme,
                     &glass,
@@ -289,6 +361,7 @@ pub fn render_ssh_sidebar(
             .id("ssh-sidebar-reload-config")
             .w(px(22.0))
             .h(px(20.0))
+            .flex_shrink_0()
             .rounded(px(4.0))
             .flex()
             .items_center()
@@ -296,13 +369,53 @@ pub fn render_ssh_sidebar(
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .on_click(move |_ev, window, cx| {
-                reload_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ReloadSshConfig),
-                    window,
-                    cx,
-                );
+                let msg = if sync_enabled {
+                    SshUiMessage::SyncSshConfigNow
+                } else {
+                    SshUiMessage::ReloadSshConfig
+                };
+                reload_sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
             })
             .child(render_icon(IconName::RefreshCw, ICON_SM, theme.text_muted));
+
+        let mut ssh_header_left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_muted)
+                    .truncate()
+                    .child("~/.ssh/config"),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(rgb_to_hsla(theme.palette.colors.text_muted, 0.65))
+                    .child(format!("{}", imported_indices.len())),
+            );
+        if sync_enabled {
+            ssh_header_left = ssh_header_left.child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(4.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .whitespace_nowrap()
+                    .bg(glass.control_active_bg)
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.accent)
+                    .child(view.t("ssh.sidebar.sync_badge").into_owned()),
+            );
+        }
 
         let mut sec = div().flex().flex_col().gap(px(2.0)).child(
             div()
@@ -312,26 +425,8 @@ pub fn render_ssh_sidebar(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_muted)
-                                .child("~/.ssh/config"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb_to_hsla(theme.palette.colors.text_muted, 0.65))
-                                .child(format!("{}", imported_indices.len())),
-                        ),
-                )
+                .gap(px(6.0))
+                .child(ssh_header_left)
                 .child(reload_btn),
         );
 
@@ -340,6 +435,7 @@ pub fn render_ssh_sidebar(
                 sec = sec.child(render_profile_row(
                     profile,
                     true,
+                    sync_enabled,
                     cache.imported_group(pos),
                     theme,
                     &glass,
@@ -362,22 +458,134 @@ pub fn render_ssh_sidebar(
             "ssh-sidebar-zero-match",
             view.motion.fast_duration,
             view.reduce_motion,
-            render_zero_match_state(query, theme, &glass, sink),
+            render_zero_match_state(query, view, &glass, sink),
         ));
     } else if no_profiles_at_all && query.is_empty() {
         scroll = scroll.child(view.motion.wrap_fade_in(
             "ssh-sidebar-empty-hosts",
             view.motion.fast_duration,
             view.reduce_motion,
-            render_empty_hosts_state(theme, &glass, sink),
+            render_empty_hosts_state(view, &glass, sink),
         ));
     }
+
+    // Compact footer toolbar providing 1-click access to SFTP & SSH Tunnels
+    let sftp_footer_sink = Rc::clone(sink);
+    let tunnels_footer_sink = Rc::clone(sink);
+    let active_ssh_id = view
+        .active_session
+        .filter(|s| s.target.transport_id == SSH_TRANSPORT_ID)
+        .map(|s| s.id);
+    let active_ssh_label = view
+        .active_session
+        .filter(|s| s.target.transport_id == SSH_TRANSPORT_ID).map_or_else(|| "SFTP".to_string(), |s| s.target.display_label());
+    let foot_hover = glass.control_hover_bg;
+
+    let footer_bar = div()
+        .h(px(34.0))
+        .w_full()
+        .flex_shrink_0()
+        .px(px(8.0))
+        .border_t_1()
+        .border_color(glass.divider)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .id("ssh-sidebar-open-sftp")
+                .flex_1()
+                .min_w_0()
+                .h(px(24.0))
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .bg(glass.control_bg)
+                .border_1()
+                .border_color(glass.subtle_border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .hover(move |s| s.bg(foot_hover))
+                .on_click(move |_ev, window, cx| {
+                    sftp_footer_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::OpenSftpForSession {
+                                session_id: active_ssh_id,
+                                title: format!("SFTP · {active_ssh_label}"),
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .child(render_icon(IconName::Folder, ICON_SM, theme.accent).flex_shrink_0())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(view.t("ssh.sidebar.quick_sftp").into_owned()),
+                ),
+        )
+        .child(
+            div()
+                .id("ssh-sidebar-open-tunnels")
+                .flex_1()
+                .min_w_0()
+                .h(px(24.0))
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .bg(glass.control_bg)
+                .border_1()
+                .border_color(glass.subtle_border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .hover(move |s| s.bg(foot_hover))
+                .on_click(move |_ev, window, cx| {
+                    tunnels_footer_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::OpenTunnelsView {
+                                session_id: active_ssh_id,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .child(render_icon(IconName::Wifi, ICON_SM, theme.accent).flex_shrink_0())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(view.t("ssh.sidebar.quick_tunnels").into_owned()),
+                ),
+        );
 
     div()
         .id("pawsh-ssh-sidebar")
         .w(px(width))
         .h_full()
         .flex_shrink_0()
+        .overflow_hidden()
         .flex()
         .flex_col()
         .bg(glass.sidebar_bg)
@@ -385,9 +593,10 @@ pub fn render_ssh_sidebar(
         .border_color(glass.divider)
         .child(top_bar)
         .child(scroll)
+        .child(footer_bar)
 }
 
-fn render_section_header(label: &'static str, count: usize, theme: &ResolvedTheme) -> AnyElement {
+fn render_section_header(label: &str, count: usize, theme: &ResolvedTheme) -> AnyElement {
     div()
         .px(px(12.0))
         .py(px(3.0))
@@ -397,13 +606,16 @@ fn render_section_header(label: &'static str, count: usize, theme: &ResolvedThem
         .gap(px(6.0))
         .child(
             div()
+                .min_w_0()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
-                .child(label),
+                .truncate()
+                .child(label.to_string()),
         )
         .child(
             div()
+                .flex_shrink_0()
                 .text_size(px(11.0))
                 .text_color(rgb_to_hsla(theme.palette.colors.text_muted, 0.65))
                 .child(format!("{count}")),
@@ -427,12 +639,110 @@ fn render_active_session_row(
 
     let tab_id = item.tab_id;
     let pane_id = item.pane_id;
+    let session_id = item.session_id;
+    let session_title = item.title.clone();
     let focus_sink = Rc::clone(sink);
     let close_sink = Rc::clone(sink);
+    let sftp_sink = Rc::clone(sink);
+    let tunnels_sink = Rc::clone(sink);
+
+    let mut row_actions = div()
+        .absolute()
+        .right(px(6.0))
+        .px(px(2.0))
+        .py(px(2.0))
+        .rounded(px(5.0))
+        .bg(theme.elevated)
+        .border_1()
+        .border_color(glass.subtle_border)
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .flex_shrink_0()
+        .hidden()
+        .group_hover(grp.clone(), Styled::flex);
+
+    if is_ssh {
+        row_actions = row_actions
+            .child(
+                div()
+                    .id(("ssh-sess-sftp", pane_key))
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(close_hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_ev, window, cx| {
+                        cx.stop_propagation();
+                        sftp_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SshUiMessage::OpenSftpForSession {
+                                    session_id: Some(session_id),
+                                    title: format!("SFTP · {session_title}"),
+                                },
+                            ),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(render_icon(IconName::Folder, ICON_SM, theme.accent)),
+            )
+            .child(
+                div()
+                    .id(("ssh-sess-tunnels", pane_key))
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(close_hover_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_ev, window, cx| {
+                        cx.stop_propagation();
+                        tunnels_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SshUiMessage::OpenTunnelsView {
+                                    session_id: Some(session_id),
+                                },
+                            ),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(render_icon(IconName::Wifi, ICON_SM, theme.accent)),
+            );
+    }
+
+    row_actions = row_actions.child(
+        div()
+            .id(("ssh-sess-close", pane_key))
+            .w(px(20.0))
+            .h(px(20.0))
+            .flex_shrink_0()
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(move |s| s.bg(close_hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_ev, window, cx| {
+                cx.stop_propagation();
+                close_sink(HostAction::ClosePane(pane_id), window, cx);
+            })
+            .child(render_icon(IconName::Close, ICON_SM, theme.text_muted)),
+    );
 
     div()
         .id(("ssh-sess-row", pane_key))
-        .group(grp.clone())
+        .group(grp)
+        .relative()
+        .overflow_hidden()
         .h(px(36.0))
         .mx(px(6.0))
         .px(px(8.0))
@@ -459,19 +769,22 @@ fn render_active_session_row(
                 .rounded_full()
                 .bg(dot),
         )
-        .child(render_icon(
-            if is_ssh {
-                IconName::Server
-            } else {
-                IconName::Terminal
-            },
-            ICON_INLINE,
-            if is_ssh {
-                theme.accent
-            } else {
-                theme.text_muted
-            },
-        ))
+        .child(
+            render_icon(
+                if is_ssh {
+                    IconName::Server
+                } else {
+                    IconName::Terminal
+                },
+                ICON_INLINE,
+                if is_ssh {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                },
+            )
+            .flex_shrink_0(),
+        )
         .child(
             div()
                 .flex_1()
@@ -498,32 +811,14 @@ fn render_active_session_row(
                         .child(item.subtitle.clone()),
                 ),
         )
-        .child(
-            div()
-                .id(("ssh-sess-close", pane_key))
-                .w(px(20.0))
-                .h(px(20.0))
-                .flex_shrink_0()
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .opacity(0.0)
-                .group_hover(grp, |s| s.opacity(1.0))
-                .hover(move |s| s.bg(close_hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_ev, window, cx| {
-                    cx.stop_propagation();
-                    close_sink(HostAction::ClosePane(pane_id), window, cx);
-                })
-                .child(render_icon(IconName::Close, ICON_SM, theme.text_muted)),
-        )
+        .child(row_actions)
         .into_any_element()
 }
 
 fn render_profile_row(
     profile: &Arc<SshProfile>,
     is_imported: bool,
+    sync_enabled: bool,
     grp: SharedString,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
@@ -613,30 +908,75 @@ fn render_profile_row(
         );
     }
 
+    if let Some(env) = profile.environment.as_ref().filter(|e| e.enabled) {
+        let (env_fg, env_bg) = resolve_env_pill_colors(env, theme, glass);
+        line1 = line1.child(
+            div()
+                .flex_shrink_0()
+                .max_w(px(72.0))
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(env_bg)
+                .text_size(px(9.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(env_fg)
+                .whitespace_nowrap()
+                .truncate()
+                .child(env.effective_label().to_string()),
+        );
+    }
+
+    if !is_imported && profile.sync_with_ssh_config && profile.ssh_config_alias.is_some() {
+        line1 = line1.child(
+            div()
+                .flex_shrink_0()
+                .px(px(4.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .whitespace_nowrap()
+                .bg(glass.pill_bg)
+                .text_size(px(9.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_muted)
+                .child(".ssh"),
+        );
+    }
+
     if let Some(group) = &profile.group
         && !group.trim().is_empty()
     {
         line1 = line1.child(
             div()
                 .flex_shrink_0()
+                .max_w(px(72.0))
                 .px(px(5.0))
                 .py(px(1.0))
                 .rounded(px(4.0))
                 .bg(glass.pill_bg)
                 .text_size(px(10.0))
                 .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .truncate()
                 .child(group.clone()),
         );
     }
 
     let mut actions = div()
-        .flex()
+        .absolute()
+        .right(px(6.0))
+        .px(px(2.0))
+        .py(px(2.0))
+        .rounded(px(5.0))
+        .bg(theme.elevated)
+        .border_1()
+        .border_color(glass.subtle_border)
         .flex_row()
         .items_center()
         .gap(px(2.0))
         .flex_shrink_0()
-        .opacity(0.0)
-        .group_hover(grp.clone(), |s| s.opacity(1.0))
+        .hidden()
+        .group_hover(grp.clone(), Styled::flex)
         .child(
             div()
                 .id((split_ns, key))
@@ -690,10 +1030,15 @@ fn render_profile_row(
                 .child(render_icon(IconName::Edit, ICON_SM, theme.text_muted)),
         );
 
-    if !is_imported {
+    if !is_imported || sync_enabled {
+        let del_ns = if is_imported {
+            "ssh-imp-del"
+        } else {
+            "ssh-sav-del"
+        };
         actions = actions.child(
             div()
-                .id(("ssh-sav-del", key))
+                .id((del_ns, key))
                 .w(px(22.0))
                 .h(px(22.0))
                 .rounded(px(5.0))
@@ -720,6 +1065,8 @@ fn render_profile_row(
     div()
         .id((row_ns, key))
         .group(grp)
+        .relative()
+        .overflow_hidden()
         .h(px(42.0))
         .mx(px(6.0))
         .px(px(8.0))
@@ -740,7 +1087,7 @@ fn render_profile_row(
                 cx,
             );
         })
-        .child(render_icon(IconName::Server, ICON_INLINE, icon_color))
+        .child(render_icon(IconName::Server, ICON_INLINE, icon_color).flex_shrink_0())
         .child(
             div()
                 .flex_1()
@@ -761,11 +1108,34 @@ fn render_profile_row(
         .into_any_element()
 }
 
-fn render_empty_hosts_state(
+fn resolve_env_pill_colors(
+    env: &SshEnvironmentTag,
     theme: &ResolvedTheme,
+    glass: &GlassTokens,
+) -> (gpui::Hsla, gpui::Hsla) {
+    if let Some(hex) = env.effective_top_bar_color()
+        && let Ok(rgb) = pawsh_core::parse_hex_color(hex)
+    {
+        return (rgb_to_hsla(rgb, 1.0), rgb_to_hsla(rgb, 0.16));
+    }
+    match env.preset {
+        EnvironmentPreset::Production => (theme.danger, glass.danger_tint),
+        EnvironmentPreset::Staging => (theme.warning, glass.warning_tint),
+        EnvironmentPreset::Development => (theme.success, glass.control_active_bg),
+        EnvironmentPreset::Testing => (theme.accent, glass.accent_tint),
+        EnvironmentPreset::Sandbox | EnvironmentPreset::Custom(_) => (
+            rgb_to_hsla(theme.palette.ansi.magenta, 1.0),
+            glass.pill_bg,
+        ),
+    }
+}
+
+fn render_empty_hosts_state(
+    view: &WorkspaceRenderView<'_>,
     glass: &GlassTokens,
     sink: &HostActionSink,
 ) -> gpui::Div {
+    let theme = view.theme;
     let add_sink = Rc::clone(sink);
     let hover_bg = glass.control_hover_bg;
     div()
@@ -783,21 +1153,24 @@ fn render_empty_hosts_state(
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .child("No SSH hosts yet"),
+                .child(view.t("ssh.sidebar.empty_title").into_owned()),
         )
         .child(
             div()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child("~/.ssh/config hosts appear automatically."),
+                .child(view.t("ssh.sidebar.empty_subtitle").into_owned()),
         )
         .child(
             div()
                 .id("ssh-sidebar-empty-add-host")
                 .mt(px(4.0))
+                .max_w_full()
                 .h(px(30.0))
                 .px(px(12.0))
                 .rounded(px(7.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .cursor_pointer()
                 .bg(glass.control_bg)
                 .border_1()
@@ -817,17 +1190,23 @@ fn render_empty_hosts_state(
                         cx,
                     );
                 })
-                .child(render_icon(IconName::Plus, ICON_SM, theme.accent))
-                .child("Add SSH Host"),
+                .child(render_icon(IconName::Plus, ICON_SM, theme.accent).flex_shrink_0())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(view.t("ssh.sidebar.add_host").into_owned()),
+                ),
         )
 }
 
 fn render_zero_match_state(
     query: &str,
-    theme: &ResolvedTheme,
+    view: &WorkspaceRenderView<'_>,
     glass: &GlassTokens,
     sink: &HostActionSink,
 ) -> gpui::Div {
+    let theme = view.theme;
     let mut box_el = div()
         .mx(px(10.0))
         .mt(px(8.0))
@@ -839,7 +1218,7 @@ fn render_zero_match_state(
             div()
                 .text_size(px(12.0))
                 .text_color(theme.text_muted)
-                .child(format!("No matches for \"{query}\"")),
+                .child(view.t_args("ssh.sidebar.no_matches", &[("query", query)])),
         );
 
     if let Some(target) = parse_quick_connect_target(query) {
@@ -852,6 +1231,7 @@ fn render_zero_match_state(
                 .px(px(10.0))
                 .py(px(7.0))
                 .rounded(px(7.0))
+                .overflow_hidden()
                 .cursor_pointer()
                 .bg(glass.accent_tint)
                 .flex()
@@ -872,8 +1252,14 @@ fn render_zero_match_state(
                         cx,
                     );
                 })
-                .child(render_icon(IconName::Zap, ICON_INLINE, theme.accent))
-                .child(format!("Connect to {target}")),
+                .child(render_icon(IconName::Zap, ICON_INLINE, theme.accent).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(view.t_args("ssh.sidebar.connect_to", &[("target", &target)])),
+                ),
         );
     }
 

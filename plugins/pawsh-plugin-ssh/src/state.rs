@@ -3,14 +3,17 @@
 
 use crate::quick_connect::{parse_quick_connect_target, profile_matches_query};
 use gpui::{Keystroke, SharedString};
+use pawsh_core::SessionId;
 use pawsh_ssh::{
-    AuthPrompt, HostKeyDecision, HostKeyPrompt, ProfileId, SshAuthMethod, SshProfile,
-    SshProfileSource,
+    AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, ProfileId,
+    ProxyConfig, ProxyKind, ReconnectNotice, SecretString, SshAgentPreference, SshAuthMethod,
+    SshEnvironmentTag, SshProfile, SshProfileSource,
 };
 use std::cmp::Ordering;
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use zeroize::Zeroize;
 
 /// Identifies which text input inside `pawsh.ssh` currently receives keyboard typing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +35,27 @@ pub enum HostDraftField {
     IdentityFile = 5,
     JumpHost = 6,
     StartupCommand = 7,
+    Secret = 8,
+    CustomAgentPath = 9,
+    ProxyHost = 10,
+    ProxyPort = 11,
+    ProxyUsername = 12,
+    ProxyPassword = 13,
+    EnvCustomLabel = 14,
+    EnvCustomColor = 15,
+    EnvWatermark = 16,
+}
+
+/// Pending encrypted credential mutation produced alongside saving a host draft.
+#[derive(Clone, Debug)]
+pub enum HostCredentialEdit {
+    Store {
+        key: CredentialKey,
+        secret: SecretString,
+    },
+    Delete {
+        key: CredentialKey,
+    },
 }
 
 /// Authentication method choices presented in the Add / Edit Host segmented selector.
@@ -42,6 +66,53 @@ pub enum HostAuthChoice {
     Agent = 0,
     PrivateKey = 1,
     Password = 2,
+    HardwareKey = 3,
+}
+
+/// SSH agent selection choices presented in the Add / Edit Host modal.
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HostAgentChoice {
+    #[default]
+    Auto = 0,
+    System = 1,
+    OnePassword = 2,
+    CustomPath = 3,
+    Disabled = 4,
+}
+
+/// Outer proxy routing choices presented in the Add / Edit Host modal.
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HostProxyChoice {
+    #[default]
+    None = 0,
+    HttpConnect = 1,
+    Socks5 = 2,
+}
+
+/// Visual environment isolation preset choices presented in the Add / Edit Host modal.
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HostEnvironmentChoice {
+    #[default]
+    None = 0,
+    Production = 1,
+    Staging = 2,
+    Development = 3,
+    Testing = 4,
+    Sandbox = 5,
+    Custom = 6,
+}
+
+/// Active non-blocking FIDO2 / YubiKey hardware key touch notification shown during auth.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HardwareKeyTouchPrompt {
+    pub session_id: SessionId,
+    pub host: String,
+    pub key_type: String,
+    pub application: String,
+    pub fingerprint: String,
 }
 
 /// Private UI messages dispatched through `HostAction::PluginMessage` to [`crate::SshUiPlugin`].
@@ -55,30 +126,75 @@ pub enum SshUiMessage {
     OpenEditHostModal(Arc<SshProfile>),
     DeleteProfile(ProfileId),
     SaveHostDraft(Box<SshProfile>),
+    SubmitHostEditor,
     CancelHostEditor,
     SubmitHostKeyDecision {
-        session_id: pawsh_core::SessionId,
+        session_id: SessionId,
         request_id: u64,
         decision: HostKeyDecision,
     },
     SubmitAuthResponse {
-        session_id: pawsh_core::SessionId,
+        session_id: SessionId,
         request_id: u64,
         secret: String,
     },
+    SubmitActiveAuthPrompt {
+        session_id: SessionId,
+        request_id: u64,
+    },
     CancelAuthPrompt {
-        session_id: pawsh_core::SessionId,
+        session_id: SessionId,
         request_id: u64,
     },
     UpdateSidebarFilter(String),
     ToggleAuthVisibility,
+    ToggleAuthRemember,
     ToggleProfileFavorite(ProfileId),
     ReloadSshConfig,
+    ToggleHostDraftSyncSshConfig,
+    SyncSshConfigNow,
+    PushAllSavedToSshConfig,
+    SetSshConfigSyncEnabled(bool),
+    SetSshConfigAutoWatch(bool),
+    SetSshConfigSyncNewHosts(bool),
+    DismissSshSyncError,
     FocusInput(Option<SshInputFocus>),
     SetHostDraftAuth(HostAuthChoice),
     ToggleHostDraftFavorite,
+    ToggleHostDraftSecretVisibility,
+    ToggleHostDraftClearSavedSecret,
     SetHostDraftColorTag(Option<String>),
     SetHostDraftValidationError(String),
+    SetUseSystemCredentialStore(bool),
+    SetSaveCredentialsByDefault(bool),
+    SetRequireOsVerification(bool),
+    RefreshVaultStatus,
+    // Feature 14: Agent / FIDO2 / Proxy controls
+    SetHostDraftAgent(HostAgentChoice),
+    ToggleHostDraftHardwareResident,
+    SetHostDraftProxy(HostProxyChoice),
+    ToggleHostDraftProxyPasswordVisibility,
+    ToggleHostDraftClearSavedProxyPassword,
+    RefreshDiscoveredAgents,
+    DismissHardwareTouch,
+    // Feature 15: Environment isolation tag selector
+    SetHostDraftEnvironment(HostEnvironmentChoice),
+    // Feature 13: Seamless reconnect settings & quick controls
+    SetReconnectEnabled(bool),
+    SetReconnectOnWake(bool),
+    SetReconnectOnNetworkChange(bool),
+    SetReconnectMaxAttempts(u32),
+    TriggerReconnectNow(SessionId),
+    CancelSessionReconnect(SessionId),
+    DismissReconnectNotice(SessionId),
+    // Cross-plugin quick links (SFTP / Tunnels)
+    OpenSftpForSession {
+        session_id: Option<SessionId>,
+        title: String,
+    },
+    OpenTunnelsView {
+        session_id: Option<SessionId>,
+    },
 }
 
 /// Editable draft state for the Add / Edit SSH Host modal.
@@ -93,10 +209,32 @@ pub struct HostEditorDraft {
     pub group: String,
     pub auth: HostAuthChoice,
     pub identity_file: String,
+    pub hardware_key_resident: bool,
+    pub agent_choice: HostAgentChoice,
+    pub custom_agent_path: String,
+    pub proxy_choice: HostProxyChoice,
+    pub proxy_host: String,
+    pub proxy_port: String,
+    pub proxy_username: String,
+    pub proxy_password: String,
+    pub proxy_password_visible: bool,
+    pub has_saved_proxy_password: bool,
+    pub clear_saved_proxy_password: bool,
+    pub env_choice: HostEnvironmentChoice,
+    pub env_custom_label: String,
+    pub env_custom_color: String,
+    pub env_watermark: String,
     pub favorite: bool,
     pub color_tag: Option<String>,
     pub jump_host: String,
     pub startup_command: String,
+    pub secret_input: String,
+    pub secret_visible: bool,
+    pub has_saved_secret: bool,
+    pub clear_saved_secret: bool,
+    pub sync_with_ssh_config: bool,
+    pub original_ssh_alias: Option<String>,
+    pub ssh_config_file: Option<PathBuf>,
     pub validation_error: Option<String>,
 }
 
@@ -120,10 +258,34 @@ impl HostEditorDraft {
             group: String::new(),
             auth: HostAuthChoice::Agent,
             identity_file: "~/.ssh/id_ed25519".to_string(),
+            hardware_key_resident: false,
+            agent_choice: HostAgentChoice::Auto,
+            custom_agent_path: String::new(),
+            proxy_choice: HostProxyChoice::None,
+            proxy_host: String::new(),
+            proxy_port: "1080".to_string(),
+            proxy_username: String::new(),
+            proxy_password: String::new(),
+            proxy_password_visible: false,
+            has_saved_proxy_password: false,
+            clear_saved_proxy_password: false,
+            env_choice: HostEnvironmentChoice::None,
+            env_custom_label: String::new(),
+            env_custom_color: String::new(),
+            env_watermark: String::new(),
             favorite: false,
             color_tag: None,
             jump_host: String::new(),
             startup_command: String::new(),
+            secret_input: String::new(),
+            secret_visible: false,
+            has_saved_secret: false,
+            clear_saved_secret: false,
+            // Kept `false` by default so unit tests calling `open_new_host()` without an
+            // override path never touch the user's real `~/.ssh/config`.
+            sync_with_ssh_config: false,
+            original_ssh_alias: None,
+            ssh_config_file: None,
             validation_error: None,
         }
     }
@@ -134,30 +296,101 @@ impl HostEditorDraft {
     /// Pawsh-managed profile without modifying `~/.ssh/config`.
     pub fn from_profile(profile: &SshProfile) -> Self {
         let is_editable_saved = profile.source == SshProfileSource::UserSaved;
-        let (auth, identity_file) = match &profile.auth {
+        let (auth, identity_file, hardware_key_resident) = match &profile.auth {
             SshAuthMethod::PrivateKey { path, .. } => (
                 HostAuthChoice::PrivateKey,
                 path.to_string_lossy().to_string(),
+                false,
+            ),
+            SshAuthMethod::HardwareKey { key_path, resident } => (
+                HostAuthChoice::HardwareKey,
+                key_path
+                    .as_ref()
+                    .map_or_default(|p| p.to_string_lossy().to_string()),
+                *resident,
             ),
             SshAuthMethod::Password | SshAuthMethod::KeyboardInteractive => (
                 HostAuthChoice::Password,
                 profile
                     .identity_file
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "~/.ssh/id_ed25519".to_string()),
+                    .as_ref().map_or_else(|| "~/.ssh/id_ed25519".to_string(), |p| p.to_string_lossy().to_string()),
+                false,
             ),
             SshAuthMethod::Agent | SshAuthMethod::Auto => {
                 if let Some(id_path) = &profile.identity_file {
                     (
                         HostAuthChoice::PrivateKey,
                         id_path.to_string_lossy().to_string(),
+                        false,
                     )
                 } else {
-                    (HostAuthChoice::Agent, "~/.ssh/id_ed25519".to_string())
+                    (
+                        HostAuthChoice::Agent,
+                        "~/.ssh/id_ed25519".to_string(),
+                        false,
+                    )
                 }
             }
         };
+
+        let (agent_choice, custom_agent_path) = match &profile.agent {
+            SshAgentPreference::Auto => (HostAgentChoice::Auto, String::new()),
+            SshAgentPreference::System => (HostAgentChoice::System, String::new()),
+            SshAgentPreference::OnePassword => (HostAgentChoice::OnePassword, String::new()),
+            SshAgentPreference::CustomPath { path } => (
+                HostAgentChoice::CustomPath,
+                path.to_string_lossy().to_string(),
+            ),
+            SshAgentPreference::Disabled => (HostAgentChoice::Disabled, String::new()),
+        };
+
+        let (proxy_choice, proxy_host, proxy_port, proxy_username) = match &profile.proxy {
+            None => (
+                HostProxyChoice::None,
+                String::new(),
+                "1080".to_string(),
+                String::new(),
+            ),
+            Some(proxy) => (
+                match proxy.kind {
+                    ProxyKind::HttpConnect => HostProxyChoice::HttpConnect,
+                    ProxyKind::Socks5 => HostProxyChoice::Socks5,
+                },
+                proxy.host.clone(),
+                proxy.port.to_string(),
+                proxy.username.clone().unwrap_or_default(),
+            ),
+        };
+
+        let (env_choice, env_custom_label, env_custom_color, env_watermark) =
+            match profile.environment.as_ref().filter(|e| e.enabled) {
+                None => (
+                    HostEnvironmentChoice::None,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ),
+                Some(env) => {
+                    let choice = match &env.preset {
+                        EnvironmentPreset::Production => HostEnvironmentChoice::Production,
+                        EnvironmentPreset::Staging => HostEnvironmentChoice::Staging,
+                        EnvironmentPreset::Development => HostEnvironmentChoice::Development,
+                        EnvironmentPreset::Testing => HostEnvironmentChoice::Testing,
+                        EnvironmentPreset::Sandbox => HostEnvironmentChoice::Sandbox,
+                        EnvironmentPreset::Custom(_) => HostEnvironmentChoice::Custom,
+                    };
+                    let custom_lbl = match &env.preset {
+                        EnvironmentPreset::Custom(name) => name.clone(),
+                        _ => env.label.clone().unwrap_or_default(),
+                    };
+                    (
+                        choice,
+                        custom_lbl,
+                        env.top_bar_color.clone().unwrap_or_default(),
+                        env.watermark_text.clone().unwrap_or_default(),
+                    )
+                }
+            };
 
         Self {
             editing_profile_id: is_editable_saved.then(|| profile.id.clone()),
@@ -168,11 +401,145 @@ impl HostEditorDraft {
             group: profile.group.clone().unwrap_or_default(),
             auth,
             identity_file,
+            hardware_key_resident,
+            agent_choice,
+            custom_agent_path,
+            proxy_choice,
+            proxy_host,
+            proxy_port,
+            proxy_username,
+            proxy_password: String::new(),
+            proxy_password_visible: false,
+            has_saved_proxy_password: false,
+            clear_saved_proxy_password: false,
+            env_choice,
+            env_custom_label,
+            env_custom_color,
+            env_watermark,
             favorite: profile.favorite,
             color_tag: profile.color_tag.clone(),
             jump_host: profile.jump_host.clone().unwrap_or_default(),
             startup_command: profile.startup_command.clone().unwrap_or_default(),
+            secret_input: String::new(),
+            secret_visible: false,
+            has_saved_secret: false,
+            clear_saved_secret: false,
+            sync_with_ssh_config: profile.sync_with_ssh_config,
+            original_ssh_alias: profile.ssh_config_alias.clone(),
+            ssh_config_file: profile.ssh_config_file.clone(),
             validation_error: None,
+        }
+    }
+
+    /// Wipes any typed secrets (host password / key passphrase / proxy password) from memory.
+    pub fn zeroize_secret(&mut self) {
+        self.secret_input.zeroize();
+        self.secret_input.shrink_to_fit();
+        self.secret_visible = false;
+        self.proxy_password.zeroize();
+        self.proxy_password.shrink_to_fit();
+        self.proxy_password_visible = false;
+    }
+
+    /// Returns the OS credential key matching the draft's current auth mode, if applicable.
+    pub fn active_credential_key(&self) -> Option<CredentialKey> {
+        match self.auth {
+            HostAuthChoice::Agent | HostAuthChoice::HardwareKey => None,
+            HostAuthChoice::Password => {
+                let host = self.hostname.trim();
+                let user = self.username.trim();
+                if host.is_empty() || user.is_empty() {
+                    return None;
+                }
+                let port = self
+                    .port
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&p| p >= 1)
+                    .unwrap_or(22);
+                Some(CredentialKey::password(host, port, user))
+            }
+            HostAuthChoice::PrivateKey => {
+                let path = self.identity_file.trim();
+                if path.is_empty() {
+                    return None;
+                }
+                Some(CredentialKey::key_passphrase(Path::new(path)))
+            }
+        }
+    }
+
+    /// Returns the OS credential key matching the draft's configured proxy credentials, if any.
+    pub fn active_proxy_credential_key(&self) -> Option<CredentialKey> {
+        if self.proxy_choice == HostProxyChoice::None {
+            return None;
+        }
+        let host = self.proxy_host.trim();
+        let user = self.proxy_username.trim();
+        if host.is_empty() || user.is_empty() {
+            return None;
+        }
+        let default_port = if self.proxy_choice == HostProxyChoice::HttpConnect {
+            8080
+        } else {
+            1080
+        };
+        let port = self
+            .proxy_port
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p >= 1)
+            .unwrap_or(default_port);
+        Some(CredentialKey::proxy_password(host, port, user))
+    }
+
+    /// Computes any pending OS credential store mutation when saving this host draft.
+    ///
+    /// Leaves existing stored secrets untouched when the secret input is empty and
+    /// `clear_saved_secret` is `false`.
+    pub fn pending_credential_action(&self, profile: &SshProfile) -> Option<HostCredentialEdit> {
+        let key = match self.auth {
+            HostAuthChoice::Agent | HostAuthChoice::HardwareKey => return None,
+            HostAuthChoice::Password => {
+                CredentialKey::password(&profile.host, profile.port, &profile.username)
+            }
+            HostAuthChoice::PrivateKey => {
+                let path = profile.identity_file.as_deref()?;
+                CredentialKey::key_passphrase(path)
+            }
+        };
+
+        if !self.secret_input.is_empty() {
+            Some(HostCredentialEdit::Store {
+                key,
+                secret: SecretString::new(self.secret_input.clone()),
+            })
+        } else if self.clear_saved_secret {
+            Some(HostCredentialEdit::Delete { key })
+        } else {
+            None
+        }
+    }
+
+    /// Computes any pending OS vault mutation for the draft's proxy password.
+    pub fn pending_proxy_credential_action(
+        &self,
+        profile: &SshProfile,
+    ) -> Option<HostCredentialEdit> {
+        let proxy = profile.proxy.as_ref()?;
+        let user = proxy.username.as_deref().filter(|u| !u.trim().is_empty())?;
+        let key = CredentialKey::proxy_password(&proxy.host, proxy.port, user);
+        if !self.proxy_password.is_empty() {
+            Some(HostCredentialEdit::Store {
+                key,
+                secret: SecretString::new(self.proxy_password.clone()),
+            })
+        } else if self.clear_saved_proxy_password {
+            Some(HostCredentialEdit::Delete { key })
+        } else {
+            None
         }
     }
 
@@ -186,6 +553,15 @@ impl HostEditorDraft {
             HostDraftField::IdentityFile => &self.identity_file,
             HostDraftField::JumpHost => &self.jump_host,
             HostDraftField::StartupCommand => &self.startup_command,
+            HostDraftField::Secret => &self.secret_input,
+            HostDraftField::CustomAgentPath => &self.custom_agent_path,
+            HostDraftField::ProxyHost => &self.proxy_host,
+            HostDraftField::ProxyPort => &self.proxy_port,
+            HostDraftField::ProxyUsername => &self.proxy_username,
+            HostDraftField::ProxyPassword => &self.proxy_password,
+            HostDraftField::EnvCustomLabel => &self.env_custom_label,
+            HostDraftField::EnvCustomColor => &self.env_custom_color,
+            HostDraftField::EnvWatermark => &self.env_watermark,
         }
     }
 
@@ -199,6 +575,15 @@ impl HostEditorDraft {
             HostDraftField::IdentityFile => &mut self.identity_file,
             HostDraftField::JumpHost => &mut self.jump_host,
             HostDraftField::StartupCommand => &mut self.startup_command,
+            HostDraftField::Secret => &mut self.secret_input,
+            HostDraftField::CustomAgentPath => &mut self.custom_agent_path,
+            HostDraftField::ProxyHost => &mut self.proxy_host,
+            HostDraftField::ProxyPort => &mut self.proxy_port,
+            HostDraftField::ProxyUsername => &mut self.proxy_username,
+            HostDraftField::ProxyPassword => &mut self.proxy_password,
+            HostDraftField::EnvCustomLabel => &mut self.env_custom_label,
+            HostDraftField::EnvCustomColor => &mut self.env_custom_color,
+            HostDraftField::EnvWatermark => &mut self.env_watermark,
         }
     }
 
@@ -210,10 +595,35 @@ impl HostEditorDraft {
             HostDraftField::Username,
             HostDraftField::Group,
         ];
-        if self.auth == HostAuthChoice::PrivateKey {
+        if matches!(
+            self.auth,
+            HostAuthChoice::PrivateKey | HostAuthChoice::HardwareKey
+        ) {
             fields.push(HostDraftField::IdentityFile);
         }
+        if matches!(
+            self.auth,
+            HostAuthChoice::PrivateKey | HostAuthChoice::Password
+        ) {
+            fields.push(HostDraftField::Secret);
+        }
+        if self.agent_choice == HostAgentChoice::CustomPath {
+            fields.push(HostDraftField::CustomAgentPath);
+        }
         fields.push(HostDraftField::JumpHost);
+        if self.proxy_choice != HostProxyChoice::None {
+            fields.push(HostDraftField::ProxyHost);
+            fields.push(HostDraftField::ProxyPort);
+            fields.push(HostDraftField::ProxyUsername);
+            fields.push(HostDraftField::ProxyPassword);
+        }
+        if self.env_choice != HostEnvironmentChoice::None {
+            if self.env_choice == HostEnvironmentChoice::Custom {
+                fields.push(HostDraftField::EnvCustomLabel);
+            }
+            fields.push(HostDraftField::EnvCustomColor);
+            fields.push(HostDraftField::EnvWatermark);
+        }
         fields.push(HostDraftField::StartupCommand);
         fields
     }
@@ -263,6 +673,119 @@ impl HostEditorDraft {
                     Some(path),
                 )
             }
+            HostAuthChoice::HardwareKey => {
+                let raw_path = self.identity_file.trim();
+                let key_path = (!raw_path.is_empty()).then(|| PathBuf::from(raw_path));
+                (
+                    SshAuthMethod::HardwareKey {
+                        key_path: key_path.clone(),
+                        resident: self.hardware_key_resident,
+                    },
+                    key_path,
+                )
+            }
+        };
+
+        let agent = match self.agent_choice {
+            HostAgentChoice::Auto => SshAgentPreference::Auto,
+            HostAgentChoice::System => SshAgentPreference::System,
+            HostAgentChoice::OnePassword => SshAgentPreference::OnePassword,
+            HostAgentChoice::Disabled => SshAgentPreference::Disabled,
+            HostAgentChoice::CustomPath => {
+                let p = self.custom_agent_path.trim();
+                if p.is_empty() {
+                    return Err(
+                        "Custom SSH agent socket/pipe path is required when Custom agent is selected."
+                            .to_string(),
+                    );
+                }
+                SshAgentPreference::CustomPath {
+                    path: PathBuf::from(p),
+                }
+            }
+        };
+
+        let proxy = match self.proxy_choice {
+            HostProxyChoice::None => None,
+            HostProxyChoice::HttpConnect | HostProxyChoice::Socks5 => {
+                let p_host = self.proxy_host.trim();
+                if p_host.is_empty() {
+                    return Err("Proxy host is required when proxy routing is enabled.".to_string());
+                }
+                if p_host.chars().any(char::is_whitespace) {
+                    return Err("Proxy host must not contain whitespace.".to_string());
+                }
+                let default_port = if self.proxy_choice == HostProxyChoice::HttpConnect {
+                    8080
+                } else {
+                    1080
+                };
+                let p_port_str = self.proxy_port.trim();
+                let p_port = if p_port_str.is_empty() {
+                    default_port
+                } else {
+                    p_port_str
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|&p| p >= 1)
+                        .ok_or_else(|| {
+                            "Proxy port must be a number between 1 and 65535.".to_string()
+                        })?
+                };
+                let p_user = {
+                    let u = self.proxy_username.trim();
+                    (!u.is_empty()).then(|| u.to_string())
+                };
+                let auth_required = p_user.is_some()
+                    && (!self.proxy_password.is_empty()
+                        || (self.has_saved_proxy_password && !self.clear_saved_proxy_password));
+                Some(ProxyConfig {
+                    kind: if self.proxy_choice == HostProxyChoice::HttpConnect {
+                        ProxyKind::HttpConnect
+                    } else {
+                        ProxyKind::Socks5
+                    },
+                    host: p_host.to_string(),
+                    port: p_port,
+                    username: p_user,
+                    auth_required,
+                })
+            }
+        };
+
+        let environment = match self.env_choice {
+            HostEnvironmentChoice::None => None,
+            other => {
+                let preset = match other {
+                    HostEnvironmentChoice::Production => EnvironmentPreset::Production,
+                    HostEnvironmentChoice::Staging => EnvironmentPreset::Staging,
+                    HostEnvironmentChoice::Development => EnvironmentPreset::Development,
+                    HostEnvironmentChoice::Testing => EnvironmentPreset::Testing,
+                    HostEnvironmentChoice::Sandbox => EnvironmentPreset::Sandbox,
+                    HostEnvironmentChoice::Custom => {
+                        let lbl = self.env_custom_label.trim();
+                        if lbl.is_empty() {
+                            return Err(
+                                "Custom environment label is required when Custom environment is selected."
+                                    .to_string(),
+                            );
+                        }
+                        EnvironmentPreset::Custom(lbl.to_string())
+                    }
+                    HostEnvironmentChoice::None => unreachable!(),
+                };
+                let mut tag = SshEnvironmentTag::from_preset(preset);
+                let c_color = self.env_custom_color.trim();
+                if !c_color.is_empty() {
+                    tag.top_bar_color = Some(c_color.to_string());
+                    tag.border_accent_color = Some(c_color.to_string());
+                }
+                let wm = self.env_watermark.trim();
+                if !wm.is_empty() {
+                    tag.watermark_text = Some(wm.to_string());
+                }
+                Some(tag)
+            }
         };
 
         let display_name = {
@@ -285,6 +808,9 @@ impl HostEditorDraft {
         profile.port = port;
         profile.auth = auth;
         profile.identity_file = identity_file;
+        profile.agent = agent;
+        profile.proxy = proxy;
+        profile.environment = environment;
         profile.group = {
             let g = self.group.trim();
             if g.is_empty() {
@@ -294,7 +820,7 @@ impl HostEditorDraft {
             }
         };
         profile.favorite = self.favorite;
-        profile.color_tag = self.color_tag.clone();
+        profile.color_tag.clone_from(&self.color_tag);
         profile.jump_host = {
             let j = self.jump_host.trim();
             if j.is_empty() {
@@ -312,6 +838,14 @@ impl HostEditorDraft {
             }
         };
         profile.source = SshProfileSource::UserSaved;
+        profile.sync_with_ssh_config = self.sync_with_ssh_config;
+        profile.ssh_config_file.clone_from(&self.ssh_config_file);
+        if self.sync_with_ssh_config {
+            let derived = pawsh_ssh::derive_ssh_config_alias(&profile.name, &profile.host);
+            profile.ssh_config_alias = Some(derived);
+        } else {
+            profile.ssh_config_alias = None;
+        }
 
         Ok(profile)
     }
@@ -461,11 +995,14 @@ pub struct SshUiState {
     pub host_draft: HostEditorDraft,
     pub auth_input: String,
     pub auth_secret_visible: bool,
+    pub auth_remember_credential: bool,
     pub auth_error: Option<String>,
     pub active_host_key: Option<HostKeyPrompt>,
     pub queued_host_keys: VecDeque<HostKeyPrompt>,
     pub active_auth: Option<AuthPrompt>,
     pub queued_auths: VecDeque<AuthPrompt>,
+    pub active_hardware_touch: Option<HardwareKeyTouchPrompt>,
+    pub reconnect_notices: HashMap<SessionId, ReconnectNotice>,
 }
 
 /// High-level result produced by keyboard/paste input routing in [`SshUiState`].
@@ -473,26 +1010,33 @@ pub struct SshUiState {
 pub enum InputOutcome {
     /// UI state changed locally; host should trigger a repaint.
     Repaint,
-    /// Host Editor validated and produced a profile to persist.
-    SaveHostDraft(Box<SshProfile>),
+    /// Host Editor validated and produced a profile plus optional OS credential edits.
+    SaveHostDraft {
+        profile: Box<SshProfile>,
+        credential_edit: Option<HostCredentialEdit>,
+        proxy_credential_edit: Option<HostCredentialEdit>,
+        original_ssh_alias: Option<String>,
+        original_ssh_file: Option<PathBuf>,
+    },
     /// Host Editor cancelled.
     CancelHostEditor,
     /// User pressed Enter on a quick-connect string in the sidebar filter.
     ConnectQuickTarget(String),
     /// User submitted credentials for the active auth prompt.
     SubmitAuth {
-        session_id: pawsh_core::SessionId,
+        session_id: SessionId,
         request_id: u64,
         secret: String,
+        remember: bool,
     },
     /// User cancelled the active auth prompt (Esc).
     CancelAuth {
-        session_id: pawsh_core::SessionId,
+        session_id: SessionId,
         request_id: u64,
     },
     /// User rejected the active host key prompt (Esc).
     RejectHostKey {
-        session_id: pawsh_core::SessionId,
+        session_id: SessionId,
         request_id: u64,
     },
 }
@@ -503,12 +1047,27 @@ impl SshUiState {
     }
 
     pub fn open_new_host(&mut self) {
-        self.host_draft = HostEditorDraft::new_blank();
+        self.open_new_host_with_sync(false);
+    }
+
+    pub fn open_new_host_with_sync(&mut self, sync_default: bool) {
+        let mut draft = HostEditorDraft::new_blank();
+        draft.sync_with_ssh_config = sync_default;
+        self.host_draft = draft;
         self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
     }
 
     pub fn open_edit_host(&mut self, profile: &SshProfile) {
         self.host_draft = HostEditorDraft::from_profile(profile);
+        self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
+    }
+
+    pub fn open_edit_host_with_sync(&mut self, profile: &SshProfile, sync_enabled: bool) {
+        let mut draft = HostEditorDraft::from_profile(profile);
+        if !sync_enabled {
+            draft.sync_with_ssh_config = false;
+        }
+        self.host_draft = draft;
         self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
     }
 
@@ -523,14 +1082,15 @@ impl SshUiState {
         }
     }
 
-    pub fn enqueue_auth(&mut self, prompt: AuthPrompt) -> bool {
+    pub fn enqueue_auth(&mut self, prompt: AuthPrompt, save_by_default: bool) -> bool {
         if self.active_auth.is_none() {
             let echo = matches!(
                 &prompt.kind,
                 pawsh_ssh::AuthPromptKind::KeyboardInteractive { echo: true, .. }
             );
-            self.auth_input.clear();
+            self.auth_input.zeroize();
             self.auth_secret_visible = echo;
+            self.auth_remember_credential = prompt.can_save && save_by_default;
             self.auth_error = None;
             self.active_auth = Some(prompt);
             self.focused_input = Some(SshInputFocus::AuthSecret);
@@ -553,8 +1113,8 @@ impl SshUiState {
     }
 
     /// Pops the next queued auth prompt into `active_auth`. Returns `true` if another prompt is ready.
-    pub fn advance_auth_queue(&mut self) -> bool {
-        self.auth_input.clear();
+    pub fn advance_auth_queue(&mut self, save_by_default: bool) -> bool {
+        self.auth_input.zeroize();
         self.auth_error = None;
         self.active_auth = self.queued_auths.pop_front();
         if let Some(ref next) = self.active_auth {
@@ -563,9 +1123,11 @@ impl SshUiState {
                 pawsh_ssh::AuthPromptKind::KeyboardInteractive { echo: true, .. }
             );
             self.auth_secret_visible = echo;
+            self.auth_remember_credential = next.can_save && save_by_default;
             self.focused_input = Some(SshInputFocus::AuthSecret);
             true
         } else {
+            self.auth_remember_credential = false;
             if self.focused_input == Some(SshInputFocus::AuthSecret) {
                 self.focused_input = None;
             }
@@ -577,15 +1139,23 @@ impl SshUiState {
         if matches!(self.focused_input, Some(SshInputFocus::HostDraft(_))) {
             self.focused_input = None;
         }
+        self.host_draft.zeroize_secret();
+        self.host_draft.clear_saved_secret = false;
+        self.host_draft.clear_saved_proxy_password = false;
         self.host_draft.validation_error = None;
     }
 
-    /// Removes all active/queued prompts associated with a closed session.
-    /// Returns `(active_host_key_changed, active_auth_changed)`.
-    pub fn purge_session_prompts(&mut self, session_id: pawsh_core::SessionId) -> (bool, bool) {
+    /// Removes all active/queued prompts and notices associated with a closed session.
+    /// Returns `(active_host_key_changed, active_auth_changed, hardware_touch_cleared)`.
+    pub fn purge_session_prompts(
+        &mut self,
+        session_id: SessionId,
+        save_by_default: bool,
+    ) -> (bool, bool, bool) {
         self.queued_host_keys
             .retain(|p| p.session_id != session_id);
         self.queued_auths.retain(|p| p.session_id != session_id);
+        self.reconnect_notices.remove(&session_id);
 
         let hk_changed = if self
             .active_host_key
@@ -603,13 +1173,24 @@ impl SshUiState {
             .as_ref()
             .is_some_and(|p| p.session_id == session_id)
         {
-            self.advance_auth_queue();
+            self.advance_auth_queue(save_by_default);
             true
         } else {
             false
         };
 
-        (hk_changed, auth_changed)
+        let touch_cleared = if self
+            .active_hardware_touch
+            .as_ref()
+            .is_some_and(|p| p.session_id == session_id)
+        {
+            self.active_hardware_touch = None;
+            true
+        } else {
+            false
+        };
+
+        (hk_changed, auth_changed, touch_cleared)
     }
 
     /// Clears all transient UI state, inputs, drafts, and queued prompts (used on plugin deactivate).
@@ -617,15 +1198,19 @@ impl SshUiState {
         self.focused_input = None;
         self.sidebar_filter.clear();
         self.sidebar_filter.shrink_to_fit();
+        self.host_draft.zeroize_secret();
         self.host_draft = HostEditorDraft::new_blank();
-        self.auth_input.clear();
+        self.auth_input.zeroize();
         self.auth_input.shrink_to_fit();
         self.auth_secret_visible = false;
+        self.auth_remember_credential = false;
         self.auth_error = None;
         self.active_host_key = None;
         self.queued_host_keys.clear();
         self.active_auth = None;
         self.queued_auths.clear();
+        self.active_hardware_touch = None;
+        self.reconnect_notices.clear();
     }
 
     /// Routes a keystroke for the active modal or focused sidebar filter.
@@ -667,11 +1252,13 @@ impl SshUiState {
             }
             if key == "enter" {
                 if let Some(prompt) = &self.active_auth {
+                    let remember = prompt.can_save && self.auth_remember_credential;
                     let secret = std::mem::take(&mut self.auth_input);
                     return Some(InputOutcome::SubmitAuth {
                         session_id: prompt.session_id,
                         request_id: prompt.request_id,
                         secret,
+                        remember,
                     });
                 }
                 return Some(InputOutcome::Repaint);
@@ -682,12 +1269,9 @@ impl SshUiState {
 
         // 3. Host Editor modal captures all keys while open.
         if active_overlay == Some(crate::OVERLAY_HOST_EDITOR) {
-            let current_field = match self.focused_input {
-                Some(SshInputFocus::HostDraft(f)) => f,
-                _ => {
-                    self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
-                    HostDraftField::Name
-                }
+            let current_field = if let Some(SshInputFocus::HostDraft(f)) = self.focused_input { f } else {
+                self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
+                HostDraftField::Name
             };
             if key == "escape" {
                 self.close_host_editor();
@@ -708,8 +1292,19 @@ impl SshUiState {
             if key == "enter" {
                 return match self.host_draft.validate_and_build() {
                     Ok(profile) => {
+                        let credential_edit = self.host_draft.pending_credential_action(&profile);
+                        let proxy_credential_edit =
+                            self.host_draft.pending_proxy_credential_action(&profile);
+                        let original_ssh_alias = self.host_draft.original_ssh_alias.clone();
+                        let original_ssh_file = self.host_draft.ssh_config_file.clone();
                         self.close_host_editor();
-                        Some(InputOutcome::SaveHostDraft(Box::new(profile)))
+                        Some(InputOutcome::SaveHostDraft {
+                            profile: Box::new(profile),
+                            credential_edit,
+                            proxy_credential_edit,
+                            original_ssh_alias,
+                            original_ssh_file,
+                        })
                     }
                     Err(err) => {
                         self.host_draft.validation_error = Some(err);
@@ -838,8 +1433,8 @@ impl SshUiState {
     }
 
     fn append_to_host_field(&mut self, field: HostDraftField, text: &str) -> bool {
-        if field == HostDraftField::Port {
-            let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+        if matches!(field, HostDraftField::Port | HostDraftField::ProxyPort) {
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
             if digits.is_empty() {
                 return false;
             }
@@ -858,6 +1453,11 @@ impl SshUiState {
         }
 
         self.host_draft.field_value_mut(field).push_str(text);
+        if field == HostDraftField::Secret {
+            self.host_draft.clear_saved_secret = false;
+        } else if field == HostDraftField::ProxyPassword {
+            self.host_draft.clear_saved_proxy_password = false;
+        }
         self.host_draft.validation_error = None;
         true
     }
@@ -903,7 +1503,7 @@ mod tests {
     #[test]
     fn host_draft_validation_and_build() {
         let mut draft = HostEditorDraft::new_blank();
-        draft.hostname = "".into();
+        draft.hostname = String::new();
         draft.username = "ubuntu".into();
         assert!(draft.validate_and_build().is_err());
 
@@ -950,7 +1550,7 @@ mod tests {
         // Changing filter invalidates & recomputes
         assert!(cache.ensure_fresh("box", 1, &saved, &imported));
         assert_eq!(cache.saved_indices(), &[1, 0]);
-        assert!(cache.imported_indices().is_empty());
+        assert_eq!(cache.imported_indices(), [] as [usize; 0]);
 
         // Same filter, bumped profiles_version -> recomputes
         assert!(cache.ensure_fresh("box", 2, &saved, &imported));
@@ -959,14 +1559,20 @@ mod tests {
     #[test]
     fn auth_and_host_editor_keyboard_and_paste_routing() {
         let mut ui = SshUiState::new();
-        let sid = pawsh_core::SessionId::new();
-        ui.enqueue_auth(AuthPrompt {
-            request_id: 42,
-            session_id: sid,
-            host: "example.com".into(),
-            username: "ops".into(),
-            kind: pawsh_ssh::AuthPromptKind::Password,
-        });
+        let sid = SessionId::new();
+        ui.enqueue_auth(
+            AuthPrompt {
+                request_id: 42,
+                session_id: sid,
+                host: "example.com".into(),
+                port: 22,
+                username: "ops".into(),
+                kind: pawsh_ssh::AuthPromptKind::Password,
+                can_save: true,
+                status_hint: None,
+            },
+            true,
+        );
 
         assert!(matches!(
             ui.handle_key_down(&ks("p", Some("p")), Some(crate::OVERLAY_AUTH), true),
@@ -983,8 +1589,12 @@ mod tests {
             Some(InputOutcome::SubmitAuth {
                 request_id: 42,
                 secret,
+                remember,
                 ..
-            }) => assert_eq!(secret, "pas"),
+            }) => {
+                assert_eq!(secret, "pas");
+                assert!(remember);
+            }
             other => panic!("expected SubmitAuth, got {other:?}"),
         }
 
@@ -994,5 +1604,126 @@ mod tests {
         ui.host_draft.port.clear();
         assert!(ui.handle_paste("22abc22", Some(crate::OVERLAY_HOST_EDITOR), true));
         assert_eq!(ui.host_draft.port, "2222");
+    }
+
+    #[test]
+    fn host_draft_credential_edit_store_delete_keep_and_zeroize() {
+        let mut draft = HostEditorDraft::new_blank();
+        draft.hostname = "db.internal".into();
+        draft.port = "2222".into();
+        draft.username = "admin".into();
+        draft.auth = HostAuthChoice::Password;
+        draft.secret_input = "vault-pw!".into();
+
+        let profile = draft.validate_and_build().expect("valid password profile");
+        // Verify TOML serialization of profile NEVER contains the secret.
+        let toml_str = toml::to_string(&profile).expect("serialize profile");
+        assert!(!toml_str.contains("vault-pw!"));
+
+        match draft.pending_credential_action(&profile) {
+            Some(HostCredentialEdit::Store { key, secret }) => {
+                assert_eq!(key, CredentialKey::password("db.internal", 2222, "admin"));
+                assert_eq!(secret.expose(), "vault-pw!");
+            }
+            other => panic!("expected Store, got {other:?}"),
+        }
+
+        // Zeroize wipes secret and keeps existing stored secret untouched when blank.
+        draft.zeroize_secret();
+        assert_eq!(draft.secret_input, "");
+        assert!(!draft.secret_visible);
+        assert!(draft.pending_credential_action(&profile).is_none());
+
+        // Explicit clear produces Delete.
+        draft.clear_saved_secret = true;
+        match draft.pending_credential_action(&profile) {
+            Some(HostCredentialEdit::Delete { key }) => {
+                assert_eq!(key, CredentialKey::password("db.internal", 2222, "admin"));
+            }
+            other => panic!("expected Delete, got {other:?}"),
+        }
+
+        // Typing a new secret clears `clear_saved_secret` automatically.
+        let mut ui = SshUiState::new();
+        ui.host_draft = draft;
+        ui.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Secret));
+        assert!(ui.handle_paste("replacement", Some(crate::OVERLAY_HOST_EDITOR), true));
+        assert!(!ui.host_draft.clear_saved_secret);
+        assert_eq!(ui.host_draft.secret_input, "replacement");
+
+        // Closing host editor zeroizes secret.
+        ui.close_host_editor();
+        assert_eq!(ui.host_draft.secret_input, "");
+    }
+
+    #[test]
+    fn host_draft_supports_proxy_jump_http_socks5_agent_fido2_and_env_tag() {
+        let mut draft = HostEditorDraft::new_blank();
+        draft.name = "prod-k8s".into();
+        draft.hostname = "10.99.0.10".into();
+        draft.username = "deploy".into();
+        draft.auth = HostAuthChoice::HardwareKey;
+        draft.identity_file = "~/.ssh/id_ed25519_sk".into();
+        draft.hardware_key_resident = true;
+        draft.agent_choice = HostAgentChoice::OnePassword;
+        draft.jump_host = "bastion1,ops@bastion2:2222".into();
+        draft.proxy_choice = HostProxyChoice::HttpConnect;
+        draft.proxy_host = "proxy.corp.local".into();
+        draft.proxy_port = "8443".into();
+        draft.proxy_username = "corpuser".into();
+        draft.proxy_password = "proxy-secret-val".into();
+        draft.env_choice = HostEnvironmentChoice::Production;
+        draft.env_custom_color = "#DC2626".into();
+        draft.env_watermark = "PROD-CLUSTER".into();
+
+        let profile = draft.validate_and_build().expect("valid advanced profile");
+        assert!(matches!(
+            profile.auth,
+            SshAuthMethod::HardwareKey {
+                resident: true,
+                key_path: Some(_)
+            }
+        ));
+        assert_eq!(profile.agent, SshAgentPreference::OnePassword);
+        assert_eq!(
+            profile.jump_host.as_deref(),
+            Some("bastion1,ops@bastion2:2222")
+        );
+        let proxy = profile.proxy.as_ref().expect("proxy present");
+        assert_eq!(proxy.kind, ProxyKind::HttpConnect);
+        assert_eq!(proxy.host, "proxy.corp.local");
+        assert_eq!(proxy.port, 8443);
+        assert!(proxy.auth_required);
+
+        // Proxy password NEVER appears in TOML; instead produces HostCredentialEdit::Store.
+        let toml_str = toml::to_string(&profile).unwrap();
+        assert!(!toml_str.contains("proxy-secret-val"));
+        match draft.pending_proxy_credential_action(&profile) {
+            Some(HostCredentialEdit::Store { key, secret }) => {
+                assert_eq!(
+                    key,
+                    CredentialKey::proxy_password("proxy.corp.local", 8443, "corpuser")
+                );
+                assert_eq!(secret.expose(), "proxy-secret-val");
+            }
+            other => panic!("expected proxy Store edit, got {other:?}"),
+        }
+
+        // Environment tag populates SessionTarget.env_tag!
+        let env = profile.environment.as_ref().expect("env present");
+        assert_eq!(env.preset, EnvironmentPreset::Production);
+        assert_eq!(env.watermark_text.as_deref(), Some("PROD-CLUSTER"));
+        assert_eq!(profile.to_session_target().env_tag.as_deref(), Some("prod"));
+
+        // Roundtrip back into HostEditorDraft preserves all fields.
+        let reloaded = HostEditorDraft::from_profile(&profile);
+        assert_eq!(reloaded.auth, HostAuthChoice::HardwareKey);
+        assert!(reloaded.hardware_key_resident);
+        assert_eq!(reloaded.agent_choice, HostAgentChoice::OnePassword);
+        assert_eq!(reloaded.proxy_choice, HostProxyChoice::HttpConnect);
+        assert_eq!(reloaded.proxy_host, "proxy.corp.local");
+        assert_eq!(reloaded.proxy_port, "8443");
+        assert_eq!(reloaded.env_choice, HostEnvironmentChoice::Production);
+        assert_eq!(reloaded.env_watermark, "PROD-CLUSTER");
     }
 }
