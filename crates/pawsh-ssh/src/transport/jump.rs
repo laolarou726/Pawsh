@@ -93,11 +93,15 @@ pub fn parse_jump_chain(spec: &str) -> Result<Vec<JumpHop>, TransportError> {
                 )));
             };
             let port = if let Some(port_str) = after.strip_prefix(':') {
-                let p = port_str.parse::<u16>().ok().filter(|&p| p > 0).ok_or_else(|| {
-                    TransportError::ConnectionFailed(format!(
-                        "invalid port in ProxyJump hop '{tok}'"
-                    ))
-                })?;
+                let p = port_str
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or_else(|| {
+                        TransportError::ConnectionFailed(format!(
+                            "invalid port in ProxyJump hop '{tok}'"
+                        ))
+                    })?;
                 Some(p)
             } else if after.is_empty() {
                 None
@@ -110,11 +114,15 @@ pub fn parse_jump_chain(spec: &str) -> Result<Vec<JumpHop>, TransportError> {
         } else if let Some((host, port_str)) = host_port.rsplit_once(':')
             && !host.contains(':')
         {
-            let p = port_str.parse::<u16>().ok().filter(|&p| p > 0).ok_or_else(|| {
-                TransportError::ConnectionFailed(format!(
-                    "invalid port in ProxyJump hop '{tok}'"
-                ))
-            })?;
+            let p = port_str
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p > 0)
+                .ok_or_else(|| {
+                    TransportError::ConnectionFailed(format!(
+                        "invalid port in ProxyJump hop '{tok}'"
+                    ))
+                })?;
             (host.to_string(), Some(p))
         } else {
             (host_port.to_string(), None)

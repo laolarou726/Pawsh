@@ -66,7 +66,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "cmd.toggle.desc",
             "Enable or disable automatic terminal command IntelliSense",
         ),
-        ("cmd.reload_history.title", "Reload IntelliSense Shell History"),
+        (
+            "cmd.reload_history.title",
+            "Reload IntelliSense Shell History",
+        ),
         (
             "cmd.reload_history.desc",
             "Re-index shell history files from bash, zsh, PowerShell, and fish",
@@ -143,10 +146,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "在当前终端光标处手动打开命令智能补全弹窗",
         ),
         ("cmd.toggle.title", "开关终端智能补全"),
-        (
-            "cmd.toggle.desc",
-            "启用或停用终端输入时的自动智能补全",
-        ),
+        ("cmd.toggle.desc", "启用或停用终端输入时的自动智能补全"),
         ("cmd.reload_history.title", "重载智能补全历史索引"),
         (
             "cmd.reload_history.desc",
@@ -208,10 +208,7 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "intellisense.toggle.desc",
             "启用或停用终端输入时的自动智能补全",
         ),
-        (
-            "intellisense.reload_history.title",
-            "重载智能补全历史索引",
-        ),
+        ("intellisense.reload_history.title", "重载智能补全历史索引"),
         (
             "intellisense.reload_history.desc",
             "重新解析 bash、zsh、PowerShell 和 fish 的历史记录文件",
@@ -220,12 +217,8 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
 );
 
 /// All translation bundles registered by `pawsh.intellisense`.
-pub const BUNDLES: &[TranslationBundle] = &[
-    BUNDLE_EN,
-    BUNDLE_ZH_CN,
-    CMD_BUNDLE_EN,
-    CMD_BUNDLE_ZH_CN,
-];
+pub const BUNDLES: &[TranslationBundle] =
+    &[BUNDLE_EN, BUNDLE_ZH_CN, CMD_BUNDLE_EN, CMD_BUNDLE_ZH_CN];
 
 #[cfg(test)]
 mod tests {

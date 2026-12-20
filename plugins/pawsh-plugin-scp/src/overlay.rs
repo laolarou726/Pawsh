@@ -24,7 +24,11 @@ fn dispatch(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -70,7 +74,14 @@ pub fn render_scp_overlay(
 
     if !toasts.is_empty() {
         let pane_w = f32::from(ctx.pane_bounds.size.width);
-        elements.push(render_toast_stack(ctx.pane_id.as_u64(), pane_w, &toasts, view, theme, sink));
+        elements.push(render_toast_stack(
+            ctx.pane_id.as_u64(),
+            pane_w,
+            &toasts,
+            view,
+            theme,
+            sink,
+        ));
     }
 
     elements

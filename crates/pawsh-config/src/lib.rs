@@ -15,7 +15,5 @@ pub use app_config::{AppConfig, migrate_legacy_v0_table};
 pub use logging::LogConfig;
 pub use plugins::PluginsConfig;
 pub use store::{ConfigError, ConfigStore};
-pub use terminal::{
-    CursorStyle, TerminalSettings, default_font_fallbacks, default_font_family,
-};
+pub use terminal::{CursorStyle, TerminalSettings, default_font_fallbacks, default_font_family};
 pub use ui::UiSettings;

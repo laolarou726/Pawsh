@@ -691,7 +691,11 @@ fn render_tunnel_card(
     };
 
     let host_label = shared
-        .profile_display_label(&tunnel.profile_id).map_or_else(|| view.t("ssh_tunnels.badge.unassigned_host").into_owned(), |(l, _)| l);
+        .profile_display_label(&tunnel.profile_id)
+        .map_or_else(
+            || view.t("ssh_tunnels.badge.unassigned_host").into_owned(),
+            |(l, _)| l,
+        );
 
     let is_running = tv.state.is_running();
 
@@ -928,16 +932,13 @@ fn render_tunnel_card(
         )));
 
     if stats.failed_connections > 0 {
-        stats_row = stats_row.child(
-            div()
-                .whitespace_nowrap()
-                .text_color(theme.warning)
-                .child(format!(
-                    "{}: {}",
-                    view.t("ssh_tunnels.stats.failed"),
-                    stats.failed_connections
-                )),
-        );
+        stats_row = stats_row.child(div().whitespace_nowrap().text_color(theme.warning).child(
+            format!(
+                "{}: {}",
+                view.t("ssh_tunnels.stats.failed"),
+                stats.failed_connections
+            ),
+        ));
     }
 
     let mut card = div()
@@ -993,11 +994,7 @@ fn render_tunnel_card(
     // Local Port Conflict Hint banner + one-click "Switch to :NNNN" quick-fix
     if let Some(ref conflict) = tv.conflict {
         card = card.child(render_conflict_banner(
-            &tunnel.id,
-            tid_hash,
-            conflict,
-            view,
-            sink,
+            &tunnel.id, tid_hash, conflict, view, sink,
         ));
     }
 
@@ -1045,7 +1042,9 @@ fn render_conflict_banner(
                 .flex()
                 .items_center()
                 .gap(px(7.0))
-                .child(render_icon(IconName::ShieldAlert, ICON_INLINE, theme.warning).flex_shrink_0())
+                .child(
+                    render_icon(IconName::ShieldAlert, ICON_INLINE, theme.warning).flex_shrink_0(),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -1151,7 +1150,11 @@ fn render_editor_drawer(
             let selected = draft.profile_id.as_ref() == Some(&profile.id);
             let live = shared.has_live_session_for_profile(&profile.id);
             let label = if live {
-                format!("● {} ({})", profile.display_name(), profile.display_address())
+                format!(
+                    "● {} ({})",
+                    profile.display_name(),
+                    profile.display_address()
+                )
             } else {
                 format!("{} ({})", profile.display_name(), profile.display_address())
             };
@@ -1457,8 +1460,18 @@ pub fn render_settings_tab(
     let theme = view.theme.as_ref();
     let cfg = shared.config();
 
-    let mut refresh_chips = div().w_full().flex().flex_wrap().items_center().gap(px(6.0));
-    for (ms, label) in [(500u64, "0.5s"), (1_000, "1s"), (2_000, "2s"), (5_000, "5s")] {
+    let mut refresh_chips = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
+    for (ms, label) in [
+        (500u64, "0.5s"),
+        (1_000, "1s"),
+        (2_000, "2s"),
+        (5_000, "5s"),
+    ] {
         refresh_chips = refresh_chips.child(quiet_chip(
             format!("ssh-tunnels-interval-{ms}"),
             label,

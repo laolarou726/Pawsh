@@ -486,7 +486,9 @@ impl OobeResult {
         }
 
         config.ui.locale = self.locale;
-        config.terminal.set_cursor_blink_style(self.cursor_blink_style);
+        config
+            .terminal
+            .set_cursor_blink_style(self.cursor_blink_style);
 
         for (plugin_id, &enabled) in &self.enabled_plugins {
             config.plugins.set_enabled(plugin_id.clone(), enabled);
@@ -1146,7 +1148,10 @@ impl OobeState {
 
     /// Returns whether `plugin_id` is currently enabled in wizard state.
     pub fn is_plugin_enabled(&self, plugin_id: &str) -> bool {
-        self.enabled_plugins.get(plugin_id).copied().unwrap_or(false)
+        self.enabled_plugins
+            .get(plugin_id)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Counts how many presented plugins are currently enabled.
@@ -1367,7 +1372,10 @@ mod tests {
         result.apply_to_app_config(&mut app_cfg);
         assert!(!app_cfg.is_first_run());
         assert!(app_cfg.ui.oobe_completed);
-        assert_eq!(app_cfg.terminal.cursor_blink_style, CursorBlinkStyle::SmoothFade);
+        assert_eq!(
+            app_cfg.terminal.cursor_blink_style,
+            CursorBlinkStyle::SmoothFade
+        );
         assert_eq!(
             app_cfg
                 .plugins
@@ -1423,7 +1431,9 @@ mod tests {
         let root = std::env::temp_dir().join(unique);
         result.persist_color_overrides(&root, &state.themes);
 
-        let written_path = root.join("themes").join(format!("{}.toml", result.active_theme_id));
+        let written_path = root
+            .join("themes")
+            .join(format!("{}.toml", result.active_theme_id));
         let raw = std::fs::read_to_string(&written_path).expect("customized theme file written");
         let parsed: ThemePalette = toml::from_str(&raw).expect("valid ThemePalette TOML");
         assert_eq!(parsed.id, result.active_theme_id);

@@ -102,7 +102,9 @@ impl LocalProfileCatalog {
     /// Returns the effective default profile ID honoring `preferred_profile_id` first,
     /// then the catalog's own `is_default` marker, then the first profile if present.
     pub fn effective_default_id(&self, preferred_profile_id: Option<&str>) -> Option<&str> {
-        if let Some(pref) = preferred_profile_id.map(str::trim).filter(|s| !s.is_empty())
+        if let Some(pref) = preferred_profile_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             && let Some(found) = self
                 .profiles
                 .iter()
@@ -484,9 +486,8 @@ pub fn split_windows_commandline(cmdline: &str) -> Option<(String, Vec<String>)>
                 let first_lower = tail[0].to_ascii_lowercase();
                 let first_has_ws = tail[0].chars().any(char::is_whitespace);
                 let is_batch = first_lower.ends_with(".bat") || first_lower.ends_with(".cmd");
-                let needs_call = first_lower != "call"
-                    && first_has_ws
-                    && (tail.len() >= 2 || is_batch);
+                let needs_call =
+                    first_lower != "call" && first_has_ws && (tail.len() >= 2 || is_batch);
                 if needs_call {
                     args.push("call".to_string());
                 }
@@ -749,11 +750,13 @@ pub fn parse_windows_terminal_settings(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map_or_else(|| format!("wt:{}", name.to_ascii_lowercase()), ToString::to_string);
+            .map_or_else(
+                || format!("wt:{}", name.to_ascii_lowercase()),
+                ToString::to_string,
+            );
 
         let is_default = default_norm.as_deref().is_some_and(|dn| {
-            normalize_guid(&id) == dn
-                || default_ref.is_some_and(|dr| name.eq_ignore_ascii_case(dr))
+            normalize_guid(&id) == dn || default_ref.is_some_and(|dr| name.eq_ignore_ascii_case(dr))
         });
 
         let wt_source = merged
@@ -952,9 +955,7 @@ fn is_wsl_profile(name: &str, wt_source: Option<&str>, ctx: &WindowsDiscoveryCon
             return true;
         }
     }
-    ctx.wsl_distros
-        .iter()
-        .any(|d| d.eq_ignore_ascii_case(name))
+    ctx.wsl_distros.iter().any(|d| d.eq_ignore_ascii_case(name))
 }
 
 fn resolve_vs_source_profile(
@@ -1630,8 +1631,7 @@ mod tests {
 
         // Git Bash
         let (prog, args) =
-            split_windows_commandline(r#""C:\Program Files\Git\bin\bash.exe" --login -i"#)
-                .unwrap();
+            split_windows_commandline(r#""C:\Program Files\Git\bin\bash.exe" --login -i"#).unwrap();
         assert_eq!(prog, r"C:\Program Files\Git\bin\bash.exe");
         assert_eq!(args, vec!["--login", "-i"]);
     }
@@ -1734,7 +1734,10 @@ mod tests {
         let mut env_vars = HashMap::new();
         env_vars.insert("SystemRoot".to_string(), r"C:\WINDOWS".to_string());
         env_vars.insert("WINDIR".to_string(), r"C:\WINDOWS".to_string());
-        env_vars.insert("COMSPEC".to_string(), r"C:\WINDOWS\System32\cmd.exe".to_string());
+        env_vars.insert(
+            "COMSPEC".to_string(),
+            r"C:\WINDOWS\System32\cmd.exe".to_string(),
+        );
         env_vars.insert("USERPROFILE".to_string(), r"C:\Users\luoli".to_string());
 
         let ctx = WindowsDiscoveryContext {
@@ -1780,7 +1783,10 @@ mod tests {
         assert_eq!(profiles[4].shell.args, vec!["-d", "Ubuntu"]);
         assert_eq!(profiles[5].kind, LocalProfileKind::Conda);
         assert_eq!(profiles[6].kind, LocalProfileKind::Conda);
-        assert_eq!(profiles[7].source, LocalProfileSource::WindowsTerminalFragment);
+        assert_eq!(
+            profiles[7].source,
+            LocalProfileSource::WindowsTerminalFragment
+        );
 
         // SessionTarget payload roundtrips cleanly into LocalShellConfig.
         let target = profiles[5].to_session_target();

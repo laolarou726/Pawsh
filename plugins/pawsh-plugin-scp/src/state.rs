@@ -4,9 +4,7 @@
 use parking_lot::RwLock;
 use pawsh_core::{PaneId, SessionId};
 use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry};
-use pawsh_ssh::{
-    ScpClient, ScpError, SshSessionRegistry, TransferCancelToken, TransferProgress,
-};
+use pawsh_ssh::{ScpClient, ScpError, SshSessionRegistry, TransferCancelToken, TransferProgress};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -137,9 +135,9 @@ impl ScpTransferRecord {
         }
         match self.status {
             ScpTransferStatus::Running | ScpTransferStatus::Failed(_) => true,
-            ScpTransferStatus::Completed { .. } | ScpTransferStatus::Cancelled => self
-                .finished_at
-                .is_none_or(|t| t.elapsed() < auto_dismiss),
+            ScpTransferStatus::Completed { .. } | ScpTransferStatus::Cancelled => {
+                self.finished_at.is_none_or(|t| t.elapsed() < auto_dismiss)
+            }
         }
     }
 }
@@ -387,7 +385,8 @@ impl ScpSharedState {
         let host_label = live.profile().display_address();
         let first_name = paths
             .first()
-            .and_then(|p| p.file_name()).map_or_else(|| "files".to_string(), |n| n.to_string_lossy().into_owned());
+            .and_then(|p| p.file_name())
+            .map_or_else(|| "files".to_string(), |n| n.to_string_lossy().into_owned());
 
         let tid = ScpTransferId(self.next_transfer_id.fetch_add(1, Ordering::Relaxed));
         let cancel_token = TransferCancelToken::new();

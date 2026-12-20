@@ -344,7 +344,13 @@ pub fn render_theme_popover_with_scroll(
         .justify_between()
         .gap(px(8.0))
         .cursor_pointer()
-        .hover(move |s| if use_system_accent { s } else { s.bg(accent_hover) })
+        .hover(move |s| {
+            if use_system_accent {
+                s
+            } else {
+                s.bg(accent_hover)
+            }
+        })
         .on_click(move |_, window, cx| {
             sink_accent(
                 HostAction::plugin_message(
@@ -473,9 +479,9 @@ pub fn render_theme_popover_with_scroll(
                 ),
         );
 
-    let animated = view
-        .motion
-        .wrap_popover_enter("theme-popover-card-anim", view.reduce_motion, card);
+    let animated =
+        view.motion
+            .wrap_popover_enter("theme-popover-card-anim", view.reduce_motion, card);
 
     div()
         .absolute()

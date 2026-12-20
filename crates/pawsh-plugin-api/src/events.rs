@@ -311,23 +311,25 @@ impl fmt::Debug for HostAction {
             Self::SelectTab(id) => f.debug_tuple("SelectTab").field(id).finish(),
             Self::ReconnectSession(id) => f.debug_tuple("ReconnectSession").field(id).finish(),
             Self::ReconnectActiveSession => f.write_str("ReconnectActiveSession"),
-            Self::SendTransportControl { session_id, control } => f
+            Self::SendTransportControl {
+                session_id,
+                control,
+            } => f
                 .debug_struct("SendTransportControl")
                 .field("session_id", session_id)
                 .field("kind", &control.kind)
                 .finish(),
             Self::SplitPane {
-                pane_id,
-                direction,
-                ..
+                pane_id, direction, ..
             } => f
                 .debug_struct("SplitPane")
                 .field("pane_id", pane_id)
                 .field("direction", direction)
                 .finish(),
-            Self::SplitActive { direction, .. } => {
-                f.debug_struct("SplitActive").field("direction", direction).finish()
-            }
+            Self::SplitActive { direction, .. } => f
+                .debug_struct("SplitActive")
+                .field("direction", direction)
+                .finish(),
             Self::ClosePane(id) => f.debug_tuple("ClosePane").field(id).finish(),
             Self::FocusPane(id) => f.debug_tuple("FocusPane").field(id).finish(),
             Self::FocusSession { tab_id, pane_id } => f
@@ -336,7 +338,11 @@ impl fmt::Debug for HostAction {
                 .field("pane_id", pane_id)
                 .finish(),
             Self::TogglePaneZoom(id) => f.debug_tuple("TogglePaneZoom").field(id).finish(),
-            Self::SetSplitRatio { tab_id, path, ratio } => f
+            Self::SetSplitRatio {
+                tab_id,
+                path,
+                ratio,
+            } => f
                 .debug_struct("SetSplitRatio")
                 .field("tab_id", tab_id)
                 .field("path", path)

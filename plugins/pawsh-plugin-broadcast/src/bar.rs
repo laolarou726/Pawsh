@@ -1,7 +1,7 @@
 //! Titlebar trigger, bottom multi-window Broadcast Bar, and per-pane `"BROADCAST"` overlay pill.
 
-use crate::{CMD_TOGGLE_BROADCAST, PLUGIN_ID};
 use crate::state::{BroadcastMessage, BroadcastState, collect_targets, is_prod_env_tag};
+use crate::{CMD_TOGGLE_BROADCAST, PLUGIN_ID};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px, rgba,
@@ -21,7 +21,11 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -373,21 +377,19 @@ pub fn render_broadcast_bar(
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(banner_fg)
-                        .child(render_icon(IconName::ShieldAlert, ICON_SM, banner_fg).flex_shrink_0())
+                        .child(
+                            render_icon(IconName::ShieldAlert, ICON_SM, banner_fg).flex_shrink_0(),
+                        )
                         .child(div().flex_1().min_w(px(0.0)).child(warn_msg)),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(quiet_chip(
-                            "broadcast-prod-confirm-toggle",
-                            confirm_label,
-                            state.prod_confirmed,
-                            false,
-                            theme,
-                            dispatch_msg(sink, BroadcastMessage::ToggleProdConfirmed),
-                        )),
-                ),
+                .child(div().flex_shrink_0().child(quiet_chip(
+                    "broadcast-prod-confirm-toggle",
+                    confirm_label,
+                    state.prod_confirmed,
+                    false,
+                    theme,
+                    dispatch_msg(sink, BroadcastMessage::ToggleProdConfirmed),
+                ))),
         );
     }
 
@@ -521,32 +523,28 @@ pub fn render_broadcast_bar(
         .gap(px(6.0))
         .child(input_box)
         .child(send_btn)
-        .child(
-            div().flex_shrink_0().child(quiet_chip(
-                "broadcast-ctrl-c-btn",
-                view.t("broadcast.bar.ctrl_c").into_owned(),
-                false,
-                !can_send,
-                theme,
-                dispatch_msg(
-                    sink,
-                    BroadcastMessage::SendRawBytes {
-                        targets: ctrl_c_targets,
-                        bytes: vec![0x03],
-                    },
-                ),
-            )),
-        )
-        .child(
-            div().flex_shrink_0().child(quiet_chip(
-                "broadcast-clear-input-btn",
-                view.t("broadcast.bar.clear").into_owned(),
-                false,
-                state.input_buffer.is_empty(),
-                theme,
-                dispatch_msg(sink, BroadcastMessage::ClearInput),
-            )),
-        );
+        .child(div().flex_shrink_0().child(quiet_chip(
+            "broadcast-ctrl-c-btn",
+            view.t("broadcast.bar.ctrl_c").into_owned(),
+            false,
+            !can_send,
+            theme,
+            dispatch_msg(
+                sink,
+                BroadcastMessage::SendRawBytes {
+                    targets: ctrl_c_targets,
+                    bytes: vec![0x03],
+                },
+            ),
+        )))
+        .child(div().flex_shrink_0().child(quiet_chip(
+            "broadcast-clear-input-btn",
+            view.t("broadcast.bar.clear").into_owned(),
+            false,
+            state.input_buffer.is_empty(),
+            theme,
+            dispatch_msg(sink, BroadcastMessage::ClearInput),
+        )));
 
     bar.child(input_row).into_any_element()
 }
@@ -627,11 +625,7 @@ fn render_target_chip(
         theme.control_bg
     };
     let border = if selected {
-        if is_prod {
-            theme.danger
-        } else {
-            theme.accent
-        }
+        if is_prod { theme.danger } else { theme.accent }
     } else {
         theme.subtle_border
     };

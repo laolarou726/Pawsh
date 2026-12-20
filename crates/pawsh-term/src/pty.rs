@@ -292,13 +292,11 @@ impl SessionTransport for LocalPtyTransport {
         match tx.try_send(data.to_vec()) {
             Ok(()) => Ok(()),
             Err(std_mpsc::TrySendError::Disconnected(_)) => Err(TransportError::Closed),
-            Err(std_mpsc::TrySendError::Full(payload)) => {
-                tokio::task::spawn_blocking(move || {
-                    tx.send(payload).map_err(|_| TransportError::Closed)
-                })
-                .await
-                .map_err(|err| TransportError::Other(format!("PTY write task failed: {err}")))?
-            }
+            Err(std_mpsc::TrySendError::Full(payload)) => tokio::task::spawn_blocking(move || {
+                tx.send(payload).map_err(|_| TransportError::Closed)
+            })
+            .await
+            .map_err(|err| TransportError::Other(format!("PTY write task failed: {err}")))?,
         }
     }
 
@@ -451,7 +449,8 @@ fn run_pty_reader_loop(
 
 fn terminate_and_reap(child: Option<Box<dyn Child + Send + Sync>>) {
     if let Some(mut child) = child {
-        if let Ok(Some(_)) = child.try_wait() {} else {
+        if let Ok(Some(_)) = child.try_wait() {
+        } else {
             let _ = child.kill();
             let _ = child.wait();
         }

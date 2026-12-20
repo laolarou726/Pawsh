@@ -126,11 +126,7 @@ fn encode_key(code: KeyCode, modifiers: Modifiers, mode: TermMode) -> Vec<u8> {
         }
         KeyCode::Backspace => {
             let byte = if ctrl { 0x08 } else { 0x7f };
-            if alt {
-                vec![0x1b, byte]
-            } else {
-                vec![byte]
-            }
+            if alt { vec![0x1b, byte] } else { vec![byte] }
         }
         KeyCode::Tab => {
             if shift {
@@ -174,9 +170,7 @@ fn encode_key(code: KeyCode, modifiers: Modifiers, mode: TermMode) -> Vec<u8> {
             _ => Vec::new(),
         },
         KeyCode::Char(c) => {
-            if ctrl
-                && let Some(ctrl_byte) = ctrl_char_byte(c)
-            {
+            if ctrl && let Some(ctrl_byte) = ctrl_char_byte(c) {
                 return if alt {
                     vec![0x1b, ctrl_byte]
                 } else {
@@ -237,10 +231,7 @@ fn encode_mouse(
 
     // Wheel events do not emit release packets.
     if kind == MouseEventKind::Release
-        && matches!(
-            button,
-            Some(MouseButton::WheelUp | MouseButton::WheelDown)
-        )
+        && matches!(button, Some(MouseButton::WheelUp | MouseButton::WheelDown))
     {
         return Vec::new();
     }

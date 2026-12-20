@@ -347,11 +347,7 @@ fn render_highlighted_line(
             .into_any_element();
     }
 
-    let mut row = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .whitespace_nowrap();
+    let mut row = div().flex().flex_row().items_center().whitespace_nowrap();
 
     let len = line.len();
     let mut cursor = 0usize;
@@ -369,10 +365,7 @@ fn render_highlighted_line(
             );
         }
         if end > start {
-            let fg = span
-                .style
-                .fg
-                .map_or(theme.term_fg, |c| rgb_to_hsla(c, 1.0));
+            let fg = span.style.fg.map_or(theme.term_fg, |c| rgb_to_hsla(c, 1.0));
             let mut seg = div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
@@ -411,17 +404,10 @@ fn render_rule_card(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
-    let fg = rule
-        .fg
-        .map_or(theme.term_fg, |c| rgb_to_hsla(c, 1.0));
-    let bg = rule
-        .bg
-        .map_or(theme.term_bg, |c| rgb_to_hsla(c, 1.0));
+    let fg = rule.fg.map_or(theme.term_fg, |c| rgb_to_hsla(c, 1.0));
+    let bg = rule.bg.map_or(theme.term_bg, |c| rgb_to_hsla(c, 1.0));
 
-    let toggle_cb = dispatch_msg(
-        sink,
-        HighlighterMessage::ToggleRuleEnabled(rule.id.clone()),
-    );
+    let toggle_cb = dispatch_msg(sink, HighlighterMessage::ToggleRuleEnabled(rule.id.clone()));
     let select_cb = dispatch_msg(
         sink,
         HighlighterMessage::SelectRule(if is_selected {
@@ -645,17 +631,15 @@ fn render_rule_editor(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
-    let live_err = compile_err
-        .map(|e| e.message.clone())
-        .or_else(|| {
-            validate_rule_pattern(
-                &rule.pattern,
-                rule.kind,
-                rule.case_insensitive,
-                rule.whole_word,
-            )
-            .err()
-        });
+    let live_err = compile_err.map(|e| e.message.clone()).or_else(|| {
+        validate_rule_pattern(
+            &rule.pattern,
+            rule.kind,
+            rule.case_insensitive,
+            rule.whole_word,
+        )
+        .err()
+    });
 
     let name_focused = ui.focused_field == Some(EditField::Name);
     let pattern_focused = ui.focused_field == Some(EditField::Pattern);
@@ -949,7 +933,10 @@ fn render_rule_editor(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(field_label(view.t("highlighter.field.kind").into_owned(), theme))
+                .child(field_label(
+                    view.t("highlighter.field.kind").into_owned(),
+                    theme,
+                ))
                 .child(kind_control),
         )
         .child(
@@ -957,7 +944,10 @@ fn render_rule_editor(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(field_label(view.t("highlighter.field.options").into_owned(), theme))
+                .child(field_label(
+                    view.t("highlighter.field.options").into_owned(),
+                    theme,
+                ))
                 .child(options_row),
         )
         .child(
@@ -965,7 +955,10 @@ fn render_rule_editor(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(field_label(view.t("highlighter.field.style").into_owned(), theme))
+                .child(field_label(
+                    view.t("highlighter.field.style").into_owned(),
+                    theme,
+                ))
                 .child(style_row),
         )
         .child(fg_section)
@@ -975,7 +968,10 @@ fn render_rule_editor(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(field_label(view.t("highlighter.field.priority").into_owned(), theme))
+                .child(field_label(
+                    view.t("highlighter.field.priority").into_owned(),
+                    theme,
+                ))
                 .child(priority_row),
         )
         .into_any_element()

@@ -18,10 +18,7 @@ use pawsh_ui::{
 use std::path::PathBuf;
 
 fn temp_config_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "pawsh-integ-{name}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("pawsh-integ-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp config dir");
     dir
@@ -41,7 +38,12 @@ fn core_only_mode_has_zero_plugin_overhead_and_preserves_sessions() {
     assert!(host.hook_mask().is_empty());
     assert!(host.transport_provider("ssh").is_none());
     assert!(host.quick_connect_providers().is_empty());
-    assert!(host.commands().all().iter().all(|c| c.owner.as_str() == CORE_OWNER_ID));
+    assert!(
+        host.commands()
+            .all()
+            .iter()
+            .all(|c| c.owner.as_str() == CORE_OWNER_ID)
+    );
     assert!(!ui_ext.has_bottom_bar());
     assert!(!ui_ext.has_surface_decorator());
     assert_eq!(ui_ext.settings_tabs(), []);
@@ -52,15 +54,24 @@ fn core_only_mode_has_zero_plugin_overhead_and_preserves_sessions() {
     assert_eq!(resolved.surface_style.backdrop_mode, BackdropMode::Opaque);
     assert_eq!(resolved.eff_window_opacity, 1.0);
     assert_eq!(resolved.eff_chrome_opacity, 1.0);
-    assert_eq!(resolved.palette.colors, ResolvedTheme::core_default().palette.colors);
+    assert_eq!(
+        resolved.palette.colors,
+        ResolvedTheme::core_default().palette.colors
+    );
 
     let motion = ui_ext.resolve_motion_policy();
     assert!(!motion.enabled);
     assert!(motion.panel_duration.is_zero());
-    assert_eq!(motion.cursor_tick_interval, MotionPolicy::instant().cursor_tick_interval);
+    assert_eq!(
+        motion.cursor_tick_interval,
+        MotionPolicy::instant().cursor_tick_interval
+    );
 
     // Core CLI `--no-plugins` / `--safe-mode` parsing.
-    let cli = parse_cli_args(["--no-plugins", "--settings-tab", "plugins"], host.cli_flags());
+    let cli = parse_cli_args(
+        ["--no-plugins", "--settings-tab", "plugins"],
+        host.cli_flags(),
+    );
     assert!(cli.no_plugins);
     assert!(cli.open_settings);
     assert_eq!(cli.settings_tab.as_deref(), Some("plugins"));
@@ -73,13 +84,12 @@ fn core_only_mode_has_zero_plugin_overhead_and_preserves_sessions() {
         s2,
         CoreSessionMeta::new(s2, SessionTarget::local_default(), TerminalSize::default()),
     );
-    assert!(
-        state
-            .active_tab_mut()
-            .unwrap()
-            .layout
-            .split_pane(p1, SplitDirection::Horizontal, p2, s2)
-    );
+    assert!(state.active_tab_mut().unwrap().layout.split_pane(
+        p1,
+        SplitDirection::Horizontal,
+        p2,
+        s2
+    ));
     assert!(state.promote_splits_to_tabs());
     assert_eq!(state.tabs.len(), 2);
     let sessions: Vec<SessionId> = state
@@ -198,7 +208,10 @@ username = "deploy"
         .raw_settings("pawsh.ssh")
         .and_then(|v| v.as_table())
         .expect("migrated pawsh.ssh settings");
-    assert_eq!(ssh_cfg.get("sidebar_open").and_then(toml::Value::as_bool), Some(true));
+    assert_eq!(
+        ssh_cfg.get("sidebar_open").and_then(toml::Value::as_bool),
+        Some(true)
+    );
     assert_eq!(
         ssh_cfg
             .get("hosts")
@@ -349,10 +362,22 @@ mod full_plugin_suite {
                 .iter()
                 .any(|u| u.id().as_str() == "pawsh.window_effects" && u.settings_tabs().len() == 1)
         );
-        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.highlighter"));
-        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.env_isolation"));
+        assert!(
+            ui_plugins
+                .iter()
+                .any(|u| u.id().as_str() == "pawsh.highlighter")
+        );
+        assert!(
+            ui_plugins
+                .iter()
+                .any(|u| u.id().as_str() == "pawsh.env_isolation")
+        );
         assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.sftp"));
-        assert!(ui_plugins.iter().any(|u| u.id().as_str() == "pawsh.ssh_tunnels"));
+        assert!(
+            ui_plugins
+                .iter()
+                .any(|u| u.id().as_str() == "pawsh.ssh_tunnels")
+        );
 
         // Verify CLI flags registered at init() cover all plugin switches.
         let registered_flags: Vec<&str> = host.cli_flags().iter().map(|f| f.flag).collect();
@@ -385,7 +410,11 @@ mod full_plugin_suite {
         // Verify cross-plugin ServiceRegistry wiring (`WorkspaceHub`, `AsyncRuntimeService`, `RemoteCommandRunner`).
         assert!(host.services().get::<AsyncRuntimeService>().is_some());
         assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
-        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_some());
+        assert!(
+            host.services()
+                .get::<Arc<dyn RemoteCommandRunner>>()
+                .is_some()
+        );
         assert!(host.transport_provider("ssh").is_some());
         assert!(!host.quick_connect_providers().is_empty());
         assert!(host.commands().all().len() > core_cmd_count + 20);
@@ -417,7 +446,9 @@ mod full_plugin_suite {
                 assert!(host.transport_provider("ssh").is_none());
                 assert!(host.quick_connect_providers().is_empty());
                 assert!(
-                    host.services().get::<Arc<dyn RemoteCommandRunner>>().is_none(),
+                    host.services()
+                        .get::<Arc<dyn RemoteCommandRunner>>()
+                        .is_none(),
                     "deactivating pawsh.ssh must auto-purge RemoteCommandRunner"
                 );
                 // Core services remain untouched.
@@ -425,7 +456,11 @@ mod full_plugin_suite {
                 assert!(host.services().get::<AsyncRuntimeService>().is_some());
             } else {
                 assert!(host.transport_provider("ssh").is_some());
-                assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_some());
+                assert!(
+                    host.services()
+                        .get::<Arc<dyn RemoteCommandRunner>>()
+                        .is_some()
+                );
             }
 
             assert!(
@@ -445,18 +480,29 @@ mod full_plugin_suite {
         assert!(host.hook_mask().is_empty());
         assert!(host.transport_provider("ssh").is_none());
         assert!(host.quick_connect_providers().is_empty());
-        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_none());
+        assert!(
+            host.services()
+                .get::<Arc<dyn RemoteCommandRunner>>()
+                .is_none()
+        );
         assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
         assert_eq!(host.commands().all().len(), core_cmd_count);
         for id in ALL_PLUGIN_IDS {
-            assert_eq!(host.state_of(&PluginId::new(id)), Some(PluginState::Inactive));
+            assert_eq!(
+                host.state_of(&PluginId::new(id)),
+                Some(PluginState::Inactive)
+            );
         }
 
         // 4. Re-enable all 16 plugins live -> full functionality returns cleanly.
         host.activate_configured(&cfg, &root);
         assert_eq!(host.active_count(), 16);
         assert!(host.transport_provider("ssh").is_some());
-        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_some());
+        assert!(
+            host.services()
+                .get::<Arc<dyn RemoteCommandRunner>>()
+                .is_some()
+        );
 
         // 5. Clean shutdown.
         host.shutdown_all();
@@ -637,7 +683,10 @@ mod full_plugin_suite {
         assert!(!dark_yellow_theme.palette.is_light);
         assert_eq!(dark_yellow_theme.palette.colors.accent, bright_yellow);
         assert_eq!(dark_yellow_theme.accent, rgb_to_hsla(bright_yellow, 1.0));
-        assert_eq!(dark_yellow_theme.accent_fg, rgb_to_hsla(RgbColor::BLACK, 1.0));
+        assert_eq!(
+            dark_yellow_theme.accent_fg,
+            rgb_to_hsla(RgbColor::BLACK, 1.0)
+        );
 
         let light_yellow_palette = themes_ui
             .provide_theme_palette_for_appearance(ThemeTone::Light, Some(bright_yellow))
@@ -703,7 +752,10 @@ mod full_plugin_suite {
         let light_navy_theme =
             ResolvedTheme::resolve(&light_navy_palette, &SurfaceStyle::core_opaque());
         assert_eq!(light_navy_theme.palette.colors.accent, deep_navy);
-        assert_eq!(light_navy_theme.accent_fg, rgb_to_hsla(RgbColor::WHITE, 1.0));
+        assert_eq!(
+            light_navy_theme.accent_fg,
+            rgb_to_hsla(RgbColor::WHITE, 1.0)
+        );
 
         host.shutdown_all();
         let _ = std::fs::remove_dir_all(&root);
@@ -748,7 +800,8 @@ mod full_plugin_suite {
             visible_blocks: pawsh_core::empty_visible_blocks(),
         };
 
-        let s1 = prep.prepare_frame_with_highlighter(&snap, &theme, true, Some(highlighter.as_ref()));
+        let s1 =
+            prep.prepare_frame_with_highlighter(&snap, &theme, true, Some(highlighter.as_ref()));
         assert_eq!(s1.tier1_builds, 3);
         assert_eq!(s1.shape_calls, 0);
         // Ensure row 0 stayed in Tier 1 AsciiDirect and received styled glyphs.
@@ -758,7 +811,8 @@ mod full_plugin_suite {
         ));
 
         // Second frame with identical snapshot hits row slot cache 100% (0 builds).
-        let s2 = prep.prepare_frame_with_highlighter(&snap, &theme, true, Some(highlighter.as_ref()));
+        let s2 =
+            prep.prepare_frame_with_highlighter(&snap, &theme, true, Some(highlighter.as_ref()));
         assert_eq!(s2.slot_hits, 3);
         assert_eq!(s2.tier1_builds, 0);
 
@@ -815,7 +869,12 @@ mod full_plugin_suite {
         // Collapse block -> snapshot reflects collapsed summary span without mutating grid.
         assert!(engine.toggle_block_collapsed(first_id));
         let snap_collapsed = engine.sync_snapshot();
-        assert!(snap_collapsed.visible_blocks.iter().any(|b| b.id == first_id && b.collapsed));
+        assert!(
+            snap_collapsed
+                .visible_blocks
+                .iter()
+                .any(|b| b.id == first_id && b.collapsed)
+        );
 
         // Expand block -> original output intact.
         assert!(engine.toggle_block_collapsed(first_id));
@@ -836,7 +895,8 @@ mod full_plugin_suite {
         .expect("init non-blocking log sink");
 
         for i in 0..40 {
-            let line = format!("2026-12-20T12:00:00Z INFO pawsh::test record={i:03} payload=abcdefghij\n");
+            let line =
+                format!("2026-12-20T12:00:00Z INFO pawsh::test record={i:03} payload=abcdefghij\n");
             assert!(sink.try_enqueue_bytes(line.as_bytes()));
         }
         guard.flush();
@@ -852,7 +912,10 @@ mod full_plugin_suite {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".log"))
             .collect();
         assert!(!log_files.is_empty());
-        assert!(log_files.len() <= 3, "expected <= max_files (3) retained log files");
+        assert!(
+            log_files.len() <= 3,
+            "expected <= max_files (3) retained log files"
+        );
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);

@@ -189,15 +189,16 @@ impl CommandRegistry {
     }
 
     pub fn palette_commands(&self) -> Vec<&CommandSpec> {
-        self.commands
-            .iter()
-            .filter(|c| c.show_in_palette)
-            .collect()
+        self.commands.iter().filter(|c| c.show_in_palette).collect()
     }
 
     /// Case-insensitive substring search over title, description, category, and id.
     pub fn search(&self, query: &str) -> Vec<&CommandSpec> {
-        let q = query.trim().trim_start_matches('>').trim().to_ascii_lowercase();
+        let q = query
+            .trim()
+            .trim_start_matches('>')
+            .trim()
+            .to_ascii_lowercase();
         self.commands
             .iter()
             .filter(|c| c.show_in_palette)

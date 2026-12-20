@@ -6,8 +6,8 @@
 //! [`PawshWorkbench`] via `WeakEntity<PawshWorkbench>` and observes [`AppSharedContext`] for
 //! cross-window UI updates.
 
-use crate::workbench::actions::PasteClipboard;
 use crate::workbench::PawshWorkbench;
+use crate::workbench::actions::PasteClipboard;
 use crate::workspace_hub::AppSharedContext;
 use gpui::{
     AnyElement, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -16,10 +16,11 @@ use gpui::{
 };
 use pawsh_core::{PluginId, SessionId, global_i18n};
 use pawsh_plugin_api::HostAction;
+use pawsh_ui::host_action_sink;
 use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, IconName, render_icon};
-use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme};
 #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 use pawsh_ui::theme_runtime::rgb_to_hsla;
+use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme};
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 #[cfg(not(target_os = "macos"))]
@@ -27,7 +28,6 @@ use pawsh_ui::window_chrome::NON_MACOS_LEFT_BRAND_INSET;
 use pawsh_ui::window_chrome::{
     TITLEBAR_HEIGHT, handle_titlebar_drag_mouse_down, render_client_resize_handles,
 };
-use pawsh_ui::host_action_sink;
 
 /// Standalone window mounting a plugin's `UiPlugin::render_workspace_view` full-bleed.
 pub struct PluginWindowView {
@@ -73,12 +73,7 @@ impl PluginWindowView {
         }
     }
 
-    fn act_paste(
-        &mut self,
-        _: &PasteClipboard,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn act_paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
             return;
         };
@@ -98,12 +93,7 @@ impl PluginWindowView {
         cx.notify();
     }
 
-    fn on_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = event.keystroke.clone();
         let owner = self.owner.clone();
         let plugin_id = self.plugin_id.clone();
@@ -156,21 +146,23 @@ impl Render for PluginWindowView {
             let _ = this_weak.update(cx, |_, cx| cx.notify());
         });
 
-        let (theme, content): (std::sync::Arc<ResolvedTheme>, Option<AnyElement>) = self
-            .owner
-            .upgrade().map_or_else(|| (ResolvedTheme::core_default(), None), |wb_entity| {
-                let wb = wb_entity.read(cx);
-                let theme = std::sync::Arc::clone(&wb.theme);
-                let el = wb.render_plugin_workspace_view_readonly(
-                    &plugin_id,
-                    &view_id,
-                    bound_session,
-                    window,
-                    cx,
-                    &sink,
-                );
-                (theme, el)
-            });
+        let (theme, content): (std::sync::Arc<ResolvedTheme>, Option<AnyElement>) =
+            self.owner.upgrade().map_or_else(
+                || (ResolvedTheme::core_default(), None),
+                |wb_entity| {
+                    let wb = wb_entity.read(cx);
+                    let theme = std::sync::Arc::clone(&wb.theme);
+                    let el = wb.render_plugin_workspace_view_readonly(
+                        &plugin_id,
+                        &view_id,
+                        bound_session,
+                        window,
+                        cx,
+                        &sink,
+                    );
+                    (theme, el)
+                },
+            );
 
         let glass = GlassTokens::from_theme(&theme);
         let titlebar = render_standalone_titlebar(&self.title, &theme, &glass);

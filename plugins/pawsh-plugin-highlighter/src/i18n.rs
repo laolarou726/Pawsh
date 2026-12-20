@@ -37,7 +37,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("preset.git_diff", "Git Diff"),
         ("preset.reset_defaults", "Reset Defaults"),
         ("section.preview", "LIVE PREVIEW"),
-        ("preview.disabled_hint", "Highlighting is currently disabled"),
+        (
+            "preview.disabled_hint",
+            "Highlighting is currently disabled",
+        ),
         ("section.rules", "HIGHLIGHT RULES"),
         ("action.add_rule", "Add Rule"),
         ("action.delete", "Delete"),
@@ -84,9 +87,15 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("cmd.toggle", "切换输出高亮"),
         ("cmd.toggle_desc", "启用或禁用自定义终端输出高亮规则"),
         ("cmd.open_settings", "打开输出高亮设置"),
-        ("cmd.open_settings_desc", "配置关键字与正则表达式高亮规则及样式"),
+        (
+            "cmd.open_settings_desc",
+            "配置关键字与正则表达式高亮规则及样式",
+        ),
         ("master.title", "启用输出高亮"),
-        ("master.desc", "在变化的终端行上高性能高亮匹配的关键字和正则模式"),
+        (
+            "master.desc",
+            "在变化的终端行上高性能高亮匹配的关键字和正则模式",
+        ),
         ("status.rules_active", "已启用 {active} / {total} 条"),
         ("status.errors_count", "{count} 条正则错误"),
         ("section.presets", "内置预设"),
@@ -134,7 +143,10 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     "cmd",
     Locale::En,
     &[
-        ("pawsh.highlighter.toggle.title", "Toggle Output Highlighting"),
+        (
+            "pawsh.highlighter.toggle.title",
+            "Toggle Output Highlighting",
+        ),
         (
             "pawsh.highlighter.toggle.desc",
             "Enable or disable custom terminal output highlighting rules",
@@ -160,10 +172,7 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "pawsh.highlighter.toggle.desc",
             "启用或禁用自定义终端输出高亮规则",
         ),
-        (
-            "pawsh.highlighter.open_settings.title",
-            "打开输出高亮设置",
-        ),
+        ("pawsh.highlighter.open_settings.title", "打开输出高亮设置"),
         (
             "pawsh.highlighter.open_settings.desc",
             "配置关键字与正则表达式高亮规则及样式",
@@ -172,12 +181,8 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
 );
 
 /// All static translation bundles registered by `pawsh.highlighter`.
-pub const TRANSLATION_BUNDLES: &[TranslationBundle] = &[
-    BUNDLE_EN,
-    BUNDLE_ZH_CN,
-    CMD_BUNDLE_EN,
-    CMD_BUNDLE_ZH_CN,
-];
+pub const TRANSLATION_BUNDLES: &[TranslationBundle] =
+    &[BUNDLE_EN, BUNDLE_ZH_CN, CMD_BUNDLE_EN, CMD_BUNDLE_ZH_CN];
 
 #[cfg(test)]
 mod tests {

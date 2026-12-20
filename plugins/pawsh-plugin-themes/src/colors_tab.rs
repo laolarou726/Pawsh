@@ -7,9 +7,7 @@ use crate::color_math::{
     HslColor, contrast_ratio, contrasting_label_rgb, curated_swatches, hsl_to_rgb, rgb_to_hsl,
     wcag_grade,
 };
-use crate::state::{
-    ColorSliderMode, ColorSlotId, ThemesMessage, ThemesSharedState, ThemesUiState,
-};
+use crate::state::{ColorSliderMode, ColorSlotId, ThemesMessage, ThemesSharedState, ThemesUiState};
 use crate::themes_tab::{render_system_accent_card, render_toast_banner};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -68,28 +66,28 @@ pub fn render_colors_tab(
         sink,
     ))
     .child(section_divider(theme))
-        .child(render_ansi_matrix(ui.selected_slot, i18n, theme, sink))
-        .child(section_divider(theme))
-        .child(render_token_grid(
-            i18n.t("themes.colors.section.terminal_core").into_owned(),
-            "term-slot",
-            &ColorSlotId::TERMINAL_CORE,
-            ui.selected_slot,
-            i18n,
-            theme,
-            sink,
-        ))
-        .child(section_divider(theme))
-        .child(render_token_grid(
-            i18n.t("themes.colors.section.ui_chrome").into_owned(),
-            "ui-slot",
-            &ColorSlotId::UI_CHROME,
-            ui.selected_slot,
-            i18n,
-            theme,
-            sink,
-        ))
-        .into_any_element()
+    .child(render_ansi_matrix(ui.selected_slot, i18n, theme, sink))
+    .child(section_divider(theme))
+    .child(render_token_grid(
+        i18n.t("themes.colors.section.terminal_core").into_owned(),
+        "term-slot",
+        &ColorSlotId::TERMINAL_CORE,
+        ui.selected_slot,
+        i18n,
+        theme,
+        sink,
+    ))
+    .child(section_divider(theme))
+    .child(render_token_grid(
+        i18n.t("themes.colors.section.ui_chrome").into_owned(),
+        "ui-slot",
+        &ColorSlotId::UI_CHROME,
+        ui.selected_slot,
+        i18n,
+        theme,
+        sink,
+    ))
+    .into_any_element()
 }
 
 /// Compact frosted inline color editor with Hex input, RGB/HSL segmented toggle,
@@ -254,7 +252,10 @@ fn render_inline_color_editor(
             None,
             ui.slider_mode == ColorSliderMode::Rgb,
             theme,
-            dispatch_msg(sink, ThemesMessage::SetColorSliderMode(ColorSliderMode::Rgb)),
+            dispatch_msg(
+                sink,
+                ThemesMessage::SetColorSliderMode(ColorSliderMode::Rgb),
+            ),
         ))
         .child(segmented_option(
             "color-mode-hsl",
@@ -262,7 +263,10 @@ fn render_inline_color_editor(
             None,
             ui.slider_mode == ColorSliderMode::Hsl,
             theme,
-            dispatch_msg(sink, ThemesMessage::SetColorSliderMode(ColorSliderMode::Hsl)),
+            dispatch_msg(
+                sink,
+                ThemesMessage::SetColorSliderMode(ColorSliderMode::Hsl),
+            ),
         ));
 
     // Continuous 6px gradient sliders (RGB or HSL)
@@ -507,16 +511,8 @@ fn render_hsl_sliders(
         format!("{:.0}%", hsl.s),
         (hsl.s / 100.0).clamp(0.0, 1.0),
         current,
-        hsl_to_rgb(HslColor::new(
-            hsl.h,
-            (hsl.s - 2.0).clamp(0.0, 100.0),
-            hsl.l,
-        )),
-        hsl_to_rgb(HslColor::new(
-            hsl.h,
-            (hsl.s + 2.0).clamp(0.0, 100.0),
-            hsl.l,
-        )),
+        hsl_to_rgb(HslColor::new(hsl.h, (hsl.s - 2.0).clamp(0.0, 100.0), hsl.l)),
+        hsl_to_rgb(HslColor::new(hsl.h, (hsl.s + 2.0).clamp(0.0, 100.0), hsl.l)),
         move |t| hsl_to_rgb(HslColor::new(hsl.h, t * 100.0, hsl.l)),
         slot,
         theme,
@@ -528,16 +524,8 @@ fn render_hsl_sliders(
         format!("{:.0}%", hsl.l),
         (hsl.l / 100.0).clamp(0.0, 1.0),
         current,
-        hsl_to_rgb(HslColor::new(
-            hsl.h,
-            hsl.s,
-            (hsl.l - 2.0).clamp(0.0, 100.0),
-        )),
-        hsl_to_rgb(HslColor::new(
-            hsl.h,
-            hsl.s,
-            (hsl.l + 2.0).clamp(0.0, 100.0),
-        )),
+        hsl_to_rgb(HslColor::new(hsl.h, hsl.s, (hsl.l - 2.0).clamp(0.0, 100.0))),
+        hsl_to_rgb(HslColor::new(hsl.h, hsl.s, (hsl.l + 2.0).clamp(0.0, 100.0))),
         move |t| hsl_to_rgb(HslColor::new(hsl.h, hsl.s, t * 100.0)),
         slot,
         theme,
@@ -583,7 +571,8 @@ fn render_channel_row(
             cx,
         );
     });
-    let slider = continuous_gradient_slider(key, normalized, thumb_color, sample_at, theme, on_pick);
+    let slider =
+        continuous_gradient_slider(key, normalized, thumb_color, sample_at, theme, on_pick);
 
     div()
         .w_full()
@@ -794,7 +783,11 @@ fn render_ansi_matrix(
         .gap(px(6.0))
         .child(section_header(
             i18n.t("themes.colors.section.ansi").into_owned(),
-            Some(i18n.t("themes.colors.section.ansi_hint").into_owned().into()),
+            Some(
+                i18n.t("themes.colors.section.ansi_hint")
+                    .into_owned()
+                    .into(),
+            ),
             theme,
         ))
         .child(normal_row)

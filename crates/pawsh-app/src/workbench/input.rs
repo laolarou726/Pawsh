@@ -39,7 +39,10 @@ impl PawshWorkbench {
         }
 
         // 3. Global Escape closes floating popovers -> modal overlays -> settings modal cleanly.
-        if ks.key == "escape" && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform
+        if ks.key == "escape"
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
         {
             if self.state.active_popover.take().is_some() {
                 self.sync_pane_scroll_suppression(cx);

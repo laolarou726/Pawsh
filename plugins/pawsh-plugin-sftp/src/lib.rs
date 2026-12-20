@@ -378,7 +378,11 @@ impl SftpUiPlugin {
             SftpUiMsg::OpenBoundTab(session_opt) => {
                 let sid = session_opt.or_else(|| self.shared.last_active_ssh_session());
                 let title = sid
-                    .and_then(|id| self.shared.session_registry().get(id)).map_or_else(|| pawsh_core::t("sftp.title").into_owned(), |l| format!("SFTP · {}", l.profile().display_name()));
+                    .and_then(|id| self.shared.session_registry().get(id))
+                    .map_or_else(
+                        || pawsh_core::t("sftp.title").into_owned(),
+                        |l| format!("SFTP · {}", l.profile().display_name()),
+                    );
                 vec![HostAction::OpenPluginTab {
                     plugin_id: PluginId::from(PLUGIN_ID),
                     view_id: VIEW_ID_SFTP.to_string(),
@@ -778,7 +782,9 @@ mod tests {
     use super::*;
     use pawsh_core::Locale;
     use pawsh_plugin_api::PluginHost;
-    use pawsh_ssh::{SftpDirEntry, SftpFileKind, SftpMetadata, SshSessionRegistry, TransferProgress};
+    use pawsh_ssh::{
+        SftpDirEntry, SftpFileKind, SftpMetadata, SshSessionRegistry, TransferProgress,
+    };
     use std::collections::HashSet;
     use std::path::PathBuf;
 
@@ -789,7 +795,11 @@ mod tests {
         assert_eq!(en_keys.len(), SFTP_BUNDLE_EN.entries.len());
         assert_eq!(zh_keys.len(), SFTP_BUNDLE_ZH_CN.entries.len());
         assert_eq!(en_keys, zh_keys);
-        for (_, v) in SFTP_BUNDLE_EN.entries.iter().chain(SFTP_BUNDLE_ZH_CN.entries) {
+        for (_, v) in SFTP_BUNDLE_EN
+            .entries
+            .iter()
+            .chain(SFTP_BUNDLE_ZH_CN.entries)
+        {
             assert_ne!(v.trim(), "");
         }
 
@@ -1005,11 +1015,26 @@ mod tests {
         let id = host.register(Box::new(domain)).unwrap();
         assert_eq!(id.as_str(), PLUGIN_ID);
 
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
-        assert!(host.commands().get(&CommandId::from(CMD_TOGGLE_DRAWER)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_OPEN_TAB)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_OPEN_WINDOW)).is_some());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_TOGGLE_DRAWER))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_OPEN_TAB))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_OPEN_WINDOW))
+                .is_some()
+        );
 
         assert_eq!(host.i18n().t("sftp.title"), "SFTP Files");
         host.i18n().set_locale(Locale::ZhCn);
@@ -1061,10 +1086,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pawsh-sftp-local-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("pawsh-sftp-local-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("hello.txt"), b"hello sftp").unwrap();
 
@@ -1198,6 +1221,11 @@ mod tests {
         shared.edit_focused_input(InputEditOp::Insert("ops@prod".into()));
         let ctrl_u = Keystroke::parse("ctrl-u").unwrap();
         assert!(ui.process_key_down(&ctrl_u).is_some());
-        assert_eq!(shared.ensure_instance(SftpInstanceKey::Standalone).quick_connect_draft, "");
+        assert_eq!(
+            shared
+                .ensure_instance(SftpInstanceKey::Standalone)
+                .quick_connect_draft,
+            ""
+        );
     }
 }

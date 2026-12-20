@@ -62,9 +62,15 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "较低的不透明度可能在浅色壁纸上降低文字可读性。",
         ),
         ("toggle.focus_glow.title", "焦点辉光"),
-        ("toggle.focus_glow.desc", "在当前聚焦分屏窗格边缘显示柔和强调边框"),
+        (
+            "toggle.focus_glow.desc",
+            "在当前聚焦分屏窗格边缘显示柔和强调边框",
+        ),
         ("toggle.dim_unfocused.title", "弱化非聚焦窗格"),
-        ("toggle.dim_unfocused.desc", "在分屏视图中对非活动窗格叠加轻微遮罩"),
+        (
+            "toggle.dim_unfocused.desc",
+            "在分屏视图中对非活动窗格叠加轻微遮罩",
+        ),
         ("popover.title", "背景与透明度"),
         ("popover.open_settings", "外观与特效设置…"),
         ("badge.glass", "玻璃 {pct}%"),
@@ -76,7 +82,10 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     "cmd",
     Locale::En,
     &[
-        ("pawsh.window_effects.cycle_backdrop.title", "Cycle Backdrop Mode"),
+        (
+            "pawsh.window_effects.cycle_backdrop.title",
+            "Cycle Backdrop Mode",
+        ),
         (
             "pawsh.window_effects.cycle_backdrop.desc",
             "Cycle window surface between Acrylic, Transparent, and Opaque",
@@ -104,7 +113,10 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
     "cmd",
     Locale::ZhCn,
     &[
-        ("pawsh.window_effects.cycle_backdrop.title", "切换背景材质模式"),
+        (
+            "pawsh.window_effects.cycle_backdrop.title",
+            "切换背景材质模式",
+        ),
         (
             "pawsh.window_effects.cycle_backdrop.desc",
             "在亚克力、透明玻璃与纯色不透明之间循环切换",

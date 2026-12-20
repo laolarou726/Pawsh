@@ -54,7 +54,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.timestamp.subtitle",
             "Display UTC start time (HH:MM:SS) inside each command pill",
         ),
-        ("settings.copy_actions.title", "Show Copy Cmd / Output Buttons"),
+        (
+            "settings.copy_actions.title",
+            "Show Copy Cmd / Output Buttons",
+        ),
         (
             "settings.copy_actions.subtitle",
             "Include one-click Copy Command and Copy Output buttons on each block pill",
@@ -88,7 +91,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("cmd.toggle", "切换命令块显示"),
         ("cmd.toggle_desc", "显示或隐藏 OSC 133 语义命令块装饰"),
         ("cmd.open_settings", "打开命令块设置"),
-        ("cmd.open_settings_desc", "配置 OSC 133 命令块显示选项并复制 Shell 集成脚本"),
+        (
+            "cmd.open_settings_desc",
+            "配置 OSC 133 命令块显示选项并复制 Shell 集成脚本",
+        ),
         ("badge.running", "运行中"),
         ("badge.collapsed_lines", "已折叠 {count} 行"),
         ("action.collapse", "折叠"),
@@ -107,18 +113,30 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "在终端左侧按执行状态着色（运行中为主题色、成功为绿色、失败为红色）",
         ),
         ("settings.exit_code.title", "显示退出码徽章"),
-        ("settings.exit_code.subtitle", "在已完成的命令块上显示 ✓ / ✗ 退出码状态"),
+        (
+            "settings.exit_code.subtitle",
+            "在已完成的命令块上显示 ✓ / ✗ 退出码状态",
+        ),
         ("settings.duration.title", "显示执行耗时"),
-        ("settings.duration.subtitle", "命令完成后显示运行时长（如 12ms、2.4s）"),
+        (
+            "settings.duration.subtitle",
+            "命令完成后显示运行时长（如 12ms、2.4s）",
+        ),
         ("settings.timestamp.title", "显示开始时间戳"),
-        ("settings.timestamp.subtitle", "在命令操作栏中显示命令开始时间（HH:MM:SS）"),
+        (
+            "settings.timestamp.subtitle",
+            "在命令操作栏中显示命令开始时间（HH:MM:SS）",
+        ),
         ("settings.copy_actions.title", "显示复制命令 / 输出按钮"),
         (
             "settings.copy_actions.subtitle",
             "在命令块操作栏提供一键复制命令与复制完整输出按钮",
         ),
         ("settings.running.title", "显示运行中指示器"),
-        ("settings.running.subtitle", "命令正在执行时显示实时运行中徽章"),
+        (
+            "settings.running.subtitle",
+            "命令正在执行时显示实时运行中徽章",
+        ),
         ("settings.section.shell", "SHELL 集成脚本 (OSC 133)"),
         (
             "settings.shell.hint",

@@ -120,14 +120,7 @@ impl SshPromptBroker {
         kind: AuthPromptKind,
     ) -> Result<AuthResponse, TransportError> {
         self.request_auth_with_options(
-            control_tx,
-            session_id,
-            host,
-            22,
-            username,
-            kind,
-            false,
-            None,
+            control_tx, session_id, host, 22, username, kind, false, None,
         )
         .await
     }
@@ -236,7 +229,10 @@ struct HostKeyDropGuard<'a> {
 
 impl Drop for HostKeyDropGuard<'_> {
     fn drop(&mut self) {
-        self.broker.pending_host_keys.lock().remove(&self.request_id);
+        self.broker
+            .pending_host_keys
+            .lock()
+            .remove(&self.request_id);
     }
 }
 

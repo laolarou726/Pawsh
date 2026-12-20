@@ -192,7 +192,9 @@ impl PawshPlugin for ThemesPlugin {
                 PLUGIN_ID,
                 "Toggle System Accent Color",
             )
-            .with_description("Use the operating system accent color for UI highlights and controls")
+            .with_description(
+                "Use the operating system accent color for UI highlights and controls",
+            )
             .with_category("Appearance")
             .with_icon(IconName::Palette.asset_path()),
         )?;
@@ -229,13 +231,25 @@ impl PawshPlugin for ThemesPlugin {
         {
             guard.follow_system = cfg.follow_system;
             guard.use_system_accent = cfg.use_system_accent;
-            if let Some(id) = guard.registry.find_flexible(&cfg.light_theme_id).map(|t| t.id.clone()) {
+            if let Some(id) = guard
+                .registry
+                .find_flexible(&cfg.light_theme_id)
+                .map(|t| t.id.clone())
+            {
                 guard.light_theme_id = id;
             }
-            if let Some(id) = guard.registry.find_flexible(&cfg.dark_theme_id).map(|t| t.id.clone()) {
+            if let Some(id) = guard
+                .registry
+                .find_flexible(&cfg.dark_theme_id)
+                .map(|t| t.id.clone())
+            {
                 guard.dark_theme_id = id;
             }
-            if let Some(id) = guard.registry.find_flexible(&cfg.active_theme).map(|t| t.id.clone()) {
+            if let Some(id) = guard
+                .registry
+                .find_flexible(&cfg.active_theme)
+                .map(|t| t.id.clone())
+            {
                 guard.active_theme_id = id;
             }
         }
@@ -514,7 +528,11 @@ impl UiPlugin for ThemesUiPlugin {
         };
         let follow_system = guard.follow_system && guard.cli_theme_override.is_none();
         let theme_name = if follow_system {
-            format!("{} ({})", palette.name, view.t("themes.follow_system.badge"))
+            format!(
+                "{} ({})",
+                palette.name,
+                view.t("themes.follow_system.badge")
+            )
         } else {
             palette.name
         };
@@ -612,7 +630,8 @@ impl UiPlugin for ThemesUiPlugin {
             HostEvent::CliFlag { flag, value } => {
                 let applied = self
                     .shared
-                    .write().is_ok_and(|mut g| g.apply_cli_flag(flag, value.as_deref()));
+                    .write()
+                    .is_ok_and(|mut g| g.apply_cli_flag(flag, value.as_deref()));
                 if applied {
                     self.sync_ui_from_active(true);
                     return vec![
@@ -1223,7 +1242,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let themes_dir = dir.path().join("themes");
         let shared = Arc::new(RwLock::new(ThemesSharedState::new(themes_dir.clone())));
-        shared.write().unwrap().activate_with(None, Some(dir.path()));
+        shared
+            .write()
+            .unwrap()
+            .activate_with(None, Some(dir.path()));
 
         let mut ui = ThemesUiPlugin {
             shared: Arc::clone(&shared),
@@ -1257,7 +1279,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let themes_dir = dir.path().join("themes");
         let shared = Arc::new(RwLock::new(ThemesSharedState::new(themes_dir.clone())));
-        shared.write().unwrap().activate_with(None, Some(dir.path()));
+        shared
+            .write()
+            .unwrap()
+            .activate_with(None, Some(dir.path()));
 
         let json_payload = {
             let mut reg = ThemeRegistry::with_builtins();
@@ -1350,16 +1375,10 @@ mod tests {
 
     #[test]
     fn i18n_bundles_have_exact_en_zh_parity() {
-        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
-        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
+        let en_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys, zh_keys);
 
         let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN
@@ -1461,9 +1480,8 @@ mod tests {
 
         // SystemAccentChanged updates stored accent live, emits refresh, and deduplicates repeats
         let pink = RgbColor::from_u32(0xFF2D55);
-        let actions = host.dispatch_host_event(&HostEvent::SystemAccentChanged {
-            accent: Some(pink),
-        });
+        let actions =
+            host.dispatch_host_event(&HostEvent::SystemAccentChanged { accent: Some(pink) });
         assert!(
             actions
                 .iter()
@@ -1481,9 +1499,8 @@ mod tests {
         assert_eq!(resolved_from_stored.colors.accent, pink);
 
         // Identical accent event is deduplicated (no redundant actions)
-        let dup_actions = host.dispatch_host_event(&HostEvent::SystemAccentChanged {
-            accent: Some(pink),
-        });
+        let dup_actions =
+            host.dispatch_host_event(&HostEvent::SystemAccentChanged { accent: Some(pink) });
         assert!(dup_actions.is_empty());
 
         // Deactivate purges command cleanly
@@ -1532,7 +1549,9 @@ mod tests {
                 .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
         );
         let saved_cfg = actions.iter().find_map(|a| match a {
-            HostAction::SavePluginConfig { config, .. } => Some(ThemesConfig::from_toml(Some(config))),
+            HostAction::SavePluginConfig { config, .. } => {
+                Some(ThemesConfig::from_toml(Some(config)))
+            }
             _ => None,
         });
         assert!(!saved_cfg.expect("config should be saved").use_system_accent);

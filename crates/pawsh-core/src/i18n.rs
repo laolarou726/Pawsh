@@ -328,7 +328,10 @@ pub fn interpolate_template(template: &str, args: &[(&str, &str)]) -> String {
                 continue;
             }
         }
-        let ch = template[idx..].chars().next().expect("valid utf-8 boundary");
+        let ch = template[idx..]
+            .chars()
+            .next()
+            .expect("valid utf-8 boundary");
         out.push(ch);
         idx += ch.len_utf8();
     }
@@ -769,7 +772,10 @@ mod tests {
         let zh_multi: Vec<u16> = "zh-CN\0en-US\0\0".encode_utf16().collect();
         assert_eq!(parse_windows_ui_languages(&zh_multi), Some(Locale::ZhCn));
         let fallback_multi: Vec<u16> = "fr-FR\0zh-Hans-CN\0\0".encode_utf16().collect();
-        assert_eq!(parse_windows_ui_languages(&fallback_multi), Some(Locale::ZhCn));
+        assert_eq!(
+            parse_windows_ui_languages(&fallback_multi),
+            Some(Locale::ZhCn)
+        );
         let en_multi: Vec<u16> = "en-GB\0\0".encode_utf16().collect();
         assert_eq!(parse_windows_ui_languages(&en_multi), Some(Locale::En));
 
@@ -777,8 +783,14 @@ mod tests {
         let zh_json = serde_json::to_string(&Locale::ZhCn).unwrap();
         assert_eq!(en_json, "\"en\"");
         assert_eq!(zh_json, "\"zh-CN\"");
-        assert_eq!(serde_json::from_str::<Locale>("\"zh_CN\"").unwrap(), Locale::ZhCn);
-        assert_eq!(serde_json::from_str::<Locale>("\"zh\"").unwrap(), Locale::ZhCn);
+        assert_eq!(
+            serde_json::from_str::<Locale>("\"zh_CN\"").unwrap(),
+            Locale::ZhCn
+        );
+        assert_eq!(
+            serde_json::from_str::<Locale>("\"zh\"").unwrap(),
+            Locale::ZhCn
+        );
     }
 
     #[test]

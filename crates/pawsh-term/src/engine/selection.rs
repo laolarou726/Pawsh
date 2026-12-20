@@ -80,11 +80,7 @@ impl TerminalEngine {
     pub fn select_line(&mut self, row: usize) {
         let point = self.viewport_to_point(0, row);
         let alac_point = self.clamp_selection_point(point);
-        self.term.selection = Some(Selection::new(
-            SelectionType::Lines,
-            alac_point,
-            Side::Left,
-        ));
+        self.term.selection = Some(Selection::new(SelectionType::Lines, alac_point, Side::Left));
         self.bump_generation();
     }
 
@@ -117,13 +113,10 @@ impl TerminalEngine {
             && alac_point.column.0 < grid.columns()
         {
             let cell = &grid[alac_point.line][alac_point.column];
-            if cell.flags.contains(AlacFlags::WIDE_CHAR)
-                && alac_point.column.0 + 1 < grid.columns()
+            if cell.flags.contains(AlacFlags::WIDE_CHAR) && alac_point.column.0 + 1 < grid.columns()
             {
-                return range.contains(Point::new(
-                    alac_point.line,
-                    Column(alac_point.column.0 + 1),
-                ));
+                return range
+                    .contains(Point::new(alac_point.line, Column(alac_point.column.0 + 1)));
             }
         }
         false

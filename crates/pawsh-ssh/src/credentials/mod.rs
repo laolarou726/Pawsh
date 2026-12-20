@@ -387,7 +387,11 @@ pub trait CredentialStore: Send + Sync {
     ) -> Result<Option<SecretString>, CredentialError>;
 
     /// Encrypts and persists a credential in the OS vault (replacing any existing item for `key`).
-    async fn store(&self, key: &CredentialKey, secret: &SecretString) -> Result<(), CredentialError>;
+    async fn store(
+        &self,
+        key: &CredentialKey,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError>;
 
     /// Removes any stored credential for `key` (idempotent when missing).
     async fn delete(&self, key: &CredentialKey) -> Result<(), CredentialError>;
@@ -612,7 +616,11 @@ impl CredentialStore for SystemCredentialStore {
         self.inner.get(key, opts).await
     }
 
-    async fn store(&self, key: &CredentialKey, secret: &SecretString) -> Result<(), CredentialError> {
+    async fn store(
+        &self,
+        key: &CredentialKey,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError> {
         let _guard = self.barrier.begin_write(key.account_key()).await;
         self.inner.store(key, secret).await
     }
@@ -737,7 +745,11 @@ impl CredentialStore for InMemoryCredentialStore {
         Ok(existing)
     }
 
-    async fn store(&self, key: &CredentialKey, secret: &SecretString) -> Result<(), CredentialError> {
+    async fn store(
+        &self,
+        key: &CredentialKey,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError> {
         if self.force_unavailable.load(Ordering::Acquire) {
             return Err(CredentialError::Unavailable("simulated unavailable".into()));
         }
@@ -778,7 +790,10 @@ mod tests {
         assert_eq!(pw_a, pw_b);
         assert_eq!(pw_a.account_key(), "password:deploy@prod.example.com:22");
         assert_ne!(pw_a.account_key(), pw_port.account_key());
-        assert_eq!(pw_a.display_label(), "Pawsh SSH Password (deploy@prod.example.com)");
+        assert_eq!(
+            pw_a.display_label(),
+            "Pawsh SSH Password (deploy@prod.example.com)"
+        );
         assert_eq!(
             pw_port.display_label(),
             "Pawsh SSH Password (deploy@prod.example.com:2222)"
@@ -832,7 +847,10 @@ mod tests {
 
         // Simulated cancel fails closed.
         store.set_force_cancel(true);
-        assert_eq!(store.get(&key, &opts).await, Err(CredentialError::UserCanceled));
+        assert_eq!(
+            store.get(&key, &opts).await,
+            Err(CredentialError::UserCanceled)
+        );
         // Reading without verification still works when explicitly disabled.
         let no_verify = CredentialReadOptions::for_key(&key, false);
         assert_eq!(

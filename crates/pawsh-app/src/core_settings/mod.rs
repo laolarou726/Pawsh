@@ -272,15 +272,16 @@ pub fn render_core_settings_modal(
         if items.is_empty() {
             continue;
         }
-        let mut section = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(render_nav_group_header(
-                i18n.t(group.i18n_key()).into_owned(),
-                theme,
-            ));
+        let mut section =
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(render_nav_group_header(
+                    i18n.t(group.i18n_key()).into_owned(),
+                    theme,
+                ));
         for ptab in items {
             section = section.child(render_nav_item(
                 &ptab.id,
@@ -419,11 +420,9 @@ pub fn render_core_settings_modal(
                 .child(content_pane),
         );
 
-    let animated_card = view.motion.wrap_modal_enter(
-        "pawsh-settings-modal-enter",
-        view.reduce_motion,
-        modal_card,
-    );
+    let animated_card =
+        view.motion
+            .wrap_modal_enter("pawsh-settings-modal-enter", view.reduce_motion, modal_card);
 
     let scrim_left_sink = sink.clone();
     let scrim_right_sink = sink.clone();
@@ -501,11 +500,7 @@ fn render_nav_item(
     theme: &pawsh_ui::ResolvedTheme,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let fg = if active {
-        theme.text
-    } else {
-        theme.text_muted
-    };
+    let fg = if active { theme.text } else { theme.text_muted };
     let icon_fg = if active {
         theme.accent
     } else {

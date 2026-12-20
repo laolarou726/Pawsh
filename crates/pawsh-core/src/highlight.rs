@@ -68,12 +68,7 @@ pub trait RowHighlighter: Send + Sync {
     /// - For pure-ASCII Tier 1 rows, `col_map` is `None` (`byte_index == terminal_col`).
     /// - For UTF-8 / wide-char Tier 2 rows, `col_map` maps each byte offset in `row_text`
     ///   to its terminal column index.
-    fn highlight_row(
-        &self,
-        row_text: &str,
-        col_map: Option<&[u16]>,
-        out: &mut Vec<HighlightSpan>,
-    );
+    fn highlight_row(&self, row_text: &str, col_map: Option<&[u16]>, out: &mut Vec<HighlightSpan>);
 }
 
 #[cfg(test)]

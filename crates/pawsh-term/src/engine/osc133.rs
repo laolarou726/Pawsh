@@ -22,10 +22,10 @@ use alacritty_terminal::grid::{BidirectionalIterator, Dimensions, GridCell};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{
-    Attr, CharsetIndex, ClearMode, CursorShape as AnsiCursorShape,
-    CursorStyle as AnsiCursorStyle, Handler, Hyperlink, KeyboardModes, KeyboardModesApplyBehavior,
-    LineClearMode, Mode, ModifyOtherKeys, NamedPrivateMode, PrivateMode, Rgb, ScpCharPath,
-    ScpUpdateMode, StandardCharset, TabulationClearMode,
+    Attr, CharsetIndex, ClearMode, CursorShape as AnsiCursorShape, CursorStyle as AnsiCursorStyle,
+    Handler, Hyperlink, KeyboardModes, KeyboardModesApplyBehavior, LineClearMode, Mode,
+    ModifyOtherKeys, NamedPrivateMode, PrivateMode, Rgb, ScpCharPath, ScpUpdateMode,
+    StandardCharset, TabulationClearMode,
 };
 use memchr::memmem;
 use pawsh_core::{CommandBlock, CommandBlockId, CommandBlockState, Osc133Marker};
@@ -263,8 +263,8 @@ impl OscScanner {
                             let chunk = &rem[..rel];
                             if !overflowed {
                                 if self.payload_len + chunk.len() <= MAX_OSC_PAYLOAD_LEN {
-                                    self.payload_buf[self.payload_len
-                                        ..self.payload_len + chunk.len()]
+                                    self.payload_buf
+                                        [self.payload_len..self.payload_len + chunk.len()]
                                         .copy_from_slice(chunk);
                                     self.payload_len += chunk.len();
                                 } else {
@@ -294,8 +294,8 @@ impl OscScanner {
                         } else {
                             if !overflowed {
                                 if self.payload_len + rem.len() <= MAX_OSC_PAYLOAD_LEN {
-                                    self.payload_buf[self.payload_len
-                                        ..self.payload_len + rem.len()]
+                                    self.payload_buf
+                                        [self.payload_len..self.payload_len + rem.len()]
                                         .copy_from_slice(rem);
                                     self.payload_len += rem.len();
                                 } else {
@@ -403,11 +403,7 @@ pub(crate) fn parse_osc7_cwd(payload: &[u8]) -> Option<String> {
     let mut decoded = percent_decode(path_part.as_bytes());
     // Strip leading `/` before Windows drive letters: `/C:/Users/name` -> `C:/Users/name`.
     let bytes = decoded.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0] == b'/'
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2] == b':'
-    {
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
         decoded.remove(0);
     }
 
@@ -476,7 +472,9 @@ impl AbsLineTracker {
         if history_delta > 0 {
             self.abs_line_zero = self.abs_line_zero.saturating_add(history_delta as u64);
         } else if history_delta < 0 {
-            self.abs_line_zero = self.abs_line_zero.saturating_sub(history_delta.unsigned_abs());
+            self.abs_line_zero = self
+                .abs_line_zero
+                .saturating_sub(history_delta.unsigned_abs());
         }
         self.scroll_region_top = 0;
         self.scroll_region_bottom = new_screen_lines as i32;
@@ -564,7 +562,11 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
             let new_needs_wrap = cursor.input_needs_wrap;
             let wrapped = if prev_needs_wrap {
                 // Non-zero-width char cleared wrap flag OR wrapped cursor to column 0/1.
-                !new_needs_wrap || new_col < prev_col || (self.cols <= 2 && cursor.point.line == prev_line && self.term.grid()[prev_line][Column(0)].c == c)
+                !new_needs_wrap
+                    || new_col < prev_col
+                    || (self.cols <= 2
+                        && cursor.point.line == prev_line
+                        && self.term.grid()[prev_line][Column(0)].c == c)
             } else {
                 // Wide char didn't fit on last column and wrapped to the next line.
                 prev_col + 1 >= self.cols && new_col < prev_col
@@ -578,7 +580,8 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
     #[inline]
     fn record_primary_scroll_up(&mut self, positions: usize) {
         if positions > 0 && !self.term.mode().contains(TermMode::ALT_SCREEN) {
-            self.tracker.abs_line_zero = self.tracker.abs_line_zero.saturating_add(positions as u64);
+            self.tracker.abs_line_zero =
+                self.tracker.abs_line_zero.saturating_add(positions as u64);
         }
     }
 }

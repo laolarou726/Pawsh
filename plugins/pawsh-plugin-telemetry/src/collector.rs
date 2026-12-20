@@ -95,7 +95,9 @@ impl LocalCollector {
         self.networks.refresh();
 
         let now = Instant::now();
-        let elapsed_secs = now.saturating_duration_since(self.last_sample).as_secs_f64();
+        let elapsed_secs = now
+            .saturating_duration_since(self.last_sample)
+            .as_secs_f64();
         self.last_sample = now;
 
         let (net_rx_bytes_per_sec, net_tx_bytes_per_sec) =

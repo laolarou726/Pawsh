@@ -20,7 +20,11 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -54,10 +58,7 @@ pub fn render_settings_tab(
     };
 
     let mono_font = SharedString::from(view.terminal_settings.font_family.clone());
-    let mut snippet_lines = div()
-        .flex()
-        .flex_col()
-        .gap(px(2.0));
+    let mut snippet_lines = div().flex().flex_col().gap(px(2.0));
     for line in selected_shell.integration_snippet().lines() {
         snippet_lines = snippet_lines.child(
             div()
@@ -98,20 +99,18 @@ pub fn render_settings_tab(
                             selected_shell.profile_hint()
                         ))),
                 )
-                .child(
-                    div().flex_shrink_0().child(icon_action_button(
-                        "cmd-blocks-copy-snippet",
-                        if state.last_copied_shell == Some(selected_shell) {
-                            IconName::Check
-                        } else {
-                            IconName::Copy
-                        },
-                        copy_label,
-                        true,
-                        theme,
-                        dispatch_msg(sink, CommandBlocksMessage::CopyShellSnippet(selected_shell)),
-                    )),
-                ),
+                .child(div().flex_shrink_0().child(icon_action_button(
+                    "cmd-blocks-copy-snippet",
+                    if state.last_copied_shell == Some(selected_shell) {
+                        IconName::Check
+                    } else {
+                        IconName::Copy
+                    },
+                    copy_label,
+                    true,
+                    theme,
+                    dispatch_msg(sink, CommandBlocksMessage::CopyShellSnippet(selected_shell)),
+                ))),
         )
         .child(
             div()
@@ -133,14 +132,16 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(section_header(
-            view.t("command_blocks.settings.section.general").into_owned(),
+            view.t("command_blocks.settings.section.general")
+                .into_owned(),
             None,
             theme,
         ))
         .child(toggle_row(
             "cmd-blocks-enabled",
             view.t("command_blocks.settings.enabled.title").into_owned(),
-            view.t("command_blocks.settings.enabled.subtitle").into_owned(),
+            view.t("command_blocks.settings.enabled.subtitle")
+                .into_owned(),
             cfg.enabled,
             theme,
             dispatch_msg(sink, CommandBlocksMessage::SetEnabled(!cfg.enabled)),
@@ -148,15 +149,18 @@ pub fn render_settings_tab(
         .child(toggle_row(
             "cmd-blocks-gutter",
             view.t("command_blocks.settings.gutter.title").into_owned(),
-            view.t("command_blocks.settings.gutter.subtitle").into_owned(),
+            view.t("command_blocks.settings.gutter.subtitle")
+                .into_owned(),
             cfg.show_gutter,
             theme,
             dispatch_msg(sink, CommandBlocksMessage::SetShowGutter(!cfg.show_gutter)),
         ))
         .child(toggle_row(
             "cmd-blocks-exit-code",
-            view.t("command_blocks.settings.exit_code.title").into_owned(),
-            view.t("command_blocks.settings.exit_code.subtitle").into_owned(),
+            view.t("command_blocks.settings.exit_code.title")
+                .into_owned(),
+            view.t("command_blocks.settings.exit_code.subtitle")
+                .into_owned(),
             cfg.show_exit_code,
             theme,
             dispatch_msg(
@@ -166,8 +170,10 @@ pub fn render_settings_tab(
         ))
         .child(toggle_row(
             "cmd-blocks-duration",
-            view.t("command_blocks.settings.duration.title").into_owned(),
-            view.t("command_blocks.settings.duration.subtitle").into_owned(),
+            view.t("command_blocks.settings.duration.title")
+                .into_owned(),
+            view.t("command_blocks.settings.duration.subtitle")
+                .into_owned(),
             cfg.show_duration,
             theme,
             dispatch_msg(
@@ -177,8 +183,10 @@ pub fn render_settings_tab(
         ))
         .child(toggle_row(
             "cmd-blocks-timestamp",
-            view.t("command_blocks.settings.timestamp.title").into_owned(),
-            view.t("command_blocks.settings.timestamp.subtitle").into_owned(),
+            view.t("command_blocks.settings.timestamp.title")
+                .into_owned(),
+            view.t("command_blocks.settings.timestamp.subtitle")
+                .into_owned(),
             cfg.show_timestamp,
             theme,
             dispatch_msg(
@@ -188,7 +196,8 @@ pub fn render_settings_tab(
         ))
         .child(toggle_row(
             "cmd-blocks-copy-actions",
-            view.t("command_blocks.settings.copy_actions.title").into_owned(),
+            view.t("command_blocks.settings.copy_actions.title")
+                .into_owned(),
             view.t("command_blocks.settings.copy_actions.subtitle")
                 .into_owned(),
             cfg.show_copy_actions,
@@ -201,7 +210,8 @@ pub fn render_settings_tab(
         .child(toggle_row(
             "cmd-blocks-running",
             view.t("command_blocks.settings.running.title").into_owned(),
-            view.t("command_blocks.settings.running.subtitle").into_owned(),
+            view.t("command_blocks.settings.running.subtitle")
+                .into_owned(),
             cfg.show_running_indicator,
             theme,
             dispatch_msg(
@@ -225,14 +235,18 @@ pub fn render_settings_tab(
         .child(snippet_box)
         .child(section_divider(theme))
         .child(
-            div().w_full().flex().justify_end().child(icon_action_button(
-                "cmd-blocks-reset",
-                IconName::RotateCcw,
-                view.t("command_blocks.settings.reset").into_owned(),
-                false,
-                theme,
-                dispatch_msg(sink, CommandBlocksMessage::ResetDefaults),
-            )),
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(icon_action_button(
+                    "cmd-blocks-reset",
+                    IconName::RotateCcw,
+                    view.t("command_blocks.settings.reset").into_owned(),
+                    false,
+                    theme,
+                    dispatch_msg(sink, CommandBlocksMessage::ResetDefaults),
+                )),
         )
         .into_any_element()
 }

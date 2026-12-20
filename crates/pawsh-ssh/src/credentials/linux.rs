@@ -90,7 +90,11 @@ impl CredentialStore for LinuxSecretServiceBackend {
         Ok(Some(SecretString::new(text)))
     }
 
-    async fn store(&self, key: &CredentialKey, secret: &SecretString) -> Result<(), CredentialError> {
+    async fn store(
+        &self,
+        key: &CredentialKey,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError> {
         let keyring = oo7::Keyring::new().await.map_err(map_oo7_error)?;
         keyring.unlock().await.map_err(map_oo7_error)?;
 

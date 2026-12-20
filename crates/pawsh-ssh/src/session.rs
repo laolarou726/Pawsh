@@ -5,11 +5,11 @@ use crate::agent::{Fido2Provider, SystemFido2Provider};
 use crate::credentials::{CredentialPolicy, CredentialStore, SystemCredentialStore};
 use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
+use crate::transport::DEFAULT_CONNECT_TIMEOUT;
 use crate::transport::auth::SessionAuthCache;
-use crate::transport::channel::{establish_authenticated_generation, EstablishParams};
+use crate::transport::channel::{EstablishParams, establish_authenticated_generation};
 use crate::transport::handler::PawshClientHandler;
 use crate::transport::jump::{JumpHostResolver, ProfileJumpHostResolver};
-use crate::transport::DEFAULT_CONNECT_TIMEOUT;
 use crate::tunnels::TunnelCounters;
 use crate::types::{ProfileId, SshProfile};
 use bytes::Bytes;
@@ -67,7 +67,11 @@ impl RemoteForwardRegistry {
 
     /// Resolves an incoming server `connected_address` + `connected_port`, falling back to
     /// wildcard (`""`) and loopback aliases when servers report `127.0.0.1` vs `localhost` vs `::1`.
-    pub fn lookup(&self, connected_address: &str, connected_port: u16) -> Option<RemoteForwardTarget> {
+    pub fn lookup(
+        &self,
+        connected_address: &str,
+        connected_port: u16,
+    ) -> Option<RemoteForwardTarget> {
         let norm = Self::normalize_bind_host(connected_address);
         let guard = self.routes.read();
         if let Some(hit) = guard.get(&(norm.clone(), connected_port)) {
@@ -279,11 +283,19 @@ impl LiveSshSession {
     }
 
     /// Opens a fresh multiplexed SSH `"session"` channel (for SFTP, SCP, telemetry, or exec).
-    pub async fn open_session_channel(&self) -> Result<Channel<russh::client::Msg>, TransportError> {
+    pub async fn open_session_channel(
+        &self,
+    ) -> Result<Channel<russh::client::Msg>, TransportError> {
         let generation = self.current_generation()?;
-        generation.handle.channel_open_session().await.map_err(|err| {
-            TransportError::ConnectionFailed(format!("failed to open SSH session channel: {err}"))
-        })
+        generation
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(|err| {
+                TransportError::ConnectionFailed(format!(
+                    "failed to open SSH session channel: {err}"
+                ))
+            })
     }
 
     /// Opens a multiplexed `direct-tcpip` channel (for `-L` local forwards and `-D` SOCKS5).
@@ -508,10 +520,9 @@ impl SshSessionRegistry {
     }
 
     pub fn notify_reconnected(&self, session_id: SessionId, epoch: u64) {
-        let _ = self.events.send(SshRegistryEvent::Reconnected {
-            session_id,
-            epoch,
-        });
+        let _ = self
+            .events
+            .send(SshRegistryEvent::Reconnected { session_id, epoch });
     }
 
     pub fn unregister(&self, session_id: SessionId) -> Option<LiveSshSession> {

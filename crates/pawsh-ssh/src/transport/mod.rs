@@ -79,7 +79,10 @@ impl SshTransport {
     }
 
     /// Constructs an [`SshTransport`] from a transport-agnostic [`SessionTarget`] (`"ssh"`).
-    pub fn from_target(session_id: SessionId, target: &SessionTarget) -> Result<Self, TransportError> {
+    pub fn from_target(
+        session_id: SessionId,
+        target: &SessionTarget,
+    ) -> Result<Self, TransportError> {
         let profile = SshProfile::from_session_target(target)?;
         Ok(Self::new(session_id, profile))
     }
@@ -212,9 +215,7 @@ impl SshTransport {
         let Some(cmd_tx) = sender else {
             return Err(self.closed_or_failed_error());
         };
-        cmd_tx
-            .send(cmd)
-            .map_err(|_| self.closed_or_failed_error())
+        cmd_tx.send(cmd).map_err(|_| self.closed_or_failed_error())
     }
 
     /// Convenience helper resolving an active host-key prompt via [`SessionTransport::send_control`].
@@ -454,7 +455,10 @@ fn is_network_offline_control(control: &TransportControl) -> bool {
     {
         return true;
     }
-    if control.downcast_ref::<bool>().is_some_and(|online| !*online) {
+    if control
+        .downcast_ref::<bool>()
+        .is_some_and(|online| !*online)
+    {
         return true;
     }
     false
@@ -518,11 +522,7 @@ mod tests {
     impl server::Handler for MockSshConn {
         type Error = russh::Error;
 
-        async fn auth_password(
-            &mut self,
-            user: &str,
-            password: &str,
-        ) -> Result<Auth, Self::Error> {
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
             if user == "tester" && self.cfg.expected_password.as_deref() == Some(password) {
                 Ok(Auth::Accept)
             } else {
@@ -750,8 +750,8 @@ mod tests {
 
     #[tokio::test]
     async fn end_to_end_password_auth_host_key_trust_io_resize_and_close() {
-        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
         let server_pub = server_key.public_key().clone();
         let resizes = Arc::new(Mutex::new(Vec::new()));
 
@@ -836,7 +836,8 @@ mod tests {
         }
         assert!(saw_connected);
         assert_eq!(
-            kh.verify_public_key("127.0.0.1", port, &server_pub).unwrap(),
+            kh.verify_public_key("127.0.0.1", port, &server_pub)
+                .unwrap(),
             HostKeyVerification::Trusted
         );
 
@@ -885,10 +886,10 @@ mod tests {
 
     #[tokio::test]
     async fn end_to_end_encrypted_private_key_with_passphrase_and_mismatch_reject() {
-        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
-        let client_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+        let client_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
         let client_pub = client_key.public_key().clone();
         let other_host_key =
             PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
@@ -976,10 +977,7 @@ mod tests {
                     if let Some(SshPluginEvent::AuthChallenge(prompt)) =
                         SshPluginEvent::from_plugin_event(&pe)
                     {
-                        assert!(matches!(
-                            prompt.kind,
-                            AuthPromptKind::KeyPassphrase { .. }
-                        ));
+                        assert!(matches!(prompt.kind, AuthPromptKind::KeyPassphrase { .. }));
                         saw_passphrase_prompt = true;
                         transport
                             .respond_auth(
@@ -1009,8 +1007,8 @@ mod tests {
 
     #[tokio::test]
     async fn end_to_end_keyboard_interactive_and_extended_data() {
-        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
         let mock = MockSshServer {
             expected_password: None,
             allowed_pubkey: None,
@@ -1136,12 +1134,21 @@ mod tests {
     fn kbi_password_classifier_excludes_otp_and_echo_prompts() {
         use crate::transport::auth::is_password_like_kbi_prompt;
         assert!(is_password_like_kbi_prompt("Password: ", false));
-        assert!(is_password_like_kbi_prompt("tester@host's password:", false));
+        assert!(is_password_like_kbi_prompt(
+            "tester@host's password:",
+            false
+        ));
         assert!(!is_password_like_kbi_prompt("Password: ", true));
-        assert!(!is_password_like_kbi_prompt("One-time password (OTP): ", false));
+        assert!(!is_password_like_kbi_prompt(
+            "One-time password (OTP): ",
+            false
+        ));
         assert!(!is_password_like_kbi_prompt("Verification code: ", false));
         assert!(!is_password_like_kbi_prompt("Authenticator token: ", false));
-        assert!(!is_password_like_kbi_prompt("Enter password + 2FA code: ", false));
+        assert!(!is_password_like_kbi_prompt(
+            "Enter password + 2FA code: ",
+            false
+        ));
         assert!(!is_password_like_kbi_prompt("PIN: ", false));
     }
 
@@ -1237,8 +1244,8 @@ mod tests {
 
     #[tokio::test]
     async fn password_auth_saves_to_credential_store_and_reuses_silently() {
-        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
         let mock = MockSshServer {
             expected_password: Some("vault-pass-1!".into()),
             allowed_pubkey: None,
@@ -1324,7 +1331,10 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(!prompted2, "second connect must not prompt when credential is saved");
+        assert!(
+            !prompted2,
+            "second connect must not prompt when credential is saved"
+        );
         assert!(connected2);
         assert_eq!(store.verification_calls(), 1);
         t2.close().await.unwrap();
@@ -1335,8 +1345,8 @@ mod tests {
 
     #[tokio::test]
     async fn stale_saved_password_falls_back_to_prompt_and_updates_store() {
-        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
         let mock = MockSshServer {
             expected_password: Some("new-pw!".into()),
             allowed_pubkey: None,
@@ -1401,8 +1411,8 @@ mod tests {
 
     #[tokio::test]
     async fn canceled_os_verification_fails_closed_and_prompts_interactively() {
-        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
         let mock = MockSshServer {
             expected_password: Some("good-pw".into()),
             allowed_pubkey: None,
@@ -1466,10 +1476,10 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_key_passphrase_saves_and_unlocks_automatically() {
-        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
-        let client_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+        let client_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
         let client_pub = client_key.public_key().clone();
 
         let dir = unique_temp_dir("cred-key");
@@ -1574,8 +1584,8 @@ mod tests {
     #[tokio::test]
     async fn kbi_password_prompt_uses_store_while_otp_never_saves() {
         // Part A: 2FA/OTP KBI prompt has can_save=false and never reads/writes store.
-        let server_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
-            .unwrap();
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
         let otp_mock = MockSshServer {
             expected_password: None,
             allowed_pubkey: None,
@@ -1650,8 +1660,9 @@ mod tests {
         pam_profile.port = pam_port;
         pam_profile.auth = SshAuthMethod::KeyboardInteractive;
 
-        let mut t1 = SshTransport::with_known_hosts(SessionId::new(), pam_profile.clone(), kh.clone())
-            .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
+        let mut t1 =
+            SshTransport::with_known_hosts(SessionId::new(), pam_profile.clone(), kh.clone())
+                .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>);
         let mut s1 = t1.start(TerminalSize::new(80, 24)).await.unwrap();
         let t1 = Arc::new(t1);
         let mut prompted1 = false;

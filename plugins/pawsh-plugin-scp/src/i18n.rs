@@ -7,13 +7,25 @@ pub const SCP_BUNDLE_EN: TranslationBundle = TranslationBundle {
     locale: Locale::En,
     entries: &[
         ("scp.tab.title", "SCP Transfer"),
-        ("scp.overlay.drop_title", "Drop {count} item(s) to upload via SCP"),
-        ("scp.overlay.drop_single", "Drop file or folder to upload via SCP"),
+        (
+            "scp.overlay.drop_title",
+            "Drop {count} item(s) to upload via SCP",
+        ),
+        (
+            "scp.overlay.drop_single",
+            "Drop file or folder to upload via SCP",
+        ),
         ("scp.overlay.target_host", "Target: {host}"),
         ("scp.overlay.target_dir", "Destination: {dir}"),
         ("scp.toast.uploading", "Uploading via SCP ({done}/{total})"),
-        ("scp.toast.completed_scp", "Uploaded {count} file(s) via SCP"),
-        ("scp.toast.completed_sftp", "Uploaded {count} file(s) via SFTP fallback"),
+        (
+            "scp.toast.completed_scp",
+            "Uploaded {count} file(s) via SCP",
+        ),
+        (
+            "scp.toast.completed_sftp",
+            "Uploaded {count} file(s) via SFTP fallback",
+        ),
         ("scp.toast.cancelled", "Upload cancelled"),
         ("scp.toast.failed", "Upload failed: {error}"),
         ("scp.toast.cancel", "Cancel"),
@@ -25,7 +37,10 @@ pub const SCP_BUNDLE_EN: TranslationBundle = TranslationBundle {
             "scp.settings.enabled.subtitle",
             "Upload dropped files and folders directly to SSH terminal sessions.",
         ),
-        ("scp.settings.sftp_fallback.title", "Automatic SFTP Fallback"),
+        (
+            "scp.settings.sftp_fallback.title",
+            "Automatic SFTP Fallback",
+        ),
         (
             "scp.settings.sftp_fallback.subtitle",
             "Transparently fall back to SFTP if the remote host lacks an `scp` binary.",
@@ -35,7 +50,10 @@ pub const SCP_BUNDLE_EN: TranslationBundle = TranslationBundle {
             "scp.settings.status_bar.subtitle",
             "Display active SCP upload progress in the bottom status bar.",
         ),
-        ("scp.settings.fallback_dir.title", "Fallback Remote Directory"),
+        (
+            "scp.settings.fallback_dir.title",
+            "Fallback Remote Directory",
+        ),
         (
             "scp.settings.fallback_dir.subtitle",
             "Used when the terminal has not reported a current working directory via OSC 7 or `pwd`.",
@@ -59,13 +77,22 @@ pub const SCP_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle {
     locale: Locale::ZhCn,
     entries: &[
         ("scp.tab.title", "SCP 传输"),
-        ("scp.overlay.drop_title", "松开即可通过 SCP 上传 {count} 个项目"),
-        ("scp.overlay.drop_single", "松开即可通过 SCP 上传文件或文件夹"),
+        (
+            "scp.overlay.drop_title",
+            "松开即可通过 SCP 上传 {count} 个项目",
+        ),
+        (
+            "scp.overlay.drop_single",
+            "松开即可通过 SCP 上传文件或文件夹",
+        ),
         ("scp.overlay.target_host", "目标主机：{host}"),
         ("scp.overlay.target_dir", "上传目录：{dir}"),
         ("scp.toast.uploading", "正在通过 SCP 上传 ({done}/{total})"),
         ("scp.toast.completed_scp", "已通过 SCP 上传 {count} 个文件"),
-        ("scp.toast.completed_sftp", "已通过 SFTP 回退上传 {count} 个文件"),
+        (
+            "scp.toast.completed_sftp",
+            "已通过 SFTP 回退上传 {count} 个文件",
+        ),
         ("scp.toast.cancelled", "上传已取消"),
         ("scp.toast.failed", "上传失败：{error}"),
         ("scp.toast.cancel", "取消"),

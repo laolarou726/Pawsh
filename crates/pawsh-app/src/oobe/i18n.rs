@@ -77,7 +77,10 @@ pub const OOBE_EN: TranslationBundle = TranslationBundle::new(
         ("theme.tone.light", "Light"),
         ("theme.pair.dark_label", "Dark Pair"),
         ("theme.pair.light_label", "Light Pair"),
-        ("theme.pair.editing_hint", "Click any dark or light card to set its paired theme"),
+        (
+            "theme.pair.editing_hint",
+            "Click any dark or light card to set its paired theme",
+        ),
         ("theme.pair.preview_dark", "Preview Dark"),
         ("theme.pair.preview_light", "Preview Light"),
         ("theme.grid.section", "COLOR PALETTES"),
@@ -237,7 +240,10 @@ pub const OOBE_EN: TranslationBundle = TranslationBundle::new(
         ("summary.language.title", "Interface Language"),
         ("summary.language.follow", "Follow System ({locale})"),
         ("summary.theme.title", "Theme & Appearance"),
-        ("summary.theme.follow_pair", "Follow System · {dark} / {light}"),
+        (
+            "summary.theme.follow_pair",
+            "Follow System · {dark} / {light}",
+        ),
         ("summary.theme.fixed", "{mode} · {theme}"),
         ("summary.theme.system_accent", "System Accent"),
         ("summary.theme.custom_accent", "Custom Accent"),
@@ -317,7 +323,10 @@ pub const OOBE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("theme.tone.light", "浅色"),
         ("theme.pair.dark_label", "深色配对"),
         ("theme.pair.light_label", "浅色配对"),
-        ("theme.pair.editing_hint", "点击任意深色或浅色主题卡片即可分别设置配对主题"),
+        (
+            "theme.pair.editing_hint",
+            "点击任意深色或浅色主题卡片即可分别设置配对主题",
+        ),
         ("theme.pair.preview_dark", "预览深色"),
         ("theme.pair.preview_light", "预览浅色"),
         ("theme.grid.section", "主题配色方案"),
@@ -562,7 +571,10 @@ mod tests {
         assert_eq!(reg.t("oobe.window.title"), "Pawsh Setup");
         assert_eq!(reg.t("oobe.action.launch"), "Launch Pawsh");
         assert_eq!(
-            reg.t_args("oobe.plugins.selected_count", &[("enabled", "10"), ("total", "16")]),
+            reg.t_args(
+                "oobe.plugins.selected_count",
+                &[("enabled", "10"), ("total", "16")]
+            ),
             "10 / 16 enabled"
         );
 
@@ -570,7 +582,10 @@ mod tests {
         assert_eq!(reg.t("oobe.window.title"), "Pawsh 初始配置");
         assert_eq!(reg.t("oobe.action.launch"), "启动 Pawsh");
         assert_eq!(
-            reg.t_args("oobe.plugins.selected_count", &[("enabled", "10"), ("total", "16")]),
+            reg.t_args(
+                "oobe.plugins.selected_count",
+                &[("enabled", "10"), ("total", "16")]
+            ),
             "已启用 10 / 16"
         );
     }

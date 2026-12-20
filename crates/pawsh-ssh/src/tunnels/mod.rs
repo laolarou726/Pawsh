@@ -94,9 +94,7 @@ pub fn probe_local_port_conflict(
     let conflicting_tunnel = active_local_binds.and_then(|binds| {
         binds
             .iter()
-            .find(|(_, bh, bp)| {
-                *bp == port && hosts_may_overlap(host, bh)
-            })
+            .find(|(_, bh, bp)| *bp == port && hosts_may_overlap(host, bh))
             .map(|(name, _, _)| name.clone())
     });
 
@@ -121,11 +119,15 @@ pub fn probe_local_port_conflict(
         }
         Err(err) => {
             let detail = match err.kind() {
-                ErrorKind::AddrInUse => format!("Port {port} on {host} is already in use by another process"),
+                ErrorKind::AddrInUse => {
+                    format!("Port {port} on {host} is already in use by another process")
+                }
                 ErrorKind::PermissionDenied => format!(
                     "Permission denied binding {bind_addr} (ports < 1024 require elevated privileges)"
                 ),
-                ErrorKind::AddrNotAvailable => format!("Local bind address {host} is not available on this machine"),
+                ErrorKind::AddrNotAvailable => {
+                    format!("Local bind address {host} is not available on this machine")
+                }
                 _ => format!("Cannot bind {bind_addr}: {err}"),
             };
             let suggested_port = if err.kind() == ErrorKind::AddrNotAvailable {
@@ -315,9 +317,7 @@ impl TunnelManager {
                         return Err(TunnelError::PortConflict(Box::new(hint)));
                     }
                 };
-                let bound_port = listener
-                    .local_addr()
-                    .map_or(*local_port, |a| a.port());
+                let bound_port = listener.local_addr().map_or(*local_port, |a| a.port());
                 *state.write() = TunnelState::Active { bound_port };
 
                 let task = tokio::spawn(run_local_forward(
@@ -381,9 +381,7 @@ impl TunnelManager {
                         return Err(TunnelError::PortConflict(Box::new(hint)));
                     }
                 };
-                let bound_port = listener
-                    .local_addr()
-                    .map_or(*local_port, |a| a.port());
+                let bound_port = listener.local_addr().map_or(*local_port, |a| a.port());
                 *state.write() = TunnelState::Active { bound_port };
 
                 let task = tokio::spawn(run_dynamic_socks5_forward(
@@ -544,10 +542,7 @@ impl TunnelManager {
     }
 
     pub fn counters(&self, id: &TunnelId) -> Option<Arc<TunnelCounters>> {
-        self.entries
-            .read()
-            .get(id)
-            .map(|e| Arc::clone(&e.counters))
+        self.entries.read().get(id).map(|e| Arc::clone(&e.counters))
     }
 
     /// Takes a live traffic snapshot for `id`, calculating instantaneous bytes/sec rates

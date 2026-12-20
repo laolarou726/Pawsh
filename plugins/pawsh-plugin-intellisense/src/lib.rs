@@ -135,7 +135,9 @@ impl PawshPlugin for IntelliSensePlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_TRIGGER, PLUGIN_ID, "Trigger IntelliSense Suggestions")
-                .with_description("Open the cursor-anchored completion popup at the terminal cursor")
+                .with_description(
+                    "Open the cursor-anchored completion popup at the terminal cursor",
+                )
                 .with_category("Terminal")
                 .with_icon(IconName::Sparkles.asset_path())
                 .with_keybinding(KeybindingSpec::new("ctrl-space", "ctrl-space"))
@@ -251,11 +253,7 @@ impl IntelliSenseUiPlugin {
     ///
     /// Automatically hides when `in_alt_screen == true`, when the prompt line is empty, or when
     /// the plugin is disabled.
-    fn sync_popup_for_cursor(
-        &self,
-        cursor: Option<&ActiveCursorContext>,
-        force_manual: bool,
-    ) {
+    fn sync_popup_for_cursor(&self, cursor: Option<&ActiveCursorContext>, force_manual: bool) {
         let config = self.shared.config.read().clone();
         let mut popup = self.popup.lock();
 
@@ -473,7 +471,8 @@ impl IntelliSenseUiPlugin {
             }
             "escape" if no_primary_mods => {
                 let mut popup = self.popup.lock();
-                let dismissed = cursor.map_or_else(|| popup.last_line.clone(), |c| c.line_before_cursor.clone());
+                let dismissed = cursor
+                    .map_or_else(|| popup.last_line.clone(), |c| c.line_before_cursor.clone());
                 popup.dismissed_line = Some(dismissed);
                 popup.hide();
                 Some(vec![HostAction::NotifyPluginUi])
@@ -876,7 +875,9 @@ mod tests {
             .expect("tab must be intercepted when popup is visible");
         assert!(!ui.is_popup_visible());
         let sent = actions.iter().find_map(|a| match a {
-            HostAction::SendSessionInput { session_id, bytes } => Some((*session_id, bytes.clone())),
+            HostAction::SendSessionInput { session_id, bytes } => {
+                Some((*session_id, bytes.clone()))
+            }
             _ => None,
         });
         assert_eq!(sent, Some((sess, b"eckout ".to_vec())));
@@ -919,9 +920,9 @@ mod tests {
             .process_keystroke(&make_keystroke("tab", false), Some(&cur_before), false)
             .expect("tab accepts prefix suggestion");
         assert!(!ui.is_popup_visible());
-        assert!(actions
-            .iter()
-            .any(|a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"eckout ")));
+        assert!(actions.iter().any(
+            |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"eckout ")
+        ));
 
         // Re-sync BEFORE PTY echoes: still on `git ch` -> MUST stay hidden!
         ui.sync_popup_for_cursor(Some(&cur_before), false);
@@ -954,7 +955,10 @@ mod tests {
             })
             .expect("SendSessionInput bytes");
         assert!(sent_bytes.starts_with(&[0x7f, 0x7f]));
-        assert_eq!(apply_replacement_bytes("git cko", &sent_bytes), "git checkout ");
+        assert_eq!(
+            apply_replacement_bytes("git cko", &sent_bytes),
+            "git checkout "
+        );
 
         // Once PTY echoes the resolved `git checkout ` line -> MUST stay hidden!
         ui.sync_popup_for_cursor(Some(&cur_after), false);

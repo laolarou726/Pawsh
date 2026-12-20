@@ -154,12 +154,8 @@ impl EnvironmentVisualStyle {
             0.0,
             Self::MAX_TITLEBAR_TINT_ALPHA,
         );
-        next.border_width_px = clamp_finite(
-            self.border_width_px,
-            1.5,
-            0.0,
-            Self::MAX_BORDER_WIDTH_PX,
-        );
+        next.border_width_px =
+            clamp_finite(self.border_width_px, 1.5, 0.0, Self::MAX_BORDER_WIDTH_PX);
         next.watermark_opacity = clamp_finite(
             self.watermark_opacity,
             0.04,
@@ -198,7 +194,10 @@ mod tests {
         extreme.border_width_px = -5.0;
         extreme.watermark_opacity = f32::NAN;
         let c = extreme.clamped();
-        assert_eq!(c.titlebar_tint_alpha, EnvironmentVisualStyle::MAX_TITLEBAR_TINT_ALPHA);
+        assert_eq!(
+            c.titlebar_tint_alpha,
+            EnvironmentVisualStyle::MAX_TITLEBAR_TINT_ALPHA
+        );
         assert_eq!(c.border_width_px, 0.0);
         assert!((c.watermark_opacity - 0.04).abs() < 1e-6);
     }

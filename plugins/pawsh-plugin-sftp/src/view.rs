@@ -34,7 +34,11 @@ fn dispatch(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -493,7 +497,14 @@ fn render_connection_strip(
                 .gap(px(6.0))
                 .min_w_0()
                 .flex_1()
-                .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color).flex_shrink_0())
+                .child(
+                    div()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_full()
+                        .bg(dot_color)
+                        .flex_shrink_0(),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -572,7 +583,10 @@ fn render_status_banner(
     let (bg, fg) = if *is_err {
         (rgb_to_hsla(theme.palette.colors.danger, 0.14), theme.danger)
     } else {
-        (rgb_to_hsla(theme.palette.colors.success, 0.14), theme.success)
+        (
+            rgb_to_hsla(theme.palette.colors.success, 0.14),
+            theme.success,
+        )
     };
     Some(
         div()
@@ -729,10 +743,9 @@ fn render_delete_confirm_bar(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.danger)
                     .overflow_hidden()
-                    .child(SharedString::from(view.t_args(
-                        "sftp.delete_prompt",
-                        &[("name", &entry.name)],
-                    ))),
+                    .child(SharedString::from(
+                        view.t_args("sftp.delete_prompt", &[("name", &entry.name)]),
+                    )),
             )
             .child(
                 div()
@@ -1879,20 +1892,25 @@ fn render_disconnected_panel(
     if !live_sessions.is_empty() {
         let mut chips = div().w_full().flex().flex_wrap().gap(px(6.0));
         for (idx, (sid, addr)) in live_sessions.iter().enumerate() {
-            chips = chips.child(div().max_w_full().overflow_hidden().child(icon_action_button(
-                format!("sftp-{slug}-live-{idx}"),
-                IconName::Server,
-                addr.clone(),
-                true,
-                theme,
-                dispatch(
-                    sink,
-                    SftpUiMsg::AttachBoundSession {
-                        key,
-                        session_id: *sid,
-                    },
-                ),
-            )));
+            chips = chips.child(
+                div()
+                    .max_w_full()
+                    .overflow_hidden()
+                    .child(icon_action_button(
+                        format!("sftp-{slug}-live-{idx}"),
+                        IconName::Server,
+                        addr.clone(),
+                        true,
+                        theme,
+                        dispatch(
+                            sink,
+                            SftpUiMsg::AttachBoundSession {
+                                key,
+                                session_id: *sid,
+                            },
+                        ),
+                    )),
+            );
         }
         panel = panel.child(
             div()
@@ -1913,20 +1931,25 @@ fn render_disconnected_panel(
     if !saved_profiles.is_empty() {
         let mut hosts = div().w_full().flex().flex_wrap().gap(px(6.0));
         for (idx, profile) in saved_profiles.iter().take(16).enumerate() {
-            hosts = hosts.child(div().max_w_full().overflow_hidden().child(icon_action_button(
-                format!("sftp-{slug}-saved-{idx}"),
-                IconName::Server,
-                profile.display_name(),
-                false,
-                theme,
-                dispatch(
-                    sink,
-                    SftpUiMsg::ConnectStandaloneProfile {
-                        key,
-                        profile: Box::new(profile.clone()),
-                    },
-                ),
-            )));
+            hosts = hosts.child(
+                div()
+                    .max_w_full()
+                    .overflow_hidden()
+                    .child(icon_action_button(
+                        format!("sftp-{slug}-saved-{idx}"),
+                        IconName::Server,
+                        profile.display_name(),
+                        false,
+                        theme,
+                        dispatch(
+                            sink,
+                            SftpUiMsg::ConnectStandaloneProfile {
+                                key,
+                                profile: Box::new(profile.clone()),
+                            },
+                        ),
+                    )),
+            );
         }
         panel = panel.child(
             div()
@@ -2059,10 +2082,9 @@ fn render_transfer_queue(
                     TransferDirection::Download => IconName::ArrowDown,
                 };
                 let (status_color, detail) = match &item.status {
-                    TransferStatus::Queued => (
-                        theme.text_muted,
-                        view.t("sftp.queue.queued").into_owned(),
-                    ),
+                    TransferStatus::Queued => {
+                        (theme.text_muted, view.t("sftp.queue.queued").into_owned())
+                    }
                     TransferStatus::Running => (
                         theme.accent,
                         format!(
@@ -2080,10 +2102,9 @@ fn render_transfer_queue(
                             format_bytes(item.bytes_transferred)
                         ),
                     ),
-                    TransferStatus::Cancelled => (
-                        theme.warning,
-                        view.t("sftp.queue.cancelled").into_owned(),
-                    ),
+                    TransferStatus::Cancelled => {
+                        (theme.warning, view.t("sftp.queue.cancelled").into_owned())
+                    }
                     TransferStatus::Failed(err) => (
                         theme.danger,
                         format!("{}: {err}", view.t("sftp.queue.failed")),
@@ -2113,7 +2134,9 @@ fn render_transfer_queue(
                                     .gap(px(5.0))
                                     .min_w_0()
                                     .flex_1()
-                                    .child(render_icon(dir_icon, 12.0, status_color).flex_shrink_0())
+                                    .child(
+                                        render_icon(dir_icon, 12.0, status_color).flex_shrink_0(),
+                                    )
                                     .child(
                                         div()
                                             .flex_1()

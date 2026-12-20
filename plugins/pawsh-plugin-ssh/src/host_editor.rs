@@ -290,7 +290,12 @@ pub fn render_host_editor_modal(
                 .text_color(theme.text_muted)
                 .child(view.t("ssh.editor.section_agent").into_owned()),
         )
-        .child(render_agent_selector(draft.agent_choice, view, &glass, sink));
+        .child(render_agent_selector(
+            draft.agent_choice,
+            view,
+            &glass,
+            sink,
+        ));
     if draft.agent_choice == HostAgentChoice::CustomPath {
         agent_section = agent_section.child(render_text_field(
             &view.t("ssh.editor.field_custom_agent"),
@@ -326,7 +331,12 @@ pub fn render_host_editor_modal(
             &glass,
             sink,
         ))
-        .child(render_proxy_selector(draft.proxy_choice, view, &glass, sink));
+        .child(render_proxy_selector(
+            draft.proxy_choice,
+            view,
+            &glass,
+            sink,
+        ));
 
     if draft.proxy_choice != HostProxyChoice::None {
         let default_port_ph = if draft.proxy_choice == HostProxyChoice::HttpConnect {
@@ -376,11 +386,13 @@ pub fn render_host_editor_modal(
                 HostDraftField::ProxyPassword,
                 &draft.proxy_password,
                 draft.proxy_password_visible,
-                &view.t(if has_saved_proxy_password && !draft.clear_saved_proxy_password {
-                    "ssh.editor.placeholder_replace_proxy_pw"
-                } else {
-                    "ssh.editor.placeholder_proxy_pw"
-                }),
+                &view.t(
+                    if has_saved_proxy_password && !draft.clear_saved_proxy_password {
+                        "ssh.editor.placeholder_replace_proxy_pw"
+                    } else {
+                        "ssh.editor.placeholder_proxy_pw"
+                    },
+                ),
                 has_saved_proxy_password,
                 draft.clear_saved_proxy_password,
                 vault_label,
@@ -581,21 +593,16 @@ pub fn render_host_editor_modal(
                     &glass,
                     sink,
                 )))
-                .child(
-                    div()
-                        .w(px(148.0))
-                        .flex_shrink_0()
-                        .child(render_text_field(
-                            &view.t("ssh.editor.field_group"),
-                            HostDraftField::Group,
-                            &draft.group,
-                            &view.t("ssh.editor.placeholder_group"),
-                            ui_state.focused_input,
-                            theme,
-                            &glass,
-                            sink,
-                        )),
-                ),
+                .child(div().w(px(148.0)).flex_shrink_0().child(render_text_field(
+                    &view.t("ssh.editor.field_group"),
+                    HostDraftField::Group,
+                    &draft.group,
+                    &view.t("ssh.editor.placeholder_group"),
+                    ui_state.focused_input,
+                    theme,
+                    &glass,
+                    sink,
+                ))),
         )
         .child(
             div()
@@ -719,15 +726,15 @@ pub fn render_host_editor_modal(
     }
 
     body = body.child(render_text_field(
-            &view.t("ssh.editor.field_startup_cmd"),
-            HostDraftField::StartupCommand,
-            &draft.startup_command,
-            &view.t("ssh.editor.placeholder_startup_cmd"),
-            ui_state.focused_input,
-            theme,
-            &glass,
-            sink,
-        ));
+        &view.t("ssh.editor.field_startup_cmd"),
+        HostDraftField::StartupCommand,
+        &draft.startup_command,
+        &view.t("ssh.editor.placeholder_startup_cmd"),
+        ui_state.focused_input,
+        theme,
+        &glass,
+        sink,
+    ));
 
     if let Some(err) = &draft.validation_error {
         body = body.child(
@@ -917,11 +924,10 @@ pub fn render_host_editor_modal(
         })
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(view.motion.wrap_modal_enter(
-            "ssh-host-editor-card-enter",
-            view.reduce_motion,
-            card,
-        ))
+        .child(
+            view.motion
+                .wrap_modal_enter("ssh-host-editor-card-enter", view.reduce_motion, card),
+        )
         .into_any_element()
 }
 
@@ -1290,16 +1296,12 @@ fn render_secret_field(
                             .gap(px(5.0))
                             .text_size(px(11.0))
                             .text_color(theme.accent)
-                            .child(render_icon(IconName::Lock, ICON_SM, theme.accent).flex_shrink_0())
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(view.t_args(
-                                        "ssh.editor.saved_in_vault",
-                                        &[("vault", vault_label)],
-                                    )),
-                            ),
+                                render_icon(IconName::Lock, ICON_SM, theme.accent).flex_shrink_0(),
+                            )
+                            .child(div().flex_1().min_w_0().child(
+                                view.t_args("ssh.editor.saved_in_vault", &[("vault", vault_label)]),
+                            )),
                     )
                     .child(
                         div()

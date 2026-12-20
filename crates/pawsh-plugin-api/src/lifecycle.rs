@@ -179,8 +179,7 @@ impl<'a> PluginActivateContext<'a> {
             });
         }
         let any_arc: Arc<dyn Any + Send + Sync> = service;
-        self.registered_services
-            .push((TypeId::of::<T>(), any_arc));
+        self.registered_services.push((TypeId::of::<T>(), any_arc));
         Ok(())
     }
 
@@ -190,10 +189,7 @@ impl<'a> PluginActivateContext<'a> {
     }
 
     /// Registers a [`TransportProvider`] (requires `PluginCapabilities::TRANSPORT`).
-    pub fn register_transport(
-        &mut self,
-        provider: Arc<dyn TransportProvider>,
-    ) -> PluginResult<()> {
+    pub fn register_transport(&mut self, provider: Arc<dyn TransportProvider>) -> PluginResult<()> {
         if !self.capabilities.contains(PluginCapabilities::TRANSPORT) {
             return Err(PluginError::CapabilityDenied {
                 plugin_id: self.plugin_id.clone(),

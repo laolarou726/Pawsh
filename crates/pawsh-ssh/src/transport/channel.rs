@@ -219,9 +219,9 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
             let msg = err.to_string();
             *last_error.lock() = Some(msg.clone());
             let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
-            let _ = control_tx.send(SessionControlEvent::StateChanged(
-                ConnectionState::Failed { error: msg },
-            ));
+            let _ = control_tx.send(SessionControlEvent::StateChanged(ConnectionState::Failed {
+                error: msg,
+            }));
             return;
         }
     };
@@ -564,9 +564,7 @@ async fn open_interactive_shell(
         TransportError::ConnectionFailed(format!("failed to start remote shell: {err}"))
     })?;
 
-    if run_startup_command
-        && let Some(ref startup_cmd) = profile.startup_command
-    {
+    if run_startup_command && let Some(ref startup_cmd) = profile.startup_command {
         let trimmed = startup_cmd.trim();
         if !trimmed.is_empty() {
             let payload = format!("{trimmed}\n").into_bytes();
@@ -955,8 +953,7 @@ async fn run_reconnect_loop(
             Err(TransportError::Closed) => {
                 return ReconnectOutcome::Cancelled;
             }
-            Err(err @
-(TransportError::HostKeyRejected(_) | TransportError::AuthFailed(_))) => {
+            Err(err @ (TransportError::HostKeyRejected(_) | TransportError::AuthFailed(_))) => {
                 // Non-recoverable without user intervention — avoid lockout loops.
                 let reason = err.to_string();
                 emit_reconnect_failed(control_tx, session_id, &profile.host, &reason);

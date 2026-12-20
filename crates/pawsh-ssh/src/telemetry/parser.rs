@@ -120,7 +120,8 @@ impl TelemetryDeltaState {
             if cur.cpu_total > prev.cpu_total {
                 let d_total = cur.cpu_total - prev.cpu_total;
                 let d_busy = cur.cpu_busy.saturating_sub(prev.cpu_busy);
-                cpu_percent = Some(((d_busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32);
+                cpu_percent =
+                    Some(((d_busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32);
             }
 
             let dt_ms = cur.ts_ms.saturating_sub(prev.ts_ms);
@@ -270,11 +271,7 @@ fn now_unix_ms() -> u64 {
 /// When `oneshot == true`, emits one `INFO` line and one `STAT` line then exits cleanly.
 pub fn build_probe_command(interval_secs: u64, oneshot: bool) -> String {
     let sleep_secs = interval_secs.clamp(1, 60);
-    let loop_footer = if oneshot {
-        "exit 0"
-    } else {
-        "sleep \"$IV\""
-    };
+    let loop_footer = if oneshot { "exit 0" } else { "sleep \"$IV\"" };
 
     // Compact POSIX `sh` script using only standard utilities (`uname`, `awk`, `df`, `sysctl`/`/proc`).
     format!(

@@ -55,7 +55,12 @@ fn ansi_16_256_and_truecolor_rgb_parsing() {
         c.underline_color,
         Some(ColorSpec::Rgb(RgbColor::new(255, 0, 128)))
     );
-    assert!(snap.cell_at(2, 0).unwrap().flags.contains(CellFlags::HAS_UNDERLINE_COLOR));
+    assert!(
+        snap.cell_at(2, 0)
+            .unwrap()
+            .flags
+            .contains(CellFlags::HAS_UNDERLINE_COLOR)
+    );
 
     let d = snap.unpacked_cell_at(3, 0).unwrap();
     assert_eq!(d.ch, 'D');
@@ -87,7 +92,12 @@ fn sgr_attribute_flags_parsing() {
 
     let w = snap.cell_at(3, 0).unwrap();
     assert!(w.flags.is_empty());
-    assert!(snap.row(0).unwrap().row_flags.contains(RowFlags::HAS_DECORATIONS));
+    assert!(
+        snap.row(0)
+            .unwrap()
+            .row_flags
+            .contains(RowFlags::HAS_DECORATIONS)
+    );
 }
 
 #[test]
@@ -175,7 +185,12 @@ fn wide_cjk_emoji_and_combining_characters() {
     let c4 = snap.unpacked_cell_at(4, 0).unwrap();
     assert_eq!(c4.ch, 'e');
     assert_eq!(c4.zerowidth.as_deref(), Some("\u{0301}"));
-    assert!(snap.cell_at(4, 0).unwrap().flags.contains(CellFlags::HAS_ZEROWIDTH));
+    assert!(
+        snap.cell_at(4, 0)
+            .unwrap()
+            .flags
+            .contains(CellFlags::HAS_ZEROWIDTH)
+    );
 
     let c5 = snap.cell_at(5, 0).unwrap();
     assert_eq!(c5.ch, '🚀');
@@ -371,21 +386,25 @@ fn input_encoding_keys_decckm_paste_and_sgr_mouse() {
         b"hello".to_vec()
     );
     engine.process_bytes(b"\x1b[?2004h");
-    assert!(engine.mode_flags().contains(TerminalModeFlags::BRACKETED_PASTE));
+    assert!(
+        engine
+            .mode_flags()
+            .contains(TerminalModeFlags::BRACKETED_PASTE)
+    );
     assert_eq!(
         engine.encode_input(&TerminalInputEvent::Paste("hello\nworld".to_string())),
         b"\x1b[200~hello\nworld\x1b[201~".to_vec()
     );
 
     assert_eq!(
-        engine
-            .encode_input(&TerminalInputEvent::Mouse {
-                kind: MouseEventKind::Press,
-                button: Some(MouseButton::Left),
-                col: 4,
-                row: 9,
-                modifiers: Modifiers::empty(),
-            }), [] as [u8; 0]
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::Left),
+            col: 4,
+            row: 9,
+            modifiers: Modifiers::empty(),
+        }),
+        [] as [u8; 0]
     );
     engine.process_bytes(b"\x1b[?1000h\x1b[?1006h");
     assert!(engine.mode_flags().contains(TerminalModeFlags::SGR_MOUSE));
@@ -677,13 +696,11 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
     engine.process_bytes(b"normal shell output\r\n");
 
     assert!(!engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
-    assert!(
-        !engine.mode_flags().intersects(
-            TerminalModeFlags::MOUSE_REPORT_CLICK
-                | TerminalModeFlags::MOUSE_DRAG
-                | TerminalModeFlags::MOUSE_MOTION
-        )
-    );
+    assert!(!engine.mode_flags().intersects(
+        TerminalModeFlags::MOUSE_REPORT_CLICK
+            | TerminalModeFlags::MOUSE_DRAG
+            | TerminalModeFlags::MOUSE_MOTION
+    ));
 
     for button in [MouseButton::WheelUp, MouseButton::WheelDown] {
         for kind in [MouseEventKind::Press, MouseEventKind::Release] {
@@ -721,25 +738,25 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
     );
     engine.process_bytes(b"\x1b[?1007l");
     assert_eq!(
-        engine
-            .encode_input(&TerminalInputEvent::Mouse {
-                kind: MouseEventKind::Press,
-                button: Some(MouseButton::WheelDown),
-                col: 0,
-                row: 0,
-                modifiers: Modifiers::empty(),
-            }), [] as [u8; 0]
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::WheelDown),
+            col: 0,
+            row: 0,
+            modifiers: Modifiers::empty(),
+        }),
+        [] as [u8; 0]
     );
     engine.process_bytes(b"\x1b[?1007h\x1b[?1049l");
     assert_eq!(
-        engine
-            .encode_input(&TerminalInputEvent::Mouse {
-                kind: MouseEventKind::Press,
-                button: Some(MouseButton::WheelUp),
-                col: 0,
-                row: 0,
-                modifiers: Modifiers::empty(),
-            }), [] as [u8; 0]
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::WheelUp),
+            col: 0,
+            row: 0,
+            modifiers: Modifiers::empty(),
+        }),
+        [] as [u8; 0]
     );
 }
 
@@ -747,9 +764,8 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
 fn repeated_shrink_and_grow_resize_preserves_snapshot_invariants() {
     let mut engine = TerminalEngine::new(TerminalSize::new(120, 30), 2_000);
     for i in 0..80 {
-        let line = format!(
-            "row-{i:03} alpha beta gamma delta epsilon 你好世界 [marker-{i:03}]\r\n"
-        );
+        let line =
+            format!("row-{i:03} alpha beta gamma delta epsilon 你好世界 [marker-{i:03}]\r\n");
         engine.process_bytes(line.as_bytes());
     }
 
@@ -790,8 +806,14 @@ fn repeated_shrink_and_grow_resize_preserves_snapshot_invariants() {
     let final_snap = engine.snapshot();
     assert_eq!(final_snap.display_offset, 0);
     assert!(final_snap.cursor.visible);
-    assert_ne!(engine.search_text("marker-079"), [] as [(i32, usize, usize); 0]);
-    assert_ne!(engine.search_text("你好世界"), [] as [(i32, usize, usize); 0]);
+    assert_ne!(
+        engine.search_text("marker-079"),
+        [] as [(i32, usize, usize); 0]
+    );
+    assert_ne!(
+        engine.search_text("你好世界"),
+        [] as [(i32, usize, usize); 0]
+    );
 }
 
 // --- Wave 2B New Performance & Damage-Invariant Unit Tests ---
@@ -881,10 +903,7 @@ fn compact_cell_packing_and_row_flags_classification() {
     assert!(r1.row_flags.contains(RowFlags::ASCII_ONLY));
     assert!(r1.row_flags.contains(RowFlags::HAS_EXPLICIT_BG));
     assert!(r1.row_flags.contains(RowFlags::HAS_DECORATIONS));
-    assert_eq!(
-        r1.cells[0].bg,
-        PackedColor::rgb(RgbColor::new(10, 20, 30))
-    );
+    assert_eq!(r1.cells[0].bg, PackedColor::rgb(RgbColor::new(10, 20, 30)));
 
     let r2 = snap.row(2).unwrap();
     assert!(r2.row_flags.contains(RowFlags::ASCII_ONLY));
@@ -940,14 +959,25 @@ fn osc133_split_chunks_bel_and_st_exit_codes_and_title_passthrough() {
             engine.process_bytes(chunk);
         }
 
-        assert_eq!(engine.title(), Some("after-title"), "chunk_size={chunk_size}");
-        assert_eq!(engine.bell_count(), 1, "only explicit BEL outside OSC must ring");
+        assert_eq!(
+            engine.title(),
+            Some("after-title"),
+            "chunk_size={chunk_size}"
+        );
+        assert_eq!(
+            engine.bell_count(),
+            1,
+            "only explicit BEL outside OSC must ring"
+        );
 
         let blocks = engine.command_blocks();
         assert_eq!(blocks.len(), 4, "chunk_size={chunk_size}");
 
         assert_eq!(blocks[0].command_text, "echo hello world");
-        assert_eq!(blocks[0].state, CommandBlockState::Finished { exit_code: Some(0) });
+        assert_eq!(
+            blocks[0].state,
+            CommandBlockState::Finished { exit_code: Some(0) }
+        );
         assert_eq!(
             engine.extract_block_output(blocks[0].id).as_deref(),
             Some("hello world\nline two")
@@ -956,7 +986,9 @@ fn osc133_split_chunks_bel_and_st_exit_codes_and_title_passthrough() {
         assert_eq!(blocks[1].command_text, "false --flag");
         assert_eq!(
             blocks[1].state,
-            CommandBlockState::Finished { exit_code: Some(127) }
+            CommandBlockState::Finished {
+                exit_code: Some(127)
+            }
         );
         assert_eq!(
             engine.extract_block_output(blocks[1].id).as_deref(),
@@ -966,7 +998,9 @@ fn osc133_split_chunks_bel_and_st_exit_codes_and_title_passthrough() {
         assert_eq!(blocks[2].command_text, "sigkill_cmd");
         assert_eq!(
             blocks[2].state,
-            CommandBlockState::Finished { exit_code: Some(-9) }
+            CommandBlockState::Finished {
+                exit_code: Some(-9)
+            }
         );
         assert_eq!(
             engine.extract_block_output(blocks[2].id).as_deref(),
@@ -985,7 +1019,10 @@ fn osc133_split_chunks_bel_and_st_exit_codes_and_title_passthrough() {
 
         let events = engine.take_block_events();
         assert_eq!(events.len(), 16, "4 blocks * (A, B, C, D) events");
-        assert_eq!(engine.take_block_events(), [] as [(CommandBlockId, Osc133Marker); 0]);
+        assert_eq!(
+            engine.take_block_events(),
+            [] as [(CommandBlockId, Osc133Marker); 0]
+        );
     }
 }
 
@@ -1032,7 +1069,10 @@ fn osc133_c_before_newline_and_nested_interrupted_prompts_and_stray_markers() {
             .as_deref(),
         Some("partial\n^C")
     );
-    assert_eq!(engine.command_blocks()[3].state, CommandBlockState::Prompting);
+    assert_eq!(
+        engine.command_blocks()[3].state,
+        CommandBlockState::Prompting
+    );
 
     // Blank Enter / repeated prompt (A -> B -> A) reuses the active Prompting slot.
     let prompting_id = engine.command_blocks()[3].id;
@@ -1090,7 +1130,10 @@ fn osc133_ring_cap_2000_and_scrollback_capacity_exact_abs_line_tracking() {
     }
     assert_eq!(engine.command_blocks().len(), MAX_COMMAND_BLOCKS);
     let last_block = engine.command_blocks().last().unwrap();
-    assert_eq!(last_block.command_text, format!("cmd_{:04}", MAX_COMMAND_BLOCKS + 149));
+    assert_eq!(
+        last_block.command_text,
+        format!("cmd_{:04}", MAX_COMMAND_BLOCKS + 149)
+    );
     assert_eq!(
         engine.extract_block_output(last_block.id).as_deref(),
         Some(format!("out_{:04}", MAX_COMMAND_BLOCKS + 149).as_str())
@@ -1150,7 +1193,10 @@ fn osc133_collapse_expand_projection_preserves_grid_and_remaps_cursor() {
     assert!(expanded.cursor.visible);
     assert_eq!(expanded.visible_blocks.len(), 2);
     assert_eq!(
-        (expanded.visible_blocks[0].start_row, expanded.visible_blocks[0].end_row),
+        (
+            expanded.visible_blocks[0].start_row,
+            expanded.visible_blocks[0].end_row
+        ),
         (0, 5)
     );
 
@@ -1171,11 +1217,17 @@ fn osc133_collapse_expand_projection_preserves_grid_and_remaps_cursor() {
     assert!(collapsed.visible_blocks[0].collapsed);
     assert_eq!(collapsed.visible_blocks[0].hidden_lines, 5);
     assert_eq!(
-        (collapsed.visible_blocks[0].start_row, collapsed.visible_blocks[0].end_row),
+        (
+            collapsed.visible_blocks[0].start_row,
+            collapsed.visible_blocks[0].end_row
+        ),
         (0, 1)
     );
     assert_eq!(
-        (collapsed.visible_blocks[1].start_row, collapsed.visible_blocks[1].end_row),
+        (
+            collapsed.visible_blocks[1].start_row,
+            collapsed.visible_blocks[1].end_row
+        ),
         (2, 2)
     );
 

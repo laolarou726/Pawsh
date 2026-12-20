@@ -66,7 +66,10 @@ impl WindowEffectsConfig {
         match value.clone().try_into::<Self>() {
             Ok(cfg) => cfg.clamped(),
             Err(err) => {
-                tracing::warn!(?err, "invalid pawsh.window_effects config; using acrylic defaults");
+                tracing::warn!(
+                    ?err,
+                    "invalid pawsh.window_effects config; using acrylic defaults"
+                );
                 Self::default()
             }
         }

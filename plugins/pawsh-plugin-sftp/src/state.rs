@@ -625,9 +625,10 @@ impl SftpSharedState {
         if should_load_local {
             self.spawn_refresh_local(key);
         }
-        self.instances
-            .read()
-            .get(&key).map_or_else(|| SftpSessionPane::new(key, &self.config.read()).snap, |p| p.snap.clone())
+        self.instances.read().get(&key).map_or_else(
+            || SftpSessionPane::new(key, &self.config.read()).snap,
+            |p| p.snap.clone(),
+        )
     }
 
     /// Synchronizes the bound right-drawer or bound workspace tab with the active SSH session.
@@ -671,7 +672,10 @@ impl SftpSharedState {
         };
 
         if self.needs_bound_attach(key, sid)
-            && self.session_registry.get(sid).is_some_and(|l| l.is_connected())
+            && self
+                .session_registry
+                .get(sid)
+                .is_some_and(|l| l.is_connected())
         {
             self.spawn_attach_bound(key, sid);
         }
@@ -699,12 +703,7 @@ impl SftpSharedState {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_bound_error_for_test(
-        &self,
-        key: SftpInstanceKey,
-        sid: SessionId,
-        err: &str,
-    ) {
+    pub(crate) fn set_bound_error_for_test(&self, key: SftpInstanceKey, sid: SessionId, err: &str) {
         let mut guard = self.instances.write();
         let cfg = self.config.read().clone();
         let pane = guard
@@ -1140,10 +1139,8 @@ impl SftpSharedState {
                             pane.snap.remote_dir = home_norm;
                             pane.snap.remote_loading = false;
                             pane.snap.selected_remote = None;
-                            pane.snap.status_banner = Some((
-                                false,
-                                pawsh_core::t("sftp.notice.attached").into_owned(),
-                            ));
+                            pane.snap.status_banner =
+                                Some((false, pawsh_core::t("sftp.notice.attached").into_owned()));
                             match initial_ls {
                                 Ok(entries) => {
                                     pane.snap.remote_entries = entries;
@@ -1327,7 +1324,8 @@ impl SftpSharedState {
         let dir = self
             .instances
             .read()
-            .get(&key).map_or_else(|| "/".to_string(), |p| p.snap.remote_dir.clone());
+            .get(&key)
+            .map_or_else(|| "/".to_string(), |p| p.snap.remote_dir.clone());
         self.spawn_navigate_remote(key, &dir);
     }
 
@@ -1337,7 +1335,12 @@ impl SftpSharedState {
         remote_path: String,
         display_name: String,
     ) {
-        let Some(client) = self.instances.read().get(&key).and_then(|p| p.client.clone()) else {
+        let Some(client) = self
+            .instances
+            .read()
+            .get(&key)
+            .and_then(|p| p.client.clone())
+        else {
             return;
         };
         let shared = Arc::clone(self);
@@ -1364,7 +1367,12 @@ impl SftpSharedState {
         new_path: String,
         new_name: String,
     ) {
-        let Some(client) = self.instances.read().get(&key).and_then(|p| p.client.clone()) else {
+        let Some(client) = self
+            .instances
+            .read()
+            .get(&key)
+            .and_then(|p| p.client.clone())
+        else {
             return;
         };
         let shared = Arc::clone(self);
@@ -1385,7 +1393,12 @@ impl SftpSharedState {
     }
 
     pub fn spawn_chmod(self: &Arc<Self>, key: SftpInstanceKey, path: String, mode: u32) {
-        let Some(client) = self.instances.read().get(&key).and_then(|p| p.client.clone()) else {
+        let Some(client) = self
+            .instances
+            .read()
+            .get(&key)
+            .and_then(|p| p.client.clone())
+        else {
             return;
         };
         let shared = Arc::clone(self);
@@ -1407,7 +1420,12 @@ impl SftpSharedState {
     }
 
     pub fn spawn_delete(self: &Arc<Self>, key: SftpInstanceKey, entry: SftpDirEntry) {
-        let Some(client) = self.instances.read().get(&key).and_then(|p| p.client.clone()) else {
+        let Some(client) = self
+            .instances
+            .read()
+            .get(&key)
+            .and_then(|p| p.client.clone())
+        else {
             return;
         };
         if let Some(pane) = self.instances.write().get_mut(&key) {
@@ -1542,15 +1560,9 @@ impl SftpSharedState {
             shared.transfers.mark_running(tid);
             shared.bump_revision();
 
-            let res = download_entry_recursive(
-                &client,
-                &entry,
-                &local_dest,
-                &cancel_token,
-                &shared,
-                tid,
-            )
-            .await;
+            let res =
+                download_entry_recursive(&client, &entry, &local_dest, &cancel_token, &shared, tid)
+                    .await;
 
             match res {
                 Ok(total) => {
@@ -1617,10 +1629,8 @@ fn spawn_epoch_reopen_watcher(
                             binding,
                             epoch: new_epoch,
                         };
-                        pane.snap.status_banner = Some((
-                            false,
-                            pawsh_core::t("sftp.notice.reopened").into_owned(),
-                        ));
+                        pane.snap.status_banner =
+                            Some((false, pawsh_core::t("sftp.notice.reopened").into_owned()));
                     }
                     shared.bump_revision();
                     shared.spawn_refresh_remote(key);
@@ -1644,7 +1654,9 @@ async fn read_local_dir_async(dir: &Path) -> std::io::Result<Vec<LocalEntry>> {
         let path = de.path();
         let meta = tokio::fs::metadata(&path).await.ok();
         let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
-        let size = meta.as_ref().map_or(0, |m| if is_dir { 0 } else { m.len() });
+        let size = meta
+            .as_ref()
+            .map_or(0, |m| if is_dir { 0 } else { m.len() });
         let modified_secs = meta
             .as_ref()
             .and_then(|m| m.modified().ok())
@@ -1792,7 +1804,8 @@ async fn download_entry_recursive(
     }
 
     let guard = client.lock().await;
-    let mut dirs_stack: Vec<(String, PathBuf)> = vec![(entry.path.clone(), local_dest.to_path_buf())];
+    let mut dirs_stack: Vec<(String, PathBuf)> =
+        vec![(entry.path.clone(), local_dest.to_path_buf())];
     let mut files_to_dl: Vec<(String, PathBuf, u64)> = Vec::new();
     let mut grand_total = 0u64;
 
@@ -1845,7 +1858,9 @@ fn expand_local_tilde(raw: &str) -> PathBuf {
     if trimmed == "~" {
         return dirs::home_dir().unwrap_or_else(|| PathBuf::from("~"));
     }
-    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\"))
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
         && let Some(home) = dirs::home_dir()
     {
         return home.join(rest);

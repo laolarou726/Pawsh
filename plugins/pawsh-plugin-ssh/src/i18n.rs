@@ -16,12 +16,18 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.badge_active", "Active"),
         ("settings.badge_dpapi_only", "DPAPI Only"),
         ("settings.badge_available", "Available"),
-        ("settings.use_system_store_title", "Use System Credential Manager"),
+        (
+            "settings.use_system_store_title",
+            "Use System Credential Manager",
+        ),
         (
             "settings.use_system_store_desc",
             "Encrypt and store SSH passwords, passphrases, and proxy credentials in your OS vault.",
         ),
-        ("settings.save_by_default_title", "Save Credentials by Default"),
+        (
+            "settings.save_by_default_title",
+            "Save Credentials by Default",
+        ),
         (
             "settings.save_by_default_desc",
             "Pre-check \"Save in OS vault\" on interactive SSH password and key passphrase prompts.",
@@ -49,7 +55,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.agents_hint",
             "Supports OpenSSH Agent, 1Password SSH Agent, PuTTY Pageant, and FIDO2/YubiKey hardware keys (sk-ssh-ed25519 / sk-ecdsa-sha2-nistp256).",
         ),
-        ("settings.reconnect_enable_title", "Enable Seamless Reconnect"),
+        (
+            "settings.reconnect_enable_title",
+            "Enable Seamless Reconnect",
+        ),
         (
             "settings.reconnect_enable_desc",
             "Silently reconnect dropped SSH sessions in-place while preserving terminal scrollback and session ID.",
@@ -59,12 +68,18 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.reconnect_wake_desc",
             "Fast-probe active SSH links after sleep or hibernation and restore dead connections automatically.",
         ),
-        ("settings.reconnect_net_title", "Reconnect on Network Change"),
+        (
+            "settings.reconnect_net_title",
+            "Reconnect on Network Change",
+        ),
         (
             "settings.reconnect_net_desc",
             "Probe and restore SSH connections automatically when Wi-Fi, VPN, or network interfaces change.",
         ),
-        ("settings.reconnect_attempts_title", "Max Reconnect Attempts"),
+        (
+            "settings.reconnect_attempts_title",
+            "Max Reconnect Attempts",
+        ),
         (
             "settings.reconnect_attempts_desc",
             "Number of automatic retry attempts before stopping (Unlimited keeps retrying until cancelled).",
@@ -81,7 +96,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.sync_watch_desc",
             "Poll ~/.ssh/config and Include directories for edits, new hosts, or deletions made outside Pawsh.",
         ),
-        ("settings.sync_new_hosts_title", "Sync New Hosts Automatically"),
+        (
+            "settings.sync_new_hosts_title",
+            "Sync New Hosts Automatically",
+        ),
         (
             "settings.sync_new_hosts_desc",
             "Pre-enable the \"Sync with ~/.ssh/config\" toggle when adding a new SSH host.",
@@ -121,7 +139,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "e.g. prod-api-01 (defaults to user@host)",
         ),
         ("editor.field_hostname", "Hostname / IP *"),
-        ("editor.placeholder_hostname", "10.0.1.42 or host.example.com"),
+        (
+            "editor.placeholder_hostname",
+            "10.0.1.42 or host.example.com",
+        ),
         ("editor.field_port", "Port"),
         ("editor.field_username", "Username *"),
         ("editor.field_group", "Group"),
@@ -175,7 +196,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "editor.placeholder_sk_path",
             "~/.ssh/id_ed25519_sk (leave blank for resident/agent key)",
         ),
-        ("editor.sk_resident_toggle", "Resident Key (discoverable on YubiKey/FIDO2)"),
+        (
+            "editor.sk_resident_toggle",
+            "Resident Key (discoverable on YubiKey/FIDO2)",
+        ),
         (
             "editor.sk_info",
             "Supports sk-ssh-ed25519 and sk-ecdsa-sha2-nistp256 via SSH Agent or native FIDO2 (Windows WebAuthn / ssh-sk-helper).",
@@ -186,13 +210,19 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("editor.agent_1password", "1Password"),
         ("editor.agent_custom", "Custom"),
         ("editor.agent_disabled", "Disabled"),
-        ("editor.field_custom_agent", "Custom Agent Path (IdentityAgent)"),
+        (
+            "editor.field_custom_agent",
+            "Custom Agent Path (IdentityAgent)",
+        ),
         (
             "editor.placeholder_custom_agent",
             "~/.1password/agent.sock or \\\\.\\pipe\\openssh-ssh-agent",
         ),
         ("editor.section_routing", "Jump Host & Proxy Routing"),
-        ("editor.field_jump_host", "ProxyJump (multi-hop comma-separated)"),
+        (
+            "editor.field_jump_host",
+            "ProxyJump (multi-hop comma-separated)",
+        ),
         (
             "editor.placeholder_jump_host",
             "bastion1,user@bastion2:2222",
@@ -426,7 +456,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "例如 prod-api-01（留空则默认 user@host）",
         ),
         ("editor.field_hostname", "主机名 / IP *"),
-        ("editor.placeholder_hostname", "10.0.1.42 或 host.example.com"),
+        (
+            "editor.placeholder_hostname",
+            "10.0.1.42 或 host.example.com",
+        ),
         ("editor.field_port", "端口"),
         ("editor.field_username", "用户名 *"),
         ("editor.field_group", "分组"),
@@ -438,10 +471,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("editor.auth_hardware_key", "FIDO2 密钥"),
         ("editor.field_identity_file", "私钥文件路径"),
         ("editor.field_key_passphrase", "私钥口令（可选）"),
-        (
-            "editor.placeholder_replace_passphrase",
-            "输入新口令以替换…",
-        ),
+        ("editor.placeholder_replace_passphrase", "输入新口令以替换…"),
         (
             "editor.placeholder_passphrase",
             "无加密私钥或连接时再输入可留空",
@@ -459,10 +489,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "使用已配置的 SSH 代理（OpenSSH Agent / 1Password / Pageant / SSH_AUTH_SOCK）。",
         ),
         ("editor.field_password", "密码（可选）"),
-        (
-            "editor.placeholder_replace_password",
-            "输入新密码以替换…",
-        ),
+        ("editor.placeholder_replace_password", "输入新密码以替换…"),
         (
             "editor.placeholder_password",
             "输入密码以加密存入系统凭据库…",
@@ -471,16 +498,16 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "editor.hint_password",
             "由 {vault} 加密保护，绝不写入 config.toml。",
         ),
-        (
-            "editor.clear_password_banner",
-            "保存后将移除已保存的密码",
-        ),
+        ("editor.clear_password_banner", "保存后将移除已保存的密码"),
         ("editor.field_sk_path", "FIDO2 密钥句柄文件（可选）"),
         (
             "editor.placeholder_sk_path",
             "~/.ssh/id_ed25519_sk（常驻/代理密钥可留空）",
         ),
-        ("editor.sk_resident_toggle", "常驻密钥（YubiKey/FIDO2 可发现凭据）"),
+        (
+            "editor.sk_resident_toggle",
+            "常驻密钥（YubiKey/FIDO2 可发现凭据）",
+        ),
         (
             "editor.sk_info",
             "支持通过 SSH 代理或原生 FIDO2（Windows WebAuthn / ssh-sk-helper）使用 sk-ssh-ed25519 与 sk-ecdsa-sha2-nistp256。",
@@ -491,13 +518,19 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("editor.agent_1password", "1Password"),
         ("editor.agent_custom", "自定义"),
         ("editor.agent_disabled", "禁用"),
-        ("editor.field_custom_agent", "自定义代理路径 (IdentityAgent)"),
+        (
+            "editor.field_custom_agent",
+            "自定义代理路径 (IdentityAgent)",
+        ),
         (
             "editor.placeholder_custom_agent",
             "~/.1password/agent.sock 或 \\\\.\\pipe\\openssh-ssh-agent",
         ),
         ("editor.section_routing", "跳板机与代理路由"),
-        ("editor.field_jump_host", "跳板机链路 ProxyJump（多跳逗号分隔）"),
+        (
+            "editor.field_jump_host",
+            "跳板机链路 ProxyJump（多跳逗号分隔）",
+        ),
         (
             "editor.placeholder_jump_host",
             "bastion1,user@bastion2:2222",
@@ -516,10 +549,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "editor.placeholder_replace_proxy_pw",
             "输入新代理密码以替换…",
         ),
-        (
-            "editor.placeholder_proxy_pw",
-            "加密存储在系统凭据库中",
-        ),
+        ("editor.placeholder_proxy_pw", "加密存储在系统凭据库中"),
         (
             "editor.clear_proxy_pw_banner",
             "保存后将移除已保存的代理密码",
@@ -560,14 +590,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "hostkey.desc_mismatch",
             "主机 '{host}' 提供的服务器密钥与 known_hosts 中记录的不一致。",
         ),
-        (
-            "hostkey.desc_unknown",
-            "无法验证主机 '{host}' 的真实性。",
-        ),
-        (
-            "hostkey.mitm_title",
-            "可能存在中间人攻击或服务器已重装",
-        ),
+        ("hostkey.desc_unknown", "无法验证主机 '{host}' 的真实性。"),
+        ("hostkey.mitm_title", "可能存在中间人攻击或服务器已重装"),
         (
             "hostkey.mitm_desc",
             "在信任变更后的主机密钥前，请通过可信渠道核对指纹。",
@@ -623,10 +647,7 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "Show or hide the SSH & Sessions sidebar",
         ),
         ("ssh.new_host.title", "Add New SSH Host"),
-        (
-            "ssh.new_host.desc",
-            "Create a new saved SSH host profile",
-        ),
+        ("ssh.new_host.desc", "Create a new saved SSH host profile"),
         ("ssh.reconnect.title", "Reconnect SSH Session"),
         (
             "ssh.reconnect.desc",
@@ -646,17 +667,11 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
     &[
         ("category.ssh", "SSH"),
         ("ssh.toggle_sidebar.title", "切换 SSH 侧边栏"),
-        (
-            "ssh.toggle_sidebar.desc",
-            "显示或隐藏 SSH 与会话侧边栏",
-        ),
+        ("ssh.toggle_sidebar.desc", "显示或隐藏 SSH 与会话侧边栏"),
         ("ssh.new_host.title", "新建 SSH 主机"),
         ("ssh.new_host.desc", "创建新的 SSH 主机配置"),
         ("ssh.reconnect.title", "重连 SSH 会话"),
-        (
-            "ssh.reconnect.desc",
-            "重新连接当前已断开或失败的 SSH 会话",
-        ),
+        ("ssh.reconnect.desc", "重新连接当前已断开或失败的 SSH 会话"),
         ("ssh.sync_config.title", "同步 ~/.ssh/config"),
         (
             "ssh.sync_config.desc",

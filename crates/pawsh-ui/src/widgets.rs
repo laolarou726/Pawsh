@@ -194,11 +194,7 @@ impl Element for SliderDragOverlay {
     }
 }
 
-fn slider_drag_overlay(
-    id_prefix: &'static str,
-    disabled: bool,
-    on_pick: SliderPickHandler,
-) -> Div {
+fn slider_drag_overlay(id_prefix: &'static str, disabled: bool, on_pick: SliderPickHandler) -> Div {
     div().absolute().inset_0().child(SliderDragOverlay {
         id: ElementId::NamedInteger(SharedString::new_static(id_prefix), 0),
         disabled,
@@ -683,7 +679,11 @@ pub fn segmented_option(
     on_select: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let fg: Hsla = if active { theme.text } else { theme.text_muted };
-    let icon_fg: Hsla = if active { theme.accent } else { theme.text_muted };
+    let icon_fg: Hsla = if active {
+        theme.accent
+    } else {
+        theme.text_muted
+    };
     let hover_bg = theme.control_hover_bg;
     let active_bg = theme.control_active_bg;
 

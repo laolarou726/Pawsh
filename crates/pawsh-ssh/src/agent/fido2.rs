@@ -534,7 +534,12 @@ mod windows_webauthn {
             return false;
         };
         let _guard = DllGuard(module);
-        let sym = unsafe { GetProcAddress(module, PCSTR::from_raw(c"WebAuthNGetApiVersionNumber".as_ptr().cast())) };
+        let sym = unsafe {
+            GetProcAddress(
+                module,
+                PCSTR::from_raw(c"WebAuthNGetApiVersionNumber".as_ptr().cast()),
+            )
+        };
         let Some(func) = sym else {
             return false;
         };
@@ -669,12 +674,8 @@ mod windows_webauthn {
             ));
         }
         let flags = auth_data[32];
-        let counter = u32::from_be_bytes([
-            auth_data[33],
-            auth_data[34],
-            auth_data[35],
-            auth_data[36],
-        ]);
+        let counter =
+            u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
         let signature_blob = match algorithm {
             SecurityKeyAlgorithm::Ed25519 => raw_sig.to_vec(),
             SecurityKeyAlgorithm::EcdsaNistP256 => der_ecdsa_p256_to_ssh_mpint(raw_sig)?,
@@ -782,8 +783,9 @@ impl Fido2Provider for MockFido2Provider {
             let kp = ssh_key::private::Ed25519Keypair::from_seed(&seed);
             let priv_key = PrivateKey::new(KeypairData::Ed25519(kp), "")
                 .map_err(|e| TransportError::AuthFailed(e.to_string()))?;
-            let sig: ssh_key::Signature = russh::keys::signature::Signer::try_sign(&priv_key, &u2f_blob)
-                .map_err(|e| TransportError::AuthFailed(e.to_string()))?;
+            let sig: ssh_key::Signature =
+                russh::keys::signature::Signer::try_sign(&priv_key, &u2f_blob)
+                    .map_err(|e| TransportError::AuthFailed(e.to_string()))?;
             Ok(HardwareAssertion {
                 signature_blob: sig.as_bytes().to_vec(),
                 flags,

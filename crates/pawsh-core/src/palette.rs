@@ -1058,8 +1058,14 @@ mod tests {
         let lifted = adapt_accent_for_tone(navy, ThemeTone::Dark);
         let (orig_h, orig_s, _) = rgb_to_hsl(navy);
         let (new_h, new_s, _) = rgb_to_hsl(lifted);
-        assert!((orig_h - new_h).abs() < 3.0, "hue drifted: {orig_h} -> {new_h}");
-        assert!((orig_s - new_s).abs() < 0.05, "saturation drifted: {orig_s} -> {new_s}");
+        assert!(
+            (orig_h - new_h).abs() < 3.0,
+            "hue drifted: {orig_h} -> {new_h}"
+        );
+        assert!(
+            (orig_s - new_s).abs() < 0.05,
+            "saturation drifted: {orig_s} -> {new_s}"
+        );
     }
 
     #[test]
@@ -1089,7 +1095,10 @@ mod tests {
         let darkened = adapt_accent_for_tone(yellow, ThemeTone::Light);
         let (orig_h, _, _) = rgb_to_hsl(yellow);
         let (new_h, _, _) = rgb_to_hsl(darkened);
-        assert!((orig_h - new_h).abs() < 3.0, "hue drifted: {orig_h} -> {new_h}");
+        assert!(
+            (orig_h - new_h).abs() < 3.0,
+            "hue drifted: {orig_h} -> {new_h}"
+        );
     }
 
     #[test]

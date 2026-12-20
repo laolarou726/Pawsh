@@ -109,7 +109,8 @@ pub fn collect_targets(view: &WorkspaceRenderView<'_>) -> Vec<BroadcastTargetInf
             let tab_title = view
                 .tabs
                 .iter()
-                .find(|t| t.id == s.tab_id).map_or_else(|| s.title.clone(), |t| t.title.clone());
+                .find(|t| t.id == s.tab_id)
+                .map_or_else(|| s.title.clone(), |t| t.title.clone());
             let env_tag = view
                 .active_session
                 .filter(|active| active.id == s.session_id)
@@ -362,7 +363,10 @@ impl BroadcastState {
         if self.cursor_byte == 0 {
             return;
         }
-        if let Some((idx, _)) = self.input_buffer[..self.cursor_byte].char_indices().next_back() {
+        if let Some((idx, _)) = self.input_buffer[..self.cursor_byte]
+            .char_indices()
+            .next_back()
+        {
             self.cursor_byte = idx;
         }
     }

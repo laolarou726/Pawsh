@@ -42,7 +42,8 @@ const RESIZE_DEBOUNCE: Duration = Duration::from_millis(85);
 pub type ResizeNotifyCallback = Rc<dyn Fn(SessionId, TerminalSize, &mut gpui::App)>;
 
 /// Optional callback notifying the workbench when external files hover or leave a remote pane.
-pub type FileHoverCallback = Rc<dyn Fn(PaneId, SessionId, bool, usize, &mut Window, &mut gpui::App)>;
+pub type FileHoverCallback =
+    Rc<dyn Fn(PaneId, SessionId, bool, usize, &mut Window, &mut gpui::App)>;
 
 /// Lightweight callback requesting a workbench chrome/overlay repaint when pane-anchored
 /// overlays (OSC 133 Command Blocks or IntelliSense cursor prompt) change.
@@ -73,10 +74,7 @@ pub fn visible_blocks_fingerprint(blocks: &[CommandBlockVisualSpan]) -> u64 {
 #[inline]
 fn snapshot_cursor_signature(snap: &TerminalSnapshot) -> (usize, usize, bool, u64) {
     let in_alt = snap.mode.contains(TerminalModeFlags::ALT_SCREEN);
-    let row_hash = snap
-        .rows
-        .get(snap.cursor.row)
-        .map_or(0, |r| r.content_hash);
+    let row_hash = snap.rows.get(snap.cursor.row).map_or(0, |r| r.content_hash);
     (snap.cursor.row, snap.cursor.col, in_alt, row_hash)
 }
 
@@ -88,7 +86,9 @@ pub fn shell_quote_local_path(path: &Path) -> String {
     }
     #[cfg(target_os = "windows")]
     {
-        if raw.chars().any(|c| c.is_whitespace() || matches!(c, '&' | '|' | '(' | ')' | '^' | ';' | '\'' | '"')) {
+        if raw.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '&' | '|' | '(' | ')' | '^' | ';' | '\'' | '"')
+        }) {
             format!("\"{}\"", raw.replace('"', "\\\""))
         } else {
             raw.into_owned()
@@ -96,10 +96,10 @@ pub fn shell_quote_local_path(path: &Path) -> String {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        if raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'@' | b':' | b'~'))
-        {
+        if raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'@' | b':' | b'~')
+        }) {
             raw.into_owned()
         } else {
             format!("'{}'", raw.replace('\'', "'\\''"))
@@ -325,11 +325,7 @@ impl TerminalPaneView {
     }
 
     /// Updates the resolved [`EnvironmentVisualStyle`] watermark displayed on this pane.
-    pub fn set_env_style(
-        &mut self,
-        style: Option<EnvironmentVisualStyle>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_env_style(&mut self, style: Option<EnvironmentVisualStyle>, cx: &mut Context<Self>) {
         if self.active_env_style != style {
             self.active_env_style = style;
             cx.notify();
@@ -642,7 +638,10 @@ impl TerminalPaneView {
 
     fn local_cell_for_window_pos(&self, window_pos: Point<Pixels>) -> (u16, u16) {
         let bounds = self.bounds_cell.get();
-        let local = point(window_pos.x - bounds.origin.x, window_pos.y - bounds.origin.y);
+        let local = point(
+            window_pos.x - bounds.origin.x,
+            window_pos.y - bounds.origin.y,
+        );
         let metrics = self.current_metrics();
         let padding = self.theme.surface_style.terminal_padding;
         pixel_to_cell(
@@ -898,10 +897,8 @@ impl TerminalPaneView {
                                     return;
                                 }
                                 let still_dragging = cx.has_active_drag();
-                                let cursor_inside = pane
-                                    .bounds_cell
-                                    .get()
-                                    .contains(&window.mouse_position());
+                                let cursor_inside =
+                                    pane.bounds_cell.get().contains(&window.mouse_position());
                                 if still_dragging && cursor_inside {
                                     keep_watching = true;
                                 } else {
@@ -939,9 +936,7 @@ impl TerminalPaneView {
         self.drag_clear_task = None;
         let was_hovering = self.is_file_drag_over;
         self.is_file_drag_over = false;
-        if was_hovering
-            && let Some(cb) = &self.on_file_hover
-        {
+        if was_hovering && let Some(cb) = &self.on_file_hover {
             cb(self.pane_id, self.session_id, false, 0, window, cx);
         }
 
@@ -1009,7 +1004,10 @@ impl Render for TerminalPaneView {
             } else {
                 (base_rgb, clamped.watermark_opacity.clamp(0.03, 0.14))
             };
-            Some((SharedString::from(text.to_string()), rgb_to_hsla(wm_rgb, wm_alpha)))
+            Some((
+                SharedString::from(text.to_string()),
+                rgb_to_hsla(wm_rgb, wm_alpha),
+            ))
         });
 
         let scrollbar_right_inset = self
@@ -1020,11 +1018,12 @@ impl Render for TerminalPaneView {
 
         let on_selection_end: Option<SelectionEndCallback> = self.dragging_selection.then(|| {
             let end_weak = cx.weak_entity();
-            let cb: SelectionEndCallback = Rc::new(move |_window: &mut Window, cx: &mut gpui::App| {
-                let _ = end_weak.update(cx, |pane, cx| {
-                    pane.finish_selection(cx);
+            let cb: SelectionEndCallback =
+                Rc::new(move |_window: &mut Window, cx: &mut gpui::App| {
+                    let _ = end_weak.update(cx, |pane, cx| {
+                        pane.finish_selection(cx);
+                    });
                 });
-            });
             cb
         });
 
@@ -1069,10 +1068,12 @@ impl Render for TerminalPaneView {
             .cursor(gpui::CursorStyle::IBeam)
             .can_drop(|value, _, _| value.is::<ExternalPaths>())
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drag_bg_tint))
-            .on_drag_move::<ExternalPaths>(cx.listener(|this, event: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
-                let count = event.drag(cx).paths().len();
-                this.on_external_paths_hover(count, window, cx);
-            }))
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<ExternalPaths>, window, cx| {
+                    let count = event.drag(cx).paths().len();
+                    this.on_external_paths_hover(count, window, cx);
+                },
+            ))
             .on_drop::<ExternalPaths>(cx.listener(Self::on_external_paths_drop))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1084,10 +1085,42 @@ impl Render for TerminalPaneView {
         if self.is_file_drag_over {
             let bw = px(2.0);
             root = root
-                .child(div().absolute().top_0().left_0().right_0().h(bw).bg(drag_border_color))
-                .child(div().absolute().bottom_0().left_0().right_0().h(bw).bg(drag_border_color))
-                .child(div().absolute().top(bw).bottom(bw).left_0().w(bw).bg(drag_border_color))
-                .child(div().absolute().top(bw).bottom(bw).right_0().w(bw).bg(drag_border_color));
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(bw)
+                        .bg(drag_border_color),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(bw)
+                        .bg(drag_border_color),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(bw)
+                        .bottom(bw)
+                        .left_0()
+                        .w(bw)
+                        .bg(drag_border_color),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(bw)
+                        .bottom(bw)
+                        .right_0()
+                        .w(bw)
+                        .bg(drag_border_color),
+                );
         }
 
         root

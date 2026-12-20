@@ -424,7 +424,8 @@ pub fn parse_bsd_snapshot(raw: &str, now_unix_secs: u64) -> RawRemoteSample {
             }
             Section::Load => {
                 if out.load_avg.is_none() {
-                    let cleaned = line.trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace());
+                    let cleaned =
+                        line.trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace());
                     out.load_avg = parse_three_f32s(cleaned);
                 }
             }

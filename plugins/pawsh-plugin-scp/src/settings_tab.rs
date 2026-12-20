@@ -2,9 +2,7 @@
 //! SFTP fallback toggle, status-bar progress toggle, and recent transfer log.
 
 use crate::PLUGIN_ID;
-use crate::state::{
-    ScpConfig, ScpTransferRecord, ScpTransferStatus, ScpUiMsg, format_bytes,
-};
+use crate::state::{ScpConfig, ScpTransferRecord, ScpTransferStatus, ScpUiMsg, format_bytes};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::{
@@ -19,7 +17,11 @@ fn dispatch(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -171,7 +173,10 @@ pub fn render_settings_tab(
                 } => (view.t("scp.settings.badge.scp").into_owned(), theme.success),
                 ScpTransferStatus::Completed {
                     used_sftp_fallback: true,
-                } => (view.t("scp.settings.badge.sftp").into_owned(), theme.success),
+                } => (
+                    view.t("scp.settings.badge.sftp").into_owned(),
+                    theme.success,
+                ),
                 ScpTransferStatus::Cancelled => (
                     view.t("scp.settings.badge.cancelled").into_owned(),
                     theme.warning,
@@ -313,7 +318,10 @@ pub fn render_settings_tab(
             view.t("scp.settings.status_bar.subtitle").into_owned(),
             cfg.show_status_segment,
             theme,
-            dispatch(sink, ScpUiMsg::SetShowStatusSegment(!cfg.show_status_segment)),
+            dispatch(
+                sink,
+                ScpUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
+            ),
         ))
         .child(fallback_row)
         .child(section_divider(theme))

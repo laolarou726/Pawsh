@@ -54,7 +54,11 @@ pub type OobeFinishCallback = Box<dyn FnMut(OobeResult, &mut Window, &mut App)>;
 /// Builds verified GPUI 0.3 [`WindowOptions`] for the centered `880 × 620` OOBE setup window.
 pub fn oobe_window_options(cx: &App) -> WindowOptions {
     ensure_oobe_i18n_registered();
-    let bounds = Bounds::centered(None, size(px(OOBE_WINDOW_WIDTH), px(OOBE_WINDOW_HEIGHT)), cx);
+    let bounds = Bounds::centered(
+        None,
+        size(px(OOBE_WINDOW_WIDTH), px(OOBE_WINDOW_HEIGHT)),
+        cx,
+    );
     let mut options = pawsh_window_options(bounds, WindowBackgroundAppearance::Opaque);
     let title = global_i18n().t("oobe.window.title").into_owned();
     options.titlebar = Some(TitlebarOptions {
@@ -85,11 +89,7 @@ pub fn open_oobe_window_async(
 }
 
 /// Opens the dedicated `880 × 620` OOBE setup window and detaches its open task cleanly.
-pub fn open_oobe_window(
-    launch: OobeLaunchConfig,
-    on_finish: OobeFinishCallback,
-    cx: &mut App,
-) {
+pub fn open_oobe_window(launch: OobeLaunchConfig, on_finish: OobeFinishCallback, cx: &mut App) {
     let task = open_oobe_window_async(launch, on_finish, cx);
     cx.spawn(async move |_cx| {
         if let Err(err) = task.await {
@@ -359,12 +359,7 @@ impl OobeWindowView {
         cb(result, window, cx);
     }
 
-    fn on_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mods = &event.keystroke.modifiers;
         if mods.control || mods.alt || mods.platform {
             return;
@@ -519,7 +514,9 @@ impl OobeWindowView {
                 } else {
                     px(28.0)
                 })
-                .when(!cfg!(target_os = "windows"), |d| d.mr(px(8.0)).rounded(px(6.0)))
+                .when(!cfg!(target_os = "windows"), |d| {
+                    d.mr(px(8.0)).rounded(px(6.0))
+                })
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -696,7 +693,14 @@ impl OobeWindowView {
             &[("locale", detected.native_name())],
         );
 
-        let cards: [(Option<Locale>, &str, String, String, String, Option<IconName>); 3] = [
+        let cards: [(
+            Option<Locale>,
+            &str,
+            String,
+            String,
+            String,
+            Option<IconName>,
+        ); 3] = [
             (
                 None,
                 "auto",
@@ -971,9 +975,15 @@ impl OobeWindowView {
             ThemeTone::Light => i18n.t("oobe.theme.tone.light"),
         };
         let preview_badge = if self.state.appearance_mode == OobeAppearanceMode::FollowSystem {
-            i18n.t_args("oobe.theme.preview_badge.follow", &[("tone", tone_str.as_ref())])
+            i18n.t_args(
+                "oobe.theme.preview_badge.follow",
+                &[("tone", tone_str.as_ref())],
+            )
         } else {
-            i18n.t_args("oobe.theme.preview_badge.fixed", &[("tone", tone_str.as_ref())])
+            i18n.t_args(
+                "oobe.theme.preview_badge.fixed",
+                &[("tone", tone_str.as_ref())],
+            )
         };
 
         // 1. Appearance Mode segmented selector
@@ -1051,76 +1061,71 @@ impl OobeWindowView {
             );
 
         // 2. Follow-System paired Light/Dark quick-preview strip
-        let follow_pair_strip =
-            if self.state.appearance_mode == OobeAppearanceMode::FollowSystem {
-                let dark_name = self
-                    .state
-                    .find_theme(&self.state.dark_theme_id)
-                    .map_or_else(|| self.state.dark_theme_id.clone(), |t| t.name.clone());
-                let light_name = self
-                    .state
-                    .find_theme(&self.state.light_theme_id)
-                    .map_or_else(|| self.state.light_theme_id.clone(), |t| t.name.clone());
-                let previewing_dark = preview_tone == ThemeTone::Dark;
+        let follow_pair_strip = if self.state.appearance_mode == OobeAppearanceMode::FollowSystem {
+            let dark_name = self
+                .state
+                .find_theme(&self.state.dark_theme_id)
+                .map_or_else(|| self.state.dark_theme_id.clone(), |t| t.name.clone());
+            let light_name = self
+                .state
+                .find_theme(&self.state.light_theme_id)
+                .map_or_else(|| self.state.light_theme_id.clone(), |t| t.name.clone());
+            let previewing_dark = preview_tone == ThemeTone::Dark;
 
-                Some(
-                    div()
-                        .w_full()
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .rounded(px(9.0))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.subtle_border)
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .truncate()
-                                .child(i18n.t("oobe.theme.pair.editing_hint").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .flex_shrink_0()
-                                .child(self.render_pair_preview_pill(
-                                    "oobe-preview-dark-pair",
-                                    format!(
-                                        "{}: {}",
-                                        i18n.t("oobe.theme.pair.dark_label"),
-                                        dark_name
-                                    ),
-                                    previewing_dark,
-                                    ThemeTone::Dark,
-                                    cx,
-                                ))
-                                .child(self.render_pair_preview_pill(
-                                    "oobe-preview-light-pair",
-                                    format!(
-                                        "{}: {}",
-                                        i18n.t("oobe.theme.pair.light_label"),
-                                        light_name
-                                    ),
-                                    !previewing_dark,
-                                    ThemeTone::Light,
-                                    cx,
-                                )),
-                        ),
-                )
-            } else {
-                None
-            };
+            Some(
+                div()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(9.0))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.subtle_border)
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .truncate()
+                            .child(i18n.t("oobe.theme.pair.editing_hint").into_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            .child(self.render_pair_preview_pill(
+                                "oobe-preview-dark-pair",
+                                format!("{}: {}", i18n.t("oobe.theme.pair.dark_label"), dark_name),
+                                previewing_dark,
+                                ThemeTone::Dark,
+                                cx,
+                            ))
+                            .child(self.render_pair_preview_pill(
+                                "oobe-preview-light-pair",
+                                format!(
+                                    "{}: {}",
+                                    i18n.t("oobe.theme.pair.light_label"),
+                                    light_name
+                                ),
+                                !previewing_dark,
+                                ThemeTone::Light,
+                                cx,
+                            )),
+                    ),
+            )
+        } else {
+            None
+        };
 
         // 3. Visual theme card grid (3 columns when >= 3 themes, 2 columns otherwise)
         let visible_themes: Vec<&OobeThemeOption> = self
@@ -1414,7 +1419,11 @@ impl OobeWindowView {
             .gap(px(6.0));
         if let Some(sys_rgb) = self.state.system_accent {
             let active = self.state.use_system_accent;
-            let label = format!("{} · {}", i18n.t("oobe.theme.accent.system"), sys_rgb.to_hex());
+            let label = format!(
+                "{} · {}",
+                i18n.t("oobe.theme.accent.system"),
+                sys_rgb.to_hex()
+            );
             accent_row = accent_row.child(self.render_swatch_pill(
                 "oobe-accent-system".to_string(),
                 label,
@@ -1437,7 +1446,8 @@ impl OobeWindowView {
             ));
         }
         for swatch in OOBE_ACCENT_SWATCHES {
-            let active = !self.state.use_system_accent && self.state.accent_override == swatch.color;
+            let active =
+                !self.state.use_system_accent && self.state.accent_override == swatch.color;
             let dot_rgb = swatch
                 .color
                 .unwrap_or_else(|| self.state.active_base_palette().colors.accent);
@@ -1660,7 +1670,9 @@ impl OobeWindowView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(active, |d| d.child(render_icon(IconName::Check, 9.0, check_fg))),
+                    .when(active, |d| {
+                        d.child(render_icon(IconName::Check, 9.0, check_fg))
+                    }),
             )
             .child(
                 div()
@@ -1670,11 +1682,7 @@ impl OobeWindowView {
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(if active {
-                        theme.text
-                    } else {
-                        theme.text_muted
-                    })
+                    .text_color(if active { theme.text } else { theme.text_muted })
                     .whitespace_nowrap()
                     .child(label),
             )
@@ -2758,7 +2766,10 @@ impl Render for OobeWindowView {
         };
 
         let scroll_body = div()
-            .id(ElementId::from(("oobe-step-scroll", self.state.step.index())))
+            .id(ElementId::from((
+                "oobe-step-scroll",
+                self.state.step.index(),
+            )))
             .flex_1()
             .min_h_0()
             .w_full()
@@ -2853,7 +2864,13 @@ fn preview_mono_font() -> Font {
     let chain = default_font_fallbacks();
     let plan = build_effective_font_plan(
         &chain,
-        &["JetBrains Mono", "Cascadia Code", "Menlo", "Consolas", "Monospace"],
+        &[
+            "JetBrains Mono",
+            "Cascadia Code",
+            "Menlo",
+            "Consolas",
+            "Monospace",
+        ],
         |name| Some(name.to_string()),
         |name| !name.to_ascii_lowercase().contains("symbols nerd font"),
     );
@@ -2915,9 +2932,27 @@ fn render_mini_terminal_box(
                                 .items_center()
                                 .gap(px(4.5))
                                 .flex_shrink_0()
-                                .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb_to_hsla(a.red, 0.90)))
-                                .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb_to_hsla(a.yellow, 0.90)))
-                                .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(rgb_to_hsla(a.green, 0.90))),
+                                .child(
+                                    div()
+                                        .w(px(8.0))
+                                        .h(px(8.0))
+                                        .rounded_full()
+                                        .bg(rgb_to_hsla(a.red, 0.90)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(8.0))
+                                        .h(px(8.0))
+                                        .rounded_full()
+                                        .bg(rgb_to_hsla(a.yellow, 0.90)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(8.0))
+                                        .h(px(8.0))
+                                        .rounded_full()
+                                        .bg(rgb_to_hsla(a.green, 0.90)),
+                                ),
                         )
                         .child(
                             div()
@@ -3093,7 +3128,8 @@ mod tests {
         // Bright OS yellow/cyan accents automatically select dark ink with >= 4.5:1 contrast.
         for bright in [RgbColor::from_u32(0xFFCC00), RgbColor::from_u32(0x22D3EE)] {
             let palette = ThemePalette::core_default().with_accent(bright);
-            let resolved = ResolvedTheme::resolve(&palette, &pawsh_core::SurfaceStyle::core_opaque());
+            let resolved =
+                ResolvedTheme::resolve(&palette, &pawsh_core::SurfaceStyle::core_opaque());
             assert_eq!(resolved.accent_fg, rgb_to_hsla(RgbColor::BLACK, 1.0));
             assert!(contrast_ratio(accent_foreground_rgb(bright), bright) >= 4.5);
         }

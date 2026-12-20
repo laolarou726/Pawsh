@@ -80,10 +80,7 @@ impl SftpChannelTransport {
                 match read_packet(&mut read_half).await {
                     Ok(pkt) => {
                         if pkt.payload.len() < 4 {
-                            fail_all_pending(
-                                &pending_reader,
-                                "SFTP response missing request_id",
-                            );
+                            fail_all_pending(&pending_reader, "SFTP response missing request_id");
                             break;
                         }
                         let req_id = u32::from_be_bytes([
@@ -367,7 +364,11 @@ impl SftpClient {
             let b_dir = b.metadata.kind == SftpFileKind::Directory;
             b_dir
                 .cmp(&a_dir)
-                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
                 .then_with(|| a.name.cmp(&b.name))
         });
 
@@ -380,8 +381,7 @@ impl SftpClient {
         let mut w = PacketWriter::new(SSH_FXP_MKDIR);
         w.write_u32(id);
         w.write_str(path);
-        let attrs = mode
-            .map_or_default(FileAttributes::with_permissions);
+        let attrs = mode.map_or_default(FileAttributes::with_permissions);
         w.write_attrs(&attrs);
         let resp = t.request(id, w.finish()).await?;
         expect_ok_status(&resp)
@@ -521,11 +521,7 @@ impl SftpClient {
     }
 
     /// Writes `bytes` to `remote_path` (creating or truncating).
-    pub async fn write_file_bytes(
-        &self,
-        remote_path: &str,
-        bytes: &[u8],
-    ) -> Result<(), SftpError> {
+    pub async fn write_file_bytes(&self, remote_path: &str, bytes: &[u8]) -> Result<(), SftpError> {
         let handle = self
             .open_file(
                 remote_path,
@@ -539,7 +535,8 @@ impl SftpClient {
             for chunk in bytes.chunks(SFTP_CHUNK_SIZE) {
                 let t = self.transport.read().await;
                 let id = t.alloc_id();
-                let mut w = PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + chunk.len() + 24);
+                let mut w =
+                    PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + chunk.len() + 24);
                 w.write_u32(id);
                 w.write_bytes(&handle);
                 w.write_u64(offset);
@@ -574,8 +571,10 @@ impl SftpClient {
 
         let mut local_file = tokio::fs::File::open(local_path).await?;
         let total_bytes = local_file.metadata().await?.len();
-        let item_label = local_path
-            .file_name().map_or_else(|| remote_path.to_string(), |n| n.to_string_lossy().into_owned());
+        let item_label = local_path.file_name().map_or_else(
+            || remote_path.to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
 
         let handle = self
             .open_file(
@@ -601,7 +600,7 @@ impl SftpClient {
 
         let transfer_res: Result<(), SftpError> = async {
             loop {
-        if cancel.is_cancelled() {
+                if cancel.is_cancelled() {
                     return Err(SftpError::Cancelled);
                 }
 
@@ -613,10 +612,7 @@ impl SftpClient {
                 let rx = {
                     let t = self.transport.read().await;
                     let id = t.alloc_id();
-                    let mut w = PacketWriter::with_capacity(
-                        SSH_FXP_WRITE,
-                        handle.len() + n + 24,
-                    );
+                    let mut w = PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + n + 24);
                     w.write_u32(id);
                     w.write_bytes(&handle);
                     w.write_u64(send_offset);
@@ -643,7 +639,7 @@ impl SftpClient {
             }
 
             while let Some((chunk_len, rx)) = inflight.pop_front() {
-        if cancel.is_cancelled() {
+                if cancel.is_cancelled() {
                     return Err(SftpError::Cancelled);
                 }
                 let pkt = rx.await.map_err(|_| SftpError::Closed)??;
@@ -719,7 +715,7 @@ impl SftpClient {
 
         let transfer_res: Result<(), SftpError> = async {
             while !reached_eof || !inflight.is_empty() {
-        if cancel.is_cancelled() {
+                if cancel.is_cancelled() {
                     return Err(SftpError::Cancelled);
                 }
 
@@ -869,11 +865,14 @@ impl SftpClient {
 
 async fn open_sftp_subsystem(session: &LiveSshSession) -> Result<SftpChannelTransport, SftpError> {
     let channel = session.open_session_channel().await?;
-    channel.request_subsystem(true, "sftp").await.map_err(|err| {
-        SftpError::Transport(TransportError::ConnectionFailed(format!(
-            "failed to request 'sftp' subsystem: {err}"
-        )))
-    })?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .map_err(|err| {
+            SftpError::Transport(TransportError::ConnectionFailed(format!(
+                "failed to request 'sftp' subsystem: {err}"
+            )))
+        })?;
     SftpChannelTransport::start_on_stream(channel.into_stream()).await
 }
 
@@ -939,7 +938,9 @@ fn parse_attrs_response(resp: &RawPacket) -> Result<FileAttributes, SftpError> {
     Ok(r.read_attrs()?)
 }
 
-fn parse_name_response(resp: &RawPacket) -> Result<Vec<crate::sftp::protocol::NameEntry>, SftpError> {
+fn parse_name_response(
+    resp: &RawPacket,
+) -> Result<Vec<crate::sftp::protocol::NameEntry>, SftpError> {
     if resp.packet_type == SSH_FXP_STATUS {
         let st = parse_status_payload(&resp.payload)?;
         return Err(SftpError::Status {

@@ -142,7 +142,10 @@ fn titlebar_icon_button(
 }
 
 /// Renders the compact pane-count badge pill inside a tab pill when `tab.pane_count > 1`.
-pub fn render_tab_pane_badge(tab: &TabSummary, view: &WorkspaceRenderView<'_>) -> Option<AnyElement> {
+pub fn render_tab_pane_badge(
+    tab: &TabSummary,
+    view: &WorkspaceRenderView<'_>,
+) -> Option<AnyElement> {
     let label = tab_pane_badge_text(tab.pane_count)?;
     let glass = GlassTokens::from_theme(view.theme);
 

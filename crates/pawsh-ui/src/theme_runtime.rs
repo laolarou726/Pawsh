@@ -608,7 +608,8 @@ mod tests {
 
     #[test]
     fn status_label_truncates_multibyte_utf8_safely() {
-        let multi = "连接失败：主机密钥验证错误——服务器返回了非预期指纹信息—请立即检查网络环境并确认安全";
+        let multi =
+            "连接失败：主机密钥验证错误——服务器返回了非预期指纹信息—请立即检查网络环境并确认安全";
         let label = status_label(&ConnectionState::Failed {
             error: multi.to_string(),
         });
@@ -635,7 +636,10 @@ mod tests {
     fn status_label_i18n_formats_en_and_zh_cn() {
         let reg = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En);
         let en = reg.snapshot();
-        assert_eq!(status_label_i18n(&ConnectionState::Connected, &en), "Connected");
+        assert_eq!(
+            status_label_i18n(&ConnectionState::Connected, &en),
+            "Connected"
+        );
         assert_eq!(
             status_label_i18n(&ConnectionState::Reconnecting { attempt: 3 }, &en),
             "Reconnecting (#3)…"
@@ -643,8 +647,13 @@ mod tests {
 
         reg.set_locale(pawsh_core::Locale::ZhCn);
         let zh = reg.snapshot();
-        assert_eq!(status_label_i18n(&ConnectionState::Connected, &zh), "已连接");
-        assert!(status_label_i18n(&ConnectionState::Reconnecting { attempt: 2 }, &zh).contains('2'));
+        assert_eq!(
+            status_label_i18n(&ConnectionState::Connected, &zh),
+            "已连接"
+        );
+        assert!(
+            status_label_i18n(&ConnectionState::Reconnecting { attempt: 2 }, &zh).contains('2')
+        );
     }
 
     #[test]
@@ -698,7 +707,8 @@ mod tests {
         let resolved_yellow = ResolvedTheme::resolve(&yellow_palette, &SurfaceStyle::core_opaque());
         assert_eq!(resolved_yellow.accent_fg, rgb_to_hsla(RgbColor::BLACK, 1.0));
 
-        let blue_palette = ThemePalette::core_light_default().with_accent(RgbColor::from_u32(0x0078D4));
+        let blue_palette =
+            ThemePalette::core_light_default().with_accent(RgbColor::from_u32(0x0078D4));
         let resolved_blue = ResolvedTheme::resolve(&blue_palette, &SurfaceStyle::core_opaque());
         assert_eq!(resolved_blue.accent_fg, rgb_to_hsla(RgbColor::WHITE, 1.0));
     }

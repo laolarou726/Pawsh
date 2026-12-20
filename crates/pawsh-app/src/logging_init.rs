@@ -133,11 +133,9 @@ impl LogRuntime {
                 .with_writer(toggleable)
         });
 
-        let stderr_layer = clamped.stderr_enabled.then(|| {
-            fmt::layer()
-                .with_target(true)
-                .with_writer(io::stderr)
-        });
+        let stderr_layer = clamped
+            .stderr_enabled
+            .then(|| fmt::layer().with_target(true).with_writer(io::stderr));
 
         let installed = Registry::default()
             .with(filter_layer)
@@ -249,10 +247,7 @@ mod tests {
 
     #[test]
     fn toggleable_sink_respects_enabled_flag_without_blocking() {
-        let dir = std::env::temp_dir().join(format!(
-            "pawsh-app-log-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("pawsh-app-log-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
         let (sink, guard) = NonBlockingLogSink::new(LogRotationConfig {

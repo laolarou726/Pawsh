@@ -14,10 +14,17 @@ use pawsh_ui::{
 };
 use std::rc::Rc;
 
-fn dispatch_msg(sink: &HostActionSink, msg: WindowEffectsMessage) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+fn dispatch_msg(
+    sink: &HostActionSink,
+    msg: WindowEffectsMessage,
+) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -46,7 +53,10 @@ pub fn render_acrylic_tab(
             None,
             config.backdrop_mode == BackdropMode::Acrylic,
             theme,
-            dispatch_msg(sink, WindowEffectsMessage::SetBackdropMode(BackdropMode::Acrylic)),
+            dispatch_msg(
+                sink,
+                WindowEffectsMessage::SetBackdropMode(BackdropMode::Acrylic),
+            ),
         ))
         .child(segmented_option(
             "backdrop-mode-transparent",
@@ -65,7 +75,10 @@ pub fn render_acrylic_tab(
             None,
             config.backdrop_mode == BackdropMode::Opaque,
             theme,
-            dispatch_msg(sink, WindowEffectsMessage::SetBackdropMode(BackdropMode::Opaque)),
+            dispatch_msg(
+                sink,
+                WindowEffectsMessage::SetBackdropMode(BackdropMode::Opaque),
+            ),
         ));
 
     // 2. Window opacity slider (0.45..=1.00)
@@ -137,7 +150,10 @@ pub fn render_acrylic_tab(
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
                         .truncate()
-                        .child(i18n.t("window_effects.section.terminal_padding").into_owned()),
+                        .child(
+                            i18n.t("window_effects.section.terminal_padding")
+                                .into_owned(),
+                        ),
                 )
                 .child(
                     div()
@@ -199,7 +215,8 @@ pub fn render_acrylic_tab(
         .gap(px(2.0))
         .child(toggle_row(
             "toggle-focus-glow",
-            i18n.t("window_effects.toggle.focus_glow.title").into_owned(),
+            i18n.t("window_effects.toggle.focus_glow.title")
+                .into_owned(),
             i18n.t("window_effects.toggle.focus_glow.desc").into_owned(),
             config.focus_glow,
             theme,
@@ -207,8 +224,10 @@ pub fn render_acrylic_tab(
         ))
         .child(toggle_row(
             "toggle-dim-unfocused",
-            i18n.t("window_effects.toggle.dim_unfocused.title").into_owned(),
-            i18n.t("window_effects.toggle.dim_unfocused.desc").into_owned(),
+            i18n.t("window_effects.toggle.dim_unfocused.title")
+                .into_owned(),
+            i18n.t("window_effects.toggle.dim_unfocused.desc")
+                .into_owned(),
             config.dim_unfocused_panes,
             theme,
             dispatch_msg(
@@ -217,24 +236,19 @@ pub fn render_acrylic_tab(
             ),
         ));
 
-    let mut container = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(7.0))
-                .child(section_header(
-                    i18n.t("window_effects.section.backdrop").into_owned(),
-                    Some(platform_hint.into()),
-                    theme,
-                ))
-                .child(mode_segmented),
-        );
+    let mut container = div().w_full().flex().flex_col().gap(px(14.0)).child(
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(section_header(
+                i18n.t("window_effects.section.backdrop").into_owned(),
+                Some(platform_hint.into()),
+                theme,
+            ))
+            .child(mode_segmented),
+    );
 
     if is_opaque {
         container = container.child(
@@ -295,16 +309,16 @@ pub fn render_opacity_control(
     let sink_slider = Rc::clone(sink);
     let on_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let v = ((min_val + t * (max_val - min_val)) * 100.0).round() / 100.0;
-        sink_slider(HostAction::plugin_message(PLUGIN_ID, make_msg(v)), window, cx);
+        sink_slider(
+            HostAction::plugin_message(PLUGIN_ID, make_msg(v)),
+            window,
+            cx,
+        );
     });
     let slider = continuous_fill_slider(id_prefix, normalized, disabled, theme, on_pick);
 
     // Header right: optional theme-default reset button + tabular % readout
-    let mut header_right = div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(6.0));
+    let mut header_right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
     if let Some(def_val) = theme_default
         && !disabled
         && (clamped - def_val).abs() > 0.015

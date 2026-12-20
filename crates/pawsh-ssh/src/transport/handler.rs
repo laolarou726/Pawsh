@@ -63,7 +63,11 @@ pub(crate) struct PawshClientHandler {
 impl Handler for PawshClientHandler {
     type Error = SshHandlerError;
 
-    async fn auth_banner(&mut self, banner: &str, _session: &mut Session) -> Result<(), Self::Error> {
+    async fn auth_banner(
+        &mut self,
+        banner: &str,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
         if !self.silent_banner && !banner.is_empty() {
             let normalized = banner.replace("\r\n", "\n").replace('\n', "\r\n");
             let _ = self.output_tx.send(Bytes::from(normalized)).await;
@@ -109,9 +113,9 @@ impl Handler for PawshClientHandler {
                 match decision {
                     HostKeyDecision::AcceptOnce => Ok(true),
                     HostKeyDecision::AcceptAndSave => {
-                        if let Err(err) =
-                            self.known_hosts
-                                .trust_and_append(&self.host, self.port, &pubkey)
+                        if let Err(err) = self
+                            .known_hosts
+                            .trust_and_append(&self.host, self.port, &pubkey)
                         {
                             tracing::warn!(?err, "failed to append trusted key to known_hosts");
                             let _ = self.control_tx.send(SessionControlEvent::Error(format!(
@@ -155,9 +159,9 @@ impl Handler for PawshClientHandler {
                     ))),
                     HostKeyDecision::AcceptOnce => Ok(true),
                     HostKeyDecision::AcceptAndSave => {
-                        if let Err(err) =
-                            self.known_hosts
-                                .replace_host_key(&self.host, self.port, &pubkey)
+                        if let Err(err) = self
+                            .known_hosts
+                            .replace_host_key(&self.host, self.port, &pubkey)
                         {
                             tracing::warn!(?err, "failed to replace host key in known_hosts");
                             let _ = self.control_tx.send(SessionControlEvent::Error(format!(
@@ -236,7 +240,8 @@ impl Handler for PawshClientHandler {
                 let mut cancel_rx = target.cancel_rx.clone();
                 tokio::spawn(async move {
                     let _guard = counters.enter_connection();
-                    let mut counted_local = CountingIo::wrap_local(local_stream, Arc::clone(&counters));
+                    let mut counted_local =
+                        CountingIo::wrap_local(local_stream, Arc::clone(&counters));
                     let mut remote_stream = channel.into_stream();
                     tokio::select! {
                         _ = tokio::io::copy_bidirectional(&mut counted_local, &mut remote_stream) => {}

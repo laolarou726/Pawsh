@@ -106,10 +106,7 @@ pub fn render_env_pane_overlay(
         } else {
             rgb_to_hsla(accent_rgb, 0.95)
         };
-        let badge_bg = rgb_to_hsla(
-            accent_rgb,
-            if theme.palette.is_light { 0.16 } else { 0.18 },
-        );
+        let badge_bg = rgb_to_hsla(accent_rgb, if theme.palette.is_light { 0.16 } else { 0.18 });
         let badge_border = rgb_to_hsla(accent_rgb, if ctx.is_focused { 0.52 } else { 0.32 });
 
         let mut badge = div()
@@ -133,7 +130,8 @@ pub fn render_env_pane_overlay(
             .text_color(badge_fg);
 
         if style.require_broadcast_confirm {
-            badge = badge.child(render_icon(IconName::ShieldAlert, ICON_SM - 3.0, badge_fg).flex_shrink_0());
+            badge = badge
+                .child(render_icon(IconName::ShieldAlert, ICON_SM - 3.0, badge_fg).flex_shrink_0());
         } else {
             badge = badge.child(
                 div()
@@ -147,7 +145,13 @@ pub fn render_env_pane_overlay(
 
         elements.push(
             badge
-                .child(div().min_w(px(0.0)).whitespace_nowrap().truncate().child(style.label))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(style.label),
+                )
                 .into_any_element(),
         );
     }

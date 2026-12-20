@@ -30,7 +30,10 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     "cmd",
     Locale::En,
     &[
-        ("pawsh.motion.toggle_reduce_motion.title", "Toggle Reduce Motion"),
+        (
+            "pawsh.motion.toggle_reduce_motion.title",
+            "Toggle Reduce Motion",
+        ),
         (
             "pawsh.motion.toggle_reduce_motion.desc",
             "Switch between smooth animations and instant 0ms transitions",
@@ -50,7 +53,10 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
     "cmd",
     Locale::ZhCn,
     &[
-        ("pawsh.motion.toggle_reduce_motion.title", "切换减弱动态效果"),
+        (
+            "pawsh.motion.toggle_reduce_motion.title",
+            "切换减弱动态效果",
+        ),
         (
             "pawsh.motion.toggle_reduce_motion.desc",
             "在平滑动画与零延迟即时切换之间切换",

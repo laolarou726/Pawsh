@@ -141,6 +141,7 @@ pub fn parse_kde_globals_accent(contents: &str) -> Option<RgbColor> {
 }
 
 /// Detects the current operating system accent color, or returns `None` when unavailable.
+#[allow(clippy::unnecessary_wraps)]
 pub fn detect_system_accent() -> Option<RgbColor> {
     #[cfg(target_os = "windows")]
     {
@@ -174,6 +175,7 @@ pub struct SystemAccentWatcher {
 impl SystemAccentWatcher {
     /// Returns `true` when an event-driven OS accent watcher thread is actively running.
     #[inline]
+    #[allow(clippy::unused_self)]
     pub const fn is_active(&self) -> bool {
         #[cfg(target_os = "windows")]
         {
@@ -220,9 +222,7 @@ where
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
-    use super::{
-        detect_system_accent, parse_windows_abgr_accent, parse_windows_argb_colorization,
-    };
+    use super::{detect_system_accent, parse_windows_abgr_accent, parse_windows_argb_colorization};
     use pawsh_core::RgbColor;
     use std::ffi::c_void;
     use std::ptr;
@@ -637,14 +637,35 @@ mod tests {
 
     #[test]
     fn parse_macos_accent_id_maps_all_apple_ids_and_rejects_invalid() {
-        assert_eq!(parse_macos_accent_id("-1\n"), Some(RgbColor::from_u32(0x8E8E93)));
-        assert_eq!(parse_macos_accent_id("0"), Some(RgbColor::from_u32(0xFF3B30)));
-        assert_eq!(parse_macos_accent_id(" 1 "), Some(RgbColor::from_u32(0xFF9500)));
-        assert_eq!(parse_macos_accent_id("2"), Some(RgbColor::from_u32(0xFFCC00)));
-        assert_eq!(parse_macos_accent_id("3"), Some(RgbColor::from_u32(0x34C759)));
+        assert_eq!(
+            parse_macos_accent_id("-1\n"),
+            Some(RgbColor::from_u32(0x8E8E93))
+        );
+        assert_eq!(
+            parse_macos_accent_id("0"),
+            Some(RgbColor::from_u32(0xFF3B30))
+        );
+        assert_eq!(
+            parse_macos_accent_id(" 1 "),
+            Some(RgbColor::from_u32(0xFF9500))
+        );
+        assert_eq!(
+            parse_macos_accent_id("2"),
+            Some(RgbColor::from_u32(0xFFCC00))
+        );
+        assert_eq!(
+            parse_macos_accent_id("3"),
+            Some(RgbColor::from_u32(0x34C759))
+        );
         assert_eq!(parse_macos_accent_id("4"), Some(MACOS_DEFAULT_ACCENT));
-        assert_eq!(parse_macos_accent_id("5"), Some(RgbColor::from_u32(0xAF52DE)));
-        assert_eq!(parse_macos_accent_id("6"), Some(RgbColor::from_u32(0xFF2D55)));
+        assert_eq!(
+            parse_macos_accent_id("5"),
+            Some(RgbColor::from_u32(0xAF52DE))
+        );
+        assert_eq!(
+            parse_macos_accent_id("6"),
+            Some(RgbColor::from_u32(0xFF2D55))
+        );
 
         assert_eq!(parse_macos_accent_id("-2"), None);
         assert_eq!(parse_macos_accent_id("7"), None);
@@ -739,7 +760,10 @@ LookAndFeelPackage=org.kde.breezedark.desktop
 
         let start = std::time::Instant::now();
         let watcher = spawn_system_accent_watcher(|_| {});
-        assert!(watcher.is_active(), "Windows accent watcher should be active");
+        assert!(
+            watcher.is_active(),
+            "Windows accent watcher should be active"
+        );
         drop(watcher);
         assert!(
             start.elapsed() < std::time::Duration::from_secs(2),

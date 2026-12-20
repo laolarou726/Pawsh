@@ -48,7 +48,9 @@ pub use sftp::{
     SftpError, SftpFileKind, SftpMetadata, TransferCancelToken, TransferProgress, join_remote_path,
     validate_sftp_entry_name,
 };
-pub use ssh_config::{SshConfigError, SshConfigLoadResult, SshConfigLoader, SshConfigWatchSnapshot};
+pub use ssh_config::{
+    SshConfigError, SshConfigLoadResult, SshConfigLoader, SshConfigWatchSnapshot,
+};
 pub use ssh_config_sync::{
     SshConfigDocument, SshConfigSync, SshConfigSyncError, derive_ssh_config_alias,
     is_valid_ssh_alias,

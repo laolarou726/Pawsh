@@ -184,11 +184,7 @@ pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
             };
             let _ = std::fmt::Write::write_fmt(
                 &mut out,
-                format_args!(
-                    "  {label:<25} {} [{}]\n",
-                    spec.help,
-                    spec.owner.as_str()
-                ),
+                format_args!("  {label:<25} {} [{}]\n", spec.help, spec.owner.as_str()),
             );
         }
     }

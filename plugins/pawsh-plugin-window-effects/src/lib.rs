@@ -536,7 +536,10 @@ terminal_padding = 99.0
         let cfg = WindowEffectsConfig::from_toml(Some(&partial));
         assert_eq!(cfg.backdrop_mode, BackdropMode::Transparent);
         assert_eq!(cfg.window_opacity, SurfaceStyle::MIN_WINDOW_OPACITY);
-        assert_eq!(cfg.chrome_opacity, SurfaceStyle::acrylic_default().chrome_opacity);
+        assert_eq!(
+            cfg.chrome_opacity,
+            SurfaceStyle::acrylic_default().chrome_opacity
+        );
         assert_eq!(cfg.terminal_padding, SurfaceStyle::MAX_TERMINAL_PADDING);
         assert!(cfg.focus_glow);
         assert!(cfg.dim_unfocused_panes);
@@ -592,7 +595,10 @@ terminal_padding = 99.0
         ui.decorate_surface(&mut style);
         assert_eq!(style, SurfaceStyle::core_opaque());
 
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         assert!(
             host.commands()
@@ -639,16 +645,10 @@ terminal_padding = 99.0
 
     #[test]
     fn i18n_bundles_register_and_have_en_zh_parity() {
-        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
-        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
+        let en_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys, zh_keys);
 
         let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN

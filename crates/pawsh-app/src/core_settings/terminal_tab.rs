@@ -111,8 +111,12 @@ pub fn render_terminal_tab(
         .child(render_font_size_section(terminal, i18n, theme, on_action))
         .child(render_line_height_section(terminal, i18n, theme, on_action))
         .child(section_divider(theme))
-        .child(render_cursor_style_section(terminal, i18n, theme, on_action))
-        .child(render_cursor_blink_section(terminal, i18n, theme, on_action))
+        .child(render_cursor_style_section(
+            terminal, i18n, theme, on_action,
+        ))
+        .child(render_cursor_blink_section(
+            terminal, i18n, theme, on_action,
+        ))
         .child(
             div()
                 .w_full()
@@ -143,7 +147,9 @@ pub fn render_terminal_tab(
         .child(section_divider(theme))
         .child(render_scrollback_section(terminal, i18n, theme, on_action))
         .child(section_divider(theme))
-        .child(render_logging_section(log_config, log_dir, i18n, theme, on_action))
+        .child(render_logging_section(
+            log_config, log_dir, i18n, theme, on_action,
+        ))
         .child(section_divider(theme))
         .child(render_setup_wizard_section(i18n, theme, on_action))
         .into_any_element()
@@ -157,7 +163,10 @@ fn render_language_section(
 ) -> AnyElement {
     let active_locale = ui_settings.resolved_locale();
     let badge = if ui_settings.locale.is_none() {
-        i18n.t_args("core.language.auto_hint", &[("locale", active_locale.native_name())])
+        i18n.t_args(
+            "core.language.auto_hint",
+            &[("locale", active_locale.native_name())],
+        )
     } else {
         active_locale.native_name().to_string()
     };
@@ -225,11 +234,7 @@ fn render_language_section(
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(if active {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
+                        .text_color(if active { theme.text } else { theme.text_muted })
                         .whitespace_nowrap()
                         .truncate()
                         .child(label),
@@ -331,10 +336,10 @@ fn render_default_profile_section(
                     cb_refresh(CoreTerminalAction::RefreshLocalProfiles, window, cx);
                 })
                 .child(
-                    render_icon(IconName::RefreshCw, 12.0, theme.text_muted).group_hover(
-                        "profiles-settings-refresh-grp",
-                        move |s| s.text_color(refresh_hover_text),
-                    ),
+                    render_icon(IconName::RefreshCw, 12.0, theme.text_muted)
+                        .group_hover("profiles-settings-refresh-grp", move |s| {
+                            s.text_color(refresh_hover_text)
+                        }),
                 )
                 .child(i18n.t("core.profiles.refresh").into_owned()),
         );
@@ -631,7 +636,9 @@ fn render_font_fallback_section(
         let can_up = idx > 0;
         let can_down = idx + 1 < chain_len;
         let can_remove = chain_len > 1;
-        let role_label = i18n.t(classify_font_role_key(family, is_primary)).into_owned();
+        let role_label = i18n
+            .t(classify_font_role_key(family, is_primary))
+            .into_owned();
 
         let cb_up = on_action.clone();
         let cb_down = on_action.clone();
@@ -1022,7 +1029,12 @@ fn render_multi_script_specimen(
     let c = &theme.palette.colors;
     let ansi = &theme.palette.ansi;
 
-    let cascade_summary = chain.iter().take(3).cloned().collect::<Vec<_>>().join(" → ");
+    let cascade_summary = chain
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" → ");
     let cascade_label = if chain.len() > 3 {
         format!("{cascade_summary} +{}", chain.len() - 3)
     } else {
@@ -1483,11 +1495,7 @@ fn render_cursor_style_section(
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(if active {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
+                        .text_color(if active { theme.text } else { theme.text_muted })
                         .whitespace_nowrap()
                         .truncate()
                         .child(label),
@@ -1593,11 +1601,7 @@ fn render_cursor_blink_section(
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(if active {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
+                        .text_color(if active { theme.text } else { theme.text_muted })
                         .whitespace_nowrap()
                         .truncate()
                         .child(label),
@@ -1607,7 +1611,12 @@ fn render_cursor_blink_section(
 
     let rate_presets: [u32; 4] = [300, 530, 800, 1000];
     let rate_disabled = !active_style.is_blinking();
-    let mut rate_chips = div().w_full().flex().items_center().flex_wrap().gap(px(5.0));
+    let mut rate_chips = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(5.0));
     for ms in rate_presets {
         let cb = on_action.clone();
         rate_chips = rate_chips.child(quiet_chip(
@@ -1665,7 +1674,12 @@ fn render_scrollback_section(
         (50_000, "50,000"),
         (100_000, "100,000"),
     ];
-    let mut chips = div().w_full().flex().items_center().flex_wrap().gap(px(5.0));
+    let mut chips = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(5.0));
     for (lines, label) in presets {
         let cb = on_action.clone();
         chips = chips.child(quiet_chip(
@@ -1686,7 +1700,10 @@ fn render_scrollback_section(
         .gap(px(7.0))
         .child(section_header(
             i18n.t("core.scrollback.section").into_owned(),
-            Some(i18n.t_args("core.scrollback.lines", &[("count", &count_str)]).into()),
+            Some(
+                i18n.t_args("core.scrollback.lines", &[("count", &count_str)])
+                    .into(),
+            ),
             theme,
         ))
         .child(chips)
@@ -1711,7 +1728,12 @@ fn render_logging_section(
         (LogLevel::Trace, "trace", "core.logging.level.trace"),
     ];
 
-    let mut level_chips = div().w_full().flex().items_center().flex_wrap().gap(px(5.0));
+    let mut level_chips = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(5.0));
     for (lvl, slug, key) in levels {
         let cb = on_action.clone();
         level_chips = level_chips.child(quiet_chip(
@@ -1744,7 +1766,11 @@ fn render_logging_section(
             log_config.enabled,
             theme,
             move |window, cx| {
-                cb_toggle(CoreTerminalAction::SetLoggingEnabled(next_enabled), window, cx);
+                cb_toggle(
+                    CoreTerminalAction::SetLoggingEnabled(next_enabled),
+                    window,
+                    cx,
+                );
             },
         ))
         .child(

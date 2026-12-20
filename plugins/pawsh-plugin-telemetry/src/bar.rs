@@ -5,7 +5,7 @@ use crate::types::{
     TelemetryConfig, TelemetryPosition, TelemetrySnapshot, TelemetrySource, TelemetryStatus,
     TelemetryStyle, format_mem_pair, format_rate_compact, format_uptime,
 };
-use crate::{PLUGIN_ID, TelemetryUiMsg, TAB_TELEMETRY};
+use crate::{PLUGIN_ID, TAB_TELEMETRY, TelemetryUiMsg};
 use gpui::{
     AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px, relative,
@@ -54,7 +54,12 @@ pub fn render_telemetry_bar(
 
     // Source badge (`LOCAL` / `SSH · host`)
     if config.style != TelemetryStyle::Minimal {
-        left = left.child(render_source_badge(&snapshot.source, config.style, view, theme));
+        left = left.child(render_source_badge(
+            &snapshot.source,
+            config.style,
+            view,
+            theme,
+        ));
     }
 
     match &snapshot.status {
@@ -159,9 +164,17 @@ pub fn render_telemetry_bar(
                 .justify_center()
                 .hover(move |s| s.bg(hover_bg))
                 .on_click(move |_, window, cx| {
-                    settings_sink(HostAction::OpenSettingsTab(TAB_TELEMETRY.to_string()), window, cx);
+                    settings_sink(
+                        HostAction::OpenSettingsTab(TAB_TELEMETRY.to_string()),
+                        window,
+                        cx,
+                    );
                 })
-                .child(render_icon(IconName::Sliders, ICON_SM - 2.0, theme.text_muted)),
+                .child(render_icon(
+                    IconName::Sliders,
+                    ICON_SM - 2.0,
+                    theme.text_muted,
+                )),
         );
 
     let mut bar = div()
@@ -259,11 +272,7 @@ pub fn render_status_bar_segments(
                 let pair = format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes);
                 if config.style == TelemetryStyle::Bars {
                     cluster = cluster.child(render_mini_bar_metric(
-                        mem_label,
-                        mem_pct,
-                        pair,
-                        mem_color,
-                        theme,
+                        mem_label, mem_pct, pair, mem_color, theme,
                     ));
                 } else {
                     cluster = cluster.child(
@@ -339,7 +348,12 @@ fn render_source_badge(
             } else {
                 ssh_tag.into_owned()
             };
-            (IconName::Server, label, theme.accent, theme.accent_subtle_bg)
+            (
+                IconName::Server,
+                label,
+                theme.accent,
+                theme.accent_subtle_bg,
+            )
         }
     };
 
@@ -539,7 +553,11 @@ fn append_minimal_metrics(
             parts.push(format!("{l1:.2} {l5:.2} {l15:.2}"));
         }
         if let Some(up) = snap.uptime_secs {
-            parts.push(format!("{} {}", view.t("telemetry.metric.up"), format_uptime(up)));
+            parts.push(format!(
+                "{} {}",
+                view.t("telemetry.metric.up"),
+                format_uptime(up)
+            ));
         }
     }
 
@@ -634,7 +652,13 @@ fn render_mini_bar_metric(
                 .rounded_full()
                 .overflow_hidden()
                 .bg(track_bg)
-                .child(div().h_full().w(relative(frac)).rounded_full().bg(bar_color)),
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(frac))
+                        .rounded_full()
+                        .bg(bar_color),
+                ),
         )
         .child(
             div()

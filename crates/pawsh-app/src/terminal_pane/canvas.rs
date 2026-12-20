@@ -37,8 +37,7 @@ use std::time::Instant;
 fn perf_log_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("PAWSH_PERF_LOG")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        std::env::var("PAWSH_PERF_LOG").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     })
 }
 
@@ -259,9 +258,8 @@ impl Element for TerminalCanvas {
         let grid_left = origin_x + padding;
         let grid_top = origin_y + padding;
 
-        let max_visible_rows = (((bounds_h - padding).max(0.0)) / metrics.line_height.max(1.0))
-            .ceil() as usize
-            + 1;
+        let max_visible_rows =
+            (((bounds_h - padding).max(0.0)) / metrics.line_height.max(1.0)).ceil() as usize + 1;
         let visible_rows = (self.snapshot.size.rows as usize)
             .min(self.snapshot.rows.len())
             .min(max_visible_rows);
@@ -425,14 +423,9 @@ impl Element for TerminalCanvas {
             // 0) Base terminal surface quad + optional background environment watermark (behind text!)
             window.paint_quad(fill(bounds, term_bg));
             if let Some(wm) = prepaint.watermark.take() {
-                let _ = wm.line.paint(
-                    wm.origin,
-                    wm.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+                let _ = wm
+                    .line
+                    .paint(wm.origin, wm.line_height, TextAlign::Left, None, window, cx);
             }
 
             // 1) Batched background quads across all visible rows first
@@ -473,10 +466,7 @@ impl Element for TerminalCanvas {
                             {
                                 let gx = grid_left + draw.col as f32 * metrics.cell_width;
                                 let _ = window.paint_glyph(
-                                    point(
-                                        px(gx),
-                                        row_y_px + baseline_offset_y + entry.y_offset,
-                                    ),
+                                    point(px(gx), row_y_px + baseline_offset_y + entry.y_offset),
                                     entry.font_id,
                                     entry.glyph_id,
                                     font_size_px,
@@ -487,8 +477,7 @@ impl Element for TerminalCanvas {
 
                         for dec in decorations {
                             let dx = grid_left + dec.start_col as f32 * metrics.cell_width;
-                            let dw =
-                                px((dec.end_col - dec.start_col) as f32 * metrics.cell_width);
+                            let dw = px((dec.end_col - dec.start_col) as f32 * metrics.cell_width);
                             match dec.kind {
                                 DecorationKind::Underline => {
                                     window.paint_underline(
@@ -572,14 +561,8 @@ impl Element for TerminalCanvas {
                         );
                     }
                     CursorGlyphPaint::Shaped { origin, line } => {
-                        let _ = line.paint(
-                            origin,
-                            line_height_px,
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
+                        let _ =
+                            line.paint(origin, line_height_px, TextAlign::Left, None, window, cx);
                     }
                 }
             }
@@ -759,7 +742,11 @@ fn build_scrollbar_quad(
     let thumb_y =
         Into::<f32>::into(bounds.origin.y) + track_pad + scroll_fraction * (track_h - thumb_h);
 
-    let thumb_w = if snapshot.display_offset > 0 { 6.0 } else { 4.0 };
+    let thumb_w = if snapshot.display_offset > 0 {
+        6.0
+    } else {
+        4.0
+    };
     let thumb_x = Into::<f32>::into(bounds.origin.x) + Into::<f32>::into(bounds.size.width)
         - thumb_w
         - 3.0

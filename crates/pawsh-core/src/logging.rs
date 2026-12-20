@@ -36,7 +36,9 @@ const BUFFER_POOL_MAX_CAP: usize = 8 * 1024;
 const BUFFER_INIT_CAP: usize = 256;
 
 /// Application log verbosity level (persisted in `config.toml` and hot-reloadable).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
     Error,
@@ -319,8 +321,10 @@ impl NonBlockingLogSink {
         }
         match self.tx.try_send(LogCommand::Write(buf)) {
             Ok(()) => true,
-            Err(TrySendError::Full(LogCommand::Write(returned)) |
-TrySendError::Disconnected(LogCommand::Write(returned))) => {
+            Err(
+                TrySendError::Full(LogCommand::Write(returned))
+                | TrySendError::Disconnected(LogCommand::Write(returned)),
+            ) => {
                 self.stats.records_dropped.fetch_add(1, Ordering::Relaxed);
                 self.pool.recycle(returned);
                 false
@@ -500,16 +504,21 @@ fn run_log_writer_thread(
     let write_record = |active: &mut Option<ActiveLogFile>, bytes: &[u8]| {
         let today = utc_date_tag(SystemTime::now());
         let needs_daily_roll = active.as_ref().is_some_and(|f| f.date_tag != today);
-        let needs_size_roll = active
-            .as_ref()
-            .is_some_and(|f| f.written_bytes > 0 && f.written_bytes + bytes.len() as u64 > max_bytes);
+        let needs_size_roll = active.as_ref().is_some_and(|f| {
+            f.written_bytes > 0 && f.written_bytes + bytes.len() as u64 > max_bytes
+        });
 
         if needs_daily_roll || needs_size_roll {
             if let Some(mut old) = active.take() {
                 let _ = old.writer.flush();
                 drop(old.writer);
                 if needs_size_roll && !needs_daily_roll {
-                    let _ = rotate_size_file(&config.dir, &config.file_prefix, &old.date_tag, &old.path);
+                    let _ = rotate_size_file(
+                        &config.dir,
+                        &config.file_prefix,
+                        &old.date_tag,
+                        &old.path,
+                    );
                 }
                 stats.rotations.fetch_add(1, Ordering::Relaxed);
             }
@@ -596,7 +605,12 @@ fn open_today_file(config: &LogRotationConfig) -> io::Result<ActiveLogFile> {
     })
 }
 
-fn rotate_size_file(dir: &Path, prefix: &str, date_tag: &str, active_path: &Path) -> io::Result<()> {
+fn rotate_size_file(
+    dir: &Path,
+    prefix: &str,
+    date_tag: &str,
+    active_path: &Path,
+) -> io::Result<()> {
     if !active_path.exists() {
         return Ok(());
     }
@@ -650,9 +664,7 @@ fn prune_old_log_files(dir: &Path, prefix: &str, max_files: usize) {
 /// Converts a [`SystemTime`] into a UTC `"YYYY-MM-DD"` date tag using Howard Hinnant's
 /// civil-from-days algorithm (zero external date/time crate dependencies).
 pub fn utc_date_tag(now: SystemTime) -> String {
-    let secs = now
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let days = (secs / 86_400) as i64;
     let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
@@ -707,7 +719,10 @@ mod tests {
         let snap = guard.stats().snapshot();
         assert_eq!(snap.records_written, 80);
         assert_eq!(snap.records_dropped, 0);
-        assert!(snap.rotations >= 2, "expected multiple rotations, got {snap:?}");
+        assert!(
+            snap.rotations >= 2,
+            "expected multiple rotations, got {snap:?}"
+        );
 
         let files: Vec<String> = fs::read_dir(dir.path())
             .unwrap()

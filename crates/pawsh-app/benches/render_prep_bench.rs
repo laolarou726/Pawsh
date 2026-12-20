@@ -250,11 +250,7 @@ fn build_truecolor_row(
         let b = (((c + row_idx + seed) * 19) & 0xFF) as u8;
         *cell = CompactCell {
             ch,
-            fg: PackedColor::from(ColorSpec::Rgb(RgbColor::new(
-                255 - r / 2,
-                255 - g / 2,
-                200,
-            ))),
+            fg: PackedColor::from(ColorSpec::Rgb(RgbColor::new(255 - r / 2, 255 - g / 2, 200))),
             bg: PackedColor::from(ColorSpec::Rgb(RgbColor::new(r / 2, g / 2, b / 2))),
             flags: if c % 11 == 0 {
                 CellFlags::UNDERLINE
@@ -376,9 +372,7 @@ fn build_snapshot(kind: WorkloadKind, cols: usize, rows: usize, gen_base: u64) -
     let mut snap_rows = Vec::with_capacity(rows);
     for r in 0..rows {
         let row = match kind {
-            WorkloadKind::HeavyTruecolorBg => {
-                build_truecolor_row(cols, r, 0, gen_base + r as u64)
-            }
+            WorkloadKind::HeavyTruecolorBg => build_truecolor_row(cols, r, 0, gen_base + r as u64),
             WorkloadKind::DenseCjkEmojiIcons => {
                 build_cjk_emoji_icon_row(cols, r, 0, gen_base + r as u64)
             }
@@ -501,7 +495,11 @@ fn step_workload_snapshot(
             if rows > 1 {
                 next_rows.extend(base.rows[1..].iter().cloned());
             }
-            next_rows.push(build_ascii_row(cols, 50_000 + tick as usize, 400_000 + tick));
+            next_rows.push(build_ascii_row(
+                cols,
+                50_000 + tick as usize,
+                400_000 + tick,
+            ));
             TerminalSnapshot {
                 rows: next_rows.into(),
                 generation: base.generation + tick,
@@ -552,21 +550,25 @@ fn bench_canvas_prep(c: &mut Criterion) {
     let theme = ResolvedTheme::core_default();
 
     // Emit allocation & shaping telemetry table once per run for before/after comparison.
-    eprintln!(
-        "\n=== Canvas Prep Allocation & Work Report (Optimized Two-Tier Cache) ==="
-    );
+    eprintln!("\n=== Canvas Prep Allocation & Work Report (Optimized Two-Tier Cache) ===");
     eprintln!(
         "{:<24} {:<10} {:>10} {:>12} {:>8} {:>11} {:>9} {:>9}",
-        "workload", "layout", "allocs/fr", "bytes/fr", "bg_quads", "shape_calls", "text_runs", "cache_hit"
+        "workload",
+        "layout",
+        "allocs/fr",
+        "bytes/fr",
+        "bg_quads",
+        "shape_calls",
+        "text_runs",
+        "cache_hit"
     );
     for kind in WORKLOADS {
         for layout in LAYOUTS {
             let base_snaps: Vec<TerminalSnapshot> = (0..layout.panes)
                 .map(|p| build_snapshot(kind, layout.cols, layout.rows, 1 + (p as u64) * 1000))
                 .collect();
-            let mut panes: Vec<HeadlessPanePrep> = (0..layout.panes)
-                .map(|_| HeadlessPanePrep::new())
-                .collect();
+            let mut panes: Vec<HeadlessPanePrep> =
+                (0..layout.panes).map(|_| HeadlessPanePrep::new()).collect();
             // Warm frame 0 so steady-state cache behavior is measured cleanly.
             let _ = prepare_multi_pane(&mut panes, &base_snaps, &theme);
 
@@ -600,9 +602,8 @@ fn bench_canvas_prep(c: &mut Criterion) {
                 .map(|p| build_snapshot(kind, layout.cols, layout.rows, 1 + (p as u64) * 1000))
                 .collect();
 
-            let mut panes: Vec<HeadlessPanePrep> = (0..layout.panes)
-                .map(|_| HeadlessPanePrep::new())
-                .collect();
+            let mut panes: Vec<HeadlessPanePrep> =
+                (0..layout.panes).map(|_| HeadlessPanePrep::new()).collect();
             let _ = prepare_multi_pane(&mut panes, &rolling_snaps, &theme);
             let mut tick: u64 = 1;
 
@@ -745,12 +746,7 @@ impl RowHighlighter for BenchLogHighlighter {
         true
     }
 
-    fn highlight_row(
-        &self,
-        row_text: &str,
-        col_map: Option<&[u16]>,
-        out: &mut Vec<HighlightSpan>,
-    ) {
+    fn highlight_row(&self, row_text: &str, col_map: Option<&[u16]>, out: &mut Vec<HighlightSpan>) {
         for (prio, (needle, style)) in self.rules.iter().enumerate() {
             let mut offset = 0usize;
             while let Some(rel) = row_text[offset..].find(needle) {

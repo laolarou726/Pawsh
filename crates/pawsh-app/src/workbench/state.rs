@@ -337,7 +337,8 @@ impl CoreState {
                     }
                     let title = self
                         .sessions
-                        .get(&session_id).map_or_else(|| "Shell".to_string(), |m| m.title.clone());
+                        .get(&session_id)
+                        .map_or_else(|| "Shell".to_string(), |m| m.title.clone());
                     next_tabs.push(WorkspaceTab::single_pane(title, pane_id, session_id));
                 }
             } else {
@@ -480,16 +481,21 @@ mod tests {
         let p3 = PaneId::new();
         let s3 = SessionId::new();
 
-        state
-            .sessions
-            .insert(s2, CoreSessionMeta::new(s2, SessionTarget::local_default(), TerminalSize::default()));
-        state
-            .sessions
-            .insert(s3, CoreSessionMeta::new(s3, SessionTarget::local_default(), TerminalSize::default()));
+        state.sessions.insert(
+            s2,
+            CoreSessionMeta::new(s2, SessionTarget::local_default(), TerminalSize::default()),
+        );
+        state.sessions.insert(
+            s3,
+            CoreSessionMeta::new(s3, SessionTarget::local_default(), TerminalSize::default()),
+        );
 
         {
             let tab = state.active_tab_mut().unwrap();
-            assert!(tab.layout.split_pane(p1, SplitDirection::Horizontal, p2, s2));
+            assert!(
+                tab.layout
+                    .split_pane(p1, SplitDirection::Horizontal, p2, s2)
+            );
             assert!(tab.layout.split_pane(p2, SplitDirection::Vertical, p3, s3));
             tab.focused_pane = p2;
             assert_eq!(tab.layout.pane_count(), 3);

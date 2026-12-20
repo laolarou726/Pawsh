@@ -26,7 +26,9 @@ const SLEEP_JUMP_THRESHOLD: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemResumeEvent {
     /// OS resumed from sleep, Modern Standby, or hibernation.
-    SystemWake { sleep_duration_hint: Option<Duration> },
+    SystemWake {
+        sleep_duration_hint: Option<Duration>,
+    },
     /// Active network interface, IP address, VPN tunnel, or route changed.
     NetworkChanged,
 }
@@ -228,7 +230,10 @@ mod windows_watcher {
             )
         };
         if pwr_err != WIN32_ERROR(0) {
-            tracing::debug!(code = pwr_err.0, "PowerRegisterSuspendResumeNotification failed");
+            tracing::debug!(
+                code = pwr_err.0,
+                "PowerRegisterSuspendResumeNotification failed"
+            );
             // Reclaim allocations on registration failure.
             unsafe {
                 let _ = Box::from_raw(params_ptr);
@@ -485,7 +490,7 @@ mod linux_watcher {
                 if libc::bind(
                     fd,
                     (&addr as *const libc::sockaddr_nl).cast::<libc::sockaddr>(),
-                    std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+                    size_of::<libc::sockaddr_nl>() as libc::socklen_t,
                 ) < 0
                 {
                     tracing::debug!("failed to bind AF_NETLINK route socket");

@@ -29,8 +29,8 @@ pub use color::{
 pub use environment::EnvironmentVisualStyle;
 pub use highlight::{HighlightSpan, HighlightStyle, RowHighlighter};
 pub use i18n::{
-    CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, I18nError, I18nRegistry, I18nSnapshot,
-    Locale, TranslationBundle, current_locale, global_i18n, global_i18n_arc, interpolate_template,
+    CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, I18nError, I18nRegistry, I18nSnapshot, Locale,
+    TranslationBundle, current_locale, global_i18n, global_i18n_arc, interpolate_template,
     set_global_locale, t, t_args, t_static,
 };
 pub use id::{PaneId, PluginId, SessionId, TabId, WindowId};

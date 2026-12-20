@@ -343,6 +343,9 @@ mod tests {
         let ev = TransportPluginEvent::new("ssh", sid, "ssh.host_key", "SHA256:abc".to_string());
         assert_eq!(ev.transport_id, "ssh");
         assert_eq!(ev.session_id, sid);
-        assert_eq!(ev.downcast_ref::<String>().map(String::as_str), Some("SHA256:abc"));
+        assert_eq!(
+            ev.downcast_ref::<String>().map(String::as_str),
+            Some("SHA256:abc")
+        );
     }
 }

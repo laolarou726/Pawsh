@@ -29,8 +29,8 @@ pub use system_accent::{
     parse_windows_argb_colorization, spawn_system_accent_watcher,
 };
 pub use theme_runtime::{
-    GlassTokens, ResolvedTheme, accent_foreground_rgb, resolve_color_tag, rgb_to_gpui,
-    rgb_to_hsla, status_dot_color, status_label, status_label_i18n,
+    GlassTokens, ResolvedTheme, accent_foreground_rgb, resolve_color_tag, rgb_to_gpui, rgb_to_hsla,
+    status_dot_color, status_label, status_label_i18n,
 };
 pub use widgets::{
     SliderPickHandler, WhenExt, continuous_fill_slider, continuous_gradient_slider,

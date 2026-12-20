@@ -12,7 +12,10 @@ const BENCH_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     "bench",
     Locale::En,
     &[
-        ("greeting", "Hello, {user}! You have {count} active sessions."),
+        (
+            "greeting",
+            "Hello, {user}! You have {count} active sessions.",
+        ),
         ("only_en", "Fallback English label"),
         ("status.ok", "Connected"),
     ],

@@ -434,10 +434,12 @@ impl ThemesSharedState {
         self.use_system_accent = cfg.use_system_accent;
         self.light_theme_id = self
             .registry
-            .find_flexible(&cfg.light_theme_id).map_or_else(|| DEFAULT_LIGHT_THEME_ID.to_string(), |t| t.id.clone());
+            .find_flexible(&cfg.light_theme_id)
+            .map_or_else(|| DEFAULT_LIGHT_THEME_ID.to_string(), |t| t.id.clone());
         self.dark_theme_id = self
             .registry
-            .find_flexible(&cfg.dark_theme_id).map_or_else(|| DEFAULT_DARK_THEME_ID.to_string(), |t| t.id.clone());
+            .find_flexible(&cfg.dark_theme_id)
+            .map_or_else(|| DEFAULT_DARK_THEME_ID.to_string(), |t| t.id.clone());
 
         let target_id = self
             .cli_theme_override
@@ -581,10 +583,7 @@ impl ThemesSharedState {
             return None;
         }
         let current_id = self.effective_theme_id().to_string();
-        let cur = ordered
-            .iter()
-            .position(|id| id == &current_id)
-            .unwrap_or(0);
+        let cur = ordered.iter().position(|id| id == &current_id).unwrap_or(0);
         let len = ordered.len() as isize;
         let next_idx = (cur as isize + delta).rem_euclid(len) as usize;
         let next_id = &ordered[next_idx];
@@ -756,8 +755,7 @@ impl ThemesUiState {
                 color,
             };
         }
-        self.hex_invalid =
-            self.hex_input.len() > 1 && parse_hex_lenient(&self.hex_input).is_none();
+        self.hex_invalid = self.hex_input.len() > 1 && parse_hex_lenient(&self.hex_input).is_none();
         HexInputOutcome::UpdatedUi
     }
 

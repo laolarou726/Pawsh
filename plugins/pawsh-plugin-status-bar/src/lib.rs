@@ -64,7 +64,9 @@ impl StatusBarConfig {
 pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
     let visible = Arc::new(AtomicBool::new(true));
     (
-        Box::new(StatusBarPlugin::with_shared_visibility(Arc::clone(&visible))),
+        Box::new(StatusBarPlugin::with_shared_visibility(Arc::clone(
+            &visible,
+        ))),
         Box::new(StatusBarUiPlugin::with_shared_visibility(visible)),
     )
 }
@@ -243,7 +245,12 @@ impl UiPlugin for StatusBarUiPlugin {
         if !self.is_visible() {
             return None;
         }
-        Some(bar::render_status_bar(view, left_segments, right_segments, sink))
+        Some(bar::render_status_bar(
+            view,
+            left_segments,
+            right_segments,
+            sink,
+        ))
     }
 }
 
@@ -256,7 +263,10 @@ mod tests {
 
     #[test]
     fn config_roundtrips_and_defaults_to_visible() {
-        assert_eq!(StatusBarConfig::from_toml(None), StatusBarConfig { visible: true });
+        assert_eq!(
+            StatusBarConfig::from_toml(None),
+            StatusBarConfig { visible: true }
+        );
 
         let hidden = StatusBarConfig { visible: false };
         let val = hidden.to_toml_value();
@@ -314,7 +324,10 @@ mod tests {
         let mut host = PluginHost::new();
         let id = host.register(domain).expect("register status bar");
 
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         assert!(
             host.commands()
@@ -338,7 +351,10 @@ mod tests {
 
         let mut host = PluginHost::new();
         let id = host.register(Box::new(domain)).expect("register");
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         assert!(ui.is_visible());
 
@@ -370,16 +386,10 @@ mod tests {
 
     #[test]
     fn i18n_bundles_register_and_have_en_zh_parity() {
-        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
-        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
+        let en_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys, zh_keys);
 
         let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN

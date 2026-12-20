@@ -251,7 +251,10 @@ fn print_snapshot_alloc_report() {
         let mut engine = populate_engine_grid(size, 10_000, size.rows as usize + 100);
         // Prime initial snapshot so damage tracking starts from clean baseline.
         black_box(engine.sync_snapshot());
-        let update = format!("\x1b[{};1H\x1b[2Kuser@pawsh ~/src $ tick 00000001", size.rows);
+        let update = format!(
+            "\x1b[{};1H\x1b[2Kuser@pawsh ~/src $ tick 00000001",
+            size.rows
+        );
         engine.process_bytes(update.as_bytes());
         let (snap, allocs, bytes) = measure_allocs(|| engine.sync_snapshot());
         black_box(snap);
@@ -569,7 +572,11 @@ fn gen_osc133_semantic_stream(block_count: usize) -> Vec<u8> {
     let mut out = String::with_capacity(block_count * 256);
     for i in 0..block_count {
         if i % 20 == 0 {
-            let _ = write!(out, "\x1b]7;file://devbox/home/user/project_{:03}\x07", i / 20);
+            let _ = write!(
+                out,
+                "\x1b]7;file://devbox/home/user/project_{:03}\x07",
+                i / 20
+            );
         }
         let exit_code = i32::from(i % 17 == 0);
         let _ = write!(
@@ -650,15 +657,21 @@ fn bench_suite_osc133(c: &mut Criterion) {
         }
         black_box(engine.sync_snapshot());
 
-        group.bench_function(BenchmarkId::new("collapse_expand_snapshot", "200x60"), |b| {
-            b.iter(|| {
-                engine.toggle_block_collapsed(black_box(toggle_id));
-                let collapsed_snap = black_box(engine.sync_snapshot());
-                engine.toggle_block_collapsed(black_box(toggle_id));
-                let expanded_snap = black_box(engine.sync_snapshot());
-                black_box((collapsed_snap.visible_blocks.len(), expanded_snap.visible_blocks.len()))
-            });
-        });
+        group.bench_function(
+            BenchmarkId::new("collapse_expand_snapshot", "200x60"),
+            |b| {
+                b.iter(|| {
+                    engine.toggle_block_collapsed(black_box(toggle_id));
+                    let collapsed_snap = black_box(engine.sync_snapshot());
+                    engine.toggle_block_collapsed(black_box(toggle_id));
+                    let expanded_snap = black_box(engine.sync_snapshot());
+                    black_box((
+                        collapsed_snap.visible_blocks.len(),
+                        expanded_snap.visible_blocks.len(),
+                    ))
+                });
+            },
+        );
     }
 
     group.finish();

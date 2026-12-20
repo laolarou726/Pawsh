@@ -230,7 +230,10 @@ where
     );
     if let Some((user, pass)) = credentials {
         let token = base64_encode(format!("{user}:{pass}").as_bytes());
-        let _ = std::fmt::Write::write_fmt(&mut req, format_args!("Proxy-Authorization: Basic {token}\r\n"));
+        let _ = std::fmt::Write::write_fmt(
+            &mut req,
+            format_args!("Proxy-Authorization: Basic {token}\r\n"),
+        );
     }
     req.push_str("\r\n");
 
@@ -268,7 +271,9 @@ where
     let leftover = buf[header_end + 4..].to_vec();
 
     let header_str = std::str::from_utf8(header_bytes).map_err(|_| {
-        TransportError::ConnectionFailed("HTTP CONNECT proxy returned non-UTF-8 headers".to_string())
+        TransportError::ConnectionFailed(
+            "HTTP CONNECT proxy returned non-UTF-8 headers".to_string(),
+        )
     })?;
     let status_line = header_str.lines().next().unwrap_or("");
     let mut parts = status_line.split_whitespace();
@@ -505,9 +510,10 @@ mod tests {
                 .unwrap();
         });
 
-        let mut stream = handshake_http_connect(client, "target.internal", 22, Some(("user", "pass")))
-            .await
-            .unwrap();
+        let mut stream =
+            handshake_http_connect(client, "target.internal", 22, Some(("user", "pass")))
+                .await
+                .unwrap();
         let mut banner = [0u8; 21];
         stream.read_exact(&mut banner).await.unwrap();
         assert_eq!(&banner, b"SSH-2.0-OpenSSH_9.6\r\n");

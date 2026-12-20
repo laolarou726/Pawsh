@@ -429,11 +429,10 @@ pub fn render_command_palette_modal_with_scroll(
                 cx,
             );
         })
-        .child(view.motion.wrap_modal_enter(
-            "command-palette-card-enter",
-            view.reduce_motion,
-            card,
-        ))
+        .child(
+            view.motion
+                .wrap_modal_enter("command-palette-card-enter", view.reduce_motion, card),
+        )
         .into_any_element()
 }
 

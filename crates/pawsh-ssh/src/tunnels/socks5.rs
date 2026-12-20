@@ -41,10 +41,9 @@ where
 {
     // 1. Greeting: VER | NMETHODS | METHODS...
     let mut header = [0u8; 2];
-    stream
-        .read_exact(&mut header)
-        .await
-        .map_err(|e| TransportError::ConnectionFailed(format!("SOCKS5 greeting read failed: {e}")))?;
+    stream.read_exact(&mut header).await.map_err(|e| {
+        TransportError::ConnectionFailed(format!("SOCKS5 greeting read failed: {e}"))
+    })?;
     if header[0] != SOCKS5_VERSION {
         return Err(TransportError::ConnectionFailed(format!(
             "unsupported SOCKS version: {}",
@@ -53,19 +52,22 @@ where
     }
     let nmethods = header[1] as usize;
     if nmethods == 0 {
-        let _ = stream.write_all(&[SOCKS5_VERSION, AUTH_NO_ACCEPTABLE]).await;
+        let _ = stream
+            .write_all(&[SOCKS5_VERSION, AUTH_NO_ACCEPTABLE])
+            .await;
         return Err(TransportError::ConnectionFailed(
             "SOCKS5 client offered zero authentication methods".to_string(),
         ));
     }
     let mut methods = vec![0u8; nmethods];
-    stream
-        .read_exact(&mut methods)
-        .await
-        .map_err(|e| TransportError::ConnectionFailed(format!("SOCKS5 methods read failed: {e}")))?;
+    stream.read_exact(&mut methods).await.map_err(|e| {
+        TransportError::ConnectionFailed(format!("SOCKS5 methods read failed: {e}"))
+    })?;
 
     if !methods.contains(&AUTH_NO_AUTH) {
-        let _ = stream.write_all(&[SOCKS5_VERSION, AUTH_NO_ACCEPTABLE]).await;
+        let _ = stream
+            .write_all(&[SOCKS5_VERSION, AUTH_NO_ACCEPTABLE])
+            .await;
         return Err(TransportError::ConnectionFailed(
             "SOCKS5 client does not accept NO_AUTH (0x00)".to_string(),
         ));
@@ -74,15 +76,16 @@ where
     stream
         .write_all(&[SOCKS5_VERSION, AUTH_NO_AUTH])
         .await
-        .map_err(|e| TransportError::ConnectionFailed(format!("SOCKS5 method reply failed: {e}")))?;
+        .map_err(|e| {
+            TransportError::ConnectionFailed(format!("SOCKS5 method reply failed: {e}"))
+        })?;
     stream.flush().await.map_err(TransportError::Io)?;
 
     // 2. Request: VER | CMD | RSV | ATYP | DST.ADDR | DST.PORT
     let mut req_head = [0u8; 4];
-    stream
-        .read_exact(&mut req_head)
-        .await
-        .map_err(|e| TransportError::ConnectionFailed(format!("SOCKS5 request read failed: {e}")))?;
+    stream.read_exact(&mut req_head).await.map_err(|e| {
+        TransportError::ConnectionFailed(format!("SOCKS5 request read failed: {e}"))
+    })?;
     if req_head[0] != SOCKS5_VERSION {
         let _ = send_socks5_reply(stream, REP_GENERAL_FAILURE).await;
         return Err(TransportError::ConnectionFailed(format!(
@@ -220,6 +223,9 @@ mod tests {
         let mut reply = [0u8; 10];
         client.read_exact(&mut reply).await.unwrap();
         assert_eq!(reply[1], REP_COMMAND_NOT_SUPPORTED);
-        assert!(matches!(srv.await.unwrap(), Err(TransportError::Unsupported(_))));
+        assert!(matches!(
+            srv.await.unwrap(),
+            Err(TransportError::Unsupported(_))
+        ));
     }
 }

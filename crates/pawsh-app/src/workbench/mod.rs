@@ -29,8 +29,8 @@ use crate::workspace_hub::{AppSharedContext, WindowSessionEntry, WorkspaceHubSta
 use actions::{
     OpenProfile1, OpenProfile2, OpenProfile3, OpenProfile4, OpenProfile5, OpenProfile6,
     OpenProfile7, OpenProfile8, OpenProfile9, SelectTab1, SelectTab2, SelectTab3, SelectTab4,
-    SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9,
-    register_core_commands, sync_keybindings, sync_local_profile_commands,
+    SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9, register_core_commands,
+    sync_keybindings, sync_local_profile_commands,
 };
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
@@ -131,9 +131,7 @@ impl PawshWorkbench {
             } else {
                 let (mgr, rx) =
                     SessionManager::new().expect("failed to initialize Pawsh Tokio I/O runtime");
-                let log_dir = config
-                    .logging
-                    .effective_log_dir(config_store.root_dir());
+                let log_dir = config.logging.effective_log_dir(config_store.root_dir());
                 (
                     mgr,
                     rx,
@@ -480,7 +478,10 @@ impl PawshWorkbench {
         self.resolve_env_style_for_target(&meta.target)
     }
 
-    fn resolve_env_style_for_target(&self, target: &SessionTarget) -> Option<EnvironmentVisualStyle> {
+    fn resolve_env_style_for_target(
+        &self,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
         self.ui_extensions
             .resolve_environment_style(target)
             .map(|s| s.clamped())
@@ -795,7 +796,12 @@ impl PawshWorkbench {
         self.sync_all_pane_focus_and_visibility(cx);
 
         let mut follow = VecDeque::new();
-        self.broadcast_host_event(&HostEvent::ActiveTabChanged(tab_id), &mut follow, window, cx);
+        self.broadcast_host_event(
+            &HostEvent::ActiveTabChanged(tab_id),
+            &mut follow,
+            window,
+            cx,
+        );
         if !follow.is_empty() {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
@@ -1179,11 +1185,12 @@ impl PawshWorkbench {
         });
 
         let overlay_wb = cx.weak_entity();
-        let on_overlay_sync: Option<OverlaySyncCallback> = Some(Rc::new(move |cx: &mut gpui::App| {
-            let _ = overlay_wb.update(cx, |_wb, cx| {
-                cx.notify();
-            });
-        }));
+        let on_overlay_sync: Option<OverlaySyncCallback> =
+            Some(Rc::new(move |cx: &mut gpui::App| {
+                let _ = overlay_wb.update(cx, |_wb, cx| {
+                    cx.notify();
+                });
+            }));
 
         let pane_entity = cx.new(|cx| {
             let mut pane = TerminalPaneView::new(
@@ -1281,10 +1288,7 @@ impl PawshWorkbench {
     ) {
         let session_id = SessionId::new();
         let pane_id = PaneId::new();
-        let initial_size = self
-            .state
-            .active_session_meta()
-            .map_or_default(|m| m.size);
+        let initial_size = self.state.active_session_meta().map_or_default(|m| m.size);
 
         let meta = CoreSessionMeta::new(session_id, target.clone(), initial_size);
         let tab = WorkspaceTab::single_pane(meta.title.clone(), pane_id, session_id);
@@ -1309,7 +1313,12 @@ impl PawshWorkbench {
         self.sync_all_pane_focus_and_visibility(cx);
 
         let mut follow = VecDeque::new();
-        self.broadcast_host_event(&HostEvent::ActiveTabChanged(tab_id), &mut follow, window, cx);
+        self.broadcast_host_event(
+            &HostEvent::ActiveTabChanged(tab_id),
+            &mut follow,
+            window,
+            cx,
+        );
         if !follow.is_empty() {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
@@ -1434,12 +1443,7 @@ impl PawshWorkbench {
         cx.notify();
     }
 
-    pub fn close_tab_by_id(
-        &mut self,
-        tab_id: TabId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn close_tab_by_id(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(idx) = self.state.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
@@ -1490,12 +1494,7 @@ impl PawshWorkbench {
         cx.notify();
     }
 
-    pub fn select_tab_by_id(
-        &mut self,
-        tab_id: TabId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn select_tab_by_id(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.active_tab == tab_id || !self.state.tabs.iter().any(|t| t.id == tab_id) {
             return;
         }
@@ -1505,7 +1504,12 @@ impl PawshWorkbench {
         self.sync_all_pane_focus_and_visibility(cx);
 
         let mut follow = VecDeque::new();
-        self.broadcast_host_event(&HostEvent::ActiveTabChanged(tab_id), &mut follow, window, cx);
+        self.broadcast_host_event(
+            &HostEvent::ActiveTabChanged(tab_id),
+            &mut follow,
+            window,
+            cx,
+        );
         if !follow.is_empty() {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
@@ -1860,9 +1864,11 @@ impl Render for PawshWorkbench {
 
         // 2. Active Plugin Left Sidebars & Right Drawers (0 work when none active)
         let sidebars = self.ui_extensions.render_sidebars(&view, window, &sink);
-        let right_drawers = self.ui_extensions.render_right_drawers(&view, window, &sink);
-        let drawer_animating = sidebars.iter().any(|s| s.is_animating)
-            || right_drawers.iter().any(|d| d.is_animating);
+        let right_drawers = self
+            .ui_extensions
+            .render_right_drawers(&view, window, &sink);
+        let drawer_animating =
+            sidebars.iter().any(|s| s.is_animating) || right_drawers.iter().any(|d| d.is_animating);
         for pane in self.pane_views.values() {
             pane.update(cx, |p, _cx| p.set_sidebar_animating(drawer_animating));
         }
@@ -1883,57 +1889,58 @@ impl Render for PawshWorkbench {
         let sessions_meta = &self.state.sessions;
         let ui_ext_ref = &self.ui_extensions;
 
-        let render_leaf_with_overlays = |pane_id: PaneId, session_id: SessionId, focused: bool| -> AnyElement {
-            let Some(pane_entity) = pane_views.get(&pane_id) else {
-                return div().size_full().bg(term_bg).into_any_element();
-            };
-
-            if !has_pane_overlays {
-                return pane_entity.clone().into_any_element();
-            }
-
-            let pane_ref = pane_entity.read(cx);
-            let snap = pane_ref.snapshot().clone();
-            let bounds = pane_ref.bounds();
-            let cursor_rect = pane_ref.cursor_rect();
-            let metrics = pane_ref.cell_metrics();
-            let is_file_drag_over = pane_ref.is_file_drag_over();
-
-            let overlays = if let Some(meta) = sessions_meta.get(&session_id) {
-                let pane_env = ui_ext_ref
-                    .resolve_environment_style(&meta.target)
-                    .map(|s| s.clamped());
-                let overlay_ctx = PaneOverlayContext {
-                    pane_id,
-                    session_id,
-                    target: &meta.target,
-                    pane_bounds: bounds,
-                    cursor_rect,
-                    cell_width: metrics.cell_width,
-                    line_height: metrics.line_height,
-                    padding,
-                    visible_blocks: &snap.visible_blocks,
-                    is_focused: focused,
-                    is_file_drag_over,
-                    active_env_style: pane_env.as_ref(),
+        let render_leaf_with_overlays =
+            |pane_id: PaneId, session_id: SessionId, focused: bool| -> AnyElement {
+                let Some(pane_entity) = pane_views.get(&pane_id) else {
+                    return div().size_full().bg(term_bg).into_any_element();
                 };
-                ui_ext_ref.render_pane_overlay(&overlay_ctx, &view, &sink)
-            } else {
-                Vec::new()
+
+                if !has_pane_overlays {
+                    return pane_entity.clone().into_any_element();
+                }
+
+                let pane_ref = pane_entity.read(cx);
+                let snap = pane_ref.snapshot().clone();
+                let bounds = pane_ref.bounds();
+                let cursor_rect = pane_ref.cursor_rect();
+                let metrics = pane_ref.cell_metrics();
+                let is_file_drag_over = pane_ref.is_file_drag_over();
+
+                let overlays = if let Some(meta) = sessions_meta.get(&session_id) {
+                    let pane_env = ui_ext_ref
+                        .resolve_environment_style(&meta.target)
+                        .map(|s| s.clamped());
+                    let overlay_ctx = PaneOverlayContext {
+                        pane_id,
+                        session_id,
+                        target: &meta.target,
+                        pane_bounds: bounds,
+                        cursor_rect,
+                        cell_width: metrics.cell_width,
+                        line_height: metrics.line_height,
+                        padding,
+                        visible_blocks: &snap.visible_blocks,
+                        is_focused: focused,
+                        is_file_drag_over,
+                        active_env_style: pane_env.as_ref(),
+                    };
+                    ui_ext_ref.render_pane_overlay(&overlay_ctx, &view, &sink)
+                } else {
+                    Vec::new()
+                };
+
+                if overlays.is_empty() {
+                    return pane_entity.clone().into_any_element();
+                }
+
+                div()
+                    .size_full()
+                    .relative()
+                    .overflow_hidden()
+                    .child(pane_entity.clone())
+                    .children(overlays)
+                    .into_any_element()
             };
-
-            if overlays.is_empty() {
-                return pane_entity.clone().into_any_element();
-            }
-
-            div()
-                .size_full()
-                .relative()
-                .overflow_hidden()
-                .child(pane_entity.clone())
-                .children(overlays)
-                .into_any_element()
-        };
 
         let workspace_area: AnyElement = if let Some(active_tab) = self.state.active_tab_ref() {
             if let Some(pv) = &active_tab.plugin_view {
@@ -1969,7 +1976,9 @@ impl Render for PawshWorkbench {
 
                 if let Some(el) = layout_el {
                     el
-                } else if let Some(sid) = active_tab.layout.session_for_pane(active_tab.focused_pane) {
+                } else if let Some(sid) =
+                    active_tab.layout.session_for_pane(active_tab.focused_pane)
+                {
                     div()
                         .size_full()
                         .flex_1()
@@ -2063,13 +2072,8 @@ impl Render for PawshWorkbench {
             .relative();
 
         for bar in top_terminal_bars {
-            center_col = center_col.child(
-                div()
-                    .w_full()
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .child(bar),
-            );
+            center_col =
+                center_col.child(div().w_full().flex_shrink_0().overflow_hidden().child(bar));
         }
 
         let mut viewport_box = div()
@@ -2219,28 +2223,64 @@ impl Render for PawshWorkbench {
             .on_action(cx.listener(Self::act_quit))
             .on_action(cx.listener(Self::act_new_local_tab))
             .on_action(cx.listener(Self::act_toggle_local_profiles))
-            .on_action(cx.listener(|this, _: &OpenProfile1, w, cx| this.act_open_profile_index(0, w, cx)))
-            .on_action(cx.listener(|this, _: &OpenProfile2, w, cx| this.act_open_profile_index(1, w, cx)))
-            .on_action(cx.listener(|this, _: &OpenProfile3, w, cx| this.act_open_profile_index(2, w, cx)))
-            .on_action(cx.listener(|this, _: &OpenProfile4, w, cx| this.act_open_profile_index(3, w, cx)))
-            .on_action(cx.listener(|this, _: &OpenProfile5, w, cx| this.act_open_profile_index(4, w, cx)))
-            .on_action(cx.listener(|this, _: &OpenProfile6, w, cx| this.act_open_profile_index(5, w, cx)))
-            .on_action(cx.listener(|this, _: &OpenProfile7, w, cx| this.act_open_profile_index(6, w, cx)))
-            .on_action(cx.listener(|this, _: &OpenProfile8, w, cx| this.act_open_profile_index(7, w, cx)))
-            .on_action(cx.listener(|this, _: &OpenProfile9, w, cx| this.act_open_profile_index(8, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenProfile1, w, cx| this.act_open_profile_index(0, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenProfile2, w, cx| this.act_open_profile_index(1, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenProfile3, w, cx| this.act_open_profile_index(2, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenProfile4, w, cx| this.act_open_profile_index(3, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenProfile5, w, cx| this.act_open_profile_index(4, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenProfile6, w, cx| this.act_open_profile_index(5, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenProfile7, w, cx| this.act_open_profile_index(6, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenProfile8, w, cx| this.act_open_profile_index(7, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenProfile9, w, cx| this.act_open_profile_index(8, w, cx)),
+            )
             .on_action(cx.listener(Self::act_new_window))
             .on_action(cx.listener(Self::act_close_tab))
             .on_action(cx.listener(Self::act_next_tab))
             .on_action(cx.listener(Self::act_prev_tab))
-            .on_action(cx.listener(|this, _: &SelectTab1, w, cx| this.act_select_tab_index(0, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab2, w, cx| this.act_select_tab_index(1, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab3, w, cx| this.act_select_tab_index(2, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab4, w, cx| this.act_select_tab_index(3, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab5, w, cx| this.act_select_tab_index(4, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab6, w, cx| this.act_select_tab_index(5, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab7, w, cx| this.act_select_tab_index(6, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab8, w, cx| this.act_select_tab_index(7, w, cx)))
-            .on_action(cx.listener(|this, _: &SelectTab9, w, cx| this.act_select_tab_index(8, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectTab1, w, cx| this.act_select_tab_index(0, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab2, w, cx| this.act_select_tab_index(1, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab3, w, cx| this.act_select_tab_index(2, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab4, w, cx| this.act_select_tab_index(3, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab5, w, cx| this.act_select_tab_index(4, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab6, w, cx| this.act_select_tab_index(5, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab7, w, cx| this.act_select_tab_index(6, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab8, w, cx| this.act_select_tab_index(7, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectTab9, w, cx| this.act_select_tab_index(8, w, cx)),
+            )
             .on_action(cx.listener(Self::act_toggle_settings))
             .on_action(cx.listener(Self::act_font_zoom_in))
             .on_action(cx.listener(Self::act_font_zoom_out))
@@ -2269,7 +2309,15 @@ impl Render for PawshWorkbench {
             let bw = px(env_style.border_width_px);
             let border_color = rgb_to_hsla(border_rgb, 0.78);
             root = root
-                .child(div().absolute().top_0().left_0().right_0().h(bw).bg(border_color))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(bw)
+                        .bg(border_color),
+                )
                 .child(
                     div()
                         .absolute()
@@ -2279,8 +2327,24 @@ impl Render for PawshWorkbench {
                         .h(bw)
                         .bg(border_color),
                 )
-                .child(div().absolute().top_0().bottom_0().left_0().w(bw).bg(border_color))
-                .child(div().absolute().top_0().bottom_0().right_0().w(bw).bg(border_color));
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(bw)
+                        .bg(border_color),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(bw)
+                        .bg(border_color),
+                );
         }
 
         if let Some(modal) = settings_modal {

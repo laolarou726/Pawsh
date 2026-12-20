@@ -383,11 +383,9 @@ pub fn default_preset_rules() -> Vec<HighlightRule> {
 /// Returns `true` if every rule in `group` is currently present and enabled in `rules`.
 pub fn is_preset_group_active(rules: &[HighlightRule], group: PresetGroup) -> bool {
     let expected = preset_rules(group);
-    expected.iter().all(|preset| {
-        rules
-            .iter()
-            .any(|r| r.id == preset.id && r.enabled)
-    })
+    expected
+        .iter()
+        .all(|preset| rules.iter().any(|r| r.id == preset.id && r.enabled))
 }
 
 /// Toggles all rules belonging to `group`: disables them if all are active, otherwise inserts any
@@ -641,8 +639,11 @@ impl CompiledRuleSet {
                     }
                 }
                 RuleKind::Regex => {
-                    let effective =
-                        build_effective_regex(&rule.pattern, rule.case_insensitive, rule.whole_word);
+                    let effective = build_effective_regex(
+                        &rule.pattern,
+                        rule.case_insensitive,
+                        rule.whole_word,
+                    );
                     regex_candidates.push((effective, style, rule.priority, rule));
                 }
             }
@@ -755,12 +756,7 @@ impl CompiledRuleSet {
     /// Scans `row_text` and appends resolved, non-overlapping, `start_col`-sorted
     /// [`HighlightSpan`]s into `out`.
     #[inline]
-    pub fn scan_row(
-        &self,
-        row_text: &str,
-        col_map: Option<&[u16]>,
-        out: &mut Vec<HighlightSpan>,
-    ) {
+    pub fn scan_row(&self, row_text: &str, col_map: Option<&[u16]>, out: &mut Vec<HighlightSpan>) {
         if !self.enabled || row_text.is_empty() {
             return;
         }
@@ -1045,7 +1041,8 @@ impl StackSpans {
                 return;
             }
             self.spill.reserve(STACK_SPAN_CAP * 2);
-            self.spill.extend_from_slice(&self.inline[..self.inline_len]);
+            self.spill
+                .extend_from_slice(&self.inline[..self.inline_len]);
         }
         self.spill.push(span);
     }
@@ -1062,7 +1059,8 @@ impl StackSpans {
                 return;
             }
             self.spill.reserve(STACK_SPAN_CAP * 2);
-            self.spill.extend_from_slice(&self.inline[..self.inline_len]);
+            self.spill
+                .extend_from_slice(&self.inline[..self.inline_len]);
         }
         self.spill.insert(pos, span);
     }
@@ -1224,12 +1222,7 @@ impl RowHighlighter for HighlighterEngine {
     }
 
     #[inline]
-    fn highlight_row(
-        &self,
-        row_text: &str,
-        col_map: Option<&[u16]>,
-        out: &mut Vec<HighlightSpan>,
-    ) {
+    fn highlight_row(&self, row_text: &str, col_map: Option<&[u16]>, out: &mut Vec<HighlightSpan>) {
         if !self.enabled.load(Ordering::Acquire) || row_text.is_empty() {
             return;
         }
@@ -1341,7 +1334,11 @@ mod tests {
 
         let mut out = Vec::new();
         // Whole-word rejects embedded matches, case-sensitive rejects lowercase "error".
-        engine.highlight_row("MYERROR error ERROR_CODE [ERROR] WaRn warn1", None, &mut out);
+        engine.highlight_row(
+            "MYERROR error ERROR_CODE [ERROR] WaRn warn1",
+            None,
+            &mut out,
+        );
         assert_eq!(out.len(), 2);
         assert_eq!((out[0].start_col, out[0].end_col), (26, 31)); // [ERROR]
         assert_eq!(out[0].style.fg, Some(red));
@@ -1440,11 +1437,26 @@ mod tests {
         // [17..22) "error"    (err, 10)
         // [22..25) "/ok"      (url, 80)
         assert_eq!(out.len(), 5);
-        assert_eq!((out[0].start_col, out[0].end_col, out[0].priority), (0, 8, 80));
-        assert_eq!((out[1].start_col, out[1].end_col, out[1].priority), (8, 16, 50));
-        assert_eq!((out[2].start_col, out[2].end_col, out[2].priority), (16, 17, 80));
-        assert_eq!((out[3].start_col, out[3].end_col, out[3].priority), (17, 22, 10));
-        assert_eq!((out[4].start_col, out[4].end_col, out[4].priority), (22, 25, 80));
+        assert_eq!(
+            (out[0].start_col, out[0].end_col, out[0].priority),
+            (0, 8, 80)
+        );
+        assert_eq!(
+            (out[1].start_col, out[1].end_col, out[1].priority),
+            (8, 16, 50)
+        );
+        assert_eq!(
+            (out[2].start_col, out[2].end_col, out[2].priority),
+            (16, 17, 80)
+        );
+        assert_eq!(
+            (out[3].start_col, out[3].end_col, out[3].priority),
+            (17, 22, 10)
+        );
+        assert_eq!(
+            (out[4].start_col, out[4].end_col, out[4].priority),
+            (22, 25, 80)
+        );
     }
 
     #[test]

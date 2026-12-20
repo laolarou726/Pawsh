@@ -213,22 +213,12 @@ fn main() {
             if cli_opts.should_show_oobe(config.is_first_run()) {
                 let launch = OobeLaunchConfig::from_app_config(&config, ThemeTone::Dark);
                 let available_themes = launch.themes.clone();
-                let mut pending = Some((
-                    config_store,
-                    config,
-                    plugin_host,
-                    ui_extensions,
-                    cli_opts,
-                ));
+                let mut pending =
+                    Some((config_store, config, plugin_host, ui_extensions, cli_opts));
 
                 let on_finish: OobeFinishCallback = Box::new(move |result, oobe_window, cx| {
-                    let Some((
-                        config_store,
-                        mut config,
-                        plugin_host,
-                        ui_extensions,
-                        cli_opts,
-                    )) = pending.take()
+                    let Some((config_store, mut config, plugin_host, ui_extensions, cli_opts)) =
+                        pending.take()
                     else {
                         return;
                     };

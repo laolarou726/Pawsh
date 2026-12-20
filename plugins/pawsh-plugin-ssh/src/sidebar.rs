@@ -478,7 +478,8 @@ pub fn render_ssh_sidebar(
         .map(|s| s.id);
     let active_ssh_label = view
         .active_session
-        .filter(|s| s.target.transport_id == SSH_TRANSPORT_ID).map_or_else(|| "SFTP".to_string(), |s| s.target.display_label());
+        .filter(|s| s.target.transport_id == SSH_TRANSPORT_ID)
+        .map_or_else(|| "SFTP".to_string(), |s| s.target.display_label());
     let foot_hover = glass.control_hover_bg;
 
     let footer_bar = div()
@@ -842,13 +843,12 @@ fn render_profile_row(
         "ssh-sav-edit"
     };
 
-    let icon_color = resolve_color_tag(profile.color_tag.as_deref(), theme).unwrap_or(
-        if is_imported {
+    let icon_color =
+        resolve_color_tag(profile.color_tag.as_deref(), theme).unwrap_or(if is_imported {
             theme.text_muted
         } else {
             theme.accent
-        },
-    );
+        });
 
     let hover_bg = glass.control_hover_bg;
     let action_hover_bg = glass.control_active_bg;
@@ -1125,10 +1125,9 @@ fn resolve_env_pill_colors(
         EnvironmentPreset::Staging => (theme.warning, glass.warning_tint),
         EnvironmentPreset::Development => (theme.success, glass.control_active_bg),
         EnvironmentPreset::Testing => (theme.accent, glass.accent_tint),
-        EnvironmentPreset::Sandbox | EnvironmentPreset::Custom(_) => (
-            rgb_to_hsla(theme.palette.ansi.magenta, 1.0),
-            glass.pill_bg,
-        ),
+        EnvironmentPreset::Sandbox | EnvironmentPreset::Custom(_) => {
+            (rgb_to_hsla(theme.palette.ansi.magenta, 1.0), glass.pill_bg)
+        }
     }
 }
 

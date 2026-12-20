@@ -608,7 +608,10 @@ mod tests {
                 .any(|f| f.flag == CLI_FLAG_OPEN_QUICK_CONNECT && !f.takes_value)
         );
 
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         let spec = host
             .commands()
@@ -758,7 +761,10 @@ mod tests {
             key: "k".to_string(),
             key_char: None,
         };
-        assert!(ui.process_key_down(&cmd_k, Some(&active), &cmds, &[]).is_none());
+        assert!(
+            ui.process_key_down(&cmd_k, Some(&active), &cmds, &[])
+                .is_none()
+        );
 
         let esc = ui
             .process_key_down(&ks("escape", None), Some(&active), &cmds, &[])
@@ -770,16 +776,10 @@ mod tests {
 
     #[test]
     fn i18n_bundles_have_en_zh_parity_and_support_chinese_command_search() {
-        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
-        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
+        let en_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys, zh_keys);
 
         let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN
@@ -809,7 +809,11 @@ mod tests {
         let zh_snap = host.i18n().snapshot();
 
         let mut cmds = CommandRegistry::new();
-        cmds.register(CommandSpec::new("split.right", "pawsh.split_panes", "Split Right"));
+        cmds.register(CommandSpec::new(
+            "split.right",
+            "pawsh.split_panes",
+            "Split Right",
+        ));
 
         let items = build_palette_items_i18n("分屏", &cmds, &[], Some(&zh_snap));
         assert!(items.iter().any(|item| matches!(

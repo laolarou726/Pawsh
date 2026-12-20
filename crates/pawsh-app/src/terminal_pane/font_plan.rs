@@ -290,11 +290,20 @@ pub struct CellMetrics {
 impl CellMetrics {
     /// Computes the number of `(cols, rows)` and integer cell pixel dimensions that fit
     /// inside a viewport of `(width_px, height_px)` after subtracting `padding` on all sides.
-    pub fn grid_size_for_bounds(&self, width_px: f32, height_px: f32, padding: f32) -> TerminalSize {
+    pub fn grid_size_for_bounds(
+        &self,
+        width_px: f32,
+        height_px: f32,
+        padding: f32,
+    ) -> TerminalSize {
         let usable_w = (width_px - padding * 2.0).max(self.cell_width);
         let usable_h = (height_px - padding * 2.0).max(self.line_height);
-        let cols = (usable_w / self.cell_width.max(1.0)).floor().clamp(2.0, 1000.0) as u16;
-        let rows = (usable_h / self.line_height.max(1.0)).floor().clamp(1.0, 500.0) as u16;
+        let cols = (usable_w / self.cell_width.max(1.0))
+            .floor()
+            .clamp(2.0, 1000.0) as u16;
+        let rows = (usable_h / self.line_height.max(1.0))
+            .floor()
+            .clamp(1.0, 500.0) as u16;
         TerminalSize::with_cell_px(
             cols,
             rows,
@@ -558,12 +567,8 @@ mod tests {
             "JetBrainsMono Nerd Font".to_string(),
             "PingFang SC".to_string(),
         ];
-        let plan = build_effective_font_plan(
-            &chain,
-            &["Menlo"],
-            |name| Some(name.to_string()),
-            |_| true,
-        );
+        let plan =
+            build_effective_font_plan(&chain, &["Menlo"], |name| Some(name.to_string()), |_| true);
         assert_eq!(plan.primary_family, "JetBrainsMono Nerd Font");
         assert_eq!(plan.fallback_families, vec!["PingFang SC", "Menlo"]);
     }
@@ -633,7 +638,10 @@ mod tests {
             assert_eq!(isolated_ascii_probe_slot(offset), Some(slot));
             assert_eq!(isolated_ascii_probe_slot(offset + 1), None);
         }
-        assert_eq!(isolated_ascii_probe_slot(ASCII_ATLAS_LEN * ASCII_PROBE_STRIDE), None);
+        assert_eq!(
+            isolated_ascii_probe_slot(ASCII_ATLAS_LEN * ASCII_PROBE_STRIDE),
+            None
+        );
 
         // OpenType ligature features are all explicitly disabled.
         let features = no_ligature_font_features();

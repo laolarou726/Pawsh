@@ -30,10 +30,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "Select all terminal panes in the current window for broadcasting",
         ),
         ("cmd.clear_targets", "Broadcast: Clear Selected Targets"),
-        (
-            "cmd.clear_targets_desc",
-            "Deselect all broadcast targets",
-        ),
+        ("cmd.clear_targets_desc", "Deselect all broadcast targets"),
         ("titlebar.label", "Broadcast"),
         ("bar.badge", "BROADCAST"),
         ("bar.selected_count", "{selected} / {total} targets"),
@@ -78,9 +75,15 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("cmd.toggle", "切换命令广播模式"),
         ("cmd.toggle_desc", "打开或关闭多窗口命令广播栏"),
         ("cmd.select_all", "广播：全选所有终端"),
-        ("cmd.select_all_desc", "将所有窗口中的全部终端窗格设为广播目标"),
+        (
+            "cmd.select_all_desc",
+            "将所有窗口中的全部终端窗格设为广播目标",
+        ),
         ("cmd.select_window", "广播：选择当前窗口终端"),
-        ("cmd.select_window_desc", "将当前窗口中的所有终端窗格设为广播目标"),
+        (
+            "cmd.select_window_desc",
+            "将当前窗口中的所有终端窗格设为广播目标",
+        ),
         ("cmd.clear_targets", "广播：清空已选目标"),
         ("cmd.clear_targets_desc", "取消所有已选中的广播目标"),
         ("titlebar.label", "广播"),
@@ -96,7 +99,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "bar.placeholder",
             "向 {count} 个终端广播命令…（Enter 发送，Shift+Enter 不带回车，↑↓ 历史）",
         ),
-        ("bar.placeholder_empty", "请先在上方选择一个或多个终端作为广播目标…"),
+        (
+            "bar.placeholder_empty",
+            "请先在上方选择一个或多个终端作为广播目标…",
+        ),
         ("bar.send", "发送"),
         ("bar.ctrl_c", "Ctrl+C"),
         ("bar.clear", "清除"),
@@ -121,7 +127,10 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "broadcast.toggle.desc",
             "Open or close the multi-window command broadcast bar",
         ),
-        ("broadcast.select_all.title", "Broadcast: Select All Terminals"),
+        (
+            "broadcast.select_all.title",
+            "Broadcast: Select All Terminals",
+        ),
         (
             "broadcast.select_all.desc",
             "Select every open terminal pane across all windows as broadcast targets",

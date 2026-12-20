@@ -241,7 +241,10 @@ impl server::Handler for FullMockConn {
         port: u32,
         _session: &mut ServerSession,
     ) -> Result<bool, Self::Error> {
-        if let Some(task) = self.remote_forward_tasks.remove(&(address.to_string(), port)) {
+        if let Some(task) = self
+            .remote_forward_tasks
+            .remove(&(address.to_string(), port))
+        {
             task.abort();
         }
         Ok(true)
@@ -421,7 +424,10 @@ where
 {
     enum HandleKind {
         File(PathBuf),
-        Dir { entries: Vec<(String, PathBuf)>, sent: bool },
+        Dir {
+            entries: Vec<(String, PathBuf)>,
+            sent: bool,
+        },
     }
     let init = match read_packet(&mut stream).await {
         Ok(p) if p.packet_type == SSH_FXP_INIT => p,
@@ -515,7 +521,13 @@ where
                             .collect();
                         let h = next_h.to_be_bytes().to_vec();
                         next_h += 1;
-                        handles.insert(h.clone(), HandleKind::Dir { entries, sent: false });
+                        handles.insert(
+                            h.clone(),
+                            HandleKind::Dir {
+                                entries,
+                                sent: false,
+                            },
+                        );
                         let mut w = PacketWriter::new(SSH_FXP_HANDLE);
                         w.write_u32(req_id);
                         w.write_bytes(&h);
@@ -534,9 +546,7 @@ where
                         w.write_u32(entries.len() as u32);
                         for (name, path) in entries.iter() {
                             let meta = fs::metadata(path).ok();
-                            let attrs = meta
-                                .as_ref()
-                                .map_or_default(&make_attrs);
+                            let attrs = meta.as_ref().map_or_default(&make_attrs);
                             w.write_str(name);
                             w.write_str(name);
                             w.write_attrs(&attrs);
@@ -785,8 +795,10 @@ async fn multi_hop_proxy_jump_connects_executes_and_disconnects_lifo() {
 #[tokio::test]
 async fn http_connect_and_socks5_proxy_route_real_ssh_sessions() {
     let dir = temp_dir("proxies");
-    let srv_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
-    let (ssh_port, ssh_handle) = spawn_server(srv_key.clone(), FullMockServer::password("ssh-pw")).await;
+    let srv_key =
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+    let (ssh_port, ssh_handle) =
+        spawn_server(srv_key.clone(), FullMockServer::password("ssh-pw")).await;
 
     // A) Minimal loopback HTTP CONNECT proxy checking Basic auth `proxyuser:proxypass`.
     let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -970,16 +982,21 @@ async fn http_connect_and_socks5_proxy_route_real_ssh_sessions() {
 #[tokio::test]
 async fn fido2_hardware_key_authenticates_end_to_end_and_emits_touch_events() {
     let dir = temp_dir("fido2");
-    let srv_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+    let srv_key =
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
 
     // Create a mock FIDO2 ed25519_sk key handle and OpenSSH sk key file.
-    let (mock_provider, sk_handle, key_file_pem) = MockFido2Provider::with_generated_ed25519("ssh:");
+    let (mock_provider, sk_handle, key_file_pem) =
+        MockFido2Provider::with_generated_ed25519("ssh:");
     let sk_key_path = dir.join("id_ed25519_sk");
     fs::write(&sk_key_path, key_file_pem).unwrap();
 
     // Verify we can also parse our saved OpenSSH sk key file cleanly.
     let loaded = SecurityKeyHandle::load_from_file(&sk_key_path, None).unwrap();
-    assert_eq!(loaded.public_key.key_data(), sk_handle.public_key.key_data());
+    assert_eq!(
+        loaded.public_key.key_data(),
+        sk_handle.public_key.key_data()
+    );
 
     let mut mock_srv = FullMockServer::password("unused");
     mock_srv.password = None;
@@ -1031,7 +1048,10 @@ async fn fido2_hardware_key_authenticates_end_to_end_and_emits_touch_events() {
 
     assert!(saw_touch_required, "must emit HardwareKeyTouchRequired");
     assert!(saw_touch_cleared, "must emit HardwareKeyTouchCleared");
-    assert!(saw_connected, "FIDO2 hardware key must authenticate cleanly");
+    assert!(
+        saw_connected,
+        "FIDO2 hardware key must authenticate cleanly"
+    );
 
     transport.close().await.unwrap();
     srv_handle.abort();
@@ -1045,7 +1065,8 @@ async fn fido2_hardware_key_authenticates_end_to_end_and_emits_touch_events() {
 #[tokio::test]
 async fn seamless_reconnect_recovers_in_place_silently_and_bumps_session_epoch() {
     let dir = temp_dir("reconnect");
-    let srv_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+    let srv_key =
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
 
     let mut mock_srv = FullMockServer::password("reconn-pw");
     mock_srv.drop_first_shell_after_ms = Some(150);
@@ -1155,7 +1176,10 @@ async fn seamless_reconnect_recovers_in_place_silently_and_bumps_session_epoch()
     assert!(saw_echo);
 
     transport.close().await.unwrap();
-    assert!(registry.get(sid).is_none(), "registry must unregister on close");
+    assert!(
+        registry.get(sid).is_none(),
+        "registry must unregister on close"
+    );
     srv_handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1167,8 +1191,10 @@ async fn seamless_reconnect_recovers_in_place_silently_and_bumps_session_epoch()
 #[tokio::test]
 async fn port_forwarding_local_remote_and_dynamic_socks5_transfer_bytes_and_track_counters() {
     let dir = temp_dir("tunnels");
-    let srv_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
-    let (ssh_port, ssh_handle) = spawn_server(srv_key.clone(), FullMockServer::password("tun-pw")).await;
+    let srv_key =
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+    let (ssh_port, ssh_handle) =
+        spawn_server(srv_key.clone(), FullMockServer::password("tun-pw")).await;
 
     // Local TCP echo service acting as upstream target for -L, -D, and -R.
     let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1223,7 +1249,9 @@ async fn port_forwarding_local_remote_and_dynamic_socks5_transfer_bytes_and_trac
         .await
         .unwrap();
     {
-        let mut s = TcpStream::connect(("127.0.0.1", local_bound)).await.unwrap();
+        let mut s = TcpStream::connect(("127.0.0.1", local_bound))
+            .await
+            .unwrap();
         let payload = b"hello-local-tunnel-12345";
         s.write_all(payload).await.unwrap();
         let mut reply = vec![0u8; payload.len()];
@@ -1329,7 +1357,8 @@ async fn sftp_v3_scp_fallback_and_remote_telemetry_share_live_ssh_session() {
     let sftp_root = dir.join("remote_root");
     fs::create_dir_all(&sftp_root).unwrap();
 
-    let srv_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+    let srv_key =
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
     let mut mock_srv = FullMockServer::password("all-pw");
     mock_srv.sftp_root = Some(sftp_root.clone());
     mock_srv.scp_missing = true;
@@ -1355,7 +1384,10 @@ async fn sftp_v3_scp_fallback_and_remote_telemetry_share_live_ssh_session() {
 
     // --- Part A: Pipelined SFTP v3 bound to LiveSshSession ---
     let sftp = SftpClient::from_live_session(live.clone()).await.unwrap();
-    assert_eq!(sftp.binding(), SftpBinding::BoundToSession(live.session_id()));
+    assert_eq!(
+        sftp.binding(),
+        SftpBinding::BoundToSession(live.session_id())
+    );
     assert_eq!(sftp.server_version().await, 3);
     assert_eq!(sftp.realpath(".").await.unwrap(), "/");
 
@@ -1401,10 +1433,16 @@ async fn sftp_v3_scp_fallback_and_remote_telemetry_share_live_ssh_session() {
     // Cancellation stops immediately.
     let pre_cancel = TransferCancelToken::new();
     pre_cancel.cancel();
-    assert!(sftp
-        .download_file("/work/blob_renamed.bin", &dir.join("never.bin"), &pre_cancel, |_| {})
+    assert!(
+        sftp.download_file(
+            "/work/blob_renamed.bin",
+            &dir.join("never.bin"),
+            &pre_cancel,
+            |_| {}
+        )
         .await
-        .is_err());
+        .is_err()
+    );
 
     sftp.remove_dir_all("/work").await.unwrap();
     assert!(sftp.stat("/work").await.unwrap_err().is_not_found());
@@ -1429,7 +1467,13 @@ async fn sftp_v3_scp_fallback_and_remote_telemetry_share_live_ssh_session() {
     assert!(summary.used_sftp_fallback);
     assert_eq!(summary.files_transferred, 1);
     assert_eq!(
-        fs::read(sftp_root.join("uploads").join("drop_folder").join("note.txt")).unwrap(),
+        fs::read(
+            sftp_root
+                .join("uploads")
+                .join("drop_folder")
+                .join("note.txt")
+        )
+        .unwrap(),
         b"fallback-via-sftp!"
     );
 
@@ -1452,7 +1496,10 @@ async fn sftp_v3_scp_fallback_and_remote_telemetry_share_live_ssh_session() {
             && let Some(cpu) = sample.cpu_percent
         {
             // (1250 - 1000) / (5000 - 4000) = 25.0%
-            assert!((cpu - 25.0).abs() < 0.1, "expected 25% cpu delta, got {cpu}");
+            assert!(
+                (cpu - 25.0).abs() < 0.1,
+                "expected 25% cpu delta, got {cpu}"
+            );
             assert_eq!(sample.net_rx_bytes_per_sec, 100_000);
             assert_eq!(sample.net_tx_bytes_per_sec, 50_000);
             got_cpu_delta = true;
@@ -1487,7 +1534,8 @@ async fn sftp_v3_scp_fallback_and_remote_telemetry_share_live_ssh_session() {
 #[tokio::test]
 async fn remote_telemetry_reports_unsupported_gracefully_when_exec_rejected() {
     let dir = temp_dir("telem-unsup");
-    let srv_key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+    let srv_key =
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
     let mut mock_srv = FullMockServer::password("no-telem");
     mock_srv.allow_telemetry = false;
     let (ssh_port, ssh_handle) = spawn_server(srv_key.clone(), mock_srv).await;

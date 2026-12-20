@@ -107,5 +107,8 @@ pub fn create_plugin_with_credential_store(
 /// Creates the concrete paired `(`[`SshPlugin`]`, `[`SshUiPlugin`]`)` backed by an explicit shared state
 /// (useful for tests and custom embedding).
 pub fn create_plugin_with_state(shared: Arc<RwLock<SshSharedState>>) -> (SshPlugin, SshUiPlugin) {
-    (SshPlugin::new(Arc::clone(&shared)), SshUiPlugin::new(shared))
+    (
+        SshPlugin::new(Arc::clone(&shared)),
+        SshUiPlugin::new(shared),
+    )
 }

@@ -211,11 +211,7 @@ impl EnvironmentRule {
                 name: "Testing / QA".to_string(),
                 enabled: true,
                 builtin: true,
-                tag_aliases: vec![
-                    "testing".to_string(),
-                    "test".to_string(),
-                    "qa".to_string(),
-                ],
+                tag_aliases: vec!["testing".to_string(), "test".to_string(), "qa".to_string()],
                 host_patterns: vec![
                     "*.qa.*".to_string(),
                     "*.test.*".to_string(),
@@ -231,11 +227,7 @@ impl EnvironmentRule {
                 name: "Sandbox".to_string(),
                 enabled: true,
                 builtin: true,
-                tag_aliases: vec![
-                    "sandbox".to_string(),
-                    "sbx".to_string(),
-                    "lab".to_string(),
-                ],
+                tag_aliases: vec!["sandbox".to_string(), "sbx".to_string(), "lab".to_string()],
                 host_patterns: vec![
                     "*.sandbox.*".to_string(),
                     "*.sbx.*".to_string(),
@@ -364,11 +356,16 @@ impl EnvIsolationConfig {
         }
 
         // Pass 1: per-host `target.payload["environment"]` metadata (e.g. `SshProfile.environment`).
-        if let Some(env_obj) = target.payload.get("environment").and_then(|v| v.as_object()) {
+        if let Some(env_obj) = target
+            .payload
+            .get("environment")
+            .and_then(|v| v.as_object())
+        {
             if env_obj.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
                 return None;
             }
-            if let Some(style) = self.resolve_payload_environment(env_obj, target.env_tag.as_deref())
+            if let Some(style) =
+                self.resolve_payload_environment(env_obj, target.env_tag.as_deref())
             {
                 return Some(self.apply_layer_toggles(&style));
             }
@@ -377,11 +374,14 @@ impl EnvIsolationConfig {
         }
 
         // Pass 2: explicit `target.env_tag`
-        if let Some(tag) = target.env_tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(tag) = target
+            .env_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if let Some(rule) = self.rules.iter().find(|r| r.matches_explicit_tag(tag)) {
-                return rule
-                    .enabled
-                    .then(|| self.apply_layer_toggles(&rule.style));
+                return rule.enabled.then(|| self.apply_layer_toggles(&rule.style));
             }
             if let Some(preset) = EnvironmentVisualStyle::preset(tag) {
                 return Some(self.apply_layer_toggles(&preset));
@@ -404,8 +404,11 @@ impl EnvIsolationConfig {
         env_obj: &serde_json::Map<String, serde_json::Value>,
         fallback_tag: Option<&str>,
     ) -> Option<EnvironmentVisualStyle> {
-        let preset_slug = parse_payload_preset_slug(env_obj.get("preset"))
-            .or_else(|| fallback_tag.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))?;
+        let preset_slug = parse_payload_preset_slug(env_obj.get("preset")).or_else(|| {
+            fallback_tag
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })?;
 
         // Check if a configured rule matches this environment tag/preset slug.
         let mut style = if let Some(rule) = self
@@ -481,7 +484,10 @@ impl EnvIsolationConfig {
             }
         }
 
-        if let Some(pct) = env_obj.get("watermark_opacity_pct").and_then(serde_json::Value::as_u64) {
+        if let Some(pct) = env_obj
+            .get("watermark_opacity_pct")
+            .and_then(serde_json::Value::as_u64)
+        {
             style.watermark_opacity = (pct.min(35) as f32) / 100.0;
         }
 
@@ -548,7 +554,12 @@ pub fn extract_target_candidates(target: &SessionTarget) -> Vec<String> {
     if !target.label.trim().is_empty() {
         out.push(target.label.trim().to_string());
     }
-    if let Some(sub) = target.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sub) = target
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         out.push(sub.to_string());
         // Also expose the hostname portion of `user@host[:port]` subtitles cleanly
         if let Some((_, host_part)) = sub.split_once('@') {
@@ -569,7 +580,15 @@ fn collect_payload_strings(value: &serde_json::Value, out: &mut Vec<String>) {
     let Some(obj) = value.as_object() else {
         return;
     };
-    for key in ["host", "hostname", "address", "uri", "name", "jump_host", "env_tag"] {
+    for key in [
+        "host",
+        "hostname",
+        "address",
+        "uri",
+        "name",
+        "jump_host",
+        "env_tag",
+    ] {
         if let Some(val) = obj.get(key).and_then(|v| v.as_str()) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -741,7 +760,12 @@ impl EnvIsolationState {
 
     pub fn next_custom_seq(&self) -> usize {
         let mut n = 1usize;
-        while self.config.rules.iter().any(|r| r.id == format!("custom-{n}")) {
+        while self
+            .config
+            .rules
+            .iter()
+            .any(|r| r.id == format!("custom-{n}"))
+        {
             n += 1;
         }
         n

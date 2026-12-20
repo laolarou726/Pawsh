@@ -126,7 +126,8 @@ impl SshConfigDocument {
                 .enumerate()
                 .filter_map(|(idx, line)| {
                     // Drop the final empty slice produced by a trailing `\n`.
-                    if trailing_newline && idx == contents.matches('\n').count() && line.is_empty() {
+                    if trailing_newline && idx == contents.matches('\n').count() && line.is_empty()
+                    {
                         None
                     } else {
                         Some(line)
@@ -239,8 +240,14 @@ impl SshConfigDocument {
         // Locate existing block by `previous_alias` first (for rename), then by `alias`.
         let matched = previous_alias
             .filter(|prev| is_valid_ssh_alias(prev))
-            .and_then(|prev| self.find_block_by_alias(prev).map(|(b, idx)| (prev, b, idx)))
-            .or_else(|| self.find_block_by_alias(alias).map(|(b, idx)| (alias, b, idx)));
+            .and_then(|prev| {
+                self.find_block_by_alias(prev)
+                    .map(|(b, idx)| (prev, b, idx))
+            })
+            .or_else(|| {
+                self.find_block_by_alias(alias)
+                    .map(|(b, idx)| (alias, b, idx))
+            });
 
         if let Some((old_alias, block, alias_pos)) = matched {
             let is_multi_alias = block.patterns.len() > 1;
@@ -522,7 +529,10 @@ impl SshConfigDocument {
 
         if let Err(source) = write_result {
             let _ = std::fs::remove_file(&tmp_path);
-            return Err(SshConfigSyncError::Io { path: tmp_path, source });
+            return Err(SshConfigSyncError::Io {
+                path: tmp_path,
+                source,
+            });
         }
 
         #[cfg(unix)]
@@ -670,7 +680,12 @@ impl SshConfigSync {
                     changed = true;
                 }
             }
-            (SshAuthMethod::Password | SshAuthMethod::KeyboardInteractive | SshAuthMethod::HardwareKey { .. }, _) => {}
+            (
+                SshAuthMethod::Password
+                | SshAuthMethod::KeyboardInteractive
+                | SshAuthMethod::HardwareKey { .. },
+                _,
+            ) => {}
         }
 
         if saved.source != SshProfileSource::UserSaved {
@@ -744,7 +759,12 @@ fn build_managed_directives(
         SshAgentPreference::Auto | SshAgentPreference::OnePassword => {}
     }
 
-    if let Some(jump) = profile.jump_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(jump) = profile
+        .jump_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         out.push(("ProxyJump", jump.to_string()));
     }
 
@@ -1018,7 +1038,8 @@ Host *
 
     #[test]
     fn rename_alias_preserves_inline_comment_and_custom_directives() {
-        let input = "Host old-web # staging\n    HostName 10.1.0.1\n    User ops\n    Compression yes\n";
+        let input =
+            "Host old-web # staging\n    HostName 10.1.0.1\n    User ops\n    Compression yes\n";
         let mut doc = SshConfigDocument::parse(input);
         let profile = SshProfile::new("new-web", "10.1.0.2", "ops");
         doc.upsert_host("new-web", Some("old-web"), &profile, None)
@@ -1098,8 +1119,16 @@ Host second
         let main_cfg = dir.join("config");
         let work_cfg = conf_d.join("work.conf");
 
-        fs::write(&main_cfg, "Include config.d/*.conf\n\nHost home\n    HostName 192.168.1.1\n    User me\n").unwrap();
-        fs::write(&work_cfg, "Host work-box\n    HostName 10.20.0.1\n    User corp\n").unwrap();
+        fs::write(
+            &main_cfg,
+            "Include config.d/*.conf\n\nHost home\n    HostName 192.168.1.1\n    User me\n",
+        )
+        .unwrap();
+        fs::write(
+            &work_cfg,
+            "Host work-box\n    HostName 10.20.0.1\n    User corp\n",
+        )
+        .unwrap();
 
         let res = SshConfigLoader::load_with_metadata(&main_cfg).unwrap();
         let snap1 =
@@ -1120,7 +1149,11 @@ Host second
         updated.host = "10.20.0.99".to_string();
         SshConfigSync::upsert_profile_to_file(&work_file, &updated, Some("work-box"), None)
             .unwrap();
-        assert!(fs::read_to_string(&work_cfg).unwrap().contains("10.20.0.99"));
+        assert!(
+            fs::read_to_string(&work_cfg)
+                .unwrap()
+                .contains("10.20.0.99")
+        );
         assert!(!fs::read_to_string(&main_cfg).unwrap().contains("work-box"));
 
         let snap2 =

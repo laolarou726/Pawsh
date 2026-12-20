@@ -371,13 +371,8 @@ fn resolve_compact_cell_colors(
             let inv_bg = theme.resolve_packed_color(cell.fg, true, is_bold, bold_as_bright);
             (inv_fg, Some(inv_bg))
         } else {
-            let raw_fg = theme.resolve_packed_color_with_dim(
-                cell.fg,
-                true,
-                is_bold,
-                bold_as_bright,
-                is_dim,
-            );
+            let raw_fg =
+                theme.resolve_packed_color_with_dim(cell.fg, true, is_bold, bold_as_bright, is_dim);
             let maybe_bg =
                 has_explicit_bg.then(|| theme.resolve_packed_color(cell.bg, false, false, false));
             (raw_fg, maybe_bg)
@@ -410,7 +405,9 @@ fn resolve_run_style_key(
         3
     } else if cell.flags.contains(CellFlags::DOUBLE_UNDERLINE) {
         2
-    } else { u8::from(cell.flags.contains(CellFlags::UNDERLINE) || hl.is_some_and(|s| s.underline)) };
+    } else {
+        u8::from(cell.flags.contains(CellFlags::UNDERLINE) || hl.is_some_and(|s| s.underline))
+    };
     let underline_color = if underline_kind != 0
         && cell.flags.contains(CellFlags::HAS_UNDERLINE_COLOR)
         && hl.is_none_or(|s| s.fg.is_none())
@@ -813,9 +810,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let track_decs = has_decorations || hl_has_ul;
 
         // Fast selection-only background emission when row has no explicit or highlight backgrounds.
-        if !track_bg
-            && let Some((s, e)) = sel_range
-        {
+        if !track_bg && let Some((s, e)) = sel_range {
             self.scratch_bg.push(BgSpan {
                 start_col: s,
                 end_col: e + 1,
@@ -828,9 +823,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         } else {
             last_vis.map_or(0, |c| (c + 1).min(cells.len()))
         };
-        if hl_has_bg
-            && let Some((_, e)) = sel_range
-        {
+        if hl_has_bg && let Some((_, e)) = sel_range {
             scan_limit = scan_limit.max((e as usize + 1).min(cells.len()));
         }
 
@@ -983,9 +976,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let hl_has_bg = has_hl && self.scratch_hl_spans.iter().any(|s| s.style.bg.is_some());
         let track_bg = has_explicit_bg || hl_has_bg;
 
-        if !track_bg
-            && let Some((s, e)) = sel_range
-        {
+        if !track_bg && let Some((s, e)) = sel_range {
             self.scratch_bg.push(BgSpan {
                 start_col: s,
                 end_col: e + 1,
@@ -998,9 +989,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         } else {
             last_vis.map_or(0, |c| (c + 1).min(cells.len()))
         };
-        if hl_has_bg
-            && let Some((_, e)) = sel_range
-        {
+        if hl_has_bg && let Some((_, e)) = sel_range {
             scan_limit = scan_limit.max((e as usize + 1).min(cells.len()));
         }
 
@@ -1078,7 +1067,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
 
                 let style_key = resolve_run_style_key(cell, row, fg, theme, hl_style);
                 let zw_str = has_zw
-                    .then(|| row.extra(cell.extra_idx).and_then(|e| e.zerowidth.as_deref()))
+                    .then(|| {
+                        row.extra(cell.extra_idx)
+                            .and_then(|e| e.zerowidth.as_deref())
+                    })
                     .flatten();
                 let gkey = GraphemeCacheKey {
                     primary_char: ch,
@@ -1231,7 +1223,12 @@ fn flush_active_segment<TLine, S: RowTextShaper<TLine>>(
 }
 
 #[inline]
-fn push_bg_cell(spans: &mut Vec<BgSpan>, active: &mut Option<BgSpan>, col: u16, color: Option<Hsla>) {
+fn push_bg_cell(
+    spans: &mut Vec<BgSpan>,
+    active: &mut Option<BgSpan>,
+    col: u16,
+    color: Option<Hsla>,
+) {
     match (color, active) {
         (Some(c), Some(span)) if span.color == c && span.end_col == col => {
             span.end_col = col + 1;
@@ -1315,7 +1312,10 @@ fn accumulate_cached_counts<TLine>(visual: &CachedRowVisual<TLine>, stats: &mut 
 
 /// Headless line token and shaper for zero-window Criterion benchmarks and unit tests.
 pub mod bench_prep {
-    use super::{RowTextShaper, TextRun, SegmentStride, TerminalCanvasCache, TerminalSnapshot, ResolvedTheme, FramePrepStats, RowHighlighter};
+    use super::{
+        FramePrepStats, ResolvedTheme, RowHighlighter, RowTextShaper, SegmentStride,
+        TerminalCanvasCache, TerminalSnapshot, TextRun,
+    };
     use crate::terminal_pane::font_plan::{ResolvedFontPlan, font_from_plan};
 
     /// Lightweight shaped-line stand-in recording run count during headless benchmarks.
@@ -1673,7 +1673,11 @@ mod tests {
         // 4 CJK chars batched into 1 Wide segment + 1 shape for the first PUA icon
         // (+ 2 spaces between icons) — repeated PUA icons hit grapheme_lru!
         assert_eq!(stats.grapheme_hits, 2);
-        assert!(stats.shape_calls <= 4, "expected <= 4 shape calls, got {}", stats.shape_calls);
+        assert!(
+            stats.shape_calls <= 4,
+            "expected <= 4 shape calls, got {}",
+            stats.shape_calls
+        );
     }
 
     #[test]

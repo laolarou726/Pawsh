@@ -27,7 +27,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("prefs.group.extensions", "EXTENSIONS"),
         // Language section
         ("language.section", "INTERFACE LANGUAGE"),
-        ("language.caption", "Switch UI language across Pawsh Core and all active plugins live"),
+        (
+            "language.caption",
+            "Switch UI language across Pawsh Core and all active plugins live",
+        ),
         ("language.auto_hint", "Auto ({locale})"),
         // Default local terminal profile & profile switcher popover
         ("profiles.section", "DEFAULT TERMINAL PROFILE"),
@@ -44,7 +47,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("profiles.empty", "No local profiles detected"),
         // Font fallback chain
         ("font.section", "FONT FALLBACK CHAIN"),
-        ("font.caption", "Checked top to bottom — e.g. Icon font → English → CJK"),
+        (
+            "font.caption",
+            "Checked top to bottom — e.g. Icon font → English → CJK",
+        ),
         ("font.input_placeholder", "Add custom font family…"),
         ("font.add", "Add"),
         ("font.group.icon", "Icons (Nerd Font)"),
@@ -65,7 +71,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("cursor.shape.beam", "Beam"),
         ("cursor.shape.underline", "Underline"),
         ("cursor.blink_section", "CURSOR BLINK STYLE"),
-        ("cursor.blink_caption", "Solid disables background blink timers completely (0 idle wakeups)"),
+        (
+            "cursor.blink_caption",
+            "Solid disables background blink timers completely (0 idle wakeups)",
+        ),
         ("cursor.blink_rate_section", "BLINK RATE"),
         // Terminal behavior toggles
         ("toggle.bold_as_bright", "Bold as Bright"),
@@ -107,7 +116,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "plugins.caption",
             "Toggle any plugin live. Disabled plugins unload immediately with zero runtime overhead.",
         ),
-        ("plugins.summary.core_only", "Core-only mode · 0 of {total} active"),
+        (
+            "plugins.summary.core_only",
+            "Core-only mode · 0 of {total} active",
+        ),
         ("plugins.summary.active", "{active} of {total} active"),
         ("plugins.pure_core.title", "Pure Core Mode"),
         (
@@ -177,10 +189,7 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.motion.desc",
             "GPU-frame-paced drawer/modal easing curves and sine-breathing cursor animations.",
         ),
-        (
-            "plugins.meta.pawsh.telemetry.name",
-            "System Info Telemetry",
-        ),
+        ("plugins.meta.pawsh.telemetry.name", "System Info Telemetry"),
         (
             "plugins.meta.pawsh.telemetry.desc",
             "Real-time CPU, memory, network RX/TX, CPU model, load & uptime bar for local and SSH sessions",
@@ -203,10 +212,7 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.intellisense.desc",
             "VSCode-like cursor-anchored command, flag, history, and path completion popup",
         ),
-        (
-            "plugins.meta.pawsh.highlighter.name",
-            "Output Highlighting",
-        ),
+        ("plugins.meta.pawsh.highlighter.name", "Output Highlighting"),
         (
             "plugins.meta.pawsh.highlighter.desc",
             "High-performance keyword and regex output highlighting with Aho-Corasick and RegexSet.",
@@ -221,10 +227,7 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.sftp.desc",
             "Dual-pane SFTP file manager and transfer queue supporting both live SSH session binding and standalone tabs/windows.",
         ),
-        (
-            "plugins.meta.pawsh.scp.name",
-            "Drag-and-Drop SCP Transfer",
-        ),
+        ("plugins.meta.pawsh.scp.name", "Drag-and-Drop SCP Transfer"),
         (
             "plugins.meta.pawsh.scp.desc",
             "Drop local files and folders directly onto SSH terminal panes to upload via SCP (with automatic SFTP fallback).",
@@ -238,7 +241,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "Custom window top-bar colors, highlighted borders, subtle watermarks, and per-pane badges for Prod, Staging, Dev, and custom environments.",
         ),
         // Plugin tabs & standalone windows
-        ("plugin_view.unavailable", "This plugin view is no longer active."),
+        (
+            "plugin_view.unavailable",
+            "This plugin view is no longer active.",
+        ),
         ("notice.dismiss", "Dismiss"),
     ],
 );
@@ -259,7 +265,10 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("prefs.group.extensions", "扩展插件"),
         // Language section
         ("language.section", "界面语言"),
-        ("language.caption", "实时切换 Pawsh 核心与所有已启用插件的界面语言"),
+        (
+            "language.caption",
+            "实时切换 Pawsh 核心与所有已启用插件的界面语言",
+        ),
         ("language.auto_hint", "自动 ({locale})"),
         // Default local terminal profile & profile switcher popover
         ("profiles.section", "默认终端配置文件"),
@@ -276,7 +285,10 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("profiles.empty", "未检测到本地配置文件"),
         // Font fallback chain
         ("font.section", "字体回退链"),
-        ("font.caption", "按从上到下顺序查找字形 — 例如：图标字体 → 英文等宽 → 中文"),
+        (
+            "font.caption",
+            "按从上到下顺序查找字形 — 例如：图标字体 → 英文等宽 → 中文",
+        ),
         ("font.input_placeholder", "添加自定义字体名称…"),
         ("font.add", "添加"),
         ("font.group.icon", "图标字体 (Nerd Font)"),
@@ -297,20 +309,32 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("cursor.shape.beam", "竖线"),
         ("cursor.shape.underline", "下划线"),
         ("cursor.blink_section", "光标闪烁模式"),
-        ("cursor.blink_caption", "选择「常亮」可完全关闭后台闪烁定时器（空闲 0 唤醒）"),
+        (
+            "cursor.blink_caption",
+            "选择「常亮」可完全关闭后台闪烁定时器（空闲 0 唤醒）",
+        ),
         ("cursor.blink_rate_section", "闪烁频率"),
         // Terminal behavior toggles
         ("toggle.bold_as_bright", "粗体高亮"),
-        ("toggle.bold_as_bright_desc", "使用亮色调色板槽位渲染粗体标准 ANSI 颜色"),
+        (
+            "toggle.bold_as_bright_desc",
+            "使用亮色调色板槽位渲染粗体标准 ANSI 颜色",
+        ),
         ("toggle.copy_on_select", "选中即复制"),
-        ("toggle.copy_on_select_desc", "自动将终端中选中的文本复制到剪贴板"),
+        (
+            "toggle.copy_on_select_desc",
+            "自动将终端中选中的文本复制到剪贴板",
+        ),
         // Scrollback
         ("scrollback.section", "回滚历史行数"),
         ("scrollback.lines", "{count} 行"),
         // Application logging
         ("logging.section", "应用日志"),
         ("logging.enabled", "写入日志文件"),
-        ("logging.enabled_desc", "使用非阻塞后台线程将滚动日志写入磁盘"),
+        (
+            "logging.enabled_desc",
+            "使用非阻塞后台线程将滚动日志写入磁盘",
+        ),
         ("logging.level.error", "错误"),
         ("logging.level.warn", "警告"),
         ("logging.level.info", "信息"),
@@ -326,8 +350,14 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("oobe.run_btn", "重新运行初始向导"),
         // Plugins tab
         ("plugins.section", "已安装插件"),
-        ("plugins.caption", "支持实时启停任意插件；禁用后立即卸载且零运行时开销。"),
-        ("plugins.summary.core_only", "纯核心模式 · 0 / {total} 已启用"),
+        (
+            "plugins.caption",
+            "支持实时启停任意插件；禁用后立即卸载且零运行时开销。",
+        ),
+        (
+            "plugins.summary.core_only",
+            "纯核心模式 · 0 / {total} 已启用",
+        ),
         ("plugins.summary.active", "已启用 {active} / {total}"),
         ("plugins.pure_core.title", "纯核心模式"),
         (
@@ -452,12 +482,18 @@ pub const APP_CMD_EN: TranslationBundle = TranslationBundle::new(
     &[
         ("core.new_tab.title", "New Local Terminal Tab"),
         ("core.new_tab.desc", "Open a fresh local shell tab"),
-        ("core.toggle_local_profiles.title", "Choose Terminal Profile…"),
+        (
+            "core.toggle_local_profiles.title",
+            "Choose Terminal Profile…",
+        ),
         (
             "core.toggle_local_profiles.desc",
             "Open the local terminal profile switcher dropdown",
         ),
-        ("core.refresh_local_profiles.title", "Refresh Local Terminal Profiles"),
+        (
+            "core.refresh_local_profiles.title",
+            "Refresh Local Terminal Profiles",
+        ),
         (
             "core.refresh_local_profiles.desc",
             "Re-scan Windows Terminal settings, Visual Studio, and WSL distributions",
@@ -496,7 +532,10 @@ pub const APP_CMD_EN: TranslationBundle = TranslationBundle::new(
         ("core.font_zoom_out.title", "Zoom Out Font"),
         ("core.font_zoom_out.desc", "Decrease terminal font size"),
         ("core.font_zoom_reset.title", "Reset Font Zoom"),
-        ("core.font_zoom_reset.desc", "Restore baseline terminal font size"),
+        (
+            "core.font_zoom_reset.desc",
+            "Restore baseline terminal font size",
+        ),
         ("cat.terminal", "Terminal"),
         ("cat.preferences", "Preferences"),
         ("cat.view", "View"),
@@ -533,14 +572,20 @@ pub const APP_CMD_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("core.open_plugins.title", "管理插件"),
         ("core.open_plugins.desc", "实时启用或禁用单个 Pawsh 插件"),
         ("core.open_logs.title", "打开日志目录"),
-        ("core.open_logs.desc", "在文件管理器中显示 Pawsh 滚动应用日志文件"),
+        (
+            "core.open_logs.desc",
+            "在文件管理器中显示 Pawsh 滚动应用日志文件",
+        ),
         ("core.open_oobe.title", "运行初始设置向导…"),
         (
             "core.open_oobe.desc",
             "启动语言、主题配色与插件组合的引导式初始设置向导",
         ),
         ("core.clear_scrollback.title", "清空回滚缓冲区"),
-        ("core.clear_scrollback.desc", "清空当前焦点终端的历史回滚输出"),
+        (
+            "core.clear_scrollback.desc",
+            "清空当前焦点终端的历史回滚输出",
+        ),
         ("core.font_zoom_in.title", "放大字体"),
         ("core.font_zoom_in.desc", "增大终端字体大小"),
         ("core.font_zoom_out.title", "缩小字体"),
@@ -555,12 +600,8 @@ pub const APP_CMD_ZH_CN: TranslationBundle = TranslationBundle::new(
 );
 
 /// All `pawsh-app` static translation bundles.
-pub const APP_BUNDLES: &[TranslationBundle] = &[
-    APP_CORE_EN,
-    APP_CORE_ZH_CN,
-    APP_CMD_EN,
-    APP_CMD_ZH_CN,
-];
+pub const APP_BUNDLES: &[TranslationBundle] =
+    &[APP_CORE_EN, APP_CORE_ZH_CN, APP_CMD_EN, APP_CMD_ZH_CN];
 
 static REGISTER_ONCE: Once = Once::new();
 

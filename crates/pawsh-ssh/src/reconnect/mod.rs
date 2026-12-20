@@ -118,7 +118,10 @@ impl ReconnectNotice {
         match &self.state {
             ReconnectNoticeState::Reconnecting {
                 attempt, reason, ..
-            } => format!("Reconnecting to {} (attempt {attempt}): {reason}", self.host),
+            } => format!(
+                "Reconnecting to {} (attempt {attempt}): {reason}",
+                self.host
+            ),
             ReconnectNoticeState::Reconnected {
                 downtime_ms,
                 attempts,

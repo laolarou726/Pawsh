@@ -224,7 +224,11 @@ mod tests {
         fn start<'life0, 'async_trait>(
             &'life0 mut self,
             _initial_size: TerminalSize,
-        ) -> Pin<Box<dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait>>
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
+            >,
+        >
         where
             'life0: 'async_trait,
             Self: 'async_trait,

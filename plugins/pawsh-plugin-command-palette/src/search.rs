@@ -133,10 +133,7 @@ pub fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
     }
 
     let hay_orig: Vec<char> = haystack.chars().collect();
-    let hay_lower: Vec<char> = hay_orig
-        .iter()
-        .flat_map(|c| c.to_lowercase())
-        .collect();
+    let hay_lower: Vec<char> = hay_orig.iter().flat_map(|c| c.to_lowercase()).collect();
     if hay_lower.is_empty() {
         return None;
     }
@@ -242,7 +239,10 @@ fn is_separator(c: char) -> bool {
 
 #[inline]
 fn is_char_boundary(chars: &[char], idx: usize) -> bool {
-    idx == 0 || chars.get(idx.saturating_sub(1)).is_some_and(|&c| is_separator(c))
+    idx == 0
+        || chars
+            .get(idx.saturating_sub(1))
+            .is_some_and(|&c| is_separator(c))
 }
 
 #[inline]
@@ -429,7 +429,13 @@ pub fn build_palette_items_i18n(
                 let score = match score_quick_connect(&entry, trimmed) {
                     Some(s) => s,
                     // If the provider matched directly on an internal field (e.g. tags), keep it.
-                    None if !used_fallback => if entry.favorite { 40 } else { 0 },
+                    None if !used_fallback => {
+                        if entry.favorite {
+                            40
+                        } else {
+                            0
+                        }
+                    }
                     None => continue,
                 };
 
@@ -633,7 +639,10 @@ mod tests {
             direct_items.first(),
             Some(PaletteItem::QuickConnect(entry)) if entry.is_direct && entry.subtitle == "root@192.168.1.9"
         ));
-        assert!(has_direct_target("root@192.168.1.9", &[Arc::clone(&provider)]));
+        assert!(has_direct_target(
+            "root@192.168.1.9",
+            &[Arc::clone(&provider)]
+        ));
         assert!(!has_direct_target(">split", &[Arc::clone(&provider)]));
 
         // Fuzzy acronym matches host even though FakeSshProvider::search_entries is substring-only
@@ -645,7 +654,11 @@ mod tests {
 
         // Command-only mode (`>`) suppresses all QuickConnect items
         let cmd_only = build_palette_items(">split", &cmds, &[provider]);
-        assert!(cmd_only.iter().all(|item| !matches!(item, PaletteItem::QuickConnect(_))));
+        assert!(
+            cmd_only
+                .iter()
+                .all(|item| !matches!(item, PaletteItem::QuickConnect(_)))
+        );
         assert!(cmd_only.iter().any(|item| matches!(
             item,
             PaletteItem::Command(spec) if spec.id.as_str() == "split.right"

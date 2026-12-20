@@ -28,7 +28,11 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -97,7 +101,9 @@ pub fn render_ssh_settings_tab(
                         .gap(px(8.0))
                         .min_w(px(0.0))
                         .flex_1()
-                        .child(render_icon(IconName::Lock, ICON_SECTION, theme.accent).flex_shrink_0())
+                        .child(
+                            render_icon(IconName::Lock, ICON_SECTION, theme.accent).flex_shrink_0(),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -200,7 +206,9 @@ pub fn render_ssh_settings_tab(
                         .flex_row()
                         .items_center()
                         .gap(px(7.0))
-                        .child(render_icon(IconName::Key, ICON_SECTION, theme.accent).flex_shrink_0())
+                        .child(
+                            render_icon(IconName::Key, ICON_SECTION, theme.accent).flex_shrink_0(),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -364,7 +372,11 @@ pub fn render_ssh_settings_tab(
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if selected { theme.text } else { theme.text_muted })
+                .text_color(if selected {
+                    theme.text
+                } else {
+                    theme.text_muted
+                })
                 .hover(move |s| if selected { s } else { s.bg(hover_bg) })
                 .on_click(move |_ev, window, cx| {
                     act_sink(
@@ -480,7 +492,10 @@ pub fn render_ssh_settings_tab(
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .child(render_icon(IconName::Server, ICON_SECTION, theme.accent).flex_shrink_0())
+                        .child(
+                            render_icon(IconName::Server, ICON_SECTION, theme.accent)
+                                .flex_shrink_0(),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -558,7 +573,9 @@ pub fn render_ssh_settings_tab(
                             cx,
                         );
                     })
-                    .child(render_icon(IconName::RefreshCw, ICON_SM, theme.text_muted).flex_shrink_0())
+                    .child(
+                        render_icon(IconName::RefreshCw, ICON_SM, theme.text_muted).flex_shrink_0(),
+                    )
                     .child(view.t("ssh.settings.sync_now").into_owned()),
             )
             .child(
@@ -611,10 +628,18 @@ pub fn render_ssh_settings_tab(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(section_header(view.t("ssh.settings.sec_vault"), None, theme))
+        .child(section_header(
+            view.t("ssh.settings.sec_vault"),
+            None,
+            theme,
+        ))
         .child(status_card)
         .child(section_divider(theme))
-        .child(section_header(view.t("ssh.settings.sec_policy"), None, theme))
+        .child(section_header(
+            view.t("ssh.settings.sec_policy"),
+            None,
+            theme,
+        ))
         .child(toggle_row(
             "ssh-pref-use-system-store",
             view.t("ssh.settings.use_system_store_title"),
@@ -685,7 +710,11 @@ pub fn render_ssh_settings_tab(
             ),
         ))
         .child(section_divider(theme))
-        .child(section_header(view.t("ssh.settings.sec_agents"), None, theme))
+        .child(section_header(
+            view.t("ssh.settings.sec_agents"),
+            None,
+            theme,
+        ))
         .child(agents_card)
         .child(section_divider(theme))
         .child(section_header(

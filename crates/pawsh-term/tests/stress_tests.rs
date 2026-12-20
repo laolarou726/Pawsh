@@ -20,11 +20,11 @@ use pawsh_term::{SessionWorkerHandle, WorkerConfig};
 use tokio::sync::mpsc;
 
 #[cfg(not(target_os = "windows"))]
-use std::sync::atomic::AtomicUsize;
-#[cfg(not(target_os = "windows"))]
 use pawsh_core::LocalShellConfig;
 #[cfg(not(target_os = "windows"))]
 use pawsh_term::LocalPtyTransport;
+#[cfg(not(target_os = "windows"))]
+use std::sync::atomic::AtomicUsize;
 #[cfg(not(target_os = "windows"))]
 use tokio::sync::Notify;
 
@@ -240,7 +240,8 @@ async fn contention_writer_vs_120hz_reader_and_input() {
         bytes_delta as f64 / (1024.0 * 1024.0)
     );
     let (_, _, snap_p99_us, _) = summarize_us("120Hz UI snapshot (ArcSwap)", &mut reader_latencies);
-    let (_, _, input_p99_us, _) = summarize_us("60Hz input encode (lock-free)", &mut input_latencies);
+    let (_, _, input_p99_us, _) =
+        summarize_us("60Hz input encode (lock-free)", &mut input_latencies);
     let (_, _, coop_p99_us, _) =
         summarize_us("15Hz with_engine (32KiB yield)", &mut coop_latencies);
 
@@ -276,9 +277,8 @@ async fn contention_writer_vs_120hz_reader_and_input() {
 async fn e2e_pty_flood_bounded_memory_and_pacing() {
     let payload_line =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let cmd = format!(
-        "yes '{payload_line}' | head -n 400000; printf '\\nPAWSH_FLOOD_DONE_MARKER\\n'"
-    );
+    let cmd =
+        format!("yes '{payload_line}' | head -n 400000; printf '\\nPAWSH_FLOOD_DONE_MARKER\\n'");
     let cfg = LocalShellConfig {
         program: Some("/bin/sh".to_string()),
         args: vec!["-c".to_string(), cmd],
@@ -484,7 +484,8 @@ async fn e2e_4pane_concurrent_pty_flood_responsiveness() {
         if interactive_worker.with_engine(|e| !e.search_text("PAWSH_READY").is_empty()) {
             break;
         }
-        let _ = tokio::time::timeout(Duration::from_millis(50), interactive_notify.notified()).await;
+        let _ =
+            tokio::time::timeout(Duration::from_millis(50), interactive_notify.notified()).await;
     }
 
     const PINGS: usize = 15;
@@ -554,8 +555,7 @@ async fn e2e_4pane_concurrent_pty_flood_responsiveness() {
 #[cfg(not(target_os = "windows"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_resize_storm_under_active_pty_output() {
-    let cmd =
-        "yes 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' | head -n 250000";
+    let cmd = "yes 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' | head -n 250000";
     let cfg = LocalShellConfig {
         program: Some("/bin/sh".to_string()),
         args: vec!["-c".to_string(), cmd.to_string()],

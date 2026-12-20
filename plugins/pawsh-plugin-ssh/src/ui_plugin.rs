@@ -73,7 +73,10 @@ async fn execute_vault_task(
         VaultTask::ProbeExists(key) => {
             let account = key.account_key();
             if let Ok(exists) = store.has(&key).await {
-                shared.write().saved_credential_hints.insert(account, exists);
+                shared
+                    .write()
+                    .saved_credential_hints
+                    .insert(account, exists);
             }
         }
         VaultTask::Store { key, secret } => {
@@ -103,9 +106,9 @@ async fn execute_vault_task(
 
 fn profile_credential_key(profile: &SshProfile) -> Option<CredentialKey> {
     match &profile.auth {
-        SshAuthMethod::Password | SshAuthMethod::KeyboardInteractive => {
-            Some(CredentialKey::password(&profile.host, profile.port, &profile.username))
-        }
+        SshAuthMethod::Password | SshAuthMethod::KeyboardInteractive => Some(
+            CredentialKey::password(&profile.host, profile.port, &profile.username),
+        ),
         SshAuthMethod::PrivateKey { path, .. } => Some(CredentialKey::key_passphrase(path)),
         SshAuthMethod::HardwareKey { .. } => None,
         SshAuthMethod::Agent | SshAuthMethod::Auto => profile
@@ -317,7 +320,12 @@ impl SshUiPlugin {
             st.sidebar_open
         };
         self.sidebar_presence.set_open(now_open);
-        if !now_open && matches!(self.ui_state.focused_input, Some(crate::SshInputFocus::SidebarFilter)) {
+        if !now_open
+            && matches!(
+                self.ui_state.focused_input,
+                Some(crate::SshInputFocus::SidebarFilter)
+            )
+        {
             self.ui_state.focused_input = None;
         }
         vec![self.persist_config_action(), HostAction::NotifyPluginUi]
@@ -392,9 +400,11 @@ impl SshUiPlugin {
         original_ssh_alias: Option<&str>,
         original_ssh_file: Option<&Path>,
     ) -> Vec<HostAction> {
-        self.shared
-            .write()
-            .upsert_profile_with_sync(profile, original_ssh_alias, original_ssh_file);
+        self.shared.write().upsert_profile_with_sync(
+            profile,
+            original_ssh_alias,
+            original_ssh_file,
+        );
         if let Some(edit) = credential_edit {
             self.queue_credential_edit(edit);
         }
@@ -490,7 +500,8 @@ impl SshUiPlugin {
             }
             SshUiMessage::OpenEditHostModal(profile) => {
                 let sync_enabled = self.shared.read().ssh_config_sync.enabled;
-                self.ui_state.open_edit_host_with_sync(&profile, sync_enabled);
+                self.ui_state
+                    .open_edit_host_with_sync(&profile, sync_enabled);
                 if let Some(key) = profile_credential_key(&profile) {
                     let cached = self
                         .shared
@@ -534,8 +545,12 @@ impl SshUiPlugin {
                     let orphan_key = if deleted
                         && st.credentials_settings.use_system_store
                         && let Some((host, port, username)) = deleted_target
-                        && !st.has_other_profile_sharing_password(&profile_id, &host, port, &username)
-                    {
+                        && !st.has_other_profile_sharing_password(
+                            &profile_id,
+                            &host,
+                            port,
+                            &username,
+                        ) {
                         let key = CredentialKey::password(&host, port, &username);
                         st.saved_credential_hints.insert(key.account_key(), false);
                         Some(key)
@@ -578,7 +593,8 @@ impl SshUiPlugin {
             }
             SshUiMessage::SubmitHostEditor => match self.ui_state.host_draft.validate_and_build() {
                 Ok(profile) => {
-                    let credential_edit = self.ui_state.host_draft.pending_credential_action(&profile);
+                    let credential_edit =
+                        self.ui_state.host_draft.pending_credential_action(&profile);
                     let proxy_credential_edit = self
                         .ui_state
                         .host_draft
@@ -650,7 +666,8 @@ impl SshUiPlugin {
                     .as_ref()
                     .is_some_and(|p| p.can_save)
                 {
-                    self.ui_state.auth_remember_credential = !self.ui_state.auth_remember_credential;
+                    self.ui_state.auth_remember_credential =
+                        !self.ui_state.auth_remember_credential;
                 }
                 vec![HostAction::NotifyPluginUi]
             }
@@ -992,8 +1009,9 @@ impl SshUiPlugin {
             HostEvent::SessionClosed { session_id } => {
                 let had_notice = self.ui_state.reconnect_notices.contains_key(session_id);
                 let save_default = self.save_by_default();
-                let (hk_changed, auth_changed, touch_cleared) =
-                    self.ui_state.purge_session_prompts(*session_id, save_default);
+                let (hk_changed, auth_changed, touch_cleared) = self
+                    .ui_state
+                    .purge_session_prompts(*session_id, save_default);
                 if !hk_changed && !auth_changed && !touch_cleared {
                     return if had_notice {
                         vec![HostAction::NotifyPluginUi]
@@ -1423,7 +1441,10 @@ impl UiPlugin for SshUiPlugin {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.warning)
-                            .child(render_icon(IconName::RefreshCw, ICON_SM, theme.warning).flex_shrink_0())
+                            .child(
+                                render_icon(IconName::RefreshCw, ICON_SM, theme.warning)
+                                    .flex_shrink_0(),
+                            )
                             .child(label)
                             .child(
                                 div()
@@ -1514,7 +1535,10 @@ impl UiPlugin for SshUiPlugin {
                                     cx,
                                 );
                             })
-                            .child(render_icon(IconName::Check, ICON_SM, theme.success).flex_shrink_0())
+                            .child(
+                                render_icon(IconName::Check, ICON_SM, theme.success)
+                                    .flex_shrink_0(),
+                            )
                             .child(view.t("ssh.status.reconnected").into_owned())
                             .into_any_element(),
                     );
@@ -1713,9 +1737,11 @@ impl UiPlugin for SshUiPlugin {
                 .active_host_key
                 .as_ref()
                 .map(|prompt| render_host_key_modal(prompt, view, sink)),
-            OVERLAY_AUTH => self.ui_state.active_auth.as_ref().map(|prompt| {
-                render_auth_modal(prompt, &self.ui_state, &vault_label, view, sink)
-            }),
+            OVERLAY_AUTH => {
+                self.ui_state.active_auth.as_ref().map(|prompt| {
+                    render_auth_modal(prompt, &self.ui_state, &vault_label, view, sink)
+                })
+            }
             OVERLAY_HARDWARE_TOUCH => self
                 .ui_state
                 .active_hardware_touch
@@ -1772,7 +1798,10 @@ mod tests {
             SshPluginEvent::HostKeyChallenge(hk_prompt_b).into_plugin_event(sid_b),
         );
         assert!(ui.process_host_event(&ev_b).is_empty());
-        assert_eq!(ui.ui_state().active_host_key.as_ref().unwrap().request_id, 10);
+        assert_eq!(
+            ui.ui_state().active_host_key.as_ref().unwrap().request_id,
+            10
+        );
 
         // 3. Submitting decision emits SendTransportControl and advances queue to request 11
         let actions = ui.handle_ssh_message(SshUiMessage::SubmitHostKeyDecision {
@@ -1794,7 +1823,10 @@ mod tests {
             actions.get(1),
             Some(HostAction::OpenOverlay(id)) if id.as_str() == OVERLAY_HOST_KEY
         ));
-        assert_eq!(ui.ui_state().active_host_key.as_ref().unwrap().request_id, 11);
+        assert_eq!(
+            ui.ui_state().active_host_key.as_ref().unwrap().request_id,
+            11
+        );
 
         // 4. Closing session B purges its pending prompt and closes the overlay
         let actions = ui.process_host_event(&HostEvent::SessionClosed { session_id: sid_b });
@@ -1893,7 +1925,7 @@ mod tests {
     fn credential_vault_ui_messages_settings_tab_and_orphan_cleanup() {
         let store = Arc::new(pawsh_ssh::InMemoryCredentialStore::new());
         let (domain, mut ui) = crate::create_plugin_with_credential_store(
-            Arc::clone(&store) as Arc<dyn CredentialStore>,
+            Arc::clone(&store) as Arc<dyn CredentialStore>
         );
         let shared = Arc::clone(domain.shared_state());
 
@@ -2096,7 +2128,11 @@ mod tests {
             SshPluginEvent::ReconnectNotice(notice.clone()).into_plugin_event(sid),
         );
         let actions = ui.process_host_event(&notice_ev);
-        assert!(actions.iter().any(|a| matches!(a, HostAction::NotifyPluginUi)));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
         assert_eq!(ui.ui_state().reconnect_notices.get(&sid), Some(&notice));
 
         let now_actions = ui.handle_ssh_message(SshUiMessage::TriggerReconnectNow(sid));
@@ -2119,7 +2155,11 @@ mod tests {
 
         // 4. SessionClosed clears notice cleanly
         let close_actions = ui.process_host_event(&HostEvent::SessionClosed { session_id: sid });
-        assert!(close_actions.iter().any(|a| matches!(a, HostAction::NotifyPluginUi)));
+        assert!(
+            close_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
         assert!(!ui.ui_state().reconnect_notices.contains_key(&sid));
     }
 
@@ -2127,13 +2167,17 @@ mod tests {
     fn reconnect_policy_proxy_vault_and_peer_plugin_tabs() {
         let store = Arc::new(pawsh_ssh::InMemoryCredentialStore::new());
         let (domain, mut ui) = crate::create_plugin_with_credential_store(
-            Arc::clone(&store) as Arc<dyn CredentialStore>,
+            Arc::clone(&store) as Arc<dyn CredentialStore>
         );
         let shared = Arc::clone(domain.shared_state());
 
         // 1. Reconnect policy settings update shared state and persist config
         let actions = ui.handle_ssh_message(SshUiMessage::SetReconnectEnabled(false));
-        assert!(actions.iter().any(|a| matches!(a, HostAction::SavePluginConfig { .. })));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
         assert!(!shared.read().reconnect_policy.enabled);
 
         ui.handle_ssh_message(SshUiMessage::SetReconnectEnabled(true));
@@ -2163,7 +2207,11 @@ mod tests {
         ));
 
         let actions = ui.handle_ssh_message(SshUiMessage::SubmitHostEditor);
-        assert!(actions.iter().any(|a| matches!(a, HostAction::SavePluginConfig { .. })));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
         assert_eq!(ui.ui_state.host_draft.proxy_password, "");
 
         let expected_proxy_key = CredentialKey::proxy_password("proxy.corp.local", 1080, "puser");
@@ -2203,8 +2251,9 @@ mod tests {
                 && *bound_session == Some(sid)
         ));
 
-        let tunnels_actions =
-            ui.handle_ssh_message(SshUiMessage::OpenTunnelsView { session_id: Some(sid) });
+        let tunnels_actions = ui.handle_ssh_message(SshUiMessage::OpenTunnelsView {
+            session_id: Some(sid),
+        });
         assert!(matches!(
             tunnels_actions.first(),
             Some(HostAction::OpenPluginTab {

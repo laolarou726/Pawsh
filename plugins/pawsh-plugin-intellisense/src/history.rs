@@ -158,11 +158,8 @@ impl HistoryStore {
                 let count = loaded.len();
                 let mut guard = shared.write();
                 // Preserve any commands learned interactively during startup by replaying them last.
-                let learned: Vec<String> = guard
-                    .entries
-                    .iter()
-                    .map(|e| e.command.clone())
-                    .collect();
+                let learned: Vec<String> =
+                    guard.entries.iter().map(|e| e.command.clone()).collect();
                 *guard = loaded;
                 for cmd in learned {
                     guard.record(&cmd);
@@ -253,9 +250,7 @@ fn read_tail_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
     }
     let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
     file.read_to_end(&mut buf).ok()?;
-    if truncated
-        && let Some(pos) = buf.iter().position(|&b| b == b'\n')
-    {
+    if truncated && let Some(pos) = buf.iter().position(|&b| b == b'\n') {
         buf.drain(..=pos);
     }
     Some(buf)
@@ -426,9 +421,17 @@ mod tests {
 
     #[test]
     fn parses_bash_history_skipping_timestamps() {
-        let sample = "#1700000001\ngit status\n#1700000005\ncargo test -p pawsh-core\n\n# not a timestamp\n";
+        let sample =
+            "#1700000001\ngit status\n#1700000005\ncargo test -p pawsh-core\n\n# not a timestamp\n";
         let cmds = parse_bash_history(sample);
-        assert_eq!(cmds, vec!["git status", "cargo test -p pawsh-core", "# not a timestamp"]);
+        assert_eq!(
+            cmds,
+            vec![
+                "git status",
+                "cargo test -p pawsh-core",
+                "# not a timestamp"
+            ]
+        );
     }
 
     #[test]
@@ -446,7 +449,10 @@ mod tests {
 
         // Metafied byte: 0x83 followed by (0xa0 ^ 0x20 = 0x80) decodes back to 0xa0
         let metafied = vec![b'e', b'c', b'h', b'o', b' ', 0x83, 0x80];
-        assert_eq!(unmeta_zsh_bytes(&metafied), vec![b'e', b'c', b'h', b'o', b' ', 0xa0]);
+        assert_eq!(
+            unmeta_zsh_bytes(&metafied),
+            vec![b'e', b'c', b'h', b'o', b' ', 0xa0]
+        );
     }
 
     #[test]

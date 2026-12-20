@@ -308,7 +308,10 @@ mod tests {
     fn cursor_opacity_breathes_smoothly_and_starts_solid() {
         assert!((cursor_opacity(0.0) - 1.0).abs() < 1e-4);
         let trough = cursor_opacity(0.53);
-        assert!((0.19..=0.25).contains(&trough), "unexpected trough {trough}");
+        assert!(
+            (0.19..=0.25).contains(&trough),
+            "unexpected trough {trough}"
+        );
         assert!((cursor_opacity(1.06) - 1.0).abs() < 1e-3);
     }
 
@@ -383,7 +386,10 @@ mod tests {
         // Inactive initially -> provides None (Core uses MotionPolicy::instant()).
         assert!(ui.provide_motion_policy().is_none());
 
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         assert!(
             host.commands()
@@ -417,16 +423,10 @@ mod tests {
 
     #[test]
     fn i18n_bundles_register_and_have_en_zh_parity() {
-        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
-        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
+        let en_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys, zh_keys);
 
         let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN

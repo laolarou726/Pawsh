@@ -105,23 +105,22 @@ where
     F: FnOnce() -> Result<R, CredentialError> + Send + 'static,
     R: Send + 'static,
 {
-    if let Some(_guard) = WinRtMtaGuard::enter_mta()? { f() } else {
+    if let Some(_guard) = WinRtMtaGuard::enter_mta()? {
+        f()
+    } else {
         // Current thread is STA; hop onto a short-lived MTA OS thread to safely block on WinRT.
         let handle = std::thread::Builder::new()
             .name("pawsh-win-hello".to_string())
             .spawn(move || {
-                let _guard = WinRtMtaGuard::enter_mta()?
-                    .ok_or_else(|| {
-                        CredentialError::Unavailable(
-                            "dedicated Windows Hello thread unexpectedly entered STA".to_string(),
-                        )
-                    })?;
+                let _guard = WinRtMtaGuard::enter_mta()?.ok_or_else(|| {
+                    CredentialError::Unavailable(
+                        "dedicated Windows Hello thread unexpectedly entered STA".to_string(),
+                    )
+                })?;
                 f()
             })
             .map_err(|err| {
-                CredentialError::Backend(format!(
-                    "failed to spawn Windows Hello thread: {err}"
-                ))
+                CredentialError::Backend(format!("failed to spawn Windows Hello thread: {err}"))
             })?;
         handle.join().map_err(|_| {
             CredentialError::Backend("Windows Hello verification thread panicked".to_string())
@@ -154,15 +153,22 @@ fn check_windows_hello_availability() -> HelloAvailability {
         Ok(UserConsentVerifierAvailability::NotConfiguredForUser) => {
             HelloAvailability::NotConfigured
         }
-        Ok(UserConsentVerifierAvailability::DeviceNotPresent) => HelloAvailability::DeviceNotPresent,
-        Ok(UserConsentVerifierAvailability::DisabledByPolicy) => HelloAvailability::DisabledByPolicy,
+        Ok(UserConsentVerifierAvailability::DeviceNotPresent) => {
+            HelloAvailability::DeviceNotPresent
+        }
+        Ok(UserConsentVerifierAvailability::DisabledByPolicy) => {
+            HelloAvailability::DisabledByPolicy
+        }
         Ok(UserConsentVerifierAvailability::DeviceBusy) => HelloAvailability::DeviceBusy,
         Ok(other) => HelloAvailability::Unavailable(format!("status code {}", other.0)),
         Err(err) => HelloAvailability::Unavailable(err.to_string()),
     }
 }
 
-fn verify_with_windows_hello(raw_hwnd: Option<isize>, reason: String) -> Result<(), CredentialError> {
+fn verify_with_windows_hello(
+    raw_hwnd: Option<isize>,
+    reason: String,
+) -> Result<(), CredentialError> {
     run_on_mta(move || {
         // 1. Check availability; gracefully fall back to DPAPI if Windows Hello isn't configured.
         let availability = match UserConsentVerifier::CheckAvailabilityAsync()
@@ -180,7 +186,10 @@ fn verify_with_windows_hello(raw_hwnd: Option<isize>, reason: String) -> Result<
             UserConsentVerifierAvailability::DeviceNotPresent
             | UserConsentVerifierAvailability::NotConfiguredForUser
             | UserConsentVerifierAvailability::DisabledByPolicy => {
-                tracing::debug!(?availability, "Windows Hello not configured; using DPAPI vault");
+                tracing::debug!(
+                    ?availability,
+                    "Windows Hello not configured; using DPAPI vault"
+                );
                 return Ok(());
             }
             UserConsentVerifierAvailability::DeviceBusy => {
@@ -205,13 +214,11 @@ fn verify_with_windows_hello(raw_hwnd: Option<isize>, reason: String) -> Result<
                     ))
                 })?;
             // SAFETY: `hwnd` was validated via `IsWindow` right before dispatching; `message` is a valid HSTRING.
-            unsafe { interop.RequestVerificationForWindowAsync(hwnd, &message) }.map_err(
-                |err| {
-                    CredentialError::VerificationFailed(format!(
-                        "failed to show Windows Hello prompt: {err}"
-                    ))
-                },
-            )?
+            unsafe { interop.RequestVerificationForWindowAsync(hwnd, &message) }.map_err(|err| {
+                CredentialError::VerificationFailed(format!(
+                    "failed to show Windows Hello prompt: {err}"
+                ))
+            })?
         } else {
             UserConsentVerifier::RequestVerificationAsync(&message).map_err(|err| {
                 CredentialError::VerificationFailed(format!(
@@ -221,9 +228,7 @@ fn verify_with_windows_hello(raw_hwnd: Option<isize>, reason: String) -> Result<
         };
 
         let result = op.join().map_err(|err| {
-            CredentialError::VerificationFailed(format!(
-                "Windows Hello verification failed: {err}"
-            ))
+            CredentialError::VerificationFailed(format!("Windows Hello verification failed: {err}"))
         })?;
 
         match result {
@@ -282,10 +287,14 @@ fn store_sync(key: &CredentialKey, secret: &SecretString) -> Result<(), Credenti
 
     let secret_bytes = Zeroizing::new(raw.to_vec());
     let mut target = to_wide_nul(&target_name(key));
-    let mut username =
-        to_wide_nul_truncated(&key.username_hint(), (CRED_MAX_USERNAME_LENGTH as usize).saturating_sub(1));
-    let mut comment =
-        to_wide_nul_truncated(&key.display_label(), (CRED_MAX_STRING_LENGTH as usize).saturating_sub(1));
+    let mut username = to_wide_nul_truncated(
+        &key.username_hint(),
+        (CRED_MAX_USERNAME_LENGTH as usize).saturating_sub(1),
+    );
+    let mut comment = to_wide_nul_truncated(
+        &key.display_label(),
+        (CRED_MAX_STRING_LENGTH as usize).saturating_sub(1),
+    );
 
     let cred = CREDENTIALW {
         Flags: CRED_FLAGS(0),
@@ -375,13 +384,7 @@ fn read_target_sync(target_utf16: &[u16]) -> Result<Option<SecretString>, Creden
 pub(crate) fn delete_credential_sync(key: &CredentialKey) -> Result<(), CredentialError> {
     let target = to_wide_nul(&target_name(key));
     // SAFETY: `target` is NUL-terminated.
-    match unsafe {
-        CredDeleteW(
-            PCWSTR::from_raw(target.as_ptr()),
-            CRED_TYPE_GENERIC,
-            None,
-        )
-    } {
+    match unsafe { CredDeleteW(PCWSTR::from_raw(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
         Ok(()) => Ok(()),
         Err(err) if err.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
         Err(err) => Err(CredentialError::Backend(format!(
@@ -483,7 +486,11 @@ impl CredentialStore for WindowsHelloCredentialBackend {
         .await
     }
 
-    async fn store(&self, key: &CredentialKey, secret: &SecretString) -> Result<(), CredentialError> {
+    async fn store(
+        &self,
+        key: &CredentialKey,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError> {
         let key = key.clone();
         let secret = secret.clone();
         run_blocking(move || store_sync(&key, &secret)).await

@@ -337,9 +337,10 @@ impl TerminalSettings {
             cursor_style: self.cursor_style,
             cursor_blink,
             cursor_blink_style,
-            cursor_blink_rate_ms: self
-                .cursor_blink_rate_ms
-                .clamp(Self::MIN_CURSOR_BLINK_RATE_MS, Self::MAX_CURSOR_BLINK_RATE_MS),
+            cursor_blink_rate_ms: self.cursor_blink_rate_ms.clamp(
+                Self::MIN_CURSOR_BLINK_RATE_MS,
+                Self::MAX_CURSOR_BLINK_RATE_MS,
+            ),
             scrollback_lines: self
                 .scrollback_lines
                 .clamp(Self::MIN_SCROLLBACK_LINES, Self::MAX_SCROLLBACK_LINES),
@@ -470,7 +471,10 @@ cursor_blink_rate_ms = 50
         .unwrap();
         assert!(fade.cursor_blink);
         assert_eq!(fade.cursor_blink_style, CursorBlinkStyle::SmoothFade);
-        assert_eq!(fade.cursor_blink_rate_ms, TerminalSettings::MIN_CURSOR_BLINK_RATE_MS);
+        assert_eq!(
+            fade.cursor_blink_rate_ms,
+            TerminalSettings::MIN_CURSOR_BLINK_RATE_MS
+        );
 
         // Explicit Solid syncs `cursor_blink = false`
         let solid: TerminalSettings = toml::from_str(
@@ -483,7 +487,10 @@ cursor_blink_rate_ms = 9999
         .unwrap();
         assert!(!solid.cursor_blink);
         assert_eq!(solid.cursor_blink_style, CursorBlinkStyle::Solid);
-        assert_eq!(solid.cursor_blink_rate_ms, TerminalSettings::MAX_CURSOR_BLINK_RATE_MS);
+        assert_eq!(
+            solid.cursor_blink_rate_ms,
+            TerminalSettings::MAX_CURSOR_BLINK_RATE_MS
+        );
     }
 
     #[test]

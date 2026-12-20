@@ -518,7 +518,9 @@ impl TerminalEngine {
         let Some(out_start) = block.output_start_abs_line else {
             return Some(String::new());
         };
-        let out_end = if let Some(end) = block.end_abs_line { end } else {
+        let out_end = if let Some(end) = block.end_abs_line {
+            end
+        } else {
             let cursor = self.term.grid().cursor.point;
             let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
             if cursor.column.0 == 0 && cur_abs > out_start {

@@ -338,7 +338,10 @@ impl TunnelEditorDraft {
 
     pub fn cycle_focus(&mut self, backwards: bool) {
         let fields = self.ordered_fields();
-        let next = match self.focused_field.and_then(|f| fields.iter().position(|x| *x == f)) {
+        let next = match self
+            .focused_field
+            .and_then(|f| fields.iter().position(|x| *x == f))
+        {
             Some(idx) => {
                 if backwards {
                     fields[(idx + fields.len() - 1) % fields.len()]
@@ -576,10 +579,7 @@ impl TunnelsSharedState {
         self.bump_revision();
     }
 
-    pub fn update_config(
-        &self,
-        f: impl FnOnce(&mut TunnelsPluginConfig),
-    ) -> TunnelsPluginConfig {
+    pub fn update_config(&self, f: impl FnOnce(&mut TunnelsPluginConfig)) -> TunnelsPluginConfig {
         let mut guard = self.config.write();
         f(&mut guard);
         guard.stats_interval_ms = guard.stats_interval_ms.clamp(500, 5_000);
@@ -745,11 +745,8 @@ impl TunnelsSharedState {
                     let mut entry = raw_tunnel.clone();
                     entry.profile_id = profile.id.clone();
                     if entry.name.trim().is_empty() {
-                        entry.name = format!(
-                            "{} ({})",
-                            profile.display_name(),
-                            entry.spec.flag_label()
-                        );
+                        entry.name =
+                            format!("{} ({})", profile.display_name(), entry.spec.flag_label());
                     }
                     cfg.tunnels.push(entry);
                     imported += 1;
@@ -769,11 +766,22 @@ impl TunnelsSharedState {
             .iter()
             .find(|p| &p.id == profile_id)
         {
-            return Some((format!("{} ({})", p.display_name(), p.display_address()), is_live));
+            return Some((
+                format!("{} ({})", p.display_name(), p.display_address()),
+                is_live,
+            ));
         }
-        if let Some(live) = self.session_registry.find_by_profile(profile_id).into_iter().next() {
+        if let Some(live) = self
+            .session_registry
+            .find_by_profile(profile_id)
+            .into_iter()
+            .next()
+        {
             let p = live.profile();
-            return Some((format!("{} ({})", p.display_name(), p.display_address()), true));
+            return Some((
+                format!("{} ({})", p.display_name(), p.display_address()),
+                true,
+            ));
         }
         None
     }
@@ -817,10 +825,7 @@ impl TunnelsSharedState {
                 self.manager.state(&tunnel.id)
             };
 
-            let stats = self
-                .manager
-                .snapshot_stats(&tunnel.id)
-                .unwrap_or_default();
+            let stats = self.manager.snapshot_stats(&tunnel.id).unwrap_or_default();
 
             let conflict = match &state {
                 TunnelState::Error { conflict, .. } => conflict.clone(),
@@ -848,10 +853,8 @@ impl TunnelsSharedState {
                 agg.conflict_count += 1;
             }
 
-            let (bound_session_id, is_standalone) = bindings
-                .get(&tunnel.id)
-                .copied()
-                .unwrap_or((None, false));
+            let (bound_session_id, is_standalone) =
+                bindings.get(&tunnel.id).copied().unwrap_or((None, false));
 
             next_traffic.insert(
                 tunnel.id.clone(),
@@ -878,11 +881,7 @@ impl TunnelsSharedState {
     }
 
     pub fn traffic_for(&self, id: &TunnelId) -> TunnelTrafficView {
-        self.traffic
-            .read()
-            .get(id)
-            .cloned()
-            .unwrap_or_default()
+        self.traffic.read().get(id).cloned().unwrap_or_default()
     }
 
     pub fn aggregate_stats(&self) -> TunnelAggregateStats {
@@ -939,11 +938,16 @@ impl TunnelsSharedState {
             if shared.manager.is_running(&id) {
                 shared.manager.stop_tunnel(&id).await;
                 shared.bindings.write().remove(&id);
-            } else if let Some(live) = shared.resolve_live_session(&tunnel_cfg.profile_id, preferred_session) {
+            } else if let Some(live) =
+                shared.resolve_live_session(&tunnel_cfg.profile_id, preferred_session)
+            {
                 let sid = live.session_id();
                 match shared.manager.start_tunnel(tunnel_cfg, live).await {
                     Ok(_) => {
-                        shared.bindings.write().insert(id.clone(), (Some(sid), false));
+                        shared
+                            .bindings
+                            .write()
+                            .insert(id.clone(), (Some(sid), false));
                     }
                     Err(err) => {
                         tracing::warn!(%id, %err, "failed to start SSH tunnel on live session");
@@ -1030,7 +1034,9 @@ impl TunnelsSharedState {
             .read()
             .tunnels
             .iter()
-            .filter(|t| t.auto_start && t.profile_id == profile_id && !self.manager.is_running(&t.id))
+            .filter(|t| {
+                t.auto_start && t.profile_id == profile_id && !self.manager.is_running(&t.id)
+            })
             .cloned()
             .collect();
 
@@ -1071,7 +1077,11 @@ impl TunnelsSharedState {
 
     /// One-click port conflict quick-fix: updates the local bind port of a Local `-L` or
     /// Dynamic `-D` tunnel to `new_port`, clears any prior error, and re-runs conflict probing.
-    pub fn apply_suggested_port(&self, id: &TunnelId, new_port: u16) -> Option<TunnelsPluginConfig> {
+    pub fn apply_suggested_port(
+        &self,
+        id: &TunnelId,
+        new_port: u16,
+    ) -> Option<TunnelsPluginConfig> {
         let mut updated_any = false;
         let next = self.update_config(|cfg| {
             if let Some(t) = cfg.tunnels.iter_mut().find(|t| &t.id == id) {

@@ -226,14 +226,13 @@ mod tests {
         cfg.terminal.cursor_style = CursorStyle::Beam;
         cfg.terminal.bold_as_bright = false;
         cfg.plugins.set_enabled("pawsh.ssh", false);
-        cfg.plugins
-            .set_raw(
-                "pawsh.themes",
-                toml::Value::Table(toml::Table::from_iter([(
-                    "active_theme".to_string(),
-                    toml::Value::String("rose-pine".to_string()),
-                )])),
-            );
+        cfg.plugins.set_raw(
+            "pawsh.themes",
+            toml::Value::Table(toml::Table::from_iter([(
+                "active_theme".to_string(),
+                toml::Value::String("rose-pine".to_string()),
+            )])),
+        );
 
         store.save_config(&cfg).unwrap();
         let loaded = store.load_config().unwrap();

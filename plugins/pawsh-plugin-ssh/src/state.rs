@@ -311,9 +311,10 @@ impl HostEditorDraft {
             ),
             SshAuthMethod::Password | SshAuthMethod::KeyboardInteractive => (
                 HostAuthChoice::Password,
-                profile
-                    .identity_file
-                    .as_ref().map_or_else(|| "~/.ssh/id_ed25519".to_string(), |p| p.to_string_lossy().to_string()),
+                profile.identity_file.as_ref().map_or_else(
+                    || "~/.ssh/id_ed25519".to_string(),
+                    |p| p.to_string_lossy().to_string(),
+                ),
                 false,
             ),
             SshAuthMethod::Agent | SshAuthMethod::Auto => {
@@ -1152,8 +1153,7 @@ impl SshUiState {
         session_id: SessionId,
         save_by_default: bool,
     ) -> (bool, bool, bool) {
-        self.queued_host_keys
-            .retain(|p| p.session_id != session_id);
+        self.queued_host_keys.retain(|p| p.session_id != session_id);
         self.queued_auths.retain(|p| p.session_id != session_id);
         self.reconnect_notices.remove(&session_id);
 
@@ -1269,7 +1269,9 @@ impl SshUiState {
 
         // 3. Host Editor modal captures all keys while open.
         if active_overlay == Some(crate::OVERLAY_HOST_EDITOR) {
-            let current_field = if let Some(SshInputFocus::HostDraft(f)) = self.focused_input { f } else {
+            let current_field = if let Some(SshInputFocus::HostDraft(f)) = self.focused_input {
+                f
+            } else {
                 self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
                 HostDraftField::Name
             };

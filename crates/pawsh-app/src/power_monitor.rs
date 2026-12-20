@@ -67,7 +67,8 @@ async fn run_monitor_loop(tx: mpsc::UnboundedSender<PowerNetEvent>) {
         last_mono = now_mono;
         last_wall = now_wall;
 
-        let wake_detected = detect_sleep_wake(mono_dt, wall_dt, MONITOR_INTERVAL, WAKE_JUMP_THRESHOLD);
+        let wake_detected =
+            detect_sleep_wake(mono_dt, wall_dt, MONITOR_INTERVAL, WAKE_JUMP_THRESHOLD);
         if wake_detected && now_mono.saturating_duration_since(last_emit) >= DEBOUNCE_WINDOW {
             last_emit = now_mono;
             tracing::info!(

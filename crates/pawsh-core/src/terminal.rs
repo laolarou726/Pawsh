@@ -420,7 +420,8 @@ impl CursorBlinkStyle {
         if reduce_motion || matches!(self, Self::Solid) {
             return 1.0;
         }
-        let half_period = (period_ms.clamp(Self::MIN_PERIOD_MS, Self::MAX_PERIOD_MS) as f32) / 1000.0;
+        let half_period =
+            (period_ms.clamp(Self::MIN_PERIOD_MS, Self::MAX_PERIOD_MS) as f32) / 1000.0;
         let t = phase_secs.max(0.0);
         match self {
             Self::Solid => 1.0,
@@ -447,7 +448,9 @@ impl CursorBlinkStyle {
 }
 
 /// Stable identifier for a semantic shell command block (OSC 133).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct CommandBlockId(pub u64);
 
@@ -478,7 +481,9 @@ pub enum CommandBlockState {
     #[default]
     Prompting,
     Running,
-    Finished { exit_code: Option<i32> },
+    Finished {
+        exit_code: Option<i32>,
+    },
 }
 
 /// Full semantic command block metadata tracked by `pawsh-term` via OSC 133 A/B/C/D.
@@ -783,16 +788,28 @@ mod tests {
             Some(Duration::from_millis(530))
         );
         assert_eq!(CursorBlinkStyle::StepBlink.opacity_at(0.0, 530, false), 1.0);
-        assert_eq!(CursorBlinkStyle::StepBlink.opacity_at(0.60, 530, false), 0.0);
-        assert_eq!(CursorBlinkStyle::StepBlink.opacity_at(1.10, 530, false), 1.0);
+        assert_eq!(
+            CursorBlinkStyle::StepBlink.opacity_at(0.60, 530, false),
+            0.0
+        );
+        assert_eq!(
+            CursorBlinkStyle::StepBlink.opacity_at(1.10, 530, false),
+            1.0
+        );
         assert_eq!(CursorBlinkStyle::StepBlink.opacity_at(0.60, 530, true), 1.0);
 
         assert_eq!(
             CursorBlinkStyle::SmoothFade.tick_interval(530),
             Some(Duration::from_millis(33))
         );
-        assert_eq!(CursorBlinkStyle::SmoothFade.opacity_at(0.0, 500, false), 1.0);
-        assert_eq!(CursorBlinkStyle::SmoothFade.opacity_at(0.15, 500, false), 1.0);
+        assert_eq!(
+            CursorBlinkStyle::SmoothFade.opacity_at(0.0, 500, false),
+            1.0
+        );
+        assert_eq!(
+            CursorBlinkStyle::SmoothFade.opacity_at(0.15, 500, false),
+            1.0
+        );
         assert!(CursorBlinkStyle::SmoothFade.opacity_at(0.60, 500, false) < 0.01);
 
         assert_eq!(
@@ -801,16 +818,23 @@ mod tests {
         );
         assert!((CursorBlinkStyle::Pulse.opacity_at(0.0, 530, false) - 1.0).abs() < 1e-4);
         let trough = CursorBlinkStyle::Pulse.opacity_at(0.53, 530, false);
-        assert!((0.19..=0.22).contains(&trough), "unexpected pulse trough {trough}");
+        assert!(
+            (0.19..=0.22).contains(&trough),
+            "unexpected pulse trough {trough}"
+        );
         assert_eq!(CursorBlinkStyle::Pulse.opacity_at(0.53, 530, true), 1.0);
 
         assert_eq!(
             CursorBlinkStyle::StepBlink.tick_interval(10),
-            Some(Duration::from_millis(CursorBlinkStyle::MIN_PERIOD_MS as u64))
+            Some(Duration::from_millis(
+                CursorBlinkStyle::MIN_PERIOD_MS as u64
+            ))
         );
         assert_eq!(
             CursorBlinkStyle::StepBlink.tick_interval(9999),
-            Some(Duration::from_millis(CursorBlinkStyle::MAX_PERIOD_MS as u64))
+            Some(Duration::from_millis(
+                CursorBlinkStyle::MAX_PERIOD_MS as u64
+            ))
         );
     }
 }

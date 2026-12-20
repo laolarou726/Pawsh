@@ -99,8 +99,8 @@ impl TelemetrySnapshot {
         if self.mem_total_bytes == 0 {
             return 0.0;
         }
-        ((self.mem_used_bytes as f64 / self.mem_total_bytes as f64) * 100.0)
-            .clamp(0.0, 100.0) as f32
+        ((self.mem_used_bytes as f64 / self.mem_total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+            as f32
     }
 
     /// Returns a concise, display-friendly CPU model name stripped of verbose trademark/clock suffixes.
@@ -491,10 +491,7 @@ mod tests {
         assert_eq!(format_bytes(16 * 1024 * 1024 * 1024), "16G");
 
         assert_eq!(
-            format_mem_pair(
-                (8.2 * GIB) as u64,
-                16 * 1024 * 1024 * 1024
-            ),
+            format_mem_pair((8.2 * GIB) as u64, 16 * 1024 * 1024 * 1024),
             "8.2/16G"
         );
         assert_eq!(format_mem_pair(0, 0), "--");
@@ -553,7 +550,10 @@ mod tests {
         let clamped = TelemetryConfig::from_toml(Some(&extreme));
         assert_eq!(clamped.position, TelemetryPosition::StatusBar);
         assert_eq!(clamped.style, TelemetryStyle::Minimal);
-        assert_eq!(clamped.refresh_interval_secs, TelemetryConfig::MAX_REFRESH_SECS);
+        assert_eq!(
+            clamped.refresh_interval_secs,
+            TelemetryConfig::MAX_REFRESH_SECS
+        );
         assert!(clamped.enabled);
     }
 

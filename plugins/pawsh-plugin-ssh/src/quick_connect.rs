@@ -286,7 +286,11 @@ impl QuickConnectProvider for SshQuickConnectProvider {
                         .cmp(&(pb.source != SshProfileSource::UserSaved))
                 })
                 .then_with(|| sb.cmp(sa))
-                .then_with(|| pa.name.to_ascii_lowercase().cmp(&pb.name.to_ascii_lowercase()))
+                .then_with(|| {
+                    pa.name
+                        .to_ascii_lowercase()
+                        .cmp(&pb.name.to_ascii_lowercase())
+                })
         });
 
         scored

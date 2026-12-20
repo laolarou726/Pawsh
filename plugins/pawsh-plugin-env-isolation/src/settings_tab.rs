@@ -24,7 +24,11 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -40,7 +44,8 @@ pub fn render_settings_tab(
     // Watermark intensity slider + quick presets
     let min_scale = EnvIsolationConfig::MIN_WATERMARK_SCALE;
     let max_scale = EnvIsolationConfig::MAX_WATERMARK_SCALE;
-    let norm = ((cfg.watermark_opacity_scale - min_scale) / (max_scale - min_scale)).clamp(0.0, 1.0);
+    let norm =
+        ((cfg.watermark_opacity_scale - min_scale) / (max_scale - min_scale)).clamp(0.0, 1.0);
     let pct_label = format!("{}%", (cfg.watermark_opacity_scale * 100.0).round() as u32);
     let slider_sink = Rc::clone(sink);
     let on_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
@@ -53,10 +58,27 @@ pub fn render_settings_tab(
     });
 
     let opacity_presets = [
-        ("subtle", 0.50f32, view.t("env_isolation.settings.opacity.subtle").into_owned()),
-        ("default", 1.00f32, view.t("env_isolation.settings.opacity.default").into_owned()),
-        ("clear", 1.50f32, view.t("env_isolation.settings.opacity.clear").into_owned()),
-        ("strong", 2.00f32, view.t("env_isolation.settings.opacity.strong").into_owned()),
+        (
+            "subtle",
+            0.50f32,
+            view.t("env_isolation.settings.opacity.subtle").into_owned(),
+        ),
+        (
+            "default",
+            1.00f32,
+            view.t("env_isolation.settings.opacity.default")
+                .into_owned(),
+        ),
+        (
+            "clear",
+            1.50f32,
+            view.t("env_isolation.settings.opacity.clear").into_owned(),
+        ),
+        (
+            "strong",
+            2.00f32,
+            view.t("env_isolation.settings.opacity.strong").into_owned(),
+        ),
     ];
     let mut preset_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
     for (slug, scale, label) in opacity_presets {
@@ -78,7 +100,8 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(6.0))
         .child(section_header(
-            view.t("env_isolation.settings.watermark_opacity").into_owned(),
+            view.t("env_isolation.settings.watermark_opacity")
+                .into_owned(),
             Some(SharedString::from(pct_label)),
             theme,
         ))
@@ -136,10 +159,7 @@ pub fn render_settings_tab(
 
     let mut rules_list = div().w_full().flex().flex_col().gap(px(8.0));
     for rule in &cfg.rules {
-        let active_editor = state
-            .editor
-            .as_ref()
-            .filter(|ed| ed.rule_id == rule.id);
+        let active_editor = state.editor.as_ref().filter(|ed| ed.rule_id == rule.id);
         rules_list = rules_list.child(render_rule_card(rule, active_editor, view, sink));
     }
 
@@ -149,22 +169,26 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(section_header(
-            view.t("env_isolation.settings.section.visuals").into_owned(),
+            view.t("env_isolation.settings.section.visuals")
+                .into_owned(),
             None,
             theme,
         ))
         .child(toggle_row(
             "env-iso-enabled",
             view.t("env_isolation.settings.enabled.title").into_owned(),
-            view.t("env_isolation.settings.enabled.subtitle").into_owned(),
+            view.t("env_isolation.settings.enabled.subtitle")
+                .into_owned(),
             cfg.enabled,
             theme,
             dispatch_msg(sink, EnvIsolationMessage::SetEnabled(!cfg.enabled)),
         ))
         .child(toggle_row(
             "env-iso-titlebar",
-            view.t("env_isolation.settings.titlebar_tint.title").into_owned(),
-            view.t("env_isolation.settings.titlebar_tint.subtitle").into_owned(),
+            view.t("env_isolation.settings.titlebar_tint.title")
+                .into_owned(),
+            view.t("env_isolation.settings.titlebar_tint.subtitle")
+                .into_owned(),
             cfg.enable_titlebar_tint,
             theme,
             dispatch_msg(
@@ -175,7 +199,8 @@ pub fn render_settings_tab(
         .child(toggle_row(
             "env-iso-border",
             view.t("env_isolation.settings.border.title").into_owned(),
-            view.t("env_isolation.settings.border.subtitle").into_owned(),
+            view.t("env_isolation.settings.border.subtitle")
+                .into_owned(),
             cfg.enable_border_highlight,
             theme,
             dispatch_msg(
@@ -185,17 +210,24 @@ pub fn render_settings_tab(
         ))
         .child(toggle_row(
             "env-iso-watermark",
-            view.t("env_isolation.settings.watermark.title").into_owned(),
-            view.t("env_isolation.settings.watermark.subtitle").into_owned(),
+            view.t("env_isolation.settings.watermark.title")
+                .into_owned(),
+            view.t("env_isolation.settings.watermark.subtitle")
+                .into_owned(),
             cfg.enable_watermark,
             theme,
-            dispatch_msg(sink, EnvIsolationMessage::SetWatermark(!cfg.enable_watermark)),
+            dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetWatermark(!cfg.enable_watermark),
+            ),
         ))
         .child(watermark_slider_section)
         .child(toggle_row(
             "env-iso-tab-accent",
-            view.t("env_isolation.settings.tab_accent.title").into_owned(),
-            view.t("env_isolation.settings.tab_accent.subtitle").into_owned(),
+            view.t("env_isolation.settings.tab_accent.title")
+                .into_owned(),
+            view.t("env_isolation.settings.tab_accent.subtitle")
+                .into_owned(),
             cfg.enable_tab_accent,
             theme,
             dispatch_msg(
@@ -205,8 +237,10 @@ pub fn render_settings_tab(
         ))
         .child(toggle_row(
             "env-iso-pane-badge",
-            view.t("env_isolation.settings.pane_badge.title").into_owned(),
-            view.t("env_isolation.settings.pane_badge.subtitle").into_owned(),
+            view.t("env_isolation.settings.pane_badge.title")
+                .into_owned(),
+            view.t("env_isolation.settings.pane_badge.subtitle")
+                .into_owned(),
             cfg.enable_pane_badge,
             theme,
             dispatch_msg(
@@ -301,8 +335,13 @@ fn render_rule_card(
                 .text_size(px(9.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.danger)
-                .child(render_icon(IconName::ShieldAlert, ICON_SM - 3.0, theme.danger).flex_shrink_0())
-                .child(view.t("env_isolation.settings.rule.guard_badge").into_owned()),
+                .child(
+                    render_icon(IconName::ShieldAlert, ICON_SM - 3.0, theme.danger).flex_shrink_0(),
+                )
+                .child(
+                    view.t("env_isolation.settings.rule.guard_badge")
+                        .into_owned(),
+                ),
         );
     }
 
@@ -322,7 +361,10 @@ fn render_rule_card(
             rule.enabled,
             false,
             theme,
-            dispatch_msg(sink, EnvIsolationMessage::ToggleRuleEnabled(rule.id.clone())),
+            dispatch_msg(
+                sink,
+                EnvIsolationMessage::ToggleRuleEnabled(rule.id.clone()),
+            ),
         ))
         .child(quiet_chip(
             format!("env-rule-edit-{}", rule.id),
@@ -353,7 +395,8 @@ fn render_rule_card(
     }
 
     let pattern_summary = if rule.host_patterns.is_empty() {
-        view.t("env_isolation.settings.rule.patterns_empty").into_owned()
+        view.t("env_isolation.settings.rule.patterns_empty")
+            .into_owned()
     } else {
         rule.host_patterns.join(", ")
     };
@@ -470,7 +513,8 @@ fn render_inline_editor(
         .gap(px(7.0))
         .child(render_text_field(
             format!("env-edit-name-{}", rule.id),
-            view.t("env_isolation.settings.rule.field_name").into_owned(),
+            view.t("env_isolation.settings.rule.field_name")
+                .into_owned(),
             &editor.name_buf,
             editor.focused_field == EditField::Name,
             EditField::Name,
@@ -479,7 +523,8 @@ fn render_inline_editor(
         ))
         .child(render_text_field(
             format!("env-edit-badge-{}", rule.id),
-            view.t("env_isolation.settings.rule.field_badge").into_owned(),
+            view.t("env_isolation.settings.rule.field_badge")
+                .into_owned(),
             &editor.badge_buf,
             editor.focused_field == EditField::BadgeLabel,
             EditField::BadgeLabel,
@@ -488,7 +533,8 @@ fn render_inline_editor(
         ))
         .child(render_text_field(
             format!("env-edit-tags-{}", rule.id),
-            view.t("env_isolation.settings.rule.field_tags").into_owned(),
+            view.t("env_isolation.settings.rule.field_tags")
+                .into_owned(),
             &editor.tags_buf,
             editor.focused_field == EditField::TagAliases,
             EditField::TagAliases,
@@ -497,7 +543,8 @@ fn render_inline_editor(
         ))
         .child(render_text_field(
             format!("env-edit-patterns-{}", rule.id),
-            view.t("env_isolation.settings.rule.field_patterns").into_owned(),
+            view.t("env_isolation.settings.rule.field_patterns")
+                .into_owned(),
             &editor.patterns_buf,
             editor.focused_field == EditField::HostPatterns,
             EditField::HostPatterns,
@@ -514,14 +561,19 @@ fn render_inline_editor(
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_muted)
-                        .child(view.t("env_isolation.settings.rule.field_color").into_owned()),
+                        .child(
+                            view.t("env_isolation.settings.rule.field_color")
+                                .into_owned(),
+                        ),
                 )
                 .child(swatches_row),
         )
         .child(toggle_row(
             format!("env-edit-guard-{}", rule.id),
-            view.t("env_isolation.settings.rule.guard_badge").into_owned(),
-            view.t("env_isolation.settings.rule.guard_toggle").into_owned(),
+            view.t("env_isolation.settings.rule.guard_badge")
+                .into_owned(),
+            view.t("env_isolation.settings.rule.guard_toggle")
+                .into_owned(),
             rule.style.require_broadcast_confirm,
             theme,
             dispatch_msg(

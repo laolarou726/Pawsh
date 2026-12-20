@@ -141,7 +141,12 @@ pub fn render_completion_popup(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let glass = GlassTokens::from_theme(theme);
-    let anchor = compute_popup_anchor(ctx.pane_bounds, ctx.cursor_rect, ctx.line_height, items.len());
+    let anchor = compute_popup_anchor(
+        ctx.pane_bounds,
+        ctx.cursor_rect,
+        ctx.line_height,
+        items.len(),
+    );
     let selected_idx = selected.min(items.len().saturating_sub(1));
     let max_list_h = (anchor.estimated_height - FOOTER_HEIGHT - VERTICAL_PADDING)
         .clamp(ROW_HEIGHT * 2.0, MAX_LIST_HEIGHT);
@@ -202,9 +207,24 @@ pub fn render_completion_popup(
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().flex_shrink_0().whitespace_nowrap().child(format!("↑↓ {nav_hint}")))
-                .child(div().flex_shrink_0().whitespace_nowrap().child(format!("Tab/↵ {accept_hint}")))
-                .child(div().flex_shrink_0().whitespace_nowrap().child(format!("Esc {dismiss_hint}"))),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .child(format!("↑↓ {nav_hint}")),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .child(format!("Tab/↵ {accept_hint}")),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .child(format!("Esc {dismiss_hint}")),
+                ),
         )
         .child(
             div()
@@ -282,7 +302,9 @@ fn render_completion_row(
             .whitespace_nowrap()
             .child(slice.to_string());
         if matched {
-            span = span.font_weight(FontWeight::SEMIBOLD).text_color(theme.accent);
+            span = span
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.accent);
         } else {
             span = span.text_color(theme.text);
         }
@@ -397,7 +419,11 @@ fn kind_visual_tokens(kind: CompletionKind, theme: &ResolvedTheme) -> (IconName,
         ),
         CompletionKind::Subcommand => {
             let sub_rgb = if theme.palette.is_light {
-                theme.palette.ansi.cyan.lerp(theme.palette.colors.text, 0.35)
+                theme
+                    .palette
+                    .ansi
+                    .cyan
+                    .lerp(theme.palette.colors.text, 0.35)
             } else {
                 theme.palette.ansi.cyan
             };
@@ -412,11 +438,7 @@ fn kind_visual_tokens(kind: CompletionKind, theme: &ResolvedTheme) -> (IconName,
             theme.warning,
             rgb_to_hsla(theme.palette.colors.warning, alpha),
         ),
-        CompletionKind::History => (
-            IconName::RotateCcw,
-            theme.text_muted,
-            theme.pill_bg,
-        ),
+        CompletionKind::History => (IconName::RotateCcw, theme.text_muted, theme.pill_bg),
         CompletionKind::Path => (
             IconName::Folder,
             theme.success,
@@ -455,7 +477,11 @@ mod tests {
         let small_pane = Bounds::new(point(px(50.0), px(20.0)), size(px(260.0), px(210.0)));
         let cursor = Bounds::new(point(px(280.0), px(180.0)), size(px(8.0), px(18.0)));
         let a = compute_popup_anchor(small_pane, cursor, 18.0, 16);
-        assert!((a.width - 244.0).abs() < 0.01, "expected clamped width 244, got {}", a.width);
+        assert!(
+            (a.width - 244.0).abs() < 0.01,
+            "expected clamped width 244, got {}",
+            a.width
+        );
         assert!(a.left >= EDGE_MARGIN - 0.01);
         assert!(a.left + a.width <= 260.0 - EDGE_MARGIN + 0.01);
         assert!(a.top >= EDGE_MARGIN - 0.01);
@@ -475,6 +501,9 @@ mod tests {
             vec![("ch", true), ("eck", false), ("ou", true), ("t", false)]
         );
         assert_eq!(split_highlight_runs("git", &[]), vec![("git", false)]);
-        assert_eq!(split_highlight_runs("中文路径", &[0, 2]), vec![("中", true), ("文", false), ("路", true), ("径", false)]);
+        assert_eq!(
+            split_highlight_runs("中文路径", &[0, 2]),
+            vec![("中", true), ("文", false), ("路", true), ("径", false)]
+        );
     }
 }

@@ -3,7 +3,9 @@
 
 use crate::history::{HistoryEntry, HistoryStore};
 use crate::paths::PathProvider;
-use crate::specs::{COMMAND_SPECS, FlagSpec, SubcommandSpec, lookup_command, resolve_subcommand_chain};
+use crate::specs::{
+    COMMAND_SPECS, FlagSpec, SubcommandSpec, lookup_command, resolve_subcommand_chain,
+};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -151,10 +153,7 @@ pub fn tokenize_command_line(line: &str) -> CommandContext {
     let segment_raw = line[effective_seg_start..].to_string();
 
     let tokens = scan_shell_tokens(line, effective_seg_start);
-    let trailing_space = line
-        .chars()
-        .last()
-        .is_some_and(char::is_whitespace);
+    let trailing_space = line.chars().last().is_some_and(char::is_whitespace);
 
     // Determine which token is currently being typed vs completed prior tokens.
     let (completed_tokens, active_token): (&[ScannedToken], Option<&ScannedToken>) =
@@ -465,7 +464,12 @@ impl FuzzyMatcher {
     }
 
     /// Ranks up to `limit` items from a slice of command names using O(N) partial selection.
-    pub fn rank_str_slice(&self, query: &str, candidates: &[&str], limit: usize) -> Vec<(usize, i32)> {
+    pub fn rank_str_slice(
+        &self,
+        query: &str,
+        candidates: &[&str],
+        limit: usize,
+    ) -> Vec<(usize, i32)> {
         if limit == 0 || candidates.is_empty() {
             return Vec::new();
         }
@@ -771,9 +775,10 @@ impl IntelliSenseEngine {
         }
 
         let ctx = tokenize_command_line(line_before_cursor);
-        let limit = config
-            .max_visible_items
-            .clamp(IntelliSenseConfig::MIN_VISIBLE_ITEMS, IntelliSenseConfig::MAX_VISIBLE_ITEMS);
+        let limit = config.max_visible_items.clamp(
+            IntelliSenseConfig::MIN_VISIBLE_ITEMS,
+            IntelliSenseConfig::MAX_VISIBLE_ITEMS,
+        );
 
         // Enforce min_prefix_chars for auto-trigger on the first command token (never block
         // subcommands/flags after a space or explicit path prefixes!).
@@ -873,8 +878,8 @@ impl IntelliSenseEngine {
                     }
 
                     // 3. Path completions when token looks like a path OR command expects paths
-                    let expect_path = cmd_spec.expects_path
-                        || prev_flag_expects_path(&ctx.prev_args);
+                    let expect_path =
+                        cmd_spec.expects_path || prev_flag_expects_path(&ctx.prev_args);
                     if config.enable_paths
                         && PathProvider::should_suggest_paths(token_query, expect_path)
                     {
@@ -1042,7 +1047,11 @@ impl IntelliSenseEngine {
                         long
                     } else if query.starts_with('-') && query.len() <= 2 {
                         // Match short if exact short prefix, else prefer long
-                        if short.starts_with(query) { short } else { long }
+                        if short.starts_with(query) {
+                            short
+                        } else {
+                            long
+                        }
                     } else {
                         long
                     }
@@ -1166,7 +1175,10 @@ impl IntelliSenseEngine {
         let mut scored: Vec<(i32, usize)> = Vec::with_capacity(candidates.len());
 
         for (idx, cand) in candidates.iter().enumerate() {
-            if let Some(base) = self.matcher.score_fast(q_bytes, &query_seg, &cand.match_text) {
+            if let Some(base) = self
+                .matcher
+                .score_fast(q_bytes, &query_seg, &cand.match_text)
+            {
                 let dir_bonus = if cand.is_dir { 12 } else { 0 };
                 scored.push((base + 55 + dir_bonus, idx));
             }
@@ -1279,7 +1291,11 @@ mod tests {
         assert_eq!(git_flags[0].kind, CompletionKind::Flag);
 
         let nested = engine.complete("docker compose u", None, &cfg, false);
-        assert!(nested.iter().any(|i| i.label == "up" && i.kind == CompletionKind::Subcommand));
+        assert!(
+            nested
+                .iter()
+                .any(|i| i.label == "up" && i.kind == CompletionKind::Subcommand)
+        );
     }
 
     #[test]

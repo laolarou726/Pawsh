@@ -9,16 +9,18 @@ use gpui::{
 use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SplitDirection};
 use pawsh_plugin_api::{CommandId, HostAction, OverlayId, TitlebarSlot};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
-use pawsh_ui::icons::{ICON_INLINE, ICON_SM, ICON_TOOLBAR, IconName, render_icon, render_icon_path};
+use pawsh_ui::icons::{
+    ICON_INLINE, ICON_SM, ICON_TOOLBAR, IconName, render_icon, render_icon_path,
+};
 use pawsh_ui::theme_runtime::{
     GlassTokens, ResolvedTheme, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
+use pawsh_ui::widgets::{overlay_shadow, quiet_icon_button, section_divider};
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 #[cfg(not(target_os = "macos"))]
 use pawsh_ui::window_chrome::NON_MACOS_LEFT_BRAND_INSET;
 use pawsh_ui::window_chrome::{TITLEBAR_HEIGHT, handle_titlebar_drag_mouse_down};
-use pawsh_ui::widgets::{overlay_shadow, quiet_icon_button, section_divider};
 use pawsh_ui::{HostActionSink, TabSummary, UiExtensionRegistry, WorkspaceRenderView};
 
 /// Popover ID for Core's local terminal profile switcher dropdown.
@@ -36,7 +38,9 @@ pub fn render_core_titlebar(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let glass = GlassTokens::from_theme(theme);
-    let env_style = view.active_env_style.map(pawsh_core::EnvironmentVisualStyle::clamped);
+    let env_style = view
+        .active_env_style
+        .map(pawsh_core::EnvironmentVisualStyle::clamped);
     let divider_color = env_style
         .as_ref()
         .and_then(|s| s.border_color)
@@ -369,13 +373,7 @@ pub fn render_local_profiles_popover(
                     .justify_between()
                     .gap(px(8.0))
                     .cursor_pointer()
-                    .hover(move |s| {
-                        if is_default {
-                            s
-                        } else {
-                            s.bg(hover_bg)
-                        }
-                    })
+                    .hover(move |s| if is_default { s } else { s.bg(hover_bg) })
                     .on_click(move |_, window, cx| {
                         open_sink(HostAction::OpenTab(target_open.clone()), window, cx);
                     })
@@ -506,9 +504,9 @@ pub fn render_local_profiles_popover(
                 ),
         );
 
-    let animated = view
-        .motion
-        .wrap_popover_enter("local-profiles-popover-anim", view.reduce_motion, card);
+    let animated =
+        view.motion
+            .wrap_popover_enter("local-profiles-popover-anim", view.reduce_motion, card);
 
     let tab_count = f32::from(u16::try_from(view.tabs.len()).unwrap_or(u16::MAX));
     let max_left = (vp_w - popover_w - 12.0).max(12.0);
@@ -962,10 +960,8 @@ fn render_right_platform_controls(
                         close_sink(HostAction::WindowClose, window, cx);
                     })
                     .child(
-                        render_icon(IconName::Close, ICON_SM, icon_fg).group_hover(
-                            "win-ctrl-close-grp",
-                            |s| s.text_color(gpui::white()),
-                        ),
+                        render_icon(IconName::Close, ICON_SM, icon_fg)
+                            .group_hover("win-ctrl-close-grp", |s| s.text_color(gpui::white())),
                     ),
             )
             .into_any_element()
@@ -1051,10 +1047,8 @@ fn render_right_platform_controls(
                         close_sink(HostAction::WindowClose, window, cx);
                     })
                     .child(
-                        render_icon(IconName::Close, ICON_SM, icon_fg).group_hover(
-                            "linux-ctrl-close-grp",
-                            |s| s.text_color(gpui::white()),
-                        ),
+                        render_icon(IconName::Close, ICON_SM, icon_fg)
+                            .group_hover("linux-ctrl-close-grp", |s| s.text_color(gpui::white())),
                     ),
             )
             .into_any_element()

@@ -7,9 +7,7 @@ use crate::workbench::titlebar::CORE_POPOVER_LOCAL_PROFILES;
 use crate::workspace_hub::AppSharedContext;
 use gpui::{App, BorrowAppContext, ClipboardItem, Context, KeyBinding, Window};
 use pawsh_config::TerminalSettings;
-use pawsh_core::{
-    Locale, PluginId, SplitDirection, TerminalInputEvent, set_global_locale,
-};
+use pawsh_core::{Locale, PluginId, SplitDirection, TerminalInputEvent, set_global_locale};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HostAction, HostEvent, OverlayId, WorkspaceHub,
 };
@@ -25,45 +23,45 @@ pub const CORE_OWNER_ID: &str = "pawsh.core";
 mod gpui_actions {
     use gpui::actions;
     actions!(
-    pawsh,
-    [
-        Quit,
-        NewLocalTab,
-        ToggleLocalProfiles,
-        OpenProfile1,
-        OpenProfile2,
-        OpenProfile3,
-        OpenProfile4,
-        OpenProfile5,
-        OpenProfile6,
-        OpenProfile7,
-        OpenProfile8,
-        OpenProfile9,
-        NewWindow,
-        CloseTab,
-        NextTab,
-        PrevTab,
-        SelectTab1,
-        SelectTab2,
-        SelectTab3,
-        SelectTab4,
-        SelectTab5,
-        SelectTab6,
-        SelectTab7,
-        SelectTab8,
-        SelectTab9,
-        ToggleSettings,
-        FontZoomIn,
-        FontZoomOut,
-        FontZoomReset,
-        CopySelection,
-        PasteClipboard,
-        ClearScrollback,
-        ScrollPageUp,
-        ScrollPageDown,
-        ScrollToBottom,
-    ]
-);
+        pawsh,
+        [
+            Quit,
+            NewLocalTab,
+            ToggleLocalProfiles,
+            OpenProfile1,
+            OpenProfile2,
+            OpenProfile3,
+            OpenProfile4,
+            OpenProfile5,
+            OpenProfile6,
+            OpenProfile7,
+            OpenProfile8,
+            OpenProfile9,
+            NewWindow,
+            CloseTab,
+            NextTab,
+            PrevTab,
+            SelectTab1,
+            SelectTab2,
+            SelectTab3,
+            SelectTab4,
+            SelectTab5,
+            SelectTab6,
+            SelectTab7,
+            SelectTab8,
+            SelectTab9,
+            ToggleSettings,
+            FontZoomIn,
+            FontZoomOut,
+            FontZoomReset,
+            CopySelection,
+            PasteClipboard,
+            ClearScrollback,
+            ScrollPageUp,
+            ScrollPageDown,
+            ScrollToBottom,
+        ]
+    );
 }
 pub use gpui_actions::*;
 
@@ -104,7 +102,9 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_icon(IconName::Close.asset_path())
             .with_shortcut_hints("⌘W", "Ctrl+Shift+W"),
         CommandSpec::new("core.toggle_settings", owner.clone(), "Open Preferences")
-            .with_description("Configure language, typography, cursor, logging, scrollback, and plugins")
+            .with_description(
+                "Configure language, typography, cursor, logging, scrollback, and plugins",
+            )
             .with_category("Preferences")
             .with_icon(IconName::Settings.asset_path())
             .with_shortcut_hints("⌘,", "Ctrl+,"),
@@ -165,10 +165,8 @@ pub fn sync_local_profile_commands(
         .with_category("Terminal")
         .with_icon(IconName::Terminal.asset_path());
         if idx < 9 {
-            spec = spec.with_shortcut_hints(
-                format!("⌘⌥{}", idx + 1),
-                format!("Ctrl+Shift+{}", idx + 1),
-            );
+            spec = spec
+                .with_shortcut_hints(format!("⌘⌥{}", idx + 1), format!("Ctrl+Shift+{}", idx + 1));
         }
         registry.register(spec);
     }
@@ -323,7 +321,9 @@ impl PawshWorkbench {
         while let Some(action) = queue.pop_front() {
             steps += 1;
             if steps > 128 {
-                tracing::warn!("host action queue limit reached; dropping remaining follow-up actions");
+                tracing::warn!(
+                    "host action queue limit reached; dropping remaining follow-up actions"
+                );
                 break;
             }
             self.execute_single_action(action, queue, window, cx);
@@ -567,7 +567,11 @@ impl PawshWorkbench {
             HostAction::SendBroadcastInput { session_ids, bytes } => {
                 if !session_ids.is_empty() && !bytes.is_empty() {
                     let count = self.workspace_hub.send_bytes(&session_ids, &bytes);
-                    tracing::debug!(targets = session_ids.len(), sent = count, "command broadcast sent");
+                    tracing::debug!(
+                        targets = session_ids.len(),
+                        sent = count,
+                        "command broadcast sent"
+                    );
                 }
             }
             HostAction::ToggleCommandBlock {
@@ -626,7 +630,15 @@ impl PawshWorkbench {
                 icon_path,
                 bound_session,
             } => {
-                self.open_plugin_tab(plugin_id, view_id, title, icon_path, bound_session, window, cx);
+                self.open_plugin_tab(
+                    plugin_id,
+                    view_id,
+                    title,
+                    icon_path,
+                    bound_session,
+                    window,
+                    cx,
+                );
             }
             HostAction::OpenPluginWindow {
                 plugin_id,
@@ -636,7 +648,15 @@ impl PawshWorkbench {
                 width,
                 height,
             } => {
-                self.open_plugin_window(plugin_id, view_id, title, bound_session, width, height, cx);
+                self.open_plugin_window(
+                    plugin_id,
+                    view_id,
+                    title,
+                    bound_session,
+                    width,
+                    height,
+                    cx,
+                );
             }
             HostAction::ResetFontZoom => {
                 self.reset_font_zoom(cx);
@@ -717,15 +737,16 @@ impl PawshWorkbench {
         let root_dir = self.state.config_store.root_dir().to_path_buf();
 
         if enabled {
-            match self
-                .plugin_host
-                .activate_plugin(&plugin_id, &self.state.config.plugins, &root_dir)
-            {
+            match self.plugin_host.activate_plugin(
+                &plugin_id,
+                &self.state.config.plugins,
+                &root_dir,
+            ) {
                 Ok(()) => {
                     let raw_cfg = self.state.config.plugins.raw_settings(plugin_id.as_str());
-                    let ui_actions =
-                        self.ui_extensions
-                            .activate(&plugin_id, raw_cfg, &root_dir, window, cx);
+                    let ui_actions = self
+                        .ui_extensions
+                        .activate(&plugin_id, raw_cfg, &root_dir, window, cx);
                     queue.extend(ui_actions);
                     self.broadcast_host_event(
                         &HostEvent::PluginEnabled(plugin_id),
@@ -1079,7 +1100,12 @@ impl PawshWorkbench {
         self.dispatch_host_action(HostAction::ToggleSettings, window, cx);
     }
 
-    pub fn act_font_zoom_in(&mut self, _: &FontZoomIn, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn act_font_zoom_in(
+        &mut self,
+        _: &FontZoomIn,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.adjust_font_size(0.5, cx);
     }
 
@@ -1167,7 +1193,10 @@ impl PawshWorkbench {
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
-            pane.update(cx, super::super::terminal_pane::TerminalPaneView::scroll_page_up);
+            pane.update(
+                cx,
+                super::super::terminal_pane::TerminalPaneView::scroll_page_up,
+            );
         }
     }
 
@@ -1180,7 +1209,10 @@ impl PawshWorkbench {
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
-            pane.update(cx, super::super::terminal_pane::TerminalPaneView::scroll_page_down);
+            pane.update(
+                cx,
+                super::super::terminal_pane::TerminalPaneView::scroll_page_down,
+            );
         }
     }
 
@@ -1193,7 +1225,10 @@ impl PawshWorkbench {
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
-            pane.update(cx, super::super::terminal_pane::TerminalPaneView::scroll_to_bottom);
+            pane.update(
+                cx,
+                super::super::terminal_pane::TerminalPaneView::scroll_to_bottom,
+            );
         }
     }
 
@@ -1211,7 +1246,10 @@ impl PawshWorkbench {
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
-            pane.update(cx, super::super::terminal_pane::TerminalPaneView::clear_scrollback);
+            pane.update(
+                cx,
+                super::super::terminal_pane::TerminalPaneView::clear_scrollback,
+            );
         }
     }
 

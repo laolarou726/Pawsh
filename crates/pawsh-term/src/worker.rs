@@ -88,7 +88,8 @@ impl WorkerShared {
     fn publish_and_maybe_notify(&self, snap: Arc<TerminalSnapshot>) {
         let snap_gen = snap.generation;
         self.latest_snapshot.store(snap);
-        if self.is_visible.load(Ordering::Acquire) && !self.dirty_gate.swap(true, Ordering::AcqRel) {
+        if self.is_visible.load(Ordering::Acquire) && !self.dirty_gate.swap(true, Ordering::AcqRel)
+        {
             self.last_notified_gen.store(snap_gen, Ordering::Release);
             self.dirty_notifications.fetch_add(1, Ordering::Relaxed);
             (self.on_frame_dirty)();
@@ -960,16 +961,8 @@ mod tests {
             initial_size: TerminalSize,
         ) -> Result<TransportStreams, TransportError> {
             self.resizes.lock().push(initial_size);
-            let output_rx = self
-                .out_rx
-                .lock()
-                .take()
-                .ok_or(TransportError::Closed)?;
-            let control_rx = self
-                .ctrl_rx
-                .lock()
-                .take()
-                .ok_or(TransportError::Closed)?;
+            let output_rx = self.out_rx.lock().take().ok_or(TransportError::Closed)?;
+            let control_rx = self.ctrl_rx.lock().take().ok_or(TransportError::Closed)?;
             Ok(TransportStreams {
                 output_rx,
                 control_rx,
@@ -1017,7 +1010,9 @@ mod tests {
             event_tx,
         );
 
-        let _ = ctrl1.send(SessionControlEvent::StateChanged(ConnectionState::Connected));
+        let _ = ctrl1.send(SessionControlEvent::StateChanged(
+            ConnectionState::Connected,
+        ));
         let _ = ctrl1.send(SessionControlEvent::Notice(SessionNotice::info(
             "initial-notice",
             1500,
@@ -1026,7 +1021,10 @@ mod tests {
         // Stream OSC 7 + 30 lines of scrollback + a full OSC 133 command block on transport #1.
         let mut payload = String::from("\x1b]7;file://prod/var/log/app\x07");
         for i in 0..25 {
-            let _ = std::fmt::Write::write_fmt(&mut payload, format_args!("before-reconnect-line-{i:02}\r\n"));
+            let _ = std::fmt::Write::write_fmt(
+                &mut payload,
+                format_args!("before-reconnect-line-{i:02}\r\n"),
+            );
         }
         payload.push_str(
             "\x1b]133;A\x07$ \x1b]133;B\x07uname -a\r\n\x1b]133;C\x07Linux prod 6.8\r\nsecond-out\r\n\x1b]133;D;0\x07",
@@ -1066,7 +1064,10 @@ mod tests {
         let blocks_before = worker.command_blocks();
         assert_eq!(blocks_before.len(), 1);
         let b0 = blocks_before[0].id;
-        assert_eq!(worker.extract_block_command(b0).as_deref(), Some("uname -a"));
+        assert_eq!(
+            worker.extract_block_command(b0).as_deref(),
+            Some("uname -a")
+        );
         assert_eq!(
             worker.extract_block_output(b0).as_deref(),
             Some("Linux prod 6.8\nsecond-out")
@@ -1115,12 +1116,12 @@ mod tests {
             .replace_transport(t2)
             .expect("replace_transport after disconnect must succeed");
 
-        let _ = ctrl2.send(SessionControlEvent::StateChanged(ConnectionState::Connected));
-        out2.send(Bytes::from(
-            "\x1b]133;A\x07$ \x1b]133;B\x07git st",
-        ))
-        .await
-        .unwrap();
+        let _ = ctrl2.send(SessionControlEvent::StateChanged(
+            ConnectionState::Connected,
+        ));
+        out2.send(Bytes::from("\x1b]133;A\x07$ \x1b]133;B\x07git st"))
+            .await
+            .unwrap();
 
         let deadline3 = tokio::time::sleep(Duration::from_secs(5));
         tokio::pin!(deadline3);
@@ -1138,8 +1139,14 @@ mod tests {
         }
 
         // Verify 100% of scrollback, previous command blocks, CWD, and active line survived!
-        assert!(closed1.load(Ordering::Acquire), "old transport must be closed");
-        assert_eq!(resizes2.lock().first().copied(), Some(TerminalSize::new(100, 20)));
+        assert!(
+            closed1.load(Ordering::Acquire),
+            "old transport must be closed"
+        );
+        assert_eq!(
+            resizes2.lock().first().copied(),
+            Some(TerminalSize::new(100, 20))
+        );
         assert_eq!(worker.cwd().as_deref(), Some("/var/log/app"));
         assert_eq!(worker.active_line_before_cursor(), "git st");
         let blocks_after = worker.command_blocks();
@@ -1180,8 +1187,12 @@ mod tests {
         worker
             .replace_transport(t3)
             .expect("mid-flight replace_transport must succeed");
-        let _ = ctrl3.send(SessionControlEvent::StateChanged(ConnectionState::Connected));
-        out3.send(Bytes::from("\r\nreconnected-live-3\r\n")).await.unwrap();
+        let _ = ctrl3.send(SessionControlEvent::StateChanged(
+            ConnectionState::Connected,
+        ));
+        out3.send(Bytes::from("\r\nreconnected-live-3\r\n"))
+            .await
+            .unwrap();
 
         let deadline5 = tokio::time::sleep(Duration::from_secs(3));
         tokio::pin!(deadline5);
@@ -1283,7 +1294,10 @@ mod tests {
         let snap = worker.latest_snapshot();
         assert_eq!(snap.title.as_deref(), Some("worker-title"));
         let matches = worker.with_engine(|e| e.search_text("hello_worker"));
-        assert!(!matches.is_empty(), "hello_worker must be parsed before Exited");
+        assert!(
+            !matches.is_empty(),
+            "hello_worker must be parsed before Exited"
+        );
         assert!(dirty_count.load(Ordering::Acquire) >= 1);
 
         // Visibility gating test: hidden pane must not fire dirty callback; showing catches up.

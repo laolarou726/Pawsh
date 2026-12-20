@@ -331,7 +331,10 @@ impl SshTunnelsUiPlugin {
                 if imported > 0 {
                     let c = imported.to_string();
                     self.ui.banner = Some(PageNoticeBanner {
-                        message: pawsh_core::t_args("ssh_tunnels.notice.imported", &[("count", &c)]),
+                        message: pawsh_core::t_args(
+                            "ssh_tunnels.notice.imported",
+                            &[("count", &c)],
+                        ),
                         is_error: false,
                     });
                     save_and_notify(&next_cfg)
@@ -350,11 +353,7 @@ impl SshTunnelsUiPlugin {
             }
             TunnelsUiMsg::StartCreate(mode) => {
                 self.shared.refresh_known_profiles();
-                let default_profile = self
-                    .shared
-                    .known_profiles()
-                    .first()
-                    .map(|p| p.id.clone());
+                let default_profile = self.shared.known_profiles().first().map(|p| p.id.clone());
                 self.ui.draft = Some(TunnelEditorDraft::new_for_mode(mode, default_profile));
                 vec![HostAction::NotifyPluginUi]
             }
@@ -430,7 +429,9 @@ impl SshTunnelsUiPlugin {
                 save_and_notify(&next)
             }
             TunnelsUiMsg::SetShowStatusSegment(enabled) => {
-                let next = self.shared.update_config(|c| c.show_status_segment = enabled);
+                let next = self
+                    .shared
+                    .update_config(|c| c.show_status_segment = enabled);
                 save_and_notify(&next)
             }
             TunnelsUiMsg::SetStatsIntervalMs(ms) => {
@@ -750,7 +751,9 @@ mod tests {
     use super::*;
     use pawsh_core::Locale;
     use pawsh_plugin_api::{PluginHost, PluginState};
-    use pawsh_ssh::{SshProfile, SshSessionRegistry, TunnelConfig, TunnelCounters, TunnelManager, TunnelSpec};
+    use pawsh_ssh::{
+        SshProfile, SshSessionRegistry, TunnelConfig, TunnelCounters, TunnelManager, TunnelSpec,
+    };
     use std::collections::HashSet;
     use std::net::TcpListener;
     use std::path::PathBuf;
@@ -882,7 +885,10 @@ mod tests {
             bind_host: "127.0.0.1".into(),
             local_port: 1080,
         };
-        assert_eq!(format_endpoint_diagram(&dynamic, None), "SOCKS5 127.0.0.1:1080");
+        assert_eq!(
+            format_endpoint_diagram(&dynamic, None),
+            "SOCKS5 127.0.0.1:1080"
+        );
 
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(2048), "2.0 KB");
@@ -1021,18 +1027,27 @@ Host prod-bastion
         let (count1, cfg1) = shared.import_tunnels_from_ssh_sources();
         assert_eq!(count1, 3, "must import Local, Remote, and Dynamic forwards");
         assert_eq!(cfg1.tunnels.len(), 3);
-        assert!(cfg1
-            .tunnels
-            .iter()
-            .any(|t| matches!(t.spec, TunnelSpec::Local { local_port: 15432, .. })));
-        assert!(cfg1
-            .tunnels
-            .iter()
-            .any(|t| matches!(t.spec, TunnelSpec::Remote { remote_port: 9090, .. })));
-        assert!(cfg1
-            .tunnels
-            .iter()
-            .any(|t| matches!(t.spec, TunnelSpec::Dynamic { local_port: 1080, .. })));
+        assert!(cfg1.tunnels.iter().any(|t| matches!(
+            t.spec,
+            TunnelSpec::Local {
+                local_port: 15432,
+                ..
+            }
+        )));
+        assert!(cfg1.tunnels.iter().any(|t| matches!(
+            t.spec,
+            TunnelSpec::Remote {
+                remote_port: 9090,
+                ..
+            }
+        )));
+        assert!(cfg1.tunnels.iter().any(|t| matches!(
+            t.spec,
+            TunnelSpec::Dynamic {
+                local_port: 1080,
+                ..
+            }
+        )));
 
         // Re-importing is idempotent (0 duplicates added).
         let (count2, cfg2) = shared.import_tunnels_from_ssh_sources();
@@ -1104,9 +1119,21 @@ Host prod-bastion
         let plugins_cfg = pawsh_config::PluginsConfig::default();
         host.activate_plugin(&id, &plugins_cfg, &dir).unwrap();
         assert_eq!(host.state_of(&id), Some(PluginState::Active));
-        assert!(host.commands().get(&CommandId::from(CMD_OPEN_TUNNELS)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_STOP_ALL)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_IMPORT_CONFIG)).is_some());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_OPEN_TUNNELS))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_STOP_ALL))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_IMPORT_CONFIG))
+                .is_some()
+        );
 
         // Translations registered for both EN and ZH-CN.
         host.i18n().set_locale(Locale::En);
@@ -1116,7 +1143,11 @@ Host prod-bastion
 
         host.deactivate_plugin(&id).unwrap();
         assert_eq!(host.state_of(&id), Some(PluginState::Inactive));
-        assert!(host.commands().get(&CommandId::from(CMD_OPEN_TUNNELS)).is_none());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_OPEN_TUNNELS))
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1172,10 +1203,10 @@ Host prod-bastion
         assert!(!TunnelFilter::Remote.matches(spec, &pawsh_ssh::TunnelState::Stopped));
         assert!(!TunnelFilter::Dynamic.matches(spec, &pawsh_ssh::TunnelState::Stopped));
         assert!(!TunnelFilter::Active.matches(spec, &pawsh_ssh::TunnelState::Stopped));
-        assert!(TunnelFilter::Active.matches(
-            spec,
-            &pawsh_ssh::TunnelState::Active { bound_port: 18123 }
-        ));
+        assert!(
+            TunnelFilter::Active
+                .matches(spec, &pawsh_ssh::TunnelState::Active { bound_port: 18123 })
+        );
 
         // Open Tunnels command emits OpenPluginTab.
         let mut ui = SshTunnelsUiPlugin::with_shared(shared);
@@ -1198,7 +1229,8 @@ Host prod-bastion
         // `start_tunnel` records a real PortConflict error in `mgr`.
         let (free_guard, reserved_free, blocker, blocked_port) = allocate_isolated_conflict_ports();
         let profile = SshProfile::new("prod-db", "10.0.0.5", "ops");
-        let live = pawsh_ssh::LiveSshSession::new_detached(SessionId::new(), Arc::new(profile.clone()));
+        let live =
+            pawsh_ssh::LiveSshSession::new_detached(SessionId::new(), Arc::new(profile.clone()));
         let tunnel = TunnelConfig::new(
             "PG",
             profile.id.clone(),
@@ -1219,7 +1251,10 @@ Host prod-bastion
             other => panic!("expected PortConflict, got {other:?}"),
         };
         assert_ne!(suggested, blocked_port);
-        assert!(matches!(mgr.state(&tid), pawsh_ssh::TunnelState::Error { .. }));
+        assert!(matches!(
+            mgr.state(&tid),
+            pawsh_ssh::TunnelState::Error { .. }
+        ));
 
         let shared = Arc::new(TunnelsSharedState::with_dependencies(Arc::clone(&mgr), reg));
         shared.update_config(|cfg| cfg.tunnels.push(tunnel));
@@ -1232,7 +1267,10 @@ Host prod-bastion
         // One-click Switch to suggested port must immediately clear the cached conflict error.
         assert!(shared.apply_suggested_port(&tid, suggested).is_some());
         assert_eq!(mgr.state(&tid), pawsh_ssh::TunnelState::Stopped);
-        assert_eq!(shared.traffic_for(&tid).state, pawsh_ssh::TunnelState::Stopped);
+        assert_eq!(
+            shared.traffic_for(&tid).state,
+            pawsh_ssh::TunnelState::Stopped
+        );
 
         // If a parallel test grabbed `suggested` (e.g. `blocked_port + 1`) between probing and
         // switching, release our pre-reserved port and switch to it deterministically.
@@ -1240,7 +1278,10 @@ Host prod-bastion
             drop(free_guard);
             assert!(shared.apply_suggested_port(&tid, reserved_free).is_some());
             assert_eq!(mgr.state(&tid), pawsh_ssh::TunnelState::Stopped);
-            assert_eq!(shared.traffic_for(&tid).state, pawsh_ssh::TunnelState::Stopped);
+            assert_eq!(
+                shared.traffic_for(&tid).state,
+                pawsh_ssh::TunnelState::Stopped
+            );
         } else {
             drop(free_guard);
         }

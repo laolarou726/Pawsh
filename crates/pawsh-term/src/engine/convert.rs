@@ -8,7 +8,9 @@ use alacritty_terminal::grid::Row;
 use alacritty_terminal::index::Column;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags as AlacFlags};
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape as AnsiCursorShape, NamedColor};
+use alacritty_terminal::vte::ansi::{
+    Color as AnsiColor, CursorShape as AnsiCursorShape, NamedColor,
+};
 use pawsh_core::{
     CellExtra, CellFlags, ColorSpec, CompactCell, CursorShape, PackedColor, RgbColor, RowFlags,
     TerminalModeFlags, TerminalRow,
@@ -197,7 +199,11 @@ const WIDE_CELL_FLAGS: CellFlags = CellFlags::WIDE_CHAR
 /// [`TerminalRow`] in one cache-linear pass, populating 16B `Copy` [`CompactCell`]s,
 /// sparse [`CellExtra`]s, `last_visible_col`, [`RowFlags`], and a position-independent
 /// streaming `FxHash64` `content_hash` (enabling scroll-shift LRU cache hits).
-pub(crate) fn build_terminal_row(grid_row: &Row<Cell>, cols: usize, generation: u64) -> Arc<TerminalRow> {
+pub(crate) fn build_terminal_row(
+    grid_row: &Row<Cell>,
+    cols: usize,
+    generation: u64,
+) -> Arc<TerminalRow> {
     let mut cells = Vec::with_capacity(cols);
     let mut extras: Option<Vec<CellExtra>> = None;
 

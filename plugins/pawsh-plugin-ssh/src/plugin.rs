@@ -10,9 +10,9 @@ use async_trait::async_trait;
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId, SessionTarget, SessionTransport, TransportError};
 use pawsh_plugin_api::{
-    CommandSpec, HookFlags, KeybindingSpec, PawshPlugin, PluginActivateContext,
-    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, RemoteCommandRunner, TransportProvider,
+    CommandSpec, HookFlags, KeybindingSpec, PawshPlugin, PluginActivateContext, PluginCapabilities,
+    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    RemoteCommandRunner, TransportProvider,
 };
 use pawsh_ssh::{
     AgentDiscovery, CredentialPolicy, CredentialStore, DiscoveredAgent, ProfileId,
@@ -83,7 +83,10 @@ impl RemoteCommandRunner for SshRemoteCommandRunner {
                 let stderr = output.stderr_lossy();
                 let detail = stderr.trim();
                 return Err(TransportError::ConnectionFailed(if detail.is_empty() {
-                    format!("remote command exited with status {}", output.exit_status.unwrap_or(1))
+                    format!(
+                        "remote command exited with status {}",
+                        output.exit_status.unwrap_or(1)
+                    )
                 } else {
                     detail.to_string()
                 }));
@@ -321,8 +324,7 @@ impl SshSharedState {
 
     /// Returns all known profiles (saved + imported `~/.ssh/config`) for `ProxyJump` alias resolution.
     pub fn all_profiles_for_jump_resolution(&self) -> Vec<SshProfile> {
-        let mut all =
-            Vec::with_capacity(self.saved_profiles.len() + self.imported_profiles.len());
+        let mut all = Vec::with_capacity(self.saved_profiles.len() + self.imported_profiles.len());
         all.extend(self.saved_profiles.iter().map(|p| (**p).clone()));
         all.extend(self.imported_profiles.iter().map(|p| (**p).clone()));
         all
@@ -632,11 +634,7 @@ impl SshSharedState {
     pub fn upsert_saved_profile(&mut self, mut profile: SshProfile) {
         profile.source = SshProfileSource::UserSaved;
         let wrapped = Arc::new(profile);
-        if let Some(existing) = self
-            .saved_profiles
-            .iter_mut()
-            .find(|p| p.id == wrapped.id)
-        {
+        if let Some(existing) = self.saved_profiles.iter_mut().find(|p| p.id == wrapped.id) {
             *existing = wrapped;
         } else {
             self.saved_profiles.push(wrapped);
@@ -779,7 +777,9 @@ impl PawshPlugin for SshPlugin {
         ctx.register_service::<Arc<dyn RemoteCommandRunner>>(Arc::new(runner))?;
         ctx.register_service::<SshSessionRegistry>(registry)?;
 
-        ctx.register_transport(Arc::new(SshTransportProvider::new(Arc::clone(&self.shared))))?;
+        ctx.register_transport(Arc::new(SshTransportProvider::new(Arc::clone(
+            &self.shared,
+        ))))?;
         ctx.register_quick_connect(Arc::new(SshQuickConnectProvider::new(Arc::clone(
             &self.shared,
         ))))?;
@@ -898,8 +898,16 @@ mod tests {
                 .get(&CommandId::from(CMD_TOGGLE_SIDEBAR))
                 .is_some()
         );
-        assert!(host.commands().get(&CommandId::from(CMD_NEW_HOST)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_RECONNECT)).is_some());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_NEW_HOST))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_RECONNECT))
+                .is_some()
+        );
         assert!(
             host.hook_mask()
                 .is_active(HookFlags::ON_TRANSPORT_INTERACTION)
@@ -1028,10 +1036,15 @@ auth = { type = "password" }
 
         let mut host = PluginHost::new();
         let id = host.register(Box::new(SshPlugin::new(shared))).unwrap();
-        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_none());
+        assert!(
+            host.services()
+                .get::<Arc<dyn RemoteCommandRunner>>()
+                .is_none()
+        );
         assert!(host.services().get::<SshSessionRegistry>().is_none());
 
-        host.activate_plugin(&id, &pawsh_plugin_api::PluginsConfig::default(), &dir).unwrap();
+        host.activate_plugin(&id, &pawsh_plugin_api::PluginsConfig::default(), &dir)
+            .unwrap();
         let runner = host
             .services()
             .get::<Arc<dyn RemoteCommandRunner>>()
@@ -1040,7 +1053,11 @@ auth = { type = "password" }
         assert!(host.services().get::<SshSessionRegistry>().is_some());
 
         host.deactivate_plugin(&id).unwrap();
-        assert!(host.services().get::<Arc<dyn RemoteCommandRunner>>().is_none());
+        assert!(
+            host.services()
+                .get::<Arc<dyn RemoteCommandRunner>>()
+                .is_none()
+        );
         assert!(host.services().get::<SshSessionRegistry>().is_none());
 
         let _ = fs::remove_dir_all(&dir);
@@ -1084,7 +1101,10 @@ auth = { type = "password" }
         st.upsert_profile_with_sync(web, None, None);
 
         assert_eq!(st.saved_profiles.len(), 1);
-        assert_eq!(st.saved_profiles[0].ssh_config_alias.as_deref(), Some("prod-web"));
+        assert_eq!(
+            st.saved_profiles[0].ssh_config_alias.as_deref(),
+            Some("prod-web")
+        );
         assert!(
             !st.imported_profiles
                 .iter()
@@ -1094,7 +1114,9 @@ auth = { type = "password" }
         assert!(main_text.find("Host prod-web").unwrap() < main_text.find("Host *").unwrap());
 
         // 2. External edit on main_cfg preserves Pawsh-only fields (`favorite`, `group`, `notes`).
-        let updated_main = main_text.replace("10.0.1.20", "10.0.1.99").replace("2222", "2200");
+        let updated_main = main_text
+            .replace("10.0.1.20", "10.0.1.99")
+            .replace("2222", "2200");
         fs::write(&main_cfg, updated_main).unwrap();
         assert_eq!(st.poll_ssh_config_changes(), Some(true));
         let synced_web = st.saved_profiles.iter().find(|p| p.id == web_id).unwrap();
@@ -1126,11 +1148,19 @@ auth = { type = "password" }
         assert!(work_text.contains("Host corp-gateway"));
         assert!(work_text.contains("10.5.0.50"));
         assert!(work_text.contains("SetEnv TEAM=core"));
-        assert!(!fs::read_to_string(&main_cfg).unwrap().contains("corp-gateway"));
+        assert!(
+            !fs::read_to_string(&main_cfg)
+                .unwrap()
+                .contains("corp-gateway")
+        );
 
         // 4. Delete saved synced host removes it from `main_cfg`.
         assert!(st.delete_profile_with_sync(&web_id));
-        assert!(!fs::read_to_string(&main_cfg).unwrap().contains("Host prod-web"));
+        assert!(
+            !fs::read_to_string(&main_cfg)
+                .unwrap()
+                .contains("Host prod-web")
+        );
 
         // 5. External deletion of `corp-gateway` removes synced saved profile on poll.
         fs::write(&work_cfg, "").unwrap();
@@ -1138,13 +1168,21 @@ auth = { type = "password" }
         assert_eq!(st.saved_profiles, []);
 
         // 6. Read-only mode when sync disabled: upsert/delete never touch `main_cfg`.
-        fs::write(&main_cfg, "Host ro-box\n    HostName 10.9.0.1\n    User ro\n").unwrap();
+        fs::write(
+            &main_cfg,
+            "Host ro-box\n    HostName 10.9.0.1\n    User ro\n",
+        )
+        .unwrap();
         st.ssh_config_sync.enabled = false;
         st.reconcile_from_ssh_config();
         assert_eq!(st.imported_profiles.len(), 1);
         let ro_id = st.imported_profiles[0].id.clone();
         let _ = st.delete_profile_with_sync(&ro_id);
-        assert!(fs::read_to_string(&main_cfg).unwrap().contains("Host ro-box"));
+        assert!(
+            fs::read_to_string(&main_cfg)
+                .unwrap()
+                .contains("Host ro-box")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

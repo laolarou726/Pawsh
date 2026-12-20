@@ -27,9 +27,7 @@ use std::sync::Arc;
 pub type HostActionSink = Rc<dyn Fn(HostAction, &mut Window, &mut App) + 'static>;
 
 /// Wraps a closure in a [`HostActionSink`].
-pub fn host_action_sink(
-    f: impl Fn(HostAction, &mut Window, &mut App) + 'static,
-) -> HostActionSink {
+pub fn host_action_sink(f: impl Fn(HostAction, &mut Window, &mut App) + 'static) -> HostActionSink {
     Rc::new(f)
 }
 
@@ -699,7 +697,11 @@ impl UiExtensionRegistry {
         }
         let mut out = Vec::new();
         for &idx in &self.active_titlebar {
-            out.extend(self.slots[idx].plugin.render_titlebar_slot(slot, view, sink));
+            out.extend(
+                self.slots[idx]
+                    .plugin
+                    .render_titlebar_slot(slot, view, sink),
+            );
         }
         out
     }
@@ -748,10 +750,13 @@ impl UiExtensionRegistry {
         render_leaf: &mut dyn FnMut(PaneId, SessionId, bool) -> AnyElement,
     ) -> Option<AnyElement> {
         for &idx in &self.active_layout {
-            if let Some(el) = self.slots[idx]
-                .plugin
-                .render_workspace_layout(layout, focused_pane, view, sink, render_leaf)
-            {
+            if let Some(el) = self.slots[idx].plugin.render_workspace_layout(
+                layout,
+                focused_pane,
+                view,
+                sink,
+                render_leaf,
+            ) {
                 return Some(el);
             }
         }
@@ -769,16 +774,16 @@ impl UiExtensionRegistry {
         let mut left = Vec::new();
         let mut right = Vec::new();
         for &idx in &self.active_status_segments {
-            left.extend(
-                self.slots[idx]
-                    .plugin
-                    .render_status_segments(StatusAlign::Left, view, sink),
-            );
-            right.extend(
-                self.slots[idx]
-                    .plugin
-                    .render_status_segments(StatusAlign::Right, view, sink),
-            );
+            left.extend(self.slots[idx].plugin.render_status_segments(
+                StatusAlign::Left,
+                view,
+                sink,
+            ));
+            right.extend(self.slots[idx].plugin.render_status_segments(
+                StatusAlign::Right,
+                view,
+                sink,
+            ));
         }
         for &idx in &self.active_bottom_bar {
             if let Some(el) = self.slots[idx]
@@ -857,11 +862,7 @@ impl UiExtensionRegistry {
         }
         let mut out = Vec::new();
         for &idx in &self.active_terminal_bars {
-            out.extend(
-                self.slots[idx]
-                    .plugin
-                    .render_terminal_bar(dock, view, sink),
-            );
+            out.extend(self.slots[idx].plugin.render_terminal_bar(dock, view, sink));
         }
         out
     }
@@ -878,11 +879,7 @@ impl UiExtensionRegistry {
         }
         let mut out = Vec::new();
         for &idx in &self.active_pane_overlays {
-            out.extend(
-                self.slots[idx]
-                    .plugin
-                    .render_pane_overlay(ctx, view, sink),
-            );
+            out.extend(self.slots[idx].plugin.render_pane_overlay(ctx, view, sink));
         }
         out
     }
@@ -942,12 +939,11 @@ impl UiExtensionRegistry {
             return None;
         }
         for &idx in &self.active_workspace_views {
-            if let Some(el) = self.slots[idx].plugin.render_workspace_view(
-                view_id,
-                bound_session,
-                view,
-                sink,
-            ) {
+            if let Some(el) =
+                self.slots[idx]
+                    .plugin
+                    .render_workspace_view(view_id, bound_session, view, sink)
+            {
                 return Some(el);
             }
         }
@@ -1306,9 +1302,7 @@ mod tests {
         assert!(reg.has_workspace_views());
         assert!(reg.has_env_isolation());
         assert_eq!(
-            reg.resolve_environment_style(&prod_target)
-                .unwrap()
-                .label,
+            reg.resolve_environment_style(&prod_target).unwrap().label,
             "PRODUCTION"
         );
         assert!(reg.resolve_environment_style(&dev_target).is_none());
@@ -1335,7 +1329,10 @@ mod tests {
         let core_dark = reg.resolve_appearance_for_tone(ThemeTone::Dark);
         let core_light = reg.resolve_appearance_for_tone(ThemeTone::Light);
         assert!(Arc::ptr_eq(&core_dark, &ResolvedTheme::core_default()));
-        assert!(Arc::ptr_eq(&core_light, &ResolvedTheme::core_light_default()));
+        assert!(Arc::ptr_eq(
+            &core_light,
+            &ResolvedTheme::core_light_default()
+        ));
         assert!(!core_dark.palette.is_light);
         assert!(core_light.palette.is_light);
 

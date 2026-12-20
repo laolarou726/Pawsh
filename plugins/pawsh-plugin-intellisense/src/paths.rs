@@ -133,9 +133,11 @@ impl PathProvider {
         }
         // Sort directories before files, then alphabetically (case-insensitive).
         entries.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            b.is_dir.cmp(&a.is_dir).then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
         });
 
         if self.cache.len() >= MAX_CACHED_DIRS {
@@ -168,7 +170,8 @@ fn has_windows_drive_prefix(token: &str) -> bool {
 /// `(resolved_directory_to_read, user_prefix_before_basename, basename_query, preferred_separator)`.
 fn split_path_token(token: &str, cwd: Option<&str>) -> Option<(PathBuf, String, String, char)> {
     let preferred_sep = if !token.contains('/')
-        && (token.contains('\\') || (cfg!(target_os = "windows") && has_windows_drive_prefix(token)))
+        && (token.contains('\\')
+            || (cfg!(target_os = "windows") && has_windows_drive_prefix(token)))
     {
         '\\'
     } else {
@@ -186,10 +189,18 @@ fn split_path_token(token: &str, cwd: Option<&str>) -> Option<(PathBuf, String, 
 
     if token == "~" {
         let home = dirs::home_dir()?;
-        return Some((home, format!("~{preferred_sep}"), String::new(), preferred_sep));
+        return Some((
+            home,
+            format!("~{preferred_sep}"),
+            String::new(),
+            preferred_sep,
+        ));
     }
 
-    if let Some(after_tilde) = token.strip_prefix("~/").or_else(|| token.strip_prefix("~\\")) {
+    if let Some(after_tilde) = token
+        .strip_prefix("~/")
+        .or_else(|| token.strip_prefix("~\\"))
+    {
         let home = dirs::home_dir()?;
         let sep_char = token.chars().nth(1).unwrap_or(preferred_sep);
         let (dir_rel, query) = split_dir_and_query(after_tilde);
@@ -214,7 +225,12 @@ fn split_path_token(token: &str, cwd: Option<&str>) -> Option<(PathBuf, String, 
         }
     };
 
-    Some((resolved, dir_part.to_string(), query.to_string(), preferred_sep))
+    Some((
+        resolved,
+        dir_part.to_string(),
+        query.to_string(),
+        preferred_sep,
+    ))
 }
 
 fn split_dir_and_query(s: &str) -> (&str, &str) {
@@ -262,8 +278,16 @@ mod tests {
         let mut provider = PathProvider::new();
         let (query, entries) = provider.candidates("./al", Some(root.to_str().unwrap()));
         assert_eq!(query, "al");
-        assert!(entries.iter().any(|e| e.display_name == "alpha_dir/" && e.is_dir));
-        assert!(entries.iter().any(|e| e.display_name == "beta.txt" && !e.is_dir));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.display_name == "alpha_dir/" && e.is_dir)
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.display_name == "beta.txt" && !e.is_dir)
+        );
         // Hidden files omitted when query doesn't start with '.'
         assert!(!entries.iter().any(|e| e.match_text == ".hidden"));
 

@@ -250,10 +250,7 @@ pub fn render_settings_tab(
         theme,
         move |window, cx| {
             load_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TelemetryUiMsg::SetShowLoadUptime(load_next),
-                ),
+                HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowLoadUptime(load_next)),
                 window,
                 cx,
             );
@@ -270,7 +267,10 @@ pub fn render_settings_tab(
         theme,
         move |window, cx| {
             remote_sink(
-                HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetRemoteEnabled(remote_next)),
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    TelemetryUiMsg::SetRemoteEnabled(remote_next),
+                ),
                 window,
                 cx,
             );

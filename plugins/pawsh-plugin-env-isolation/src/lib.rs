@@ -216,10 +216,7 @@ impl EnvIsolationUiPlugin {
                 guard.editor = Some(editor);
             }
             EnvIsolationMessage::DeleteRule(rule_id) => {
-                guard
-                    .config
-                    .rules
-                    .retain(|r| r.builtin || r.id != rule_id);
+                guard.config.rules.retain(|r| r.builtin || r.id != rule_id);
                 if guard
                     .editor
                     .as_ref()
@@ -544,11 +541,23 @@ mod tests {
         assert_eq!(en_keys.len(), i18n::BUNDLE_EN.entries.len());
         assert_eq!(zh_keys.len(), i18n::BUNDLE_ZH_CN.entries.len());
         assert_eq!(en_keys, zh_keys);
-        for (_, v) in i18n::BUNDLE_EN.entries.iter().chain(i18n::BUNDLE_ZH_CN.entries) {
+        for (_, v) in i18n::BUNDLE_EN
+            .entries
+            .iter()
+            .chain(i18n::BUNDLE_ZH_CN.entries)
+        {
             assert_ne!(v.trim(), "");
         }
-        let cmd_en: HashSet<&str> = i18n::CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let cmd_zh: HashSet<&str> = i18n::CMD_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
+        let cmd_en: HashSet<&str> = i18n::CMD_BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let cmd_zh: HashSet<&str> = i18n::CMD_BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
         assert_eq!(cmd_en, cmd_zh);
     }
 
@@ -635,7 +644,11 @@ mod tests {
 
         // Add custom rule
         let actions = ui.process_message(EnvIsolationMessage::AddCustomRule);
-        assert!(actions.iter().any(|a| matches!(a, HostAction::RefreshEnvironment)));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
         assert_eq!(shared.read().config.rules.len(), 6);
         let custom_id = shared.read().config.rules[5].id.clone();
 
@@ -675,10 +688,17 @@ mod tests {
         let mut host = PluginHost::new();
         let id = host.register(domain).unwrap();
 
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         assert!(host.hook_mask().is_active(HookFlags::ON_LOCALE_CHANGED));
-        assert!(host.commands().get(&CommandId::from(CMD_TOGGLE_ISOLATION)).is_some());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_TOGGLE_ISOLATION))
+                .is_some()
+        );
 
         assert_eq!(
             host.i18n().t("env_isolation.tab.title"),

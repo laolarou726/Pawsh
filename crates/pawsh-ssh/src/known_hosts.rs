@@ -310,10 +310,12 @@ impl KnownHostsStore {
             opts.mode(0o600);
         }
 
-        let mut file = opts.open(&self.path).map_err(|source| KnownHostsError::Io {
-            path: self.path.clone(),
-            source,
-        })?;
+        let mut file = opts
+            .open(&self.path)
+            .map_err(|source| KnownHostsError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
 
         let mut needs_leading_newline = false;
         let len = file
@@ -569,7 +571,9 @@ mod tests {
 
         // 1. Missing file => Unknown
         assert_eq!(
-            store.verify_public_key("server.example.com", 22, &key_a).unwrap(),
+            store
+                .verify_public_key("server.example.com", 22, &key_a)
+                .unwrap(),
             HostKeyVerification::Unknown {
                 fingerprint: fp_a.clone(),
                 key_type: "ssh-ed25519".to_string(),
@@ -590,13 +594,17 @@ mod tests {
 
         // 3. Verify same key => Trusted
         assert_eq!(
-            store.verify_public_key("server.example.com", 22, &key_a).unwrap(),
+            store
+                .verify_public_key("server.example.com", 22, &key_a)
+                .unwrap(),
             HostKeyVerification::Trusted
         );
 
         // 4. Verify different key => Mismatch
         assert_eq!(
-            store.verify_public_key("server.example.com", 22, &key_b).unwrap(),
+            store
+                .verify_public_key("server.example.com", 22, &key_b)
+                .unwrap(),
             HostKeyVerification::Mismatch {
                 expected_fingerprint: fp_a,
                 actual_fingerprint: fp_b,
@@ -609,7 +617,9 @@ mod tests {
             .replace_host_key("server.example.com", 22, &key_b)
             .unwrap();
         assert_eq!(
-            store.verify_public_key("server.example.com", 22, &key_b).unwrap(),
+            store
+                .verify_public_key("server.example.com", 22, &key_b)
+                .unwrap(),
             HostKeyVerification::Trusted
         );
 
@@ -623,18 +633,24 @@ mod tests {
         let store = KnownHostsStore::at_path(&kh_path);
 
         let key_a = PublicKey::from_openssh(KEY_A_OPENSSH).unwrap();
-        store.trust_and_append("bastion.local", 2222, &key_a).unwrap();
+        store
+            .trust_and_append("bastion.local", 2222, &key_a)
+            .unwrap();
 
         let contents = fs::read_to_string(&kh_path).unwrap();
         assert!(contents.starts_with("[bastion.local]:2222 ssh-ed25519 "));
 
         // Port 2222 matches, port 22 does NOT match
         assert_eq!(
-            store.verify_public_key("bastion.local", 2222, &key_a).unwrap(),
+            store
+                .verify_public_key("bastion.local", 2222, &key_a)
+                .unwrap(),
             HostKeyVerification::Trusted
         );
         assert!(matches!(
-            store.verify_public_key("bastion.local", 22, &key_a).unwrap(),
+            store
+                .verify_public_key("bastion.local", 22, &key_a)
+                .unwrap(),
             HostKeyVerification::Unknown { .. }
         ));
 
@@ -662,7 +678,9 @@ mod tests {
 
         // Comma-separated plain entries
         assert_eq!(
-            store.verify_public_key("web.example.org", 22, &key_a).unwrap(),
+            store
+                .verify_public_key("web.example.org", 22, &key_a)
+                .unwrap(),
             HostKeyVerification::Trusted
         );
         assert_eq!(
@@ -682,11 +700,15 @@ mod tests {
 
         // Markers skipped
         assert!(matches!(
-            store.verify_public_key("app.ca.example", 22, &key_a).unwrap(),
+            store
+                .verify_public_key("app.ca.example", 22, &key_a)
+                .unwrap(),
             HostKeyVerification::Unknown { .. }
         ));
         assert!(matches!(
-            store.verify_public_key("revoked.example", 22, &key_a).unwrap(),
+            store
+                .verify_public_key("revoked.example", 22, &key_a)
+                .unwrap(),
             HostKeyVerification::Unknown { .. }
         ));
 
@@ -704,14 +726,18 @@ mod tests {
         let b64_a = KEY_A_OPENSSH.split_whitespace().nth(1).unwrap();
 
         assert_eq!(
-            store.verify("legacy.local", 22, "ssh-ed25519", &fp_a).unwrap(),
+            store
+                .verify("legacy.local", 22, "ssh-ed25519", &fp_a)
+                .unwrap(),
             KnownHostMatch::Unknown
         );
         store
             .record("legacy.local", 22, "ssh-ed25519", b64_a)
             .unwrap();
         assert_eq!(
-            store.verify("legacy.local", 22, "ssh-ed25519", &fp_a).unwrap(),
+            store
+                .verify("legacy.local", 22, "ssh-ed25519", &fp_a)
+                .unwrap(),
             KnownHostMatch::Matched
         );
         assert_eq!(

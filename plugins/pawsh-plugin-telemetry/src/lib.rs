@@ -14,11 +14,13 @@ pub mod parser;
 pub mod settings_tab;
 pub mod types;
 
-pub use collector::{ActiveSessionTarget, LocalCollector, RemoteSessionTracker, TelemetrySharedState};
+pub use collector::{
+    ActiveSessionTarget, LocalCollector, RemoteSessionTracker, TelemetrySharedState,
+};
 pub use i18n::{TELEMETRY_BUNDLE_EN, TELEMETRY_BUNDLE_ZH_CN, TELEMETRY_BUNDLES};
 pub use parser::{
-    CpuJiffies, DeltaBaseline, NetTotals, REMOTE_LINUX_FAST_PROBE, REMOTE_PROBE_COMMAND,
-    RateDelta, RawRemoteSample, compute_rate_delta, parse_bsd_snapshot, parse_linux_proc_snapshot,
+    CpuJiffies, DeltaBaseline, NetTotals, REMOTE_LINUX_FAST_PROBE, REMOTE_PROBE_COMMAND, RateDelta,
+    RawRemoteSample, compute_rate_delta, parse_bsd_snapshot, parse_linux_proc_snapshot,
     parse_remote_probe,
 };
 pub use types::{
@@ -466,7 +468,9 @@ impl UiPlugin for TelemetryUiPlugin {
         self.sync_from_view(view);
         let cfg = self.shared.config();
         let snapshot = self.shared.current_snapshot();
-        Some(settings_tab::render_settings_tab(&cfg, &snapshot, view, sink))
+        Some(settings_tab::render_settings_tab(
+            &cfg, &snapshot, view, sink,
+        ))
     }
 }
 
@@ -498,13 +502,32 @@ mod tests {
         assert_eq!(host.i18n().t("telemetry.tab.title"), "系统监控");
 
         // Activate starts collector & registers all 4 commands
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         assert!(shared.is_running());
-        assert!(host.commands().get(&CommandId::from(CMD_TOGGLE_TELEMETRY)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_CYCLE_STYLE)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_CYCLE_POSITION)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_OPEN_SETTINGS)).is_some());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_TOGGLE_TELEMETRY))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_CYCLE_STYLE))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_CYCLE_POSITION))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_OPEN_SETTINGS))
+                .is_some()
+        );
         assert!(host.hook_mask().is_active(HookFlags::ON_SESSION_CLOSED));
 
         // UI command dispatch cycles style & position and emits SavePluginConfig

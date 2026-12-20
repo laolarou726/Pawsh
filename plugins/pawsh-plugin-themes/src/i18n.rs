@@ -21,7 +21,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("follow_system.light_theme", "Light Theme"),
         ("follow_system.dark_theme", "Dark Theme"),
         ("follow_system.badge", "Auto"),
-        ("follow_system.active_hint", "Currently following system ({tone})"),
+        (
+            "follow_system.active_hint",
+            "Currently following system ({tone})",
+        ),
         ("system_accent.title", "Use System Accent Color"),
         (
             "system_accent.desc",
@@ -144,7 +147,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("tone.light", "浅色"),
         ("tone.dark", "深色"),
         ("empty.custom.title", "暂无自定义主题"),
-        ("empty.custom.desc", "点击下方“复制”基于任意预设创建自定义主题。"),
+        (
+            "empty.custom.desc",
+            "点击下方“复制”基于任意预设创建自定义主题。",
+        ),
         ("section.active_theme", "当前主题"),
         ("btn.duplicate", "复制"),
         ("btn.delete", "删除"),
@@ -205,7 +211,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("toast.copied_toml", "已复制“{name}”的 TOML"),
         ("toast.copied_json", "已复制“{name}”的 JSON"),
         ("toast.export_failed", "导出失败：{err}"),
-        ("toast.clipboard_empty", "剪贴板为空 — 请先复制 TOML 或 JSON 主题"),
+        (
+            "toast.clipboard_empty",
+            "剪贴板为空 — 请先复制 TOML 或 JSON 主题",
+        ),
     ],
 );
 
@@ -213,7 +222,10 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     "cmd",
     Locale::En,
     &[
-        ("pawsh.themes.toggle_switcher.title", "Toggle Theme Switcher"),
+        (
+            "pawsh.themes.toggle_switcher.title",
+            "Toggle Theme Switcher",
+        ),
         (
             "pawsh.themes.toggle_switcher.desc",
             "Open the Quick Theme Switcher popover",
@@ -231,7 +243,10 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "pawsh.themes.toggle_follow_system.desc",
             "Automatically switch between Light and Dark themes with the OS",
         ),
-        ("themes.toggle_system_accent.title", "Toggle System Accent Color"),
+        (
+            "themes.toggle_system_accent.title",
+            "Toggle System Accent Color",
+        ),
         (
             "themes.toggle_system_accent.desc",
             "Use the operating system accent color for UI highlights and controls",
@@ -256,7 +271,10 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("pawsh.themes.toggle_switcher.title", "切换主题弹窗"),
         ("pawsh.themes.toggle_switcher.desc", "打开快速主题切换浮窗"),
         ("pawsh.themes.next_theme.title", "切换到下一个主题"),
-        ("pawsh.themes.next_theme.desc", "在主题目录中轮换至下一个主题"),
+        (
+            "pawsh.themes.next_theme.desc",
+            "在主题目录中轮换至下一个主题",
+        ),
         (
             "pawsh.themes.toggle_follow_system.title",
             "切换跟随系统外观",
@@ -271,7 +289,10 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "使用操作系统强调色作为界面高亮与控件配色",
         ),
         ("pawsh.themes.open_settings.title", "打开主题设置"),
-        ("pawsh.themes.open_settings.desc", "打开偏好设置中的精选主题目录"),
+        (
+            "pawsh.themes.open_settings.desc",
+            "打开偏好设置中的精选主题目录",
+        ),
         ("pawsh.themes.open_colors.title", "自定义主题配色"),
         (
             "pawsh.themes.open_colors.desc",

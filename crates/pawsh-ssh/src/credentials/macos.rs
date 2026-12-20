@@ -52,20 +52,22 @@ fn store_sync(key: &CredentialKey, secret: &SecretString) -> Result<(), Credenti
             kSecValueData,
         )
     };
-    let (generic_pw, when_unlocked) =
-        unsafe { (kSecClassGenericPassword, kSecAttrAccessibleWhenUnlockedThisDeviceOnly) };
+    let (generic_pw, when_unlocked) = unsafe {
+        (
+            kSecClassGenericPassword,
+            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        )
+    };
 
     let query = CFDictionary::<CFString, CFType>::from_slices(
         &[class_key, service_key, account_key],
         &[generic_pw, &service, &account],
     );
-    let update_attrs = CFDictionary::<CFString, CFType>::from_slices(
-        &[data_key, label_key],
-        &[&data, &label],
-    );
+    let update_attrs =
+        CFDictionary::<CFString, CFType>::from_slices(&[data_key, label_key], &[&data, &label]);
 
     // SAFETY: Dictionaries map Security attribute keys to valid CoreFoundation values.
-    let status = unsafe { SecItemUpdate(&query, &update_attrs) };
+    let status = unsafe { SecItemUpdate(query.as_opaque(), update_attrs.as_opaque()) };
     if status == errSecSuccess {
         return Ok(());
     }
@@ -86,11 +88,11 @@ fn store_sync(key: &CredentialKey, secret: &SecretString) -> Result<(), Credenti
     );
 
     // SAFETY: Null result pointer requests Security.framework not to return the created item.
-    let add_status = unsafe { SecItemAdd(&add_attrs, ptr::null_mut()) };
+    let add_status = unsafe { SecItemAdd(add_attrs.as_opaque(), ptr::null_mut()) };
     if add_status == errSecSuccess {
         Ok(())
     } else if add_status == errSecDuplicateItem {
-        let retry = unsafe { SecItemUpdate(&query, &update_attrs) };
+        let retry = unsafe { SecItemUpdate(query.as_opaque(), update_attrs.as_opaque()) };
         if retry == errSecSuccess {
             Ok(())
         } else {
@@ -143,7 +145,7 @@ fn get_sync(key: &CredentialKey) -> Result<Option<SecretString>, CredentialError
 
     let mut result: *const CFType = ptr::null();
     // SAFETY: `result` is a valid out-pointer; Security follows the Create rule on success.
-    let status = unsafe { SecItemCopyMatching(&query, &mut result) };
+    let status = unsafe { SecItemCopyMatching(query.as_opaque(), &mut result) };
     if status == errSecItemNotFound {
         return Ok(None);
     }
@@ -159,7 +161,8 @@ fn get_sync(key: &CredentialKey) -> Result<Option<SecretString>, CredentialError
         .map_err(|_| CredentialError::Backend("Keychain item was not CFData".to_string()))?;
 
     let raw_bytes = Zeroizing::new(cf_data.to_vec());
-    let text = String::from_utf8(raw_bytes.to_vec()).map_err(|_| CredentialError::InvalidEncoding)?;
+    let text =
+        String::from_utf8(raw_bytes.to_vec()).map_err(|_| CredentialError::InvalidEncoding)?;
     Ok(Some(SecretString::new(text)))
 }
 
@@ -206,7 +209,7 @@ fn has_sync(key: &CredentialKey) -> Result<bool, CredentialError> {
 
     let mut result: *const CFType = ptr::null();
     // SAFETY: `result` is a valid out-pointer; release any returned CF object immediately.
-    let status = unsafe { SecItemCopyMatching(&query, &mut result) };
+    let status = unsafe { SecItemCopyMatching(query.as_opaque(), &mut result) };
     if let Some(nn) = ptr::NonNull::new(result.cast_mut()) {
         // SAFETY: `SecItemCopyMatching` follows the Create rule, so we own this reference.
         let _owned = unsafe { CFRetained::from_raw(nn) };
@@ -241,7 +244,7 @@ fn delete_sync(key: &CredentialKey) -> Result<(), CredentialError> {
     );
 
     // SAFETY: Query dictionary maps Security attribute keys to valid CFString values.
-    let status = unsafe { SecItemDelete(&query) };
+    let status = unsafe { SecItemDelete(query.as_opaque()) };
     if status == errSecSuccess || status == errSecItemNotFound {
         Ok(())
     } else {
@@ -272,7 +275,11 @@ impl CredentialStore for AppleKeychainBackend {
         run_blocking(move || get_sync(&key)).await
     }
 
-    async fn store(&self, key: &CredentialKey, secret: &SecretString) -> Result<(), CredentialError> {
+    async fn store(
+        &self,
+        key: &CredentialKey,
+        secret: &SecretString,
+    ) -> Result<(), CredentialError> {
         let key = key.clone();
         let secret = secret.clone();
         run_blocking(move || store_sync(&key, &secret)).await

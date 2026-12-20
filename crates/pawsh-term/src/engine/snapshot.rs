@@ -43,9 +43,7 @@ impl ProjectedRowSource {
         match self {
             Self::Physical(line) => Some((line, line)),
             Self::CollapsedSummary {
-                out_start,
-                out_end,
-                ..
+                out_start, out_end, ..
             } => Some((out_start, out_end)),
             Self::BlankPadding => None,
         }
@@ -94,7 +92,14 @@ impl TerminalEngine {
         let cwd = self.blocks.cwd_arc();
 
         if has_collapsed {
-            return self.sync_collapsed_snapshot(cols, rows, history_size, display_offset, row_gen, cwd);
+            return self.sync_collapsed_snapshot(
+                cols,
+                rows,
+                history_size,
+                display_offset,
+                row_gen,
+                cwd,
+            );
         }
 
         let damaged_rows_hint: u64;
@@ -201,8 +206,7 @@ impl TerminalEngine {
                 for row_idx in overflow_damaged {
                     if row_idx < rows {
                         let line = Line(row_idx as i32 - display_offset as i32);
-                        self.cached_rows[row_idx] =
-                            build_terminal_row(&grid[line], cols, row_gen);
+                        self.cached_rows[row_idx] = build_terminal_row(&grid[line], cols, row_gen);
                     }
                 }
                 let has_high_rows = damaged_bits[1..].iter().any(|&w| w != 0) || rows > 64;
@@ -499,9 +503,7 @@ impl TerminalEngine {
                         break;
                     }
                     ProjectedRowSource::CollapsedSummary {
-                        out_start,
-                        out_end,
-                        ..
+                        out_start, out_end, ..
                     } if cursor_abs_line >= out_start && cursor_abs_line <= out_end => {
                         found = Some((
                             raw_cursor.point.column.0.min(cols.saturating_sub(1)),
@@ -588,7 +590,11 @@ fn block_effective_end_abs_line(block: &CommandBlock, cursor_abs_line: u64) -> u
     match block.end_abs_line {
         Some(end) => end.max(start),
         None => cursor_abs_line
-            .max(block.output_start_abs_line.unwrap_or(block.command_start_abs_line))
+            .max(
+                block
+                    .output_start_abs_line
+                    .unwrap_or(block.command_start_abs_line),
+            )
             .max(start),
     }
 }

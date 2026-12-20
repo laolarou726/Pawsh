@@ -150,7 +150,9 @@ impl SshConfigLoader {
     /// Loads profiles and watch metadata if `path` exists; returns an empty result ONLY on
     /// `ErrorKind::NotFound`, propagating permission/UTF-8/other I/O errors so reconciliation
     /// never mistakes an unreadable file for deleted hosts.
-    pub fn load_with_metadata_if_exists(path: &Path) -> Result<SshConfigLoadResult, SshConfigError> {
+    pub fn load_with_metadata_if_exists(
+        path: &Path,
+    ) -> Result<SshConfigLoadResult, SshConfigError> {
         match Self::load_with_metadata(path) {
             Ok(res) => Ok(res),
             Err(SshConfigError::Io { source, .. })
@@ -320,7 +322,11 @@ fn parse_blocks(
                 current = if patterns.is_empty() {
                     HostBlock::disabled(enclosing_guards.to_vec(), source_file.clone())
                 } else {
-                    HostBlock::with_patterns(patterns, enclosing_guards.to_vec(), source_file.clone())
+                    HostBlock::with_patterns(
+                        patterns,
+                        enclosing_guards.to_vec(),
+                        source_file.clone(),
+                    )
                 };
             }
             "match" => {

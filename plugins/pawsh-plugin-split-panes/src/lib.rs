@@ -118,7 +118,9 @@ impl PawshPlugin for SplitPanesPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_FOCUS_PREV, PLUGIN_ID, "Focus Previous Pane")
-                .with_description("Move keyboard focus to the previous split pane in the active tab")
+                .with_description(
+                    "Move keyboard focus to the previous split pane in the active tab",
+                )
                 .with_category("Layout")
                 .with_icon(IconName::ChevronRight.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-left", "ctrl-alt-left"))
@@ -160,12 +162,16 @@ impl SplitPanesUiPlugin {
                 direction: SplitDirection::Vertical,
                 target: None,
             }],
-            CMD_TOGGLE_ZOOM => active_pane
-                .map_or_default(|pane_id| vec![HostAction::TogglePaneZoom(pane_id)]),
-            CMD_CLOSE_PANE => active_pane
-                .map_or_default(|pane_id| vec![HostAction::ClosePane(pane_id)]),
-            CMD_FOCUS_NEXT => layout::cycle_pane_in_tab(active_tab, active_pane, all_sessions, true)
-                .map_or_default(|pane_id| vec![HostAction::FocusPane(pane_id)]),
+            CMD_TOGGLE_ZOOM => {
+                active_pane.map_or_default(|pane_id| vec![HostAction::TogglePaneZoom(pane_id)])
+            }
+            CMD_CLOSE_PANE => {
+                active_pane.map_or_default(|pane_id| vec![HostAction::ClosePane(pane_id)])
+            }
+            CMD_FOCUS_NEXT => {
+                layout::cycle_pane_in_tab(active_tab, active_pane, all_sessions, true)
+                    .map_or_default(|pane_id| vec![HostAction::FocusPane(pane_id)])
+            }
             CMD_FOCUS_PREV => {
                 layout::cycle_pane_in_tab(active_tab, active_pane, all_sessions, false)
                     .map_or_default(|pane_id| vec![HostAction::FocusPane(pane_id)])
@@ -199,7 +205,12 @@ impl UiPlugin for SplitPanesUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
-        SplitPanesUiPlugin::dispatch_command(command_id, view.active_tab, view.active_pane, view.all_sessions)
+        SplitPanesUiPlugin::dispatch_command(
+            command_id,
+            view.active_tab,
+            view.active_pane,
+            view.all_sessions,
+        )
     }
 
     fn render_titlebar_slot(
@@ -270,7 +281,10 @@ mod tests {
 
         let mut host = PluginHost::new();
         let id = host.register(domain).expect("register split panes");
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
 
         for cmd_id in [
@@ -291,7 +305,10 @@ mod tests {
         host.deactivate_plugin(&id).expect("deactivate split panes");
         assert!(!host.is_active(&id));
         assert_eq!(host.commands().all(), []);
-        assert_eq!(host.commands().active_keybindings(), [] as [(&CommandId, &str, Option<&str>); 0]);
+        assert_eq!(
+            host.commands().active_keybindings(),
+            [] as [(&CommandId, &str, Option<&str>); 0]
+        );
     }
 
     #[test]
@@ -318,14 +335,24 @@ mod tests {
         ];
 
         assert!(matches!(
-            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_SPLIT_RIGHT), tab1, Some(p1), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(
+                &CommandId::from(CMD_SPLIT_RIGHT),
+                tab1,
+                Some(p1),
+                &sessions
+            )[..],
             [HostAction::SplitActive {
                 direction: SplitDirection::Horizontal,
                 target: None,
             }]
         ));
         assert!(matches!(
-            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_SPLIT_DOWN), tab1, Some(p1), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(
+                &CommandId::from(CMD_SPLIT_DOWN),
+                tab1,
+                Some(p1),
+                &sessions
+            )[..],
             [HostAction::SplitActive {
                 direction: SplitDirection::Vertical,
                 target: None,
@@ -374,16 +401,28 @@ mod tests {
         };
 
         assert_eq!(
-            layout::compute_drag_ratio(SplitDirection::Horizontal, point(px(300.0), px(100.0)), bounds),
+            layout::compute_drag_ratio(
+                SplitDirection::Horizontal,
+                point(px(300.0), px(100.0)),
+                bounds
+            ),
             Some(0.5)
         );
         // Clamped to MIN_RATIO / MAX_RATIO
         assert_eq!(
-            layout::compute_drag_ratio(SplitDirection::Horizontal, point(px(102.0), px(100.0)), bounds),
+            layout::compute_drag_ratio(
+                SplitDirection::Horizontal,
+                point(px(102.0), px(100.0)),
+                bounds
+            ),
             Some(LayoutNode::MIN_RATIO)
         );
         assert_eq!(
-            layout::compute_drag_ratio(SplitDirection::Vertical, point(px(200.0), px(290.0)), bounds),
+            layout::compute_drag_ratio(
+                SplitDirection::Vertical,
+                point(px(200.0), px(290.0)),
+                bounds
+            ),
             Some(LayoutNode::MAX_RATIO)
         );
         // Degenerate zero-sized container returns None
@@ -404,16 +443,10 @@ mod tests {
 
     #[test]
     fn i18n_bundles_register_and_have_en_zh_parity() {
-        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
-        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
+        let en_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: std::collections::BTreeSet<&str> =
+            i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys, zh_keys);
 
         let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN

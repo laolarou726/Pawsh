@@ -361,10 +361,8 @@ impl PluginHost {
             .map(|slot| PluginDescriptor {
                 manifest: slot.manifest.clone(),
                 state: slot.state,
-                enabled: config.is_enabled(
-                    slot.manifest.id.as_str(),
-                    slot.manifest.enabled_by_default,
-                ),
+                enabled: config
+                    .is_enabled(slot.manifest.id.as_str(), slot.manifest.enabled_by_default),
                 fault_reason: slot.fault_reason.clone(),
             })
             .collect()
@@ -437,12 +435,7 @@ impl PluginHost {
         let mut out = Vec::with_capacity(self.slots.len());
 
         for slot in &self.slots {
-            self.dfs_order(
-                &slot.manifest.id,
-                &mut visited,
-                &mut visiting,
-                &mut out,
-            );
+            self.dfs_order(&slot.manifest.id, &mut visited, &mut visiting, &mut out);
         }
         out
     }

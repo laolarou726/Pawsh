@@ -96,9 +96,7 @@ pub fn migrate_legacy_v0_table(root: &mut toml::Table) -> bool {
     }
 
     // 3. Legacy `sidebar_open`, `sidebar_width`, `[[ssh_hosts]]` -> `[plugins.settings."pawsh.ssh"]`
-    if legacy_sidebar_open.is_some()
-        || legacy_sidebar_width.is_some()
-        || legacy_ssh_hosts.is_some()
+    if legacy_sidebar_open.is_some() || legacy_sidebar_width.is_some() || legacy_ssh_hosts.is_some()
     {
         let ssh_tbl = ensure_plugin_table(settings_table, "pawsh.ssh");
         if let Some(v) = legacy_sidebar_open

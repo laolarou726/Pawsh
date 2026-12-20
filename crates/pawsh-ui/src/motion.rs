@@ -126,11 +126,9 @@ impl MotionPolicy {
         }
         let easing = self.panel_easing;
         element
-            .with_animation(
-                id,
-                Animation::new(duration).with_easing(easing),
-                |el, t| el.opacity(t.clamp(0.0, 1.0)),
-            )
+            .with_animation(id, Animation::new(duration).with_easing(easing), |el, t| {
+                el.opacity(t.clamp(0.0, 1.0))
+            })
             .into_any_element()
     }
 }

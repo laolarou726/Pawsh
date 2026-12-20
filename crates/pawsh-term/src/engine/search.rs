@@ -120,9 +120,8 @@ impl TerminalEngine {
                     }
                 }
             } else {
-                let needle = unicode_needle.get_or_insert_with(|| {
-                    needle_bytes.iter().map(|&b| b as char).collect()
-                });
+                let needle = unicode_needle
+                    .get_or_insert_with(|| needle_bytes.iter().map(|&b| b as char).collect());
                 scan_unicode_row(
                     row,
                     occupied,

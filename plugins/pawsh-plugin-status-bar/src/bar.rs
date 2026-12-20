@@ -132,7 +132,10 @@ pub fn render_status_bar(
                 .text_color(status_text_color)
                 .whitespace_nowrap()
                 .truncate()
-                .child(format!("·  {}", status_label_i18n(&connection_state, view.i18n))),
+                .child(format!(
+                    "·  {}",
+                    status_label_i18n(&connection_state, view.i18n)
+                )),
         );
     } else if let Some(detail) = detail_text {
         left = left.child(

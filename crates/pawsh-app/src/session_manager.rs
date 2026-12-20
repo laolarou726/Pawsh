@@ -10,8 +10,8 @@ use pawsh_core::{
     TerminalSize, TransportControl, TransportError,
 };
 use pawsh_plugin_api::PluginHost;
-use pawsh_term::worker::{SessionWorkerHandle, WorkerConfig};
 use pawsh_term::LocalPtyTransport;
+use pawsh_term::worker::{SessionWorkerHandle, WorkerConfig};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
@@ -37,8 +37,10 @@ pub struct SessionManager {
 impl SessionManager {
     /// Creates a new [`SessionManager`] backed by a dedicated `"pawsh-io"` Tokio runtime
     /// and returns the unified low-frequency control event receiver for the workbench.
-    pub fn new()
-    -> anyhow::Result<(Self, mpsc::UnboundedReceiver<(SessionId, SessionControlEvent)>)> {
+    pub fn new() -> anyhow::Result<(
+        Self,
+        mpsc::UnboundedReceiver<(SessionId, SessionControlEvent)>,
+    )> {
         let runtime = create_shared_io_runtime()?;
         Ok(Self::with_runtime(runtime))
     }
@@ -47,7 +49,10 @@ impl SessionManager {
     /// so secondary windows never spawn redundant I/O thread pools.
     pub fn with_runtime(
         runtime: Arc<Runtime>,
-    ) -> (Self, mpsc::UnboundedReceiver<(SessionId, SessionControlEvent)>) {
+    ) -> (
+        Self,
+        mpsc::UnboundedReceiver<(SessionId, SessionControlEvent)>,
+    ) {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         (
             Self {

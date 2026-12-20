@@ -451,11 +451,10 @@ pub fn render_host_key_modal(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(view.motion.wrap_modal_enter(
-            "ssh-hostkey-card-enter",
-            view.reduce_motion,
-            card,
-        ))
+        .child(
+            view.motion
+                .wrap_modal_enter("ssh-hostkey-card-enter", view.reduce_motion, card),
+        )
         .into_any_element()
 }
 
@@ -1133,11 +1132,10 @@ pub fn render_auth_modal(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(view.motion.wrap_modal_enter(
-            "ssh-auth-card-enter",
-            view.reduce_motion,
-            card,
-        ))
+        .child(
+            view.motion
+                .wrap_modal_enter("ssh-auth-card-enter", view.reduce_motion, card),
+        )
         .into_any_element()
 }
 
@@ -1231,10 +1229,9 @@ pub fn render_hardware_key_touch_modal(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(theme.text_muted)
-                                .child(view.t_args(
-                                    "ssh.fido2.subtitle",
-                                    &[("host", &prompt.host)],
-                                )),
+                                .child(
+                                    view.t_args("ssh.fido2.subtitle", &[("host", &prompt.host)]),
+                                ),
                         ),
                 ),
         )
@@ -1339,11 +1336,10 @@ pub fn render_hardware_key_touch_modal(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(view.motion.wrap_modal_enter(
-            "ssh-fido2-touch-enter",
-            view.reduce_motion,
-            card,
-        ))
+        .child(
+            view.motion
+                .wrap_modal_enter("ssh-fido2-touch-enter", view.reduce_motion, card),
+        )
         .into_any_element()
 }
 

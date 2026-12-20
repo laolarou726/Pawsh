@@ -187,9 +187,9 @@ pub fn render_acrylic_popover(
                 ),
         );
 
-    let animated = view
-        .motion
-        .wrap_popover_enter("acrylic-popover-card-anim", view.reduce_motion, card);
+    let animated =
+        view.motion
+            .wrap_popover_enter("acrylic-popover-card-anim", view.reduce_motion, card);
 
     div()
         .absolute()

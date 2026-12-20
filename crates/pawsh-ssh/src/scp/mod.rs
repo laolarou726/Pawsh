@@ -45,9 +45,7 @@ pub enum ScpError {
 /// Rejects strings containing NUL (`\0`) bytes.
 pub fn shell_quote_posix(arg: &str) -> Result<String, ScpError> {
     if arg.as_bytes().contains(&0) {
-        return Err(ScpError::UnsafePath(
-            "path contains NUL byte".to_string(),
-        ));
+        return Err(ScpError::UnsafePath("path contains NUL byte".to_string()));
     }
     let mut out = String::with_capacity(arg.len() + 2);
     out.push('\'');
@@ -111,7 +109,11 @@ impl ScpClient {
         if let Some(cwd) = osc7_cwd.map(str::trim).filter(|s| !s.is_empty()) {
             return cwd.to_string();
         }
-        match self.session.exec_oneshot("pwd", Duration::from_secs(5)).await {
+        match self
+            .session
+            .exec_oneshot("pwd", Duration::from_secs(5))
+            .await
+        {
             Ok(out) if out.exit_status.unwrap_or(0) == 0 => {
                 let text = out.stdout_lossy().trim().to_string();
                 if !text.is_empty() {
@@ -134,8 +136,13 @@ impl ScpClient {
     where
         F: FnMut(TransferProgress),
     {
-        self.upload_paths(&[local_path.to_path_buf()], remote_target_dir, cancel, on_progress)
-            .await
+        self.upload_paths(
+            &[local_path.to_path_buf()],
+            remote_target_dir,
+            cancel,
+            on_progress,
+        )
+        .await
     }
 
     /// Uploads one or more local files and/or directories recursively into `remote_target_dir`.
@@ -169,14 +176,11 @@ impl ScpClient {
         };
 
         let channel = self.session.open_session_channel().await?;
-        channel
-            .exec(true, cmd.into_bytes())
-            .await
-            .map_err(|err| {
-                ScpError::Transport(TransportError::ConnectionFailed(format!(
-                    "failed to exec remote scp sink: {err}"
-                )))
-            })?;
+        channel.exec(true, cmd.into_bytes()).await.map_err(|err| {
+            ScpError::Transport(TransportError::ConnectionFailed(format!(
+                "failed to exec remote scp sink: {err}"
+            )))
+        })?;
 
         let stream = channel.into_stream();
         upload_plan_over_stream(stream, &plan, cancel, &mut on_progress).await
@@ -238,9 +242,7 @@ impl ScpClient {
                             }
                         }
                         UploadOp::File {
-                            local_path,
-                            name,
-                            ..
+                            local_path, name, ..
                         } => {
                             let parent = remote_stack.last().unwrap();
                             let remote_file = join_remote_path(parent, name);
@@ -314,8 +316,14 @@ impl ScpClient {
                 "failed to exec remote scp source: {err}"
             )))
         })?;
-        download_over_stream(channel.into_stream(), local_dest, false, cancel, &mut on_progress)
-            .await
+        download_over_stream(
+            channel.into_stream(),
+            local_dest,
+            false,
+            cancel,
+            &mut on_progress,
+        )
+        .await
     }
 
     /// Recursively downloads a remote directory via `scp -r -f` into `local_dest_dir`.
@@ -872,10 +880,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let d = std::env::temp_dir().join(format!(
-            "pawsh-scp-{label}-{}-{nanos}",
-            std::process::id()
-        ));
+        let d =
+            std::env::temp_dir().join(format!("pawsh-scp-{label}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -1078,7 +1084,10 @@ mod tests {
             &mut has_dirs,
         )
         .unwrap();
-        assert_eq!(files, 1, "already-visited canonical directory must be skipped");
+        assert_eq!(
+            files, 1,
+            "already-visited canonical directory must be skipped"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

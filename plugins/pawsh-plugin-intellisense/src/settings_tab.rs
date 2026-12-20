@@ -23,7 +23,10 @@ pub fn render_intellisense_settings_tab(
         let s = Rc::clone(sink);
         move |window: &mut gpui::Window, cx: &mut gpui::App| {
             s(
-                HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::UpdateConfig(updated.clone())),
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    IntelliSenseMsg::UpdateConfig(updated.clone()),
+                ),
                 window,
                 cx,
             );
@@ -90,7 +93,10 @@ pub fn render_intellisense_settings_tab(
     let reload_sink = Rc::clone(sink);
     let clear_sink = Rc::clone(sink);
     let count_str = history_count.to_string();
-    let indexed_label = view.t_args("intellisense.settings.history_count", &[("count", &count_str)]);
+    let indexed_label = view.t_args(
+        "intellisense.settings.history_count",
+        &[("count", &count_str)],
+    );
 
     div()
         .w_full()
@@ -117,16 +123,19 @@ pub fn render_intellisense_settings_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text)
-                        .child(view.t("intellisense.settings.trigger_mode.label").into_owned()),
+                    div().text_size(px(12.0)).text_color(theme.text).child(
+                        view.t("intellisense.settings.trigger_mode.label")
+                            .into_owned(),
+                    ),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(view.t("intellisense.settings.trigger_mode.desc").into_owned()),
+                        .child(
+                            view.t("intellisense.settings.trigger_mode.desc")
+                                .into_owned(),
+                        ),
                 )
                 .child(
                     div()
@@ -141,7 +150,8 @@ pub fn render_intellisense_settings_tab(
                         .gap(px(4.0))
                         .child(segmented_option(
                             "intellisense-trigger-auto",
-                            view.t("intellisense.settings.trigger_mode.auto").into_owned(),
+                            view.t("intellisense.settings.trigger_mode.auto")
+                                .into_owned(),
                             Some(IconName::Zap),
                             config.auto_trigger,
                             theme,
@@ -149,7 +159,8 @@ pub fn render_intellisense_settings_tab(
                         ))
                         .child(segmented_option(
                             "intellisense-trigger-manual",
-                            view.t("intellisense.settings.trigger_mode.manual").into_owned(),
+                            view.t("intellisense.settings.trigger_mode.manual")
+                                .into_owned(),
                             Some(IconName::Command),
                             !config.auto_trigger,
                             theme,
@@ -178,8 +189,10 @@ pub fn render_intellisense_settings_tab(
         )
         .child(toggle_row(
             "intellisense-show-desc-toggle",
-            view.t("intellisense.settings.show_descriptions.label").into_owned(),
-            view.t("intellisense.settings.show_descriptions.desc").into_owned(),
+            view.t("intellisense.settings.show_descriptions.label")
+                .into_owned(),
+            view.t("intellisense.settings.show_descriptions.desc")
+                .into_owned(),
             config.show_descriptions,
             theme,
             on_desc,
@@ -218,7 +231,8 @@ pub fn render_intellisense_settings_tab(
         .child(section_divider(theme))
         // Section 3: History Maintenance
         .child(section_header(
-            view.t("intellisense.settings.section.maintenance").into_owned(),
+            view.t("intellisense.settings.section.maintenance")
+                .into_owned(),
             Some(indexed_label.into()),
             theme,
         ))
@@ -233,7 +247,8 @@ pub fn render_intellisense_settings_tab(
                 .child(icon_action_button(
                     "intellisense-reload-history",
                     IconName::RotateCcw,
-                    view.t("intellisense.settings.action.reload_history").into_owned(),
+                    view.t("intellisense.settings.action.reload_history")
+                        .into_owned(),
                     true,
                     theme,
                     move |window, cx| {
@@ -247,7 +262,8 @@ pub fn render_intellisense_settings_tab(
                 .child(icon_action_button(
                     "intellisense-clear-history",
                     IconName::Trash,
-                    view.t("intellisense.settings.action.clear_history").into_owned(),
+                    view.t("intellisense.settings.action.clear_history")
+                        .into_owned(),
                     false,
                     theme,
                     move |window, cx| {

@@ -82,12 +82,8 @@ pub struct HighlighterUiState {
 
 impl HighlighterUiState {
     fn sync_hex_from_rule(&mut self, rule: Option<&HighlightRule>) {
-        self.fg_hex_input = rule
-            .and_then(|r| r.fg)
-            .map_or_default(RgbColor::to_hex);
-        self.bg_hex_input = rule
-            .and_then(|r| r.bg)
-            .map_or_default(RgbColor::to_hex);
+        self.fg_hex_input = rule.and_then(|r| r.fg).map_or_default(RgbColor::to_hex);
+        self.bg_hex_input = rule.and_then(|r| r.bg).map_or_default(RgbColor::to_hex);
     }
 }
 
@@ -201,7 +197,8 @@ impl PawshPlugin for HighlighterPlugin {
         let mut guard = self.shared.write();
         guard.config = parsed;
         if guard.active {
-            self.engine.update(guard.config.enabled, &guard.config.rules);
+            self.engine
+                .update(guard.config.enabled, &guard.config.rules);
         }
     }
 }
@@ -344,7 +341,12 @@ impl HighlighterUiPlugin {
         self.persist_and_refresh(&cfg)
     }
 
-    fn apply_text_edit(&mut self, field: EditField, insert: Option<&str>, backspace: bool) -> Vec<HostAction> {
+    fn apply_text_edit(
+        &mut self,
+        field: EditField,
+        insert: Option<&str>,
+        backspace: bool,
+    ) -> Vec<HostAction> {
         let Some(rule_id) = self.ui.selected_rule_id.clone() else {
             return Vec::new();
         };
@@ -427,7 +429,8 @@ impl UiPlugin for HighlighterUiPlugin {
         if !guard.active {
             guard.config = HighlighterConfig::from_toml(config);
             guard.active = true;
-            self.engine.update(guard.config.enabled, &guard.config.rules);
+            self.engine
+                .update(guard.config.enabled, &guard.config.rules);
         }
         vec![HostAction::RefreshHighlighter]
     }
@@ -524,7 +527,9 @@ impl UiPlugin for HighlighterUiPlugin {
             return None;
         }
         let field = self.ui.focused_field?;
-        if keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.function
+        if keystroke.modifiers.control
+            || keystroke.modifiers.platform
+            || keystroke.modifiers.function
         {
             return None;
         }
@@ -663,12 +668,16 @@ mod tests {
             ui: HighlighterUiState::default(),
         };
         let actions = ui.apply_message(HighlighterMessage::AddRule);
-        assert!(actions
-            .iter()
-            .any(|a| matches!(a, HostAction::SavePluginConfig { .. })));
-        assert!(actions
-            .iter()
-            .any(|a| matches!(a, HostAction::RefreshHighlighter)));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshHighlighter))
+        );
         assert!(engine.revision() > rev_before);
         assert_eq!(ui.ui.focused_field, Some(EditField::Pattern));
 
@@ -687,7 +696,12 @@ mod tests {
         });
 
         let guard = ui.shared.read();
-        let edited = guard.config.rules.iter().find(|r| r.id == added_id).unwrap();
+        let edited = guard
+            .config
+            .rules
+            .iter()
+            .find(|r| r.id == added_id)
+            .unwrap();
         assert_eq!(edited.pattern, "TODO_NO");
         assert_eq!(edited.fg, Some(RgbColor::new(0x22, 0xD3, 0xEE)));
         assert_eq!(edited.bg, Some(RgbColor::new(0x1E, 0x29, 0x3B)));

@@ -25,7 +25,6 @@ pub use events::{
 };
 pub use hooks::{ActiveHookMask, HookFlags};
 pub use host::PluginHost;
-pub use pawsh_config::PluginsConfig;
 pub use lifecycle::{
     PawshPlugin, PluginActivateContext, PluginDeactivateContext, PluginError, PluginInitContext,
     PluginResult,
@@ -33,6 +32,7 @@ pub use lifecycle::{
 pub use manifest::{
     PluginCapabilities, PluginCategory, PluginDescriptor, PluginManifest, PluginState,
 };
+pub use pawsh_config::PluginsConfig;
 pub use services::{
     AsyncRuntimeService, BroadcastTargetInfo, CORE_SERVICE_OWNER, RemoteCommandRunner,
     ServiceRegistry, WorkspaceHub,

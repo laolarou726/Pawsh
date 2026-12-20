@@ -54,8 +54,14 @@ pub const SFTP_BUNDLE_EN: TranslationBundle = TranslationBundle {
         ("sftp.placeholder.remote_path", "Remote path…"),
         ("sftp.saved_hosts", "Saved / SSH Config Hosts"),
         ("sftp.live_sessions", "Active SSH Sessions"),
-        ("sftp.empty.no_ssh", "Focus an active SSH session or connect standalone below."),
-        ("sftp.empty.standalone", "Enter user@host[:port] or pick a saved SSH host to browse files."),
+        (
+            "sftp.empty.no_ssh",
+            "Focus an active SSH session or connect standalone below.",
+        ),
+        (
+            "sftp.empty.standalone",
+            "Enter user@host[:port] or pick a saved SSH host to browse files.",
+        ),
         ("sftp.empty.dir", "Folder is empty"),
         ("sftp.empty.no_matches", "No matching entries"),
         ("sftp.loading", "Loading…"),
@@ -68,8 +74,14 @@ pub const SFTP_BUNDLE_EN: TranslationBundle = TranslationBundle {
         ("sftp.queue.cancelled", "Cancelled"),
         ("sftp.queue.failed", "Failed"),
         ("sftp.titlebar.tooltip", "SFTP"),
-        ("sftp.notice.attached", "Attached to live SSH session (zero re-auth)"),
-        ("sftp.notice.reopened", "SFTP channel reopened after reconnect"),
+        (
+            "sftp.notice.attached",
+            "Attached to live SSH session (zero re-auth)",
+        ),
+        (
+            "sftp.notice.reopened",
+            "SFTP channel reopened after reconnect",
+        ),
         ("sftp.notice.uploaded", "Uploaded {name}"),
         ("sftp.notice.downloaded", "Downloaded {name}"),
         ("sftp.notice.mkdir", "Created folder {name}"),
@@ -131,8 +143,14 @@ pub const SFTP_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle {
         ("sftp.placeholder.remote_path", "远程目录路径…"),
         ("sftp.saved_hosts", "已保存 / SSH 配置主机"),
         ("sftp.live_sessions", "活动 SSH 会话"),
-        ("sftp.empty.no_ssh", "请聚焦活动 SSH 会话，或在下方建立独立连接。"),
-        ("sftp.empty.standalone", "输入 user@host[:port] 或选择已保存主机以浏览远程文件。"),
+        (
+            "sftp.empty.no_ssh",
+            "请聚焦活动 SSH 会话，或在下方建立独立连接。",
+        ),
+        (
+            "sftp.empty.standalone",
+            "输入 user@host[:port] 或选择已保存主机以浏览远程文件。",
+        ),
         ("sftp.empty.dir", "目录为空"),
         ("sftp.empty.no_matches", "无匹配项"),
         ("sftp.loading", "加载中…"),
@@ -183,7 +201,10 @@ pub const SFTP_CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle {
     namespace: "cmd",
     locale: Locale::ZhCn,
     entries: &[
-        ("cmd.sftp.toggle_drawer.title", "切换 SFTP 侧边面板（绑定会话）"),
+        (
+            "cmd.sftp.toggle_drawer.title",
+            "切换 SFTP 侧边面板（绑定会话）",
+        ),
         (
             "cmd.sftp.toggle_drawer.desc",
             "显示或隐藏停靠在右侧并绑定当前 SSH 会话的 SFTP 文件浏览器",

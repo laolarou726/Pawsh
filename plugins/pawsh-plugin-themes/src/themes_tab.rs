@@ -169,15 +169,9 @@ pub fn render_toast_banner(
 ) -> Option<AnyElement> {
     let (message, is_error) = toast?;
     let (bg, fg) = if *is_error {
-        (
-            rgb_to_hsla(theme.palette.colors.danger, 0.14),
-            theme.danger,
-        )
+        (rgb_to_hsla(theme.palette.colors.danger, 0.14), theme.danger)
     } else {
-        (
-            rgb_to_hsla(theme.palette.colors.accent, 0.14),
-            theme.accent,
-        )
+        (rgb_to_hsla(theme.palette.colors.accent, 0.14), theme.accent)
     };
     Some(
         div()
@@ -405,7 +399,13 @@ fn render_follow_system_section(
         ThemeTone::Dark => i18n.t("themes.tone.dark"),
     };
     let status_hint = if shared.follow_system {
-        Some(i18n.t_args("themes.follow_system.active_hint", &[("tone", tone_label.as_ref())]).into())
+        Some(
+            i18n.t_args(
+                "themes.follow_system.active_hint",
+                &[("tone", tone_label.as_ref())],
+            )
+            .into(),
+        )
     } else {
         None
     };
@@ -435,7 +435,12 @@ fn render_follow_system_section(
         let dark_themes: Vec<&ThemePalette> =
             all_themes.iter().copied().filter(|t| !t.is_light).collect();
 
-        let mut light_chips = div().w_full().flex().flex_wrap().items_center().gap(px(5.0));
+        let mut light_chips = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(5.0));
         for (idx, preset) in light_themes.iter().enumerate() {
             let is_selected = preset.id == shared.light_theme_id;
             light_chips = light_chips.child(quiet_chip(
@@ -448,7 +453,12 @@ fn render_follow_system_section(
             ));
         }
 
-        let mut dark_chips = div().w_full().flex().flex_wrap().items_center().gap(px(5.0));
+        let mut dark_chips = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(5.0));
         for (idx, preset) in dark_themes.iter().enumerate() {
             let is_selected = preset.id == shared.dark_theme_id;
             dark_chips = dark_chips.child(quiet_chip(

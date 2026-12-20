@@ -15,8 +15,8 @@ pub use i18n::{
     SCP_BUNDLE_EN, SCP_BUNDLE_ZH_CN, SCP_BUNDLES, SCP_CMD_BUNDLE_EN, SCP_CMD_BUNDLE_ZH_CN,
 };
 pub use state::{
-    DropHoverState, ScpConfig, ScpSharedState, ScpTransferId, ScpTransferRecord,
-    ScpTransferStatus, ScpUiMsg, format_bytes, format_rate,
+    DropHoverState, ScpConfig, ScpSharedState, ScpTransferId, ScpTransferRecord, ScpTransferStatus,
+    ScpUiMsg, format_bytes, format_rate,
 };
 
 use gpui::{
@@ -634,14 +634,25 @@ mod tests {
         let id = host.register(Box::new(domain)).unwrap();
         assert_eq!(id.as_str(), PLUGIN_ID);
 
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         assert!(host.hook_mask().is_active(HookFlags::ON_FILE_DROP));
         assert!(host.hook_mask().is_active(HookFlags::ON_CWD_CHANGED));
         assert!(host.hook_mask().is_active(HookFlags::ON_LOCALE_CHANGED));
         assert!(host.hook_mask().is_active(HookFlags::ON_SESSION_CLOSED));
-        assert!(host.commands().get(&CommandId::from(CMD_TOGGLE_SCP)).is_some());
-        assert!(host.commands().get(&CommandId::from(CMD_OPEN_SETTINGS)).is_some());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_TOGGLE_SCP))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_OPEN_SETTINGS))
+                .is_some()
+        );
 
         assert_eq!(host.i18n().t("scp.tab.title"), "SCP Transfer");
         host.i18n().set_locale(Locale::ZhCn);
@@ -741,17 +752,21 @@ mod tests {
         let mut domain = ScpPlugin::with_shared(Arc::clone(&shared));
 
         // Domain plugin handles CwdChanged & LocaleChanged authoritatively.
-        assert!(domain
-            .on_host_event(&HostEvent::CwdChanged {
-                session_id: sid,
-                cwd: "/var/app".into(),
-            })
-            .is_empty());
+        assert!(
+            domain
+                .on_host_event(&HostEvent::CwdChanged {
+                    session_id: sid,
+                    cwd: "/var/app".into(),
+                })
+                .is_empty()
+        );
         assert_eq!(shared.resolve_display_target_dir(sid), "/var/app");
         let locale_actions = domain.on_host_event(&HostEvent::LocaleChanged(Locale::ZhCn));
-        assert!(locale_actions
-            .iter()
-            .any(|a| matches!(a, HostAction::NotifyPluginUi)));
+        assert!(
+            locale_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
 
         // Disconnected/local sessions do not show hover overlays or launch transfers.
         let pane_id = PaneId::new();
@@ -797,7 +812,10 @@ mod tests {
 
         // Ctrl+V passes through (`None`) so GPUI dispatches Paste instead of swallowing it.
         let ctrl_v = Keystroke::parse("ctrl-v").unwrap();
-        assert!(ui.process_key_down_gated(&ctrl_v, true, Some(TAB_SCP)).is_none());
+        assert!(
+            ui.process_key_down_gated(&ctrl_v, true, Some(TAB_SCP))
+                .is_none()
+        );
         assert!(shared.is_editing_fallback_dir());
 
         // Paste while on SCP settings tab appends sanitized text.
@@ -813,12 +831,18 @@ mod tests {
         // Closing Preferences while editing cancels editing and never locks the terminal!
         ui.process_message(&ScpUiMsg::BeginEditFallbackDir);
         assert!(shared.is_editing_fallback_dir());
-        assert!(ui.process_key_down_gated(&key_a, false, Some(TAB_SCP)).is_none());
+        assert!(
+            ui.process_key_down_gated(&key_a, false, Some(TAB_SCP))
+                .is_none()
+        );
         assert!(!shared.is_editing_fallback_dir());
 
         // Paste while Preferences is closed also cancels editing and returns None.
         ui.process_message(&ScpUiMsg::BeginEditFallbackDir);
-        assert!(ui.process_paste_gated("/var", false, Some(TAB_SCP)).is_none());
+        assert!(
+            ui.process_paste_gated("/var", false, Some(TAB_SCP))
+                .is_none()
+        );
         assert!(!shared.is_editing_fallback_dir());
     }
 }

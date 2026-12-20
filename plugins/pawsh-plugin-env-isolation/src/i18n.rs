@@ -28,7 +28,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "Configure Prod/Staging/Dev visual isolation presets and custom host rules",
         ),
         ("settings.section.visuals", "ISOLATION VISUAL LAYERS"),
-        ("settings.enabled.title", "Enable Visual Environment Isolation"),
+        (
+            "settings.enabled.title",
+            "Enable Visual Environment Isolation",
+        ),
         (
             "settings.enabled.subtitle",
             "Automatically differentiate Production, Staging, Development, and custom hosts",
@@ -54,7 +57,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.tab_accent.subtitle",
             "Color-code matching tab pills so environments remain visible across tabs",
         ),
-        ("settings.pane_badge.title", "Per-Pane Corner Environment Badge"),
+        (
+            "settings.pane_badge.title",
+            "Per-Pane Corner Environment Badge",
+        ),
         (
             "settings.pane_badge.subtitle",
             "Show a non-interactive environment pill in each split pane corner",
@@ -68,11 +74,17 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.rule.enabled", "Enabled"),
         ("settings.rule.disabled", "Disabled"),
         ("settings.rule.guard_badge", "Broadcast Guard"),
-        ("settings.rule.guard_toggle", "Require confirmation before command broadcast"),
+        (
+            "settings.rule.guard_toggle",
+            "Require confirmation before command broadcast",
+        ),
         ("settings.rule.field_name", "Display Name"),
         ("settings.rule.field_badge", "Badge & Watermark Label"),
         ("settings.rule.field_tags", "Tag Aliases (comma-separated)"),
-        ("settings.rule.field_patterns", "Host / Label Glob Patterns (comma-separated)"),
+        (
+            "settings.rule.field_patterns",
+            "Host / Label Glob Patterns (comma-separated)",
+        ),
         ("settings.rule.field_color", "Accent Color Preset"),
         ("settings.rule.patterns_empty", "Tag match only"),
         ("settings.opacity.subtle", "Subtle"),
@@ -93,11 +105,20 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         ("tab.title", "环境视觉隔离"),
         ("cmd.toggle", "切换环境视觉隔离"),
-        ("cmd.toggle_desc", "启用或禁用环境顶部栏着色、高亮边框与背景水印"),
+        (
+            "cmd.toggle_desc",
+            "启用或禁用环境顶部栏着色、高亮边框与背景水印",
+        ),
         ("cmd.toggle_watermark", "切换环境水印显示"),
-        ("cmd.toggle_watermark_desc", "显示或隐藏终端背景中的低干扰环境水印"),
+        (
+            "cmd.toggle_watermark_desc",
+            "显示或隐藏终端背景中的低干扰环境水印",
+        ),
         ("cmd.open_settings", "打开环境视觉隔离设置"),
-        ("cmd.open_settings_desc", "配置生产/预发/开发环境预设与自定义主机匹配规则"),
+        (
+            "cmd.open_settings_desc",
+            "配置生产/预发/开发环境预设与自定义主机匹配规则",
+        ),
         ("settings.section.visuals", "视觉隔离层级"),
         ("settings.enabled.title", "启用环境视觉隔离"),
         (
@@ -143,7 +164,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.rule.field_name", "环境名称"),
         ("settings.rule.field_badge", "徽章与水印文案"),
         ("settings.rule.field_tags", "标签别名（逗号分隔）"),
-        ("settings.rule.field_patterns", "主机 / 标题通配规则（逗号分隔）"),
+        (
+            "settings.rule.field_patterns",
+            "主机 / 标题通配规则（逗号分隔）",
+        ),
         ("settings.rule.field_color", "预设配色"),
         ("settings.rule.patterns_empty", "仅匹配显式标签"),
         ("settings.opacity.subtle", "极淡"),
@@ -198,10 +222,7 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "env_isolation.toggle_watermark.desc",
             "显示或隐藏终端背景中的低干扰环境水印",
         ),
-        (
-            "env_isolation.open_settings.title",
-            "打开环境视觉隔离设置",
-        ),
+        ("env_isolation.open_settings.title", "打开环境视觉隔离设置"),
         (
             "env_isolation.open_settings.desc",
             "配置生产/预发/开发环境预设与自定义主机匹配规则",

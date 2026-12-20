@@ -155,15 +155,7 @@ pub(crate) async fn authenticate_handle(
 
     match &profile.auth {
         SshAuthMethod::Agent => {
-            match try_agents_auth(
-                handle,
-                session_id,
-                profile,
-                &mut rsa_cache,
-                control_tx,
-            )
-            .await?
-            {
+            match try_agents_auth(handle, session_id, profile, &mut rsa_cache, control_tx).await? {
                 AuthAttemptOutcome::Authenticated => Ok(()),
                 AuthAttemptOutcome::PartialSuccess(remaining) => {
                     complete_partial_auth(
@@ -275,7 +267,10 @@ pub(crate) async fn authenticate_handle(
             // 2. Try explicit or default `id_ed25519_sk` / `id_ecdsa_sk` key-handle files directly via Fido2Provider.
             let mut sk_paths = Vec::new();
             if let Some(p) = key_path {
-                sk_paths.push(expand_tilde(&p.to_string_lossy(), dirs::home_dir().as_deref()));
+                sk_paths.push(expand_tilde(
+                    &p.to_string_lossy(),
+                    dirs::home_dir().as_deref(),
+                ));
             } else if let Some(home) = dirs::home_dir() {
                 let ssh_dir = home.join(".ssh");
                 sk_paths.push(ssh_dir.join("id_ed25519_sk"));
@@ -607,7 +602,9 @@ async fn authenticate_with_loaded_key(
         let res = handle
             .authenticate_publickey_with(&profile.username, pubkey, None, &mut signer)
             .await
-            .map_err(|err| TransportError::AuthFailed(format!("FIDO2 hardware key auth error: {err}")))?;
+            .map_err(|err| {
+                TransportError::AuthFailed(format!("FIDO2 hardware key auth error: {err}"))
+            })?;
         return Ok(map_auth_result(res));
     }
 
@@ -808,12 +805,7 @@ async fn try_agents_auth(
         };
 
         match authenticate_with_agent_client(
-            handle,
-            session_id,
-            profile,
-            &mut agent,
-            rsa_cache,
-            control_tx,
+            handle, session_id, profile, &mut agent, rsa_cache, control_tx,
         )
         .await?
         {
@@ -1013,9 +1005,7 @@ async fn authenticate_password_or_kbi(
     let mut status_hint: Option<String> = None;
 
     // 0. Try in-session zeroized password cache first (prompt-free silent reconnect!).
-    if allow_password
-        && let Some(cached_pw) = auth_cache.get_password(profile).cloned()
-    {
+    if allow_password && let Some(cached_pw) = auth_cache.get_password(profile).cloned() {
         tried_stored_password = true;
         let result = handle
             .authenticate_password(&profile.username, cached_pw.expose())
@@ -1223,8 +1213,8 @@ async fn authenticate_password_or_kbi(
                 remaining_methods,
                 partial_success: false,
             } => {
-                let server_allows_pw =
-                    remaining_methods.is_empty() || remaining_methods.contains(&MethodKind::Password);
+                let server_allows_pw = remaining_methods.is_empty()
+                    || remaining_methods.contains(&MethodKind::Password);
                 let server_allows_kbi =
                     remaining_methods.contains(&MethodKind::KeyboardInteractive);
 
@@ -1387,10 +1377,7 @@ async fn authenticate_keyboard_interactive(
                     };
 
                     let is_single_pw_prompt = kbi_prompts.len() == 1
-                        && is_password_like_kbi_prompt(
-                            &kbi_prompts[0].prompt,
-                            kbi_prompts[0].echo,
-                        );
+                        && is_password_like_kbi_prompt(&kbi_prompts[0].prompt, kbi_prompts[0].echo);
 
                     if is_single_pw_prompt && attempt == 0 && !tried_stored_password {
                         if let Some(cached_pw) = auth_cache.get_password(profile).cloned() {
@@ -1437,7 +1424,10 @@ async fn authenticate_keyboard_interactive(
                                     );
                                 }
                                 Err(err) => {
-                                    tracing::warn!(?err, "failed to read saved password for KBI prompt");
+                                    tracing::warn!(
+                                        ?err,
+                                        "failed to read saved password for KBI prompt"
+                                    );
                                     status_hint = Some(format!(
                                         "Could not read saved password ({err}). Enter password manually."
                                     ));

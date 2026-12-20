@@ -56,11 +56,20 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("split.toggle_zoom.title", "切换窗格缩放"),
         ("split.toggle_zoom.desc", "临时最大化或还原当前聚焦窗格"),
         ("split.close_pane.title", "关闭窗格"),
-        ("split.close_pane.desc", "关闭当前聚焦窗格（若为单窗格则关闭标签页）"),
+        (
+            "split.close_pane.desc",
+            "关闭当前聚焦窗格（若为单窗格则关闭标签页）",
+        ),
         ("split.focus_next.title", "聚焦下一个窗格"),
-        ("split.focus_next.desc", "将键盘焦点移至当前标签页的下一个分屏窗格"),
+        (
+            "split.focus_next.desc",
+            "将键盘焦点移至当前标签页的下一个分屏窗格",
+        ),
         ("split.focus_prev.title", "聚焦上一个窗格"),
-        ("split.focus_prev.desc", "将键盘焦点移至当前标签页的上一个分屏窗格"),
+        (
+            "split.focus_prev.desc",
+            "将键盘焦点移至当前标签页的上一个分屏窗格",
+        ),
     ],
 );
 

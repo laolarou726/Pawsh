@@ -166,15 +166,17 @@ impl AgentDiscovery {
                     });
                 }
                 SshAgentPreference::OnePassword => {
+                    let mut added_any = false;
                     for p in &op_paths {
                         let available = p.exists();
-                        if available || out.is_empty() {
+                        if available || !added_any {
                             push_unique(DiscoveredAgent {
                                 kind: DiscoveredAgentKind::OnePassword,
                                 display_name: "1Password SSH Agent".to_string(),
                                 endpoint: AgentEndpoint::UnixSocket(p.clone()),
                                 available,
                             });
+                            added_any = true;
                         }
                     }
                 }

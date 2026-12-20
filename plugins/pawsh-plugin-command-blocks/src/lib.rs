@@ -90,16 +90,12 @@ impl PawshPlugin for CommandBlocksPlugin {
                 .with_icon(IconName::Terminal.asset_path()),
         )?;
         ctx.register_command(
-            CommandSpec::new(
-                CMD_OPEN_SETTINGS,
-                PLUGIN_ID,
-                "Open Command Blocks Settings",
-            )
-            .with_description(
-                "Configure OSC 133 command block display and copy shell integration scripts",
-            )
-            .with_category("Terminal")
-            .with_icon(IconName::Terminal.asset_path()),
+            CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Command Blocks Settings")
+                .with_description(
+                    "Configure OSC 133 command block display and copy shell integration scripts",
+                )
+                .with_category("Terminal")
+                .with_icon(IconName::Terminal.asset_path()),
         )?;
         Ok(())
     }
@@ -326,18 +322,34 @@ mod tests {
     fn i18n_en_and_zh_cn_bundles_have_exact_key_parity() {
         let en_keys: HashSet<&str> = i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
         let zh_keys: HashSet<&str> = i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
-        assert_eq!(en_keys.len(), i18n::BUNDLE_EN.entries.len(), "duplicate EN keys");
+        assert_eq!(
+            en_keys.len(),
+            i18n::BUNDLE_EN.entries.len(),
+            "duplicate EN keys"
+        );
         assert_eq!(
             zh_keys.len(),
             i18n::BUNDLE_ZH_CN.entries.len(),
             "duplicate ZH keys"
         );
         assert_eq!(en_keys, zh_keys, "EN and ZH-CN keys must match 1:1");
-        for (_, v) in i18n::BUNDLE_EN.entries.iter().chain(i18n::BUNDLE_ZH_CN.entries) {
+        for (_, v) in i18n::BUNDLE_EN
+            .entries
+            .iter()
+            .chain(i18n::BUNDLE_ZH_CN.entries)
+        {
             assert_ne!(v.trim(), "");
         }
-        let cmd_en: HashSet<&str> = i18n::CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let cmd_zh: HashSet<&str> = i18n::CMD_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
+        let cmd_en: HashSet<&str> = i18n::CMD_BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let cmd_zh: HashSet<&str> = i18n::CMD_BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
         assert_eq!(cmd_en, cmd_zh, "CMD EN and ZH-CN keys must match 1:1");
     }
 
@@ -390,11 +402,18 @@ mod tests {
         let id = host.register(Box::new(domain)).unwrap();
         assert_eq!(id.as_str(), PLUGIN_ID);
 
-        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
         assert!(host.is_active(&id));
         assert!(host.hook_mask().is_active(HookFlags::ON_COMMAND_BLOCK));
         assert!(host.hook_mask().is_active(HookFlags::ON_LOCALE_CHANGED));
-        assert!(host.commands().get(&CommandId::from(CMD_TOGGLE_BLOCKS)).is_some());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_TOGGLE_BLOCKS))
+                .is_some()
+        );
 
         // Translations resolve in both EN and ZH-CN
         assert_eq!(host.i18n().t("command_blocks.tab.title"), "Command Blocks");
