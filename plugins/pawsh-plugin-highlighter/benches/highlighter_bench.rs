@@ -1,8 +1,9 @@
-use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use pawsh_core::{HighlightSpan, RgbColor, RowHighlighter};
 use pawsh_plugin_highlighter::{
     CompiledRuleSet, HighlightRule, HighlighterEngine, RuleKind, default_preset_rules,
 };
+use std::hint::black_box;
 
 fn build_50_keyword_rules() -> Vec<HighlightRule> {
     const WORDS: &[&str] = &[

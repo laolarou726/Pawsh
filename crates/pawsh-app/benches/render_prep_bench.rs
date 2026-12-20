@@ -4,7 +4,7 @@
 //! and scroll-resilient content-hash LRU) across 7 workloads × 3 layouts (21 exact IDs
 //! matching the Wave 2.0 `before` baseline).
 
-use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use pawsh_app::terminal_pane::prep::bench_prep::HeadlessPanePrep;
 use pawsh_app::terminal_pane::prep::{FramePrepStats, is_pua_or_icon_glyph};
 use pawsh_core::{
@@ -16,6 +16,7 @@ use pawsh_ui::ResolvedTheme;
 use rustc_hash::FxHasher;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hash::{Hash, Hasher};
+use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

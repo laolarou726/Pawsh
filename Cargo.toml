@@ -6,6 +6,8 @@ members = [
     "crates/pawsh-plugin-api",
     "crates/pawsh-term",
     "crates/pawsh-ssh",
+    "crates/pawsh-motion",
+    "crates/pawsh-components",
     "crates/pawsh-ui",
     "crates/pawsh-app",
     "plugins/pawsh-plugin-ssh",
@@ -39,6 +41,8 @@ pawsh-config = { path = "crates/pawsh-config" }
 pawsh-plugin-api = { path = "crates/pawsh-plugin-api" }
 pawsh-term = { path = "crates/pawsh-term" }
 pawsh-ssh = { path = "crates/pawsh-ssh" }
+pawsh-motion = { path = "crates/pawsh-motion" }
+pawsh-components = { path = "crates/pawsh-components" }
 pawsh-ui = { path = "crates/pawsh-ui" }
 
 # Built-in toggleable plugins (Layer 3 — ONLY linked optionally by pawsh-app)
@@ -86,17 +90,19 @@ russh = { version = "0.66.2", default-features = false, features = [
     "key-encryption",
     "hash-sha1",
 ] }
-ssh-key = { version = "0.7.0", features = ["alloc", "std", "ed25519", "rsa", "ecdsa", "encryption", "sha2"] }
+ssh-key = { version = "0.7.1", features = ["alloc", "std", "ed25519", "rsa", "ecdsa", "encryption", "sha2"] }
 
 # Async runtime, concurrency & high-performance primitives
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
 async-trait = "0.1"
-parking_lot = "0.12"
+parking_lot = "0.13"
 bytes = "1.12"
 memchr = "2.8"
 rustc-hash = "2.1"
 arc-swap = "1.9"
-lru = "0.12"
+lru = "0.19"
+image = { version = "0.25", default-features = false }
+smallvec = "1.16"
 
 # Config, serialization, errors, logging & utilities
 serde = { version = "1.0", features = ["derive"] }
@@ -107,16 +113,25 @@ anyhow = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-bitflags = { version = "2.6", features = ["serde"] }
-uuid = { version = "1.11", features = ["v4", "serde"] }
+bitflags = { version = "2.13", features = ["serde"] }
+uuid = { version = "1.29", features = ["v4", "serde"] }
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
 raw-window-handle = "0.6.2"
 aho-corasick = "1.1"
-regex = "1.11"
-sysinfo = { version = "0.31", default-features = false, features = ["system", "network"] }
+regex = "1.13"
+sysinfo = { version = "0.40", default-features = false, features = ["system", "network"] }
+
+# Pure-Rust / ring-backed auto-updater (no OpenSSL / aws-lc-sys / CMake dependency)
+flate2 = "1.1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "gzip", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+semver = "1.0"
+sha2 = "0.11"
+tar = "0.4"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 # Benchmarks
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

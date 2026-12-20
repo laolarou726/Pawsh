@@ -243,13 +243,13 @@ mod windows_watcher {
 
         let net_ctx = Arc::into_raw(inner).cast::<c_void>();
         let mut net_handle = HANDLE::default();
-        // SAFETY: `net_ctx` stays valid for process lifetime; `initialnotification = false` skips startup burst.
+        // SAFETY: `net_ctx` stays valid for process lifetime; `initialnotification = 0 (FALSE)` skips startup burst.
         let net_err = unsafe {
             NotifyIpInterfaceChange(
                 AF_UNSPEC,
                 Some(ip_interface_callback),
                 Some(net_ctx),
-                false,
+                0,
                 &raw mut net_handle,
             )
         };

@@ -1,7 +1,8 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use pawsh_plugin_telemetry::{
     CpuJiffies, DeltaBaseline, NetTotals, compute_rate_delta, parse_linux_proc_snapshot,
 };
+use std::hint::black_box;
 
 const REALISTIC_LINUX_PROBE: &str = "\
 ===LINUX===

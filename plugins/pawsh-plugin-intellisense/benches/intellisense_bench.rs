@@ -1,7 +1,8 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use pawsh_plugin_intellisense::engine::{FuzzyMatcher, IntelliSenseConfig, IntelliSenseEngine};
 use pawsh_plugin_intellisense::history::{HistoryEntry, HistoryStore};
 use pawsh_plugin_intellisense::specs::COMMAND_SPECS;
+use std::hint::black_box;
 
 fn bench_fuzzy_rank_500_commands(c: &mut Criterion) {
     let matcher = FuzzyMatcher;

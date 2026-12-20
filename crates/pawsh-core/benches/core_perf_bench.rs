@@ -2,10 +2,11 @@
 //! - Non-blocking rotating file logging (`logging/*`)
 //! - Lock-free `ArcSwap` i18n lookup & interpolation (`i18n/*`)
 
-use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use pawsh_core::{
     I18nRegistry, Locale, LogRotationConfig, NonBlockingLogSink, PluginId, TranslationBundle,
 };
+use std::hint::black_box;
 use tempfile::TempDir;
 
 const BENCH_BUNDLE_EN: TranslationBundle = TranslationBundle::new(

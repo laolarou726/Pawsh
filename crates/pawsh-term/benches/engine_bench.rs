@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use criterion::{BenchmarkId, Criterion, Throughput, black_box};
+use criterion::{BenchmarkId, Criterion, Throughput};
 use pawsh_core::TerminalSize;
 use pawsh_term::TerminalEngine;
+use std::hint::black_box;
 
 // ---------------------------------------------------------------------------
 // Gated Counting Global Allocator (zero-noise during Criterion timing)
