@@ -315,3 +315,89 @@ pub(crate) fn build_terminal_row(grid_row: &Row<Cell>, cols: usize, generation: 
         row_flags,
     })
 }
+
+/// Builds a synthetic collapsed-block summary [`TerminalRow`] without mutating the underlying
+/// `alacritty_terminal::Grid`.
+pub(crate) fn build_collapsed_summary_row(
+    summary: &str,
+    cols: usize,
+    generation: u64,
+    exit_code: Option<i32>,
+) -> Arc<TerminalRow> {
+    let mut cells = Vec::with_capacity(cols);
+    let mut hasher = FxHasher::default();
+    hasher.write_usize(cols);
+
+    let accent_fg = match exit_code {
+        Some(0) => PackedColor::indexed(2),
+        Some(_) => PackedColor::indexed(1),
+        None => PackedColor::indexed(6),
+    };
+    let text_fg = PackedColor::indexed(8);
+    let bg = PackedColor::DEFAULT_BG;
+
+    let mut ascii_only = true;
+    let mut has_wide_or_icon = false;
+    let mut last_visible_col: Option<u16> = None;
+
+    let mut col = 0usize;
+    for ch in summary.chars() {
+        if col >= cols {
+            break;
+        }
+        let fg = if col == 0 { accent_fg } else { text_fg };
+        let flags = if col == 0 {
+            CellFlags::BOLD
+        } else {
+            CellFlags::DIM | CellFlags::ITALIC
+        };
+        if is_pua_or_icon_glyph(ch) {
+            has_wide_or_icon = true;
+            ascii_only = false;
+        } else if ch != ' ' && !matches!(ch as u32, 0x20..=0x7E) {
+            ascii_only = false;
+        }
+        if ch != ' ' && ch != '\0' {
+            last_visible_col = Some(col as u16);
+        }
+        let w0 = (ch as u32 as u64) | ((fg.raw_bits() as u64) << 32);
+        let w1 = (bg.raw_bits() as u64) | ((flags.bits() as u64) << 32);
+        hasher.write_u64(w0);
+        hasher.write_u64(w1);
+        cells.push(CompactCell {
+            ch,
+            fg,
+            bg,
+            flags,
+            extra_idx: CompactCell::NO_EXTRA,
+        });
+        col += 1;
+    }
+
+    let pad = CompactCell::default();
+    let pad_w0 = (pad.ch as u32 as u64) | ((pad.fg.raw_bits() as u64) << 32);
+    let pad_w1 = (pad.bg.raw_bits() as u64) | ((pad.flags.bits() as u64) << 32);
+    while col < cols {
+        hasher.write_u64(pad_w0);
+        hasher.write_u64(pad_w1);
+        cells.push(pad);
+        col += 1;
+    }
+
+    let mut row_flags = RowFlags::empty();
+    if ascii_only {
+        row_flags.insert(RowFlags::ASCII_ONLY);
+    }
+    if has_wide_or_icon {
+        row_flags.insert(RowFlags::HAS_WIDE_OR_ICON);
+    }
+
+    Arc::new(TerminalRow {
+        generation,
+        content_hash: hasher.finish(),
+        cells: cells.into_boxed_slice(),
+        extras: None,
+        last_visible_col,
+        row_flags,
+    })
+}

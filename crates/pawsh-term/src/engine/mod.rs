@@ -5,9 +5,11 @@
 //! - [`input`]: VT/xterm key, paste, mouse, and focus wire encoding
 //! - [`selection`]: viewport/scrollback character, word, line, and block selection
 //! - [`search`]: SIMD `memchr::memmem` ASCII fast-path + exact Unicode/wide-char scrollback search
+//! - [`osc133`]: zero-alloc streaming OSC 133/7 scanner, exact `TermProxy` scroll tracker, and command blocks
 
 mod convert;
 mod input;
+mod osc133;
 mod search;
 mod selection;
 mod snapshot;
@@ -18,14 +20,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event as TermEvent, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::Column;
+use alacritty_terminal::term::cell::Flags as AlacFlags;
 use alacritty_terminal::term::{Config as TermConfig, TermMode};
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 use parking_lot::Mutex;
 use pawsh_core::{
-    TerminalInputEvent, TerminalModeFlags, TerminalRow, TerminalSize, TerminalSnapshot,
+    CommandBlock, CommandBlockId, CommandBlockState, Osc133Marker, TerminalInputEvent,
+    TerminalModeFlags, TerminalRow, TerminalSize, TerminalSnapshot,
 };
 
 pub(crate) use input::encode_input_for_term_mode;
+pub use osc133::MAX_COMMAND_BLOCKS;
 
 /// Default scrollback history capacity (10,000 lines).
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
@@ -65,6 +71,7 @@ impl Dimensions for TermDimensions {
 
 #[derive(Default)]
 struct EngineEventBuffer {
+    #[allow(clippy::option_option)] // Tri-state: no change / cleared title / new title
     pending_title: Option<Option<String>>,
     bell_count: u64,
     pty_writes: Vec<Vec<u8>>,
@@ -146,6 +153,11 @@ pub struct TerminalEngine {
     clipboard_store: Option<String>,
     pub(crate) generation: u64,
 
+    // OSC 133 semantic command block + OSC 7 CWD tracking
+    osc_scanner: osc133::OscScanner,
+    pub(crate) abs_tracker: osc133::AbsLineTracker,
+    pub(crate) blocks: osc133::CommandBlockTracker,
+
     // Incremental snapshot row cache state
     pub(crate) cached_rows: Vec<Arc<TerminalRow>>,
     pub(crate) last_display_offset: usize,
@@ -154,6 +166,7 @@ pub struct TerminalEngine {
     pub(crate) last_snapshot: Option<Arc<TerminalSnapshot>>,
     pub(crate) force_full_damage: bool,
     pub(crate) grid_mutated_since_snapshot: bool,
+    pub(crate) last_was_collapsed: bool,
 }
 
 impl TerminalEngine {
@@ -182,6 +195,9 @@ impl TerminalEngine {
             pty_writes: Vec::new(),
             clipboard_store: None,
             generation: 0,
+            osc_scanner: osc133::OscScanner::new(),
+            abs_tracker: osc133::AbsLineTracker::new(dims.rows),
+            blocks: osc133::CommandBlockTracker::new(),
             cached_rows: Vec::with_capacity(dims.rows),
             last_display_offset: 0,
             last_history_size: 0,
@@ -189,6 +205,7 @@ impl TerminalEngine {
             last_snapshot: None,
             force_full_damage: true,
             grid_mutated_since_snapshot: true,
+            last_was_collapsed: false,
         }
     }
 
@@ -202,7 +219,75 @@ impl TerminalEngine {
         if bytes.is_empty() {
             return;
         }
-        self.parser.advance(&mut self.term, bytes);
+        {
+            let osc_scanner = &mut self.osc_scanner;
+            let term = &mut self.term;
+            let parser = &mut self.parser;
+            let abs_tracker = &mut self.abs_tracker;
+            let blocks = &mut self.blocks;
+
+            osc_scanner.scan(bytes, |chunk| match chunk {
+                osc133::OscScanChunk::Passthrough(passthrough) => {
+                    let mut proxy = osc133::TermProxy::new(term, abs_tracker);
+                    parser.advance(&mut proxy, passthrough);
+                    if abs_tracker.saw_reset {
+                        abs_tracker.saw_reset = false;
+                        blocks.clear();
+                    }
+                    if abs_tracker.saw_clear_saved {
+                        abs_tracker.saw_clear_saved = false;
+                        blocks.prune_before(abs_tracker.abs_line_zero);
+                    }
+                }
+                osc133::OscScanChunk::Osc(kind, payload) => {
+                    let Some(ev) = osc133::parse_osc_payload(kind, payload) else {
+                        return;
+                    };
+                    match ev {
+                        osc133::ParsedOscEvent::Osc7Cwd(cwd) => {
+                            blocks.update_cwd(&cwd);
+                        }
+                        osc133::ParsedOscEvent::Osc133 {
+                            marker,
+                            cmdline_hint,
+                        } => {
+                            if term.mode().contains(TermMode::ALT_SCREEN) {
+                                return;
+                            }
+                            let cursor = term.grid().cursor.point;
+                            let cursor_abs_line = abs_tracker.line_to_abs(cursor.line);
+                            let cursor_col = cursor.column.0.min(u16::MAX as usize) as u16;
+                            blocks.handle_marker(
+                                marker,
+                                cmdline_hint,
+                                cursor_abs_line,
+                                cursor_col,
+                                |s_line, s_col, e_line, e_col| {
+                                    extract_grid_range_text(
+                                        term,
+                                        abs_tracker,
+                                        s_line,
+                                        s_col,
+                                        e_line,
+                                        e_col,
+                                        true,
+                                    )
+                                },
+                            );
+                        }
+                    }
+                }
+            });
+        }
+
+        if !self.blocks.blocks().is_empty() {
+            let history_size = self.term.grid().history_size();
+            if history_size >= self.scrollback_lines {
+                let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
+                self.blocks.prune_evicted(oldest);
+            }
+        }
+
         self.flush_events();
         self.grid_mutated_since_snapshot = true;
         self.bump_generation();
@@ -217,7 +302,11 @@ impl TerminalEngine {
         self.size = sanitized;
         if dims_changed {
             let dims = TermDimensions::from_terminal_size(sanitized);
+            let old_hist = self.term.grid().history_size();
             self.term.resize(dims);
+            let new_hist = self.term.grid().history_size();
+            self.abs_tracker
+                .on_resize(dims.rows, new_hist as i64 - old_hist as i64);
             self.flush_events();
             self.force_full_damage = true;
             self.grid_mutated_since_snapshot = true;
@@ -238,6 +327,9 @@ impl TerminalEngine {
             ..TermConfig::default()
         };
         self.term.set_options(config);
+        let history_size = self.term.grid().history_size();
+        let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
+        self.blocks.prune_evicted(oldest);
         self.flush_events();
         self.force_full_damage = true;
         self.grid_mutated_since_snapshot = true;
@@ -247,6 +339,9 @@ impl TerminalEngine {
     /// Resets the terminal emulator state (equivalent to RIS).
     pub fn reset(&mut self) {
         self.term.reset_state();
+        self.osc_scanner.reset();
+        self.abs_tracker.on_reset(self.term.screen_lines());
+        self.blocks.clear();
         self.title = None;
         self.title_dirty = false;
         self.flush_events();
@@ -353,12 +448,145 @@ impl TerminalEngine {
     pub fn clear_scrollback(&mut self) {
         let had_history = self.history_len() > 0 || self.display_offset() > 0;
         self.term.clear_screen(ClearMode::Saved);
+        self.blocks.prune_before(self.abs_tracker.abs_line_zero);
         self.flush_events();
         if had_history {
             self.force_full_damage = true;
             self.grid_mutated_since_snapshot = true;
             self.bump_generation();
         }
+    }
+
+    /// Returns all currently tracked OSC 133 command blocks in ascending chronological order.
+    pub fn command_blocks(&self) -> &[CommandBlock] {
+        self.blocks.blocks()
+    }
+
+    /// Returns the most recently reported OSC 7 current working directory, if any.
+    pub fn cwd(&self) -> Option<&str> {
+        self.blocks.cwd()
+    }
+
+    /// Toggles the collapsed state of the specified command block, returning `true` if updated.
+    pub fn toggle_block_collapsed(&mut self, id: CommandBlockId) -> bool {
+        if self.blocks.toggle_collapsed(id) {
+            self.force_full_damage = true;
+            self.grid_mutated_since_snapshot = true;
+            self.bump_generation();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Explicitly sets the collapsed state of a command block, returning `true` if it changed.
+    pub fn set_block_collapsed(&mut self, id: CommandBlockId, collapsed: bool) -> bool {
+        if self.blocks.set_collapsed(id, collapsed) {
+            self.force_full_damage = true;
+            self.grid_mutated_since_snapshot = true;
+            self.bump_generation();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the extracted command line text for `id`, or `None` if no such block exists.
+    pub fn extract_block_command(&self, id: CommandBlockId) -> Option<String> {
+        let block = self.blocks.get(id)?;
+        if !block.command_text.is_empty() || block.state != CommandBlockState::Prompting {
+            return Some(block.command_text.clone());
+        }
+        let cursor = self.term.grid().cursor.point;
+        let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
+        let cur_col = cursor.column.0.min(u16::MAX as usize) as u16;
+        Some(extract_grid_range_text(
+            &self.term,
+            &self.abs_tracker,
+            block.command_start_abs_line,
+            block.command_start_col,
+            cur_abs,
+            cur_col,
+            true,
+        ))
+    }
+
+    /// Extracts the full command output text for `id` directly from the retained grid,
+    /// joining soft-wrapped (`WRAPLINE`) rows without spurious newlines.
+    pub fn extract_block_output(&self, id: CommandBlockId) -> Option<String> {
+        let block = self.blocks.get(id)?;
+        let Some(out_start) = block.output_start_abs_line else {
+            return Some(String::new());
+        };
+        let out_end = if let Some(end) = block.end_abs_line { end } else {
+            let cursor = self.term.grid().cursor.point;
+            let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
+            if cursor.column.0 == 0 && cur_abs > out_start {
+                cur_abs - 1
+            } else {
+                cur_abs
+            }
+        };
+        if out_end < out_start {
+            return Some(String::new());
+        }
+        Some(extract_grid_lines_text(
+            &self.term,
+            &self.abs_tracker,
+            out_start,
+            out_end,
+        ))
+    }
+
+    /// Returns `Some(new_cwd)` if the OSC 7 CWD changed since the last call.
+    pub fn take_cwd_change(&mut self) -> Option<String> {
+        self.blocks.take_cwd_change()
+    }
+
+    /// Drains all pending `(CommandBlockId, Osc133Marker)` lifecycle transitions since the last call.
+    pub fn take_block_events(&mut self) -> Vec<(CommandBlockId, Osc133Marker)> {
+        self.blocks.take_events()
+    }
+
+    /// Extracts the active command line text preceding the cursor (for IntelliSense completion).
+    ///
+    /// Returns an empty string inside the alternate screen buffer. When an OSC 133 `B` prompt
+    /// marker is active, extracts strictly from `(command_start_abs_line, command_start_col)` to
+    /// the cursor; otherwise falls back to stripping common prompt prefixes heuristically.
+    pub fn active_line_before_cursor(&self) -> String {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return String::new();
+        }
+        let cursor = self.term.grid().cursor.point;
+        let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
+        let cur_col = cursor.column.0.min(u16::MAX as usize) as u16;
+
+        if let Some(prompt_block) = self.blocks.active_prompt_block()
+            && (cur_abs > prompt_block.command_start_abs_line
+                || (cur_abs == prompt_block.command_start_abs_line
+                    && cur_col >= prompt_block.command_start_col))
+        {
+            return extract_grid_range_text(
+                &self.term,
+                &self.abs_tracker,
+                prompt_block.command_start_abs_line,
+                prompt_block.command_start_col,
+                cur_abs,
+                cur_col,
+                false,
+            );
+        }
+
+        let raw = extract_grid_range_text(
+            &self.term,
+            &self.abs_tracker,
+            cur_abs,
+            0,
+            cur_abs,
+            cur_col,
+            false,
+        );
+        osc133::strip_heuristic_prompt(&raw).to_string()
     }
 
     /// Encodes a structured [`TerminalInputEvent`] into VT/xterm wire bytes for the active modes.
@@ -372,6 +600,7 @@ impl TerminalEngine {
     }
 
     /// Returns `Some(new_title)` if the OSC title changed since the last call.
+    #[allow(clippy::option_option)] // Tri-state: unchanged / cleared title / new title
     pub fn take_title_change(&mut self) -> Option<Option<String>> {
         if self.title_dirty {
             self.title_dirty = false;
@@ -466,6 +695,159 @@ fn sanitize_size(size: TerminalSize) -> TerminalSize {
         cell_width_px: size.cell_width_px,
         cell_height_px: size.cell_height_px,
     }
+}
+
+/// Extracts text from `(start_abs_line, start_col)` up to `(end_abs_line, end_col)` exclusive,
+/// handling soft-wrapped (`WRAPLINE`) rows, wide-char spacers, and zero-width combining marks.
+fn extract_grid_range_text(
+    term: &Term<EngineEventProxy>,
+    abs_tracker: &osc133::AbsLineTracker,
+    start_abs_line: u64,
+    start_col: u16,
+    end_abs_line: u64,
+    end_col: u16,
+    trim_end: bool,
+) -> String {
+    if end_abs_line < start_abs_line || (end_abs_line == start_abs_line && end_col <= start_col) {
+        return String::new();
+    }
+
+    let grid = term.grid();
+    let cols = grid.columns();
+    if cols == 0 {
+        return String::new();
+    }
+    let min_line = -(grid.history_size() as i32);
+    let max_line = grid.screen_lines() as i32 - 1;
+
+    // If `end` sits at column 0 of a subsequent line (e.g. `\r\n` emitted right before OSC 133;C),
+    // the range ends at the full width of `end_abs_line - 1`.
+    let (last_abs_line, last_col_limit) = if end_abs_line > start_abs_line && end_col == 0 {
+        (end_abs_line - 1, cols)
+    } else {
+        (end_abs_line, (end_col as usize).min(cols))
+    };
+
+    let mut out = String::new();
+    for abs_line in start_abs_line..=last_abs_line {
+        let Some(grid_line) = abs_tracker.abs_to_line(abs_line) else {
+            continue;
+        };
+        if grid_line.0 < min_line || grid_line.0 > max_line {
+            continue;
+        }
+        let row = &grid[grid_line];
+        let c_start = if abs_line == start_abs_line {
+            (start_col as usize).min(cols)
+        } else {
+            0
+        };
+        let c_end = if abs_line == last_abs_line {
+            last_col_limit
+        } else {
+            cols
+        };
+        let mut line_buf = String::new();
+        for col in c_start..c_end {
+            let cell = &row[Column(col)];
+            if cell
+                .flags
+                .intersects(AlacFlags::WIDE_CHAR_SPACER | AlacFlags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            line_buf.push(cell.c);
+            if let Some(zw) = cell.zerowidth() {
+                for &ch in zw {
+                    line_buf.push(ch);
+                }
+            }
+        }
+        let wrapped = row[Column(cols - 1)].flags.contains(AlacFlags::WRAPLINE);
+        if abs_line < last_abs_line {
+            if wrapped {
+                out.push_str(&line_buf);
+            } else {
+                let trimmed = line_buf.trim_end_matches(' ');
+                out.push_str(trimmed);
+                out.push('\n');
+            }
+        } else if trim_end {
+            out.push_str(line_buf.trim_end_matches(' '));
+        } else {
+            out.push_str(&line_buf);
+        }
+    }
+
+    if trim_end {
+        out.trim().to_string()
+    } else {
+        out
+    }
+}
+
+/// Extracts full lines `[start_abs_line..=end_abs_line]` from the retained grid.
+fn extract_grid_lines_text(
+    term: &Term<EngineEventProxy>,
+    abs_tracker: &osc133::AbsLineTracker,
+    start_abs_line: u64,
+    end_abs_line: u64,
+) -> String {
+    if end_abs_line < start_abs_line {
+        return String::new();
+    }
+    let grid = term.grid();
+    let cols = grid.columns();
+    if cols == 0 {
+        return String::new();
+    }
+    let min_line = -(grid.history_size() as i32);
+    let max_line = grid.screen_lines() as i32 - 1;
+    let oldest = abs_tracker.oldest_retained_abs_line(grid.history_size());
+    let max_abs = abs_tracker.abs_line_zero + (grid.screen_lines().saturating_sub(1)) as u64;
+
+    let clamped_start = start_abs_line.max(oldest);
+    let clamped_end = end_abs_line.min(max_abs);
+    if clamped_end < clamped_start {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    for abs_line in clamped_start..=clamped_end {
+        let Some(grid_line) = abs_tracker.abs_to_line(abs_line) else {
+            continue;
+        };
+        if grid_line.0 < min_line || grid_line.0 > max_line {
+            continue;
+        }
+        let row = &grid[grid_line];
+        let mut line_buf = String::with_capacity(cols);
+        for col in 0..cols {
+            let cell = &row[Column(col)];
+            if cell
+                .flags
+                .intersects(AlacFlags::WIDE_CHAR_SPACER | AlacFlags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            line_buf.push(cell.c);
+            if let Some(zw) = cell.zerowidth() {
+                for &ch in zw {
+                    line_buf.push(ch);
+                }
+            }
+        }
+        let wrapped = row[Column(cols - 1)].flags.contains(AlacFlags::WRAPLINE);
+        if wrapped {
+            out.push_str(&line_buf);
+        } else {
+            out.push_str(line_buf.trim_end_matches(' '));
+            if abs_line < clamped_end {
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

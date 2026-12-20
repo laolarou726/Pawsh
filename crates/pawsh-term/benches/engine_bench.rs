@@ -561,6 +561,109 @@ fn bench_suite_b_resize(c: &mut Criterion) {
     group.finish();
 }
 
+// ---------------------------------------------------------------------------
+// Suite C — OSC 133 Semantic Command Blocks & Collapse/Expand Projection
+// ---------------------------------------------------------------------------
+
+fn gen_osc133_semantic_stream(block_count: usize) -> Vec<u8> {
+    let mut out = String::with_capacity(block_count * 256);
+    for i in 0..block_count {
+        if i % 20 == 0 {
+            let _ = write!(out, "\x1b]7;file://devbox/home/user/project_{:03}\x07", i / 20);
+        }
+        let exit_code = i32::from(i % 17 == 0);
+        let _ = write!(
+            out,
+            "\x1b]133;A\x07user@pawsh:~/proj$ \x1b]133;B\x07cargo test --package mod_{i:04}\r\n\
+             \x1b]133;C\x07running 4 tests for mod_{i:04}\r\n\
+             test unit::alpha_{i:04} ... ok\r\n\
+             test unit::beta_{i:04} ... ok\r\n\
+             result: status={exit_code}\r\n\
+             \x1b]133;D;{exit_code}\x07"
+        );
+    }
+    out.into_bytes()
+}
+
+fn bench_suite_osc133(c: &mut Criterion) {
+    let mut group = c.benchmark_group("osc133");
+    group.warm_up_time(Duration::from_millis(400));
+    group.measurement_time(Duration::from_millis(1400));
+    group.sample_size(15);
+
+    // 1. Plain ASCII flood overhead with active OSC 133/7 SIMD scanner + TermProxy.
+    let ascii_4m = gen_plain_ascii_flood(4 * 1024 * 1024);
+    group.throughput(Throughput::Bytes(ascii_4m.len() as u64));
+    {
+        let mut engine = TerminalEngine::new(TerminalSize::new(200, 60), 10_000);
+        engine.process_bytes(&ascii_4m[..256 * 1024]);
+        group.bench_with_input(
+            BenchmarkId::new("plain_flood_overhead", "200x60"),
+            &ascii_4m,
+            |b, payload| {
+                b.iter(|| {
+                    for chunk in payload.chunks(64 * 1024) {
+                        engine.process_bytes(black_box(chunk));
+                    }
+                    black_box(engine.generation())
+                });
+            },
+        );
+    }
+
+    // 2. Semantic OSC 133 stream with 1,000 full A/B/C/D command blocks + OSC 7 CWD updates.
+    let semantic_1000 = gen_osc133_semantic_stream(1_000);
+    group.throughput(Throughput::Bytes(semantic_1000.len() as u64));
+    group.bench_with_input(
+        BenchmarkId::new("semantic_stream_1000_blocks", "80x24"),
+        &semantic_1000,
+        |b, payload| {
+            b.iter(|| {
+                let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 10_000);
+                for chunk in payload.chunks(4096) {
+                    engine.process_bytes(black_box(chunk));
+                }
+                black_box((engine.command_blocks().len(), engine.cwd().is_some()))
+            });
+        },
+    );
+
+    // 3. Collapse/expand toggle + projected snapshot synchronization on 200x60 viewport.
+    group.sample_size(25);
+    group.throughput(Throughput::Elements(2));
+    {
+        let mut engine = TerminalEngine::new(TerminalSize::new(200, 60), 10_000);
+        let stream = gen_osc133_semantic_stream(40);
+        engine.process_bytes(&stream);
+        black_box(engine.sync_snapshot());
+        let target_ids: Vec<_> = engine
+            .command_blocks()
+            .iter()
+            .rev()
+            .take(4)
+            .map(|b| b.id)
+            .collect();
+        let toggle_id = target_ids[0];
+        // Pre-collapse two older blocks so the viewport exercises multi-block projection.
+        for &id in &target_ids[1..3] {
+            engine.set_block_collapsed(id, true);
+        }
+        black_box(engine.sync_snapshot());
+
+        group.bench_function(BenchmarkId::new("collapse_expand_snapshot", "200x60"), |b| {
+            b.iter(|| {
+                engine.toggle_block_collapsed(black_box(toggle_id));
+                let collapsed_snap = black_box(engine.sync_snapshot());
+                engine.toggle_block_collapsed(black_box(toggle_id));
+                let expanded_snap = black_box(engine.sync_snapshot());
+                black_box((collapsed_snap.visible_blocks.len(), expanded_snap.visible_blocks.len()))
+            });
+        });
+    }
+
+    group.finish();
+}
+
 fn main() {
     let is_list = std::env::args().any(|arg| arg == "--list");
     if !is_list {
@@ -572,5 +675,6 @@ fn main() {
     bench_suite_b_snapshots(&mut criterion);
     bench_suite_b_scrollback(&mut criterion);
     bench_suite_b_resize(&mut criterion);
+    bench_suite_osc133(&mut criterion);
     criterion.final_summary();
 }

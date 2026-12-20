@@ -10,8 +10,9 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    ConnectionState, SessionControlEvent, SessionId, SessionTransport, TerminalInputEvent,
-    TerminalModeFlags, TerminalSize, TerminalSnapshot, TransportControl, TransportError,
+    CommandBlock, CommandBlockId, ConnectionState, SessionControlEvent, SessionId,
+    SessionTransport, TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot,
+    TransportControl, TransportError,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -42,6 +43,12 @@ impl Default for WorkerConfig {
 enum TransportCommand {
     Write(Vec<u8>),
     Resize(TerminalSize),
+}
+
+enum WorkerLoopOutcome {
+    Closed,
+    StreamsEnded,
+    Replace(Box<dyn SessionTransport>),
 }
 
 struct WorkerShared {
@@ -113,6 +120,9 @@ impl Drop for UiWaitGuard<'_> {
 #[derive(Clone)]
 pub struct SessionWorkerHandle {
     shared: Arc<WorkerShared>,
+    /// Owned exclusively by external handles (never inside `WorkerShared`) so dropping all
+    /// handles closes `replace_rx` and terminates any parked disconnected worker cleanly.
+    replace_tx: mpsc::UnboundedSender<Box<dyn SessionTransport>>,
 }
 
 impl SessionWorkerHandle {
@@ -120,7 +130,7 @@ impl SessionWorkerHandle {
     pub fn spawn(
         runtime: &tokio::runtime::Handle,
         session_id: SessionId,
-        mut transport: Box<dyn SessionTransport>,
+        transport: Box<dyn SessionTransport>,
         config: WorkerConfig,
         active_hooks: Arc<AtomicU64>,
         on_frame_dirty: Arc<dyn Fn() + Send + Sync>,
@@ -133,6 +143,7 @@ impl SessionWorkerHandle {
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (close_tx, close_rx) = watch::channel(false);
+        let (replace_tx, mut replace_rx) = mpsc::unbounded_channel::<Box<dyn SessionTransport>>();
 
         let shared = Arc::new(WorkerShared {
             session_id,
@@ -159,44 +170,132 @@ impl SessionWorkerHandle {
         let worker_shared = Arc::clone(&shared);
         let worker_rt = runtime.clone();
         runtime.spawn(async move {
-            let streams = match transport.start(config.initial_size).await {
-                Ok(s) => s,
-                Err(err) => {
-                    let msg = err.to_string();
-                    worker_shared.closed.store(true, Ordering::Release);
-                    let _ = control_tx.send((session_id, SessionControlEvent::Error(msg.clone())));
-                    let _ = control_tx.send((
-                        session_id,
-                        SessionControlEvent::StateChanged(ConnectionState::Failed { error: msg }),
-                    ));
-                    return;
-                }
-            };
-
-            let transport_arc: Arc<dyn SessionTransport> = Arc::from(transport);
-            *worker_shared.transport.write() = Some(Arc::clone(&transport_arc));
-
-            // If `close()` was requested before `start()` finished, tear down immediately.
-            if worker_shared.closed.load(Ordering::Acquire) {
-                let _ = transport_arc.close().await;
-                return;
-            }
+            let (transport_watch_tx, transport_watch_rx) =
+                watch::channel::<Option<Arc<dyn SessionTransport>>>(None);
 
             // Spawn an independent FIFO command pump for writes & resizes so interactive input
-            // is NEVER delayed behind VTE parsing bursts.
-            let io_transport = Arc::clone(&transport_arc);
+            // is NEVER delayed behind VTE parsing bursts and survives seamless transport swaps.
             let io_shared = Arc::clone(&worker_shared);
+            let io_close_rx = close_rx.clone();
             let io_task = worker_rt.spawn(async move {
-                run_transport_io_pump(io_transport, cmd_rx, io_shared).await;
+                run_transport_io_pump(transport_watch_rx, cmd_rx, io_shared, io_close_rx).await;
             });
 
-            run_engine_worker_loop(worker_shared, streams, config, control_tx, close_rx).await;
+            let mut active_transport = transport;
+            let mut close_rx_outer = close_rx.clone();
 
+            'lifecycle: loop {
+                if worker_shared.closed.load(Ordering::Acquire) || *close_rx_outer.borrow() {
+                    break 'lifecycle;
+                }
+
+                let start_size = worker_shared.engine.lock().size();
+                let start_res = tokio::select! {
+                    biased;
+                    _ = close_rx_outer.changed() => {
+                        if *close_rx_outer.borrow() {
+                            break 'lifecycle;
+                        }
+                        continue 'lifecycle;
+                    }
+                    maybe_next = replace_rx.recv() => {
+                        match maybe_next {
+                            Some(next) => {
+                                let _ = active_transport.close().await;
+                                active_transport = next;
+                                continue 'lifecycle;
+                            }
+                            None => break 'lifecycle,
+                        }
+                    }
+                    res = active_transport.start(start_size) => res,
+                };
+
+                let streams = match start_res {
+                    Ok(s) => s,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let _ =
+                            control_tx.send((session_id, SessionControlEvent::Error(msg.clone())));
+                        let _ = control_tx.send((
+                            session_id,
+                            SessionControlEvent::StateChanged(ConnectionState::Failed {
+                                error: msg,
+                            }),
+                        ));
+                        // Park cleanly so seamless reconnect can attach a replacement transport
+                        // without losing existing terminal scrollback, or exit on `close()` / drop.
+                        tokio::select! {
+                            biased;
+                            _ = close_rx_outer.changed() => break 'lifecycle,
+                            maybe_next = replace_rx.recv() => match maybe_next {
+                                Some(next) => {
+                                    active_transport = next;
+                                    continue 'lifecycle;
+                                }
+                                None => break 'lifecycle,
+                            }
+                        }
+                    }
+                };
+
+                let transport_arc: Arc<dyn SessionTransport> = Arc::from(active_transport);
+                *worker_shared.transport.write() = Some(Arc::clone(&transport_arc));
+                let _ = transport_watch_tx.send(Some(Arc::clone(&transport_arc)));
+
+                // If `close()` was requested before `start()` finished, tear down immediately.
+                if worker_shared.closed.load(Ordering::Acquire) || *close_rx_outer.borrow() {
+                    *worker_shared.transport.write() = None;
+                    let _ = transport_watch_tx.send(None);
+                    let _ = transport_arc.close().await;
+                    break 'lifecycle;
+                }
+
+                let outcome = run_engine_worker_loop(
+                    Arc::clone(&worker_shared),
+                    streams,
+                    config,
+                    control_tx.clone(),
+                    close_rx.clone(),
+                    &mut replace_rx,
+                )
+                .await;
+
+                // Detach and close the previous transport before swapping or parking.
+                *worker_shared.transport.write() = None;
+                let _ = transport_watch_tx.send(None);
+                let _ = transport_arc.close().await;
+
+                match outcome {
+                    WorkerLoopOutcome::Closed => break 'lifecycle,
+                    WorkerLoopOutcome::Replace(next) => {
+                        active_transport = next;
+                    }
+                    WorkerLoopOutcome::StreamsEnded => {
+                        // Keep the engine + scrollback alive for seamless reconnect (`replace_transport`)
+                        // until either a replacement arrives, `close()` is called, or all handles drop.
+                        tokio::select! {
+                            biased;
+                            _ = close_rx_outer.changed() => break 'lifecycle,
+                            maybe_next = replace_rx.recv() => match maybe_next {
+                                Some(next) => {
+                                    active_transport = next;
+                                }
+                                None => break 'lifecycle,
+                            }
+                        }
+                    }
+                }
+            }
+
+            worker_shared.closed.store(true, Ordering::Release);
+            let _ = worker_shared.close_tx.send(true);
+            *worker_shared.transport.write() = None;
+            let _ = transport_watch_tx.send(None);
             io_task.abort();
-            let _ = transport_arc.close().await;
         });
 
-        Self { shared }
+        Self { shared, replace_tx }
     }
 
     /// Returns the owning session identifier.
@@ -267,10 +366,10 @@ impl SessionWorkerHandle {
         let before_gen = engine.generation();
         let out = f(&mut engine);
         self.shared.sync_mode_atomics(&engine);
-        let new_snap = if engine.generation() != before_gen {
-            Some(engine.sync_snapshot())
-        } else {
+        let new_snap = if engine.generation() == before_gen {
             None
+        } else {
+            Some(engine.sync_snapshot())
         };
         drop(engine);
 
@@ -278,6 +377,58 @@ impl SessionWorkerHandle {
             self.shared.publish_and_maybe_notify(snap);
         }
         out
+    }
+
+    /// Hot-swaps the underlying [`SessionTransport`] (e.g. after seamless SSH reconnect)
+    /// while preserving 100% of the live [`TerminalEngine`] scrollback, grid, selection,
+    /// CWD, and OSC 133 command blocks.
+    pub fn replace_transport(
+        &self,
+        new_transport: Box<dyn SessionTransport>,
+    ) -> Result<(), TransportError> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(TransportError::Closed);
+        }
+        self.replace_tx
+            .send(new_transport)
+            .map_err(|_| TransportError::Closed)
+    }
+
+    /// Returns a cloned snapshot of all currently tracked OSC 133 command blocks.
+    pub fn command_blocks(&self) -> Vec<CommandBlock> {
+        self.with_engine(|engine| engine.command_blocks().to_vec())
+    }
+
+    /// Returns the most recently reported OSC 7 current working directory, if any.
+    pub fn cwd(&self) -> Option<String> {
+        self.with_engine(|engine| engine.cwd().map(ToOwned::to_owned))
+    }
+
+    /// Toggles the collapsed state of an OSC 133 command block and immediately publishes
+    /// the updated projected snapshot if changed.
+    pub fn toggle_block_collapsed(&self, id: CommandBlockId) -> bool {
+        self.with_engine(|engine| engine.toggle_block_collapsed(id))
+    }
+
+    /// Explicitly sets the collapsed state of an OSC 133 command block and publishes
+    /// the updated projected snapshot if changed.
+    pub fn set_block_collapsed(&self, id: CommandBlockId, collapsed: bool) -> bool {
+        self.with_engine(|engine| engine.set_block_collapsed(id, collapsed))
+    }
+
+    /// Extracts the command line text for `id`, or `None` if no such block exists.
+    pub fn extract_block_command(&self, id: CommandBlockId) -> Option<String> {
+        self.with_engine(|engine| engine.extract_block_command(id))
+    }
+
+    /// Extracts the full command output text for `id` directly from the retained grid.
+    pub fn extract_block_output(&self, id: CommandBlockId) -> Option<String> {
+        self.with_engine(|engine| engine.extract_block_output(id))
+    }
+
+    /// Extracts the active command line text preceding the cursor (for IntelliSense).
+    pub fn active_line_before_cursor(&self) -> String {
+        self.with_engine(|engine| engine.active_line_before_cursor())
     }
 
     /// Enqueues raw wire bytes to the underlying transport in strict FIFO order.
@@ -366,16 +517,41 @@ impl SessionWorkerHandle {
 }
 
 async fn run_transport_io_pump(
-    transport: Arc<dyn SessionTransport>,
+    mut transport_rx: watch::Receiver<Option<Arc<dyn SessionTransport>>>,
     mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
     shared: Arc<WorkerShared>,
+    mut close_rx: watch::Receiver<bool>,
 ) {
     let mut write_buf: Vec<u8> = Vec::with_capacity(1024);
 
-    while let Some(cmd) = cmd_rx.recv().await {
-        if shared.closed.load(Ordering::Acquire) {
+    loop {
+        if shared.closed.load(Ordering::Acquire) || *close_rx.borrow() {
             break;
         }
+
+        let cmd = tokio::select! {
+            biased;
+            _ = close_rx.changed() => {
+                if *close_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            maybe_cmd = cmd_rx.recv() => match maybe_cmd {
+                Some(c) => c,
+                None => break,
+            }
+        };
+
+        // Mark current transport snapshot as seen before dispatching so `transport_rx.changed()`
+        // cancels any hung write/resize immediately on `replace_transport`.
+        let transport = transport_rx.borrow_and_update().clone();
+        let Some(transport) = transport else {
+            // Transport is currently disconnected or mid-reconnect; skip stale writes
+            // (new transport starts with the latest engine dimensions automatically).
+            continue;
+        };
+
         match cmd {
             TransportCommand::Write(first) => {
                 write_buf.clear();
@@ -394,11 +570,25 @@ async fn run_transport_io_pump(
                     }
                 }
 
-                if transport.write(&write_buf).await.is_err() {
+                let aborted = tokio::select! {
+                    biased;
+                    _ = close_rx.changed() => *close_rx.borrow(),
+                    _ = transport_rx.changed() => false,
+                    _ = transport.write(&write_buf) => false,
+                };
+                if aborted {
                     break;
                 }
                 if let Some(sz) = pending_resize {
-                    let _ = transport.resize(sz).await;
+                    let aborted = tokio::select! {
+                        biased;
+                        _ = close_rx.changed() => *close_rx.borrow(),
+                        _ = transport_rx.changed() => false,
+                        _ = transport.resize(sz) => false,
+                    };
+                    if aborted {
+                        break;
+                    }
                 }
             }
             TransportCommand::Resize(mut latest) => {
@@ -413,11 +603,25 @@ async fn run_transport_io_pump(
                         }
                     }
                 }
-                let _ = transport.resize(latest).await;
-                if let Some(bytes) = pending_write
-                    && transport.write(&bytes).await.is_err()
-                {
+                let aborted = tokio::select! {
+                    biased;
+                    _ = close_rx.changed() => *close_rx.borrow(),
+                    _ = transport_rx.changed() => false,
+                    _ = transport.resize(latest) => false,
+                };
+                if aborted {
                     break;
+                }
+                if let Some(bytes) = pending_write {
+                    let aborted = tokio::select! {
+                        biased;
+                        _ = close_rx.changed() => *close_rx.borrow(),
+                        _ = transport_rx.changed() => false,
+                        _ = transport.write(&bytes) => false,
+                    };
+                    if aborted {
+                        break;
+                    }
                 }
             }
         }
@@ -430,7 +634,8 @@ async fn run_engine_worker_loop(
     config: WorkerConfig,
     control_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
     mut close_rx: watch::Receiver<bool>,
-) {
+    replace_rx: &mut mpsc::UnboundedReceiver<Box<dyn SessionTransport>>,
+) -> WorkerLoopOutcome {
     let session_id = shared.session_id;
     let max_burst = config.max_burst_bytes.max(4 * 1024);
     let yield_slice = config.yield_slice_bytes.max(1024);
@@ -443,7 +648,7 @@ async fn run_engine_worker_loop(
 
     loop {
         if shared.closed.load(Ordering::Acquire) || *close_rx.borrow() {
-            break;
+            return WorkerLoopOutcome::Closed;
         }
         if output_closed && control_closed {
             break;
@@ -454,34 +659,45 @@ async fn run_engine_worker_loop(
 
             _ = close_rx.changed() => {
                 if *close_rx.borrow() {
-                    break;
+                    return WorkerLoopOutcome::Closed;
                 }
             }
 
+            maybe_next = replace_rx.recv() => {
+                return match maybe_next {
+                    Some(next) => WorkerLoopOutcome::Replace(next),
+                    None => WorkerLoopOutcome::Closed,
+                };
+            }
+
             maybe_ctrl = streams.control_rx.recv(), if !control_closed => {
-                match maybe_ctrl {
-                    Some(ev) => {
-                        match &ev {
-                            SessionControlEvent::Exited { .. }
-                            | SessionControlEvent::StateChanged(ConnectionState::Disconnected { .. }) => {
-                                if output_closed {
-                                    let _ = control_tx.send((session_id, ev));
-                                } else {
-                                    // Defer terminal exit/disconnect until all buffered output_rx chunks
-                                    // are drained and parsed so final output markers are never lost.
-                                    deferred_exit.push(ev);
-                                }
-                            }
-                            _ => {
+                if let Some(ev) = maybe_ctrl {
+                    match &ev {
+                        SessionControlEvent::Exited { .. }
+                        | SessionControlEvent::StateChanged(ConnectionState::Disconnected { .. }) => {
+                            if output_closed {
                                 let _ = control_tx.send((session_id, ev));
+                            } else {
+                                // Defer terminal exit/disconnect until all buffered output_rx chunks
+                                // are drained and parsed so final output markers are never lost.
+                                deferred_exit.push(ev);
                             }
+                        }
+                        SessionControlEvent::StateChanged(_)
+                        | SessionControlEvent::TitleChanged(_)
+                        | SessionControlEvent::CwdChanged(_)
+                        | SessionControlEvent::CommandBlockChanged { .. }
+                        | SessionControlEvent::Bell
+                        | SessionControlEvent::Notice(_)
+                        | SessionControlEvent::PluginEvent(_)
+                        | SessionControlEvent::Error(_) => {
+                            let _ = control_tx.send((session_id, ev));
                         }
                     }
-                    None => {
-                        control_closed = true;
-                        if output_closed {
-                            break;
-                        }
+                } else {
+                    control_closed = true;
+                    if output_closed {
+                        break;
                     }
                 }
             }
@@ -577,14 +793,16 @@ async fn run_engine_worker_loop(
                     .fetch_add(burst_bytes as u64, Ordering::Relaxed);
 
                 // Flush engine side-effects and publish a fresh damage-tracked snapshot via ArcSwap.
-                let (snap, pty_writes, title_change, bell) = {
+                let (snap, pty_writes, title_change, bell, cwd_change, block_events) = {
                     let mut eng = shared.engine.lock();
                     let pty_writes = eng.take_pty_writes();
                     let title_change = eng.take_title_change();
                     let bell = eng.take_bell();
+                    let cwd_change = eng.take_cwd_change();
+                    let block_events = eng.take_block_events();
                     let snap = eng.sync_snapshot();
                     shared.sync_mode_atomics(&eng);
-                    (snap, pty_writes, title_change, bell)
+                    (snap, pty_writes, title_change, bell, cwd_change, block_events)
                 };
 
                 shared.publish_and_maybe_notify(snap);
@@ -601,6 +819,18 @@ async fn run_engine_worker_loop(
                 if bell {
                     let _ = control_tx.send((session_id, SessionControlEvent::Bell));
                 }
+                if let Some(new_cwd) = cwd_change {
+                    let _ = control_tx.send((
+                        session_id,
+                        SessionControlEvent::CwdChanged(new_cwd),
+                    ));
+                }
+                for (block_id, marker) in block_events {
+                    let _ = control_tx.send((
+                        session_id,
+                        SessionControlEvent::CommandBlockChanged { block_id, marker },
+                    ));
+                }
 
                 if output_closed {
                     for ev in deferred_exit.drain(..) {
@@ -614,11 +844,11 @@ async fn run_engine_worker_loop(
         }
     }
 
-    // Flush any remaining deferred exit signals on shutdown.
+    // Flush any remaining deferred exit signals when the active transport streams finish naturally.
     for ev in deferred_exit.drain(..) {
         let _ = control_tx.send((session_id, ev));
     }
-    shared.closed.store(true, Ordering::Release);
+    WorkerLoopOutcome::StreamsEnded
 }
 
 async fn parse_burst_with_cooperative_yield(
@@ -663,12 +893,343 @@ async fn parse_burst_with_cooperative_yield(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LocalPtyTransport;
-    use pawsh_core::LocalShellConfig;
+    use async_trait::async_trait;
+    use pawsh_core::{
+        CommandBlockState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, LocalShellConfig, Osc133Marker,
+        SessionNotice, SessionTarget, TransportStreams,
+    };
+
+    struct MockTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+        writes: Arc<Mutex<Vec<Vec<u8>>>>,
+        resizes: Arc<Mutex<Vec<TerminalSize>>>,
+        closed: Arc<AtomicBool>,
+    }
+
+    struct MockTransportHandle {
+        transport: Box<MockTransport>,
+        out_tx: mpsc::Sender<Bytes>,
+        ctrl_tx: mpsc::UnboundedSender<SessionControlEvent>,
+        writes: Arc<Mutex<Vec<Vec<u8>>>>,
+        resizes: Arc<Mutex<Vec<TerminalSize>>>,
+        closed: Arc<AtomicBool>,
+    }
+
+    impl MockTransportHandle {
+        fn new(session_id: SessionId) -> Self {
+            let (out_tx, out_rx) = mpsc::channel(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
+            let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+            let writes = Arc::new(Mutex::new(Vec::new()));
+            let resizes = Arc::new(Mutex::new(Vec::new()));
+            let closed = Arc::new(AtomicBool::new(false));
+            let transport = Box::new(MockTransport {
+                session_id,
+                target: SessionTarget::local(&LocalShellConfig::default()),
+                out_rx: Mutex::new(Some(out_rx)),
+                ctrl_rx: Mutex::new(Some(ctrl_rx)),
+                writes: Arc::clone(&writes),
+                resizes: Arc::clone(&resizes),
+                closed: Arc::clone(&closed),
+            });
+            Self {
+                transport,
+                out_tx,
+                ctrl_tx,
+                writes,
+                resizes,
+                closed,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl SessionTransport for MockTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+
+        async fn start(
+            &mut self,
+            initial_size: TerminalSize,
+        ) -> Result<TransportStreams, TransportError> {
+            self.resizes.lock().push(initial_size);
+            let output_rx = self
+                .out_rx
+                .lock()
+                .take()
+                .ok_or(TransportError::Closed)?;
+            let control_rx = self
+                .ctrl_rx
+                .lock()
+                .take()
+                .ok_or(TransportError::Closed)?;
+            Ok(TransportStreams {
+                output_rx,
+                control_rx,
+            })
+        }
+
+        async fn write(&self, data: &[u8]) -> Result<(), TransportError> {
+            self.writes.lock().push(data.to_vec());
+            Ok(())
+        }
+
+        async fn resize(&self, size: TerminalSize) -> Result<(), TransportError> {
+            self.resizes.lock().push(size);
+            Ok(())
+        }
+
+        async fn close(&self) -> Result<(), TransportError> {
+            self.closed.store(true, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_replace_transport_preserves_scrollback_blocks_and_cwd_across_swap() {
+        let sid = SessionId::new();
+        let MockTransportHandle {
+            transport: t1,
+            out_tx: out1,
+            ctrl_tx: ctrl1,
+            closed: closed1,
+            ..
+        } = MockTransportHandle::new(sid);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            t1,
+            WorkerConfig {
+                initial_size: TerminalSize::new(80, 12),
+                ..WorkerConfig::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            event_tx,
+        );
+
+        let _ = ctrl1.send(SessionControlEvent::StateChanged(ConnectionState::Connected));
+        let _ = ctrl1.send(SessionControlEvent::Notice(SessionNotice::info(
+            "initial-notice",
+            1500,
+        )));
+
+        // Stream OSC 7 + 30 lines of scrollback + a full OSC 133 command block on transport #1.
+        let mut payload = String::from("\x1b]7;file://prod/var/log/app\x07");
+        for i in 0..25 {
+            let _ = std::fmt::Write::write_fmt(&mut payload, format_args!("before-reconnect-line-{i:02}\r\n"));
+        }
+        payload.push_str(
+            "\x1b]133;A\x07$ \x1b]133;B\x07uname -a\r\n\x1b]133;C\x07Linux prod 6.8\r\nsecond-out\r\n\x1b]133;D;0\x07",
+        );
+        out1.send(Bytes::from(payload)).await.unwrap();
+
+        // Wait until Notice, CwdChanged, and CommandFinished arrive on control channel.
+        let mut saw_notice = false;
+        let mut saw_cwd = false;
+        let mut saw_finished = false;
+        let deadline = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline);
+        while !(saw_notice && saw_cwd && saw_finished) {
+            tokio::select! {
+                () = &mut deadline => panic!("timed out waiting for t1 events"),
+                ev = event_rx.recv() => match ev {
+                    Some((_, SessionControlEvent::Notice(n))) if n.message == "initial-notice" => {
+                        saw_notice = true;
+                    }
+                    Some((_, SessionControlEvent::CwdChanged(c))) if c == "/var/log/app" => {
+                        saw_cwd = true;
+                    }
+                    Some((_, SessionControlEvent::CommandBlockChanged {
+                        marker: Osc133Marker::CommandFinished { exit_code: Some(0) },
+                        ..
+                    })) => {
+                        saw_finished = true;
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        }
+
+        // Verify worker query/collapse APIs before disconnect.
+        assert_eq!(worker.cwd().as_deref(), Some("/var/log/app"));
+        let blocks_before = worker.command_blocks();
+        assert_eq!(blocks_before.len(), 1);
+        let b0 = blocks_before[0].id;
+        assert_eq!(worker.extract_block_command(b0).as_deref(), Some("uname -a"));
+        assert_eq!(
+            worker.extract_block_output(b0).as_deref(),
+            Some("Linux prod 6.8\nsecond-out")
+        );
+        assert!(worker.toggle_block_collapsed(b0));
+        assert!(worker.latest_snapshot().visible_blocks[0].collapsed);
+        assert!(worker.set_block_collapsed(b0, false));
+        let history_before = worker.latest_snapshot().history_size;
+        assert!(history_before >= 15);
+
+        // Simulate abrupt transport #1 disconnect (streams drop).
+        let _ = ctrl1.send(SessionControlEvent::StateChanged(
+            ConnectionState::Disconnected {
+                reason: Some("sleep wake".to_string()),
+            },
+        ));
+        drop(out1);
+        drop(ctrl1);
+
+        // Wait for Disconnected notification; worker must NOT be closed so reconnect can attach.
+        let deadline2 = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline2);
+        loop {
+            tokio::select! {
+                () = &mut deadline2 => panic!("timed out waiting for Disconnected"),
+                ev = event_rx.recv() => match ev {
+                    Some((_, SessionControlEvent::StateChanged(ConnectionState::Disconnected { .. }))) => break,
+                    Some(_) => {}
+                    None => panic!("event_rx closed prematurely"),
+                }
+            }
+        }
+        assert!(!worker.is_closed());
+
+        // Resize while disconnected, then attach replacement transport #2.
+        worker.resize(TerminalSize::new(100, 20));
+        let MockTransportHandle {
+            transport: t2,
+            out_tx: out2,
+            ctrl_tx: ctrl2,
+            writes: writes2,
+            resizes: resizes2,
+            ..
+        } = MockTransportHandle::new(sid);
+        worker
+            .replace_transport(t2)
+            .expect("replace_transport after disconnect must succeed");
+
+        let _ = ctrl2.send(SessionControlEvent::StateChanged(ConnectionState::Connected));
+        out2.send(Bytes::from(
+            "\x1b]133;A\x07$ \x1b]133;B\x07git st",
+        ))
+        .await
+        .unwrap();
+
+        let deadline3 = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline3);
+        loop {
+            tokio::select! {
+                () = &mut deadline3 => panic!("timed out waiting for t2 block marker"),
+                ev = event_rx.recv() => match ev {
+                    Some((_, SessionControlEvent::CommandBlockChanged {
+                        marker: Osc133Marker::CommandStart,
+                        ..
+                    })) | None => break,
+                    Some(_) => {}
+                }
+            }
+        }
+
+        // Verify 100% of scrollback, previous command blocks, CWD, and active line survived!
+        assert!(closed1.load(Ordering::Acquire), "old transport must be closed");
+        assert_eq!(resizes2.lock().first().copied(), Some(TerminalSize::new(100, 20)));
+        assert_eq!(worker.cwd().as_deref(), Some("/var/log/app"));
+        assert_eq!(worker.active_line_before_cursor(), "git st");
+        let blocks_after = worker.command_blocks();
+        assert_eq!(blocks_after.len(), 2);
+        assert_eq!(blocks_after[0].id, b0);
+        assert_eq!(
+            blocks_after[0].state,
+            CommandBlockState::Finished { exit_code: Some(0) }
+        );
+        let kept_scrollback = worker.with_engine(|e| e.search_text("before-reconnect-line-00"));
+        assert!(
+            !kept_scrollback.is_empty(),
+            "scrollback from before reconnect must be preserved verbatim"
+        );
+
+        // Writes must flow cleanly to transport #2!
+        worker.write_bytes(b"atus\r".to_vec());
+        let deadline4 = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(deadline4);
+        loop {
+            if writes2.lock().iter().any(|w| w.as_slice() == b"atus\r") {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline4 => panic!("timed out waiting for write on replacement transport"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+
+        // Mid-flight live replacement (transport #2 -> transport #3 without disconnecting #2 first).
+        let MockTransportHandle {
+            transport: t3,
+            out_tx: out3,
+            ctrl_tx: ctrl3,
+            writes: writes3,
+            ..
+        } = MockTransportHandle::new(sid);
+        worker
+            .replace_transport(t3)
+            .expect("mid-flight replace_transport must succeed");
+        let _ = ctrl3.send(SessionControlEvent::StateChanged(ConnectionState::Connected));
+        out3.send(Bytes::from("\r\nreconnected-live-3\r\n")).await.unwrap();
+
+        let deadline5 = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(deadline5);
+        loop {
+            if !worker
+                .with_engine(|e| e.search_text("reconnected-live-3"))
+                .is_empty()
+            {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline5 => panic!("timed out waiting for t3 output"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        worker.write_bytes(b"ping3\r".to_vec());
+        let deadline6 = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(deadline6);
+        loop {
+            if writes3.lock().iter().any(|w| w.as_slice() == b"ping3\r") {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline6 => panic!("timed out waiting for write on t3"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+
+        drop(out2);
+        drop(ctrl2);
+        drop(out3);
+        drop(ctrl3);
+
+        // Explicit close must reject subsequent replace_transport calls.
+        worker.close();
+        assert!(worker.is_closed());
+        let t4 = MockTransportHandle::new(sid).transport;
+        assert!(matches!(
+            worker.replace_transport(t4),
+            Err(TransportError::Closed)
+        ));
+    }
 
     #[cfg(not(target_os = "windows"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn worker_streams_pty_output_updates_snapshot_and_gates_visibility() {
+        use crate::LocalPtyTransport;
+
         let cfg = LocalShellConfig {
             program: Some("/bin/sh".to_string()),
             args: vec![

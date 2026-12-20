@@ -48,7 +48,7 @@ impl LocalPtyTransport {
     pub fn new(session_id: SessionId, config: LocalShellConfig) -> Self {
         Self {
             session_id,
-            target: SessionTarget::local(config.clone()),
+            target: SessionTarget::local(&config),
             config,
             master: Mutex::new(None),
             write_tx: Mutex::new(None),
@@ -133,7 +133,7 @@ impl LocalPtyTransport {
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(args);
 
-        if let Some(cwd) = self.config.working_dir.as_ref() {
+        if let Some(cwd) = self.config.working_dir.as_ref().filter(|p| p.is_dir()) {
             cmd.cwd(cwd);
         } else if let Some(home) = default_home_dir() {
             cmd.cwd(home);
@@ -349,6 +349,7 @@ impl Drop for LocalPtyTransport {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // Thread entry point owning writer resources
 fn run_pty_writer_loop(
     session_id: SessionId,
     mut writer: Box<dyn Write + Send>,
@@ -376,6 +377,7 @@ fn run_pty_writer_loop(
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // Thread entry point owning reader resources
 fn run_pty_reader_loop(
     session_id: SessionId,
     mut reader: Box<dyn Read + Send>,
@@ -403,7 +405,7 @@ fn run_pty_reader_loop(
                     break;
                 }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) => {
                 if !closed_flag.load(Ordering::Acquire) {
                     tracing::debug!(%session_id, error = %err, "PTY reader loop exited on I/O error");
@@ -449,12 +451,9 @@ fn run_pty_reader_loop(
 
 fn terminate_and_reap(child: Option<Box<dyn Child + Send + Sync>>) {
     if let Some(mut child) = child {
-        match child.try_wait() {
-            Ok(Some(_)) => {}
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Ok(Some(_)) = child.try_wait() {} else {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -494,14 +493,14 @@ mod tests {
     #[test]
     fn default_shell_resolution_is_non_empty() {
         let shell = LocalPtyTransport::default_shell_program();
-        assert!(!shell.is_empty());
+        assert_ne!(shell, "");
 
         let (prog, args) = LocalPtyTransport::resolve_shell_command(&LocalShellConfig::default());
         assert_eq!(prog, shell);
         #[cfg(not(target_os = "windows"))]
         assert_eq!(args, vec!["-l".to_string()]);
         #[cfg(target_os = "windows")]
-        assert!(args.is_empty());
+        assert_eq!(args, [] as [String; 0]);
     }
 
     #[test]

@@ -377,7 +377,7 @@ fn input_encoding_keys_decckm_paste_and_sgr_mouse() {
         b"\x1b[200~hello\nworld\x1b[201~".to_vec()
     );
 
-    assert!(
+    assert_eq!(
         engine
             .encode_input(&TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Press,
@@ -385,8 +385,7 @@ fn input_encoding_keys_decckm_paste_and_sgr_mouse() {
                 col: 4,
                 row: 9,
                 modifiers: Modifiers::empty(),
-            })
-            .is_empty()
+            }), [] as [u8; 0]
     );
     engine.process_bytes(b"\x1b[?1000h\x1b[?1006h");
     assert!(engine.mode_flags().contains(TerminalModeFlags::SGR_MOUSE));
@@ -438,7 +437,7 @@ fn dsr_device_status_report_queues_pty_write() {
     engine.process_bytes(b"\x1b[4;7H\x1b[6n");
     let writes = engine.take_pty_writes();
     assert_eq!(writes, vec![b"\x1b[4;7R".to_vec()]);
-    assert!(engine.take_pty_writes().is_empty());
+    assert_eq!(engine.take_pty_writes(), [] as [Vec<u8>; 0]);
 }
 
 #[test]
@@ -721,7 +720,7 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
         b"\x1b[B"
     );
     engine.process_bytes(b"\x1b[?1007l");
-    assert!(
+    assert_eq!(
         engine
             .encode_input(&TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Press,
@@ -729,11 +728,10 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
                 col: 0,
                 row: 0,
                 modifiers: Modifiers::empty(),
-            })
-            .is_empty()
+            }), [] as [u8; 0]
     );
     engine.process_bytes(b"\x1b[?1007h\x1b[?1049l");
-    assert!(
+    assert_eq!(
         engine
             .encode_input(&TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Press,
@@ -741,8 +739,7 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
                 col: 0,
                 row: 0,
                 modifiers: Modifiers::empty(),
-            })
-            .is_empty()
+            }), [] as [u8; 0]
     );
 }
 
@@ -793,8 +790,8 @@ fn repeated_shrink_and_grow_resize_preserves_snapshot_invariants() {
     let final_snap = engine.snapshot();
     assert_eq!(final_snap.display_offset, 0);
     assert!(final_snap.cursor.visible);
-    assert!(!engine.search_text("marker-079").is_empty());
-    assert!(!engine.search_text("你好世界").is_empty());
+    assert_ne!(engine.search_text("marker-079"), [] as [(i32, usize, usize); 0]);
+    assert_ne!(engine.search_text("你好世界"), [] as [(i32, usize, usize); 0]);
 }
 
 // --- Wave 2B New Performance & Damage-Invariant Unit Tests ---
@@ -862,7 +859,7 @@ fn content_hash_is_stable_across_scroll_shifts_and_scroll_reuses_arcs() {
 
 #[test]
 fn compact_cell_packing_and_row_flags_classification() {
-    assert_eq!(std::mem::size_of::<CompactCell>(), 16);
+    assert_eq!(size_of::<CompactCell>(), 16);
     let mut engine = TerminalEngine::new(TerminalSize::new(60, 4), 100);
     // Row 0: pure ASCII with default bg
     engine.process_bytes(b"\x1b[1;1Hhello ASCII 123");
@@ -921,4 +918,360 @@ fn fast_ascii_search_matches_case_sensitivity_and_mixed_cjk_rows() {
     assert_eq!(cs.len(), 2);
     assert_eq!((cs[0].1, cs[0].2), (11, 19));
     assert_eq!((cs[1].1, cs[1].2), (5, 13));
+}
+
+// --- Wave 1C OSC 133 Semantic Blocks, OSC 7 CWD, Collapse Projection & IntelliSense Tests ---
+
+#[test]
+fn osc133_split_chunks_bel_and_st_exit_codes_and_title_passthrough() {
+    let stream = concat!(
+        "\x1b]0;shell-title\x07",
+        "\x1b]133;A\x07$ \x1b]133;B\x07echo hello world\r\n\x1b]133;C\x07hello world\r\nline two\r\n\x1b]133;D;0\x07",
+        "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\false --flag\r\n\x1b]133;C\x1b\\err output\r\n\x1b]133;D;127\x1b\\",
+        "\x1b]133;A\x07$ \x1b]133;B\x07sigkill_cmd\r\n\x1b]133;C\x07killed\r\n\x1b]133;D;-9\x07",
+        "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\no_code\r\n\x1b]133;C\x1b\\done\r\n\x1b]133;D\x1b\\",
+        "\x1b]2;after-title\x1b\\\x07",
+    );
+
+    // Feed 1 byte at a time AND in irregular chunk sizes to stress every scanner boundary!
+    for chunk_size in [1usize, 2, 3, 7, 13, stream.len()] {
+        let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 500);
+        for chunk in stream.as_bytes().chunks(chunk_size) {
+            engine.process_bytes(chunk);
+        }
+
+        assert_eq!(engine.title(), Some("after-title"), "chunk_size={chunk_size}");
+        assert_eq!(engine.bell_count(), 1, "only explicit BEL outside OSC must ring");
+
+        let blocks = engine.command_blocks();
+        assert_eq!(blocks.len(), 4, "chunk_size={chunk_size}");
+
+        assert_eq!(blocks[0].command_text, "echo hello world");
+        assert_eq!(blocks[0].state, CommandBlockState::Finished { exit_code: Some(0) });
+        assert_eq!(
+            engine.extract_block_output(blocks[0].id).as_deref(),
+            Some("hello world\nline two")
+        );
+
+        assert_eq!(blocks[1].command_text, "false --flag");
+        assert_eq!(
+            blocks[1].state,
+            CommandBlockState::Finished { exit_code: Some(127) }
+        );
+        assert_eq!(
+            engine.extract_block_output(blocks[1].id).as_deref(),
+            Some("err output")
+        );
+
+        assert_eq!(blocks[2].command_text, "sigkill_cmd");
+        assert_eq!(
+            blocks[2].state,
+            CommandBlockState::Finished { exit_code: Some(-9) }
+        );
+        assert_eq!(
+            engine.extract_block_output(blocks[2].id).as_deref(),
+            Some("killed")
+        );
+
+        assert_eq!(blocks[3].command_text, "no_code");
+        assert_eq!(
+            blocks[3].state,
+            CommandBlockState::Finished { exit_code: None }
+        );
+        assert_eq!(
+            engine.extract_block_output(blocks[3].id).as_deref(),
+            Some("done")
+        );
+
+        let events = engine.take_block_events();
+        assert_eq!(events.len(), 16, "4 blocks * (A, B, C, D) events");
+        assert_eq!(engine.take_block_events(), [] as [(CommandBlockId, Osc133Marker); 0]);
+    }
+}
+
+#[test]
+fn osc133_c_before_newline_and_nested_interrupted_prompts_and_stray_markers() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 500);
+
+    // Stray startup D without any preceding block must be ignored safely.
+    engine.process_bytes(b"\x1b]133;D;0\x07");
+    assert_eq!(engine.command_blocks(), []);
+
+    // Pattern 2: shell emits C BEFORE `\r\n` (e.g. PowerShell/ConPTY fixture).
+    engine.process_bytes(
+        b"\x1b]133;A\x07PS> \x1b]133;B\x07Get-ChildItem\x1b]133;C\x07\r\nfile_a.rs\r\nfile_b.rs\r\n\x1b]133;D;0\x07",
+    );
+    assert_eq!(engine.command_blocks().len(), 1);
+    let b0 = &engine.command_blocks()[0];
+    assert_eq!(b0.command_text, "Get-ChildItem");
+    assert_eq!(
+        engine.extract_block_output(b0.id).as_deref(),
+        Some("file_a.rs\nfile_b.rs")
+    );
+
+    // Zero-output command (`true`).
+    engine.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+    assert_eq!(engine.command_blocks().len(), 2);
+    let b1 = &engine.command_blocks()[1];
+    assert_eq!(b1.command_text, "true");
+    assert_eq!(b1.output_start_abs_line, None);
+    assert_eq!(engine.extract_block_output(b1.id).as_deref(), Some(""));
+
+    // Interrupted running command (A -> B -> C -> A without D) closes cleanly with exit_code None.
+    engine.process_bytes(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07sleep 99\r\n\x1b]133;C\x07partial\r\n^C\r\n\x1b]133;A\x07$ \x1b]133;B\x07",
+    );
+    assert_eq!(engine.command_blocks().len(), 4);
+    assert_eq!(
+        engine.command_blocks()[2].state,
+        CommandBlockState::Finished { exit_code: None }
+    );
+    assert_eq!(
+        engine
+            .extract_block_output(engine.command_blocks()[2].id)
+            .as_deref(),
+        Some("partial\n^C")
+    );
+    assert_eq!(engine.command_blocks()[3].state, CommandBlockState::Prompting);
+
+    // Blank Enter / repeated prompt (A -> B -> A) reuses the active Prompting slot.
+    let prompting_id = engine.command_blocks()[3].id;
+    engine.process_bytes(b"\r\n\x1b]133;A\x07$ \x1b]133;B\x07pwd");
+    assert_eq!(engine.command_blocks().len(), 4);
+    assert_eq!(engine.command_blocks()[3].id, prompting_id);
+    assert_eq!(
+        engine.extract_block_command(prompting_id).as_deref(),
+        Some("pwd")
+    );
+}
+
+#[test]
+fn osc7_cwd_parsing_unix_windows_percent_encoding_and_dedup() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 100);
+    assert_eq!(engine.cwd(), None);
+    assert_eq!(engine.take_cwd_change(), None);
+
+    // Unix file://host/path with percent-encoded space & UTF-8 bytes
+    engine.process_bytes(b"\x1b]7;file://devbox/home/alice/my%20projects/%E4%B8%AD%E6%96%87\x07");
+    assert_eq!(engine.cwd(), Some("/home/alice/my projects/中文"));
+    assert_eq!(
+        engine.take_cwd_change().as_deref(),
+        Some("/home/alice/my projects/中文")
+    );
+    // Duplicate OSC 7 with same path must not re-fire dirty event
+    engine.process_bytes(b"\x1b]7;file://devbox/home/alice/my%20projects/%E4%B8%AD%E6%96%87\x1b\\");
+    assert_eq!(engine.take_cwd_change(), None);
+
+    // Windows file:///C:/Users/... with ST terminator split across chunks
+    let win_osc = b"\x1b]7;file:///C:/Users/Alice%20Smith/Code\x1b\\";
+    for b in win_osc.chunks(3) {
+        engine.process_bytes(b);
+    }
+    assert_eq!(engine.cwd(), Some("C:/Users/Alice Smith/Code"));
+    assert_eq!(
+        engine.snapshot().cwd.as_deref(),
+        Some("C:/Users/Alice Smith/Code")
+    );
+    assert_eq!(
+        engine.take_cwd_change().as_deref(),
+        Some("C:/Users/Alice Smith/Code")
+    );
+}
+
+#[test]
+fn osc133_ring_cap_2000_and_scrollback_capacity_exact_abs_line_tracking() {
+    // 1. Ring cap eviction (> MAX_COMMAND_BLOCKS = 2,000) with generous scrollback.
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 20_000);
+    for i in 0..(MAX_COMMAND_BLOCKS + 150) {
+        let seq = format!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07cmd_{i:04}\r\n\x1b]133;C\x07out_{i:04}\r\n\x1b]133;D;0\x07"
+        );
+        engine.process_bytes(seq.as_bytes());
+    }
+    assert_eq!(engine.command_blocks().len(), MAX_COMMAND_BLOCKS);
+    let last_block = engine.command_blocks().last().unwrap();
+    assert_eq!(last_block.command_text, format!("cmd_{:04}", MAX_COMMAND_BLOCKS + 149));
+    assert_eq!(
+        engine.extract_block_output(last_block.id).as_deref(),
+        Some(format!("out_{:04}", MAX_COMMAND_BLOCKS + 149).as_str())
+    );
+
+    // 2. Small scrollback capacity (scrollback_lines = 40) pushed far past capacity:
+    //    TermProxy must keep abs_line exact even when history_size saturates at 40!
+    let mut small = TerminalEngine::new(TerminalSize::new(60, 10), 40);
+    for i in 0..200 {
+        let seq = format!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07echo #{i:03}\r\n\x1b]133;C\x07val_{i:03}_a\r\nval_{i:03}_b\r\n\x1b]133;D;0\x07"
+        );
+        small.process_bytes(seq.as_bytes());
+    }
+    assert_eq!(small.history_len(), 40);
+    assert!(
+        small.command_blocks().len() < 40,
+        "evicted scrollback blocks must be pruned automatically"
+    );
+    // Every retained block's extracted output must match its exact command number!
+    for block in small.command_blocks() {
+        let num = block.command_text.strip_prefix("echo #").unwrap();
+        let expected_b = format!("val_{num}_b");
+        let extracted = small.extract_block_output(block.id).unwrap();
+        assert!(
+            extracted.contains(&expected_b),
+            "abs_line drift detected for {}: got {:?}",
+            block.command_text,
+            extracted
+        );
+    }
+}
+
+#[test]
+fn osc133_collapse_expand_projection_preserves_grid_and_remaps_cursor() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 10), 200);
+    // No blocks yet -> visible_blocks must reuse static zero-alloc empty Arc!
+    let empty_snap = engine.sync_snapshot();
+    assert!(Arc::ptr_eq(
+        &empty_snap.visible_blocks,
+        &pawsh_core::empty_visible_blocks()
+    ));
+
+    engine.process_bytes(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07seq 1 5\r\n\x1b]133;C\x07out-1\r\nout-2\r\nout-3\r\nout-4\r\nout-5\r\n\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07next_cmd",
+    );
+
+    let b0_id = engine.command_blocks()[0].id;
+    let expanded = engine.sync_snapshot();
+    assert_eq!(row_text(&expanded, 0), "$ seq 1 5");
+    assert_eq!(row_text(&expanded, 1), "out-1");
+    assert_eq!(row_text(&expanded, 5), "out-5");
+    assert_eq!(row_text(&expanded, 6), "$ next_cmd");
+    assert_eq!(expanded.cursor.row, 6);
+    assert_eq!(expanded.cursor.col, 10);
+    assert!(expanded.cursor.visible);
+    assert_eq!(expanded.visible_blocks.len(), 2);
+    assert_eq!(
+        (expanded.visible_blocks[0].start_row, expanded.visible_blocks[0].end_row),
+        (0, 5)
+    );
+
+    // Collapse block 0: 5 output lines fold into 1 summary row; "$ next_cmd" & cursor shift up to row 2!
+    assert!(engine.toggle_block_collapsed(b0_id));
+    let collapsed = engine.sync_snapshot();
+    assert_eq!(row_text(&collapsed, 0), "$ seq 1 5");
+    let summary = row_text(&collapsed, 1);
+    assert!(
+        summary.starts_with("▶ 5 lines collapsed · exit 0"),
+        "unexpected collapsed summary row: {summary:?}"
+    );
+    assert_eq!(row_text(&collapsed, 2), "$ next_cmd");
+    assert_eq!(collapsed.cursor.row, 2);
+    assert_eq!(collapsed.cursor.col, 10);
+    assert!(collapsed.cursor.visible);
+    assert_eq!(collapsed.visible_blocks.len(), 2);
+    assert!(collapsed.visible_blocks[0].collapsed);
+    assert_eq!(collapsed.visible_blocks[0].hidden_lines, 5);
+    assert_eq!(
+        (collapsed.visible_blocks[0].start_row, collapsed.visible_blocks[0].end_row),
+        (0, 1)
+    );
+    assert_eq!(
+        (collapsed.visible_blocks[1].start_row, collapsed.visible_blocks[1].end_row),
+        (2, 2)
+    );
+
+    // Underlying grid is NEVER mutated: extract_block_output still returns all 5 lines!
+    assert_eq!(
+        engine.extract_block_output(b0_id).as_deref(),
+        Some("out-1\nout-2\nout-3\nout-4\nout-5")
+    );
+
+    // Entering alt-screen suppresses collapsed projection & visible_blocks cleanly.
+    engine.process_bytes(b"\x1b[?1049h\x1b[Hvim buffer");
+    let alt_snap = engine.sync_snapshot();
+    assert_eq!(row_text(&alt_snap, 0), "vim buffer");
+    assert!(Arc::ptr_eq(
+        &alt_snap.visible_blocks,
+        &pawsh_core::empty_visible_blocks()
+    ));
+
+    // Leaving alt-screen restores collapsed projection seamlessly.
+    engine.process_bytes(b"\x1b[?1049l");
+    let restored_collapsed = engine.sync_snapshot();
+    assert!(row_text(&restored_collapsed, 1).starts_with("▶ 5 lines collapsed"));
+    assert_eq!(restored_collapsed.cursor.row, 2);
+
+    // Expanding block 0 restores exact original rows & cursor position.
+    assert!(engine.set_block_collapsed(b0_id, false));
+    assert!(!engine.set_block_collapsed(b0_id, false)); // idempotent
+    let expanded_again = engine.sync_snapshot();
+    assert_eq!(row_text(&expanded_again, 1), "out-1");
+    assert_eq!(row_text(&expanded_again, 5), "out-5");
+    assert_eq!(row_text(&expanded_again, 6), "$ next_cmd");
+    assert_eq!(expanded_again.cursor.row, 6);
+}
+
+#[test]
+fn osc133_collapse_with_scrollback_and_clamped_display_offset() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(60, 8), 500);
+    for i in 0..12 {
+        let mut seq = format!("\x1b]133;A\x07$ \x1b]133;B\x07job_{i:02}\r\n\x1b]133;C\x07");
+        for l in 0..4 {
+            let _ = std::fmt::Write::write_fmt(&mut seq, format_args!("j{i:02}_line_{l}\r\n"));
+        }
+        seq.push_str("\x1b]133;D;0\x07");
+        engine.process_bytes(seq.as_bytes());
+    }
+    engine.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07live");
+
+    // Collapse the last 3 finished blocks (saving 9 physical lines -> pulls older history into live view!)
+    let ids: Vec<_> = engine
+        .command_blocks()
+        .iter()
+        .filter(|b| matches!(b.state, CommandBlockState::Finished { .. }))
+        .rev()
+        .take(3)
+        .map(|b| b.id)
+        .collect();
+    for id in ids {
+        assert!(engine.set_block_collapsed(id, true));
+    }
+
+    let snap = engine.sync_snapshot();
+    assert_eq!(row_text(&snap, 7), "$ live");
+    assert_eq!(snap.cursor.row, 7);
+    assert!(snap.cursor.visible);
+    // At least 3 collapsed summary rows must now fit inside the 8-row viewport!
+    let summary_count = (0..8)
+        .filter(|&r| row_text(&snap, r).starts_with("▶ 4 lines collapsed"))
+        .count();
+    assert_eq!(summary_count, 3);
+
+    // Scroll all the way to the top of physical history: projected snapshot must clamp cleanly
+    // (never rendering an empty screen when virtual height < physical height).
+    engine.scroll_to_top();
+    let top_snap = engine.sync_snapshot();
+    assert_eq!(row_text(&top_snap, 0), "$ job_00");
+    assert!(!top_snap.cursor.visible);
+}
+
+#[test]
+fn active_line_before_cursor_osc133_and_heuristic_fallback_and_alt_screen() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 10), 100);
+
+    // 1. Exact OSC 133 B prompt boundary (preserves trailing space for argument completion!).
+    engine.process_bytes(b"\x1b]133;A\x07custom-prompt::: \x1b]133;B\x07git checkout ");
+    assert_eq!(engine.active_line_before_cursor(), "git checkout ");
+
+    // 2. Fallback heuristic without OSC 133 B (Unix `$ `, PowerShell `> `, redirection safety!).
+    engine.reset();
+    engine.process_bytes(b"user@host:~/repo$ echo hello > out");
+    assert_eq!(engine.active_line_before_cursor(), "echo hello > out");
+
+    engine.reset();
+    engine.process_bytes(b"PS C:\\Users\\dev> cargo test --");
+    assert_eq!(engine.active_line_before_cursor(), "cargo test --");
+
+    // 3. Alt-screen must return empty string so IntelliSense stays silent in vim/htop.
+    engine.process_bytes(b"\x1b[?1049h\x1b[H$ inside vim");
+    assert_eq!(engine.active_line_before_cursor(), "");
 }

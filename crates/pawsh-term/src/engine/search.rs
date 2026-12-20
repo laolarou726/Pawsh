@@ -142,7 +142,7 @@ impl TerminalEngine {
         let needle: Vec<char> = if case_sensitive {
             query.chars().collect()
         } else {
-            query.chars().flat_map(|c| c.to_lowercase()).collect()
+            query.chars().flat_map(char::to_lowercase).collect()
         };
         if needle.is_empty() {
             return Vec::new();

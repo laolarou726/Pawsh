@@ -6,7 +6,7 @@
 //! assertions enabled.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -17,12 +17,16 @@ use pawsh_core::{
     TransportStreams,
 };
 use pawsh_term::{SessionWorkerHandle, WorkerConfig};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 
+#[cfg(not(target_os = "windows"))]
+use std::sync::atomic::AtomicUsize;
 #[cfg(not(target_os = "windows"))]
 use pawsh_core::LocalShellConfig;
 #[cfg(not(target_os = "windows"))]
 use pawsh_term::LocalPtyTransport;
+#[cfg(not(target_os = "windows"))]
+use tokio::sync::Notify;
 
 fn percentile(sorted: &[Duration], p: f64) -> Duration {
     if sorted.is_empty() {

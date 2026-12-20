@@ -12,16 +12,54 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Line;
 use alacritty_terminal::term::{TermDamage, TermMode, point_to_viewport};
 use pawsh_core::{
-    CursorShape, CursorState, SelectionPoint, TerminalRow, TerminalSelection, TerminalSize,
-    TerminalSnapshot,
+    CommandBlock, CommandBlockId, CommandBlockState, CommandBlockVisualSpan, CursorShape,
+    CursorState, SelectionPoint, TerminalRow, TerminalSelection, TerminalSize, TerminalSnapshot,
+    empty_visible_blocks,
 };
 
 use super::TerminalEngine;
-use super::convert::{build_terminal_row, convert_cursor_shape, convert_mode};
+use super::convert::{
+    build_collapsed_summary_row, build_terminal_row, convert_cursor_shape, convert_mode,
+};
+use super::osc133::format_duration_compact;
+
+/// Maximum UTF-8 characters stored in [`CommandBlockVisualSpan::command_preview`].
+const MAX_COMMAND_PREVIEW_CHARS: usize = 96;
+
+#[derive(Clone, Copy, Debug)]
+enum ProjectedRowSource {
+    Physical(u64),
+    CollapsedSummary {
+        block_id: CommandBlockId,
+        out_start: u64,
+        out_end: u64,
+    },
+    BlankPadding,
+}
+
+impl ProjectedRowSource {
+    #[inline]
+    fn abs_range(self) -> Option<(u64, u64)> {
+        match self {
+            Self::Physical(line) => Some((line, line)),
+            Self::CollapsedSummary {
+                out_start,
+                out_end,
+                ..
+            } => Some((out_start, out_end)),
+            Self::BlankPadding => None,
+        }
+    }
+}
 
 impl TerminalEngine {
     /// Synchronizes only damaged viewport rows from `alacritty_terminal::Term::damage()`
     /// and returns an immutable, row-shared `Arc<TerminalSnapshot>`.
+    ///
+    /// When no visible OSC 133 command block is collapsed (or in the alternate screen), this
+    /// preserves the zero-overhead damage-tracked incremental row cache and pure scroll-shift
+    /// fast paths verbatim. When one or more blocks are collapsed, it projects synthetic
+    /// summary rows over collapsed output ranges without mutating `alacritty_terminal::Grid`.
     pub fn sync_snapshot(&mut self) -> Arc<TerminalSnapshot> {
         let (cols, rows, history_size, display_offset) = {
             let grid = self.term.grid();
@@ -32,9 +70,13 @@ impl TerminalEngine {
             (cols, rows, history_size, display_offset)
         };
 
+        let in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let has_collapsed = !in_alt_screen && self.blocks.collapsed_count() > 0;
+
         // Fast zero-work path if nothing in the engine mutated since the previous snapshot.
         if !self.force_full_damage
             && !self.grid_mutated_since_snapshot
+            && self.last_was_collapsed == has_collapsed
             && let Some(prev) = &self.last_snapshot
             && prev.generation == self.generation
             && self.last_dims == (cols, rows)
@@ -44,7 +86,17 @@ impl TerminalEngine {
             return Arc::clone(prev);
         }
 
+        if self.last_was_collapsed != has_collapsed {
+            self.force_full_damage = true;
+        }
+
         let row_gen = self.generation;
+        let cwd = self.blocks.cwd_arc();
+
+        if has_collapsed {
+            return self.sync_collapsed_snapshot(cols, rows, history_size, display_offset, row_gen, cwd);
+        }
+
         let damaged_rows_hint: u64;
 
         // Pure scrollback navigation fast path: grid contents did not mutate, only `display_offset`
@@ -178,6 +230,7 @@ impl TerminalEngine {
         self.term.reset_damage();
         self.force_full_damage = false;
         self.grid_mutated_since_snapshot = false;
+        self.last_was_collapsed = false;
         self.last_dims = (cols, rows);
         self.last_display_offset = display_offset;
         self.last_history_size = history_size;
@@ -188,6 +241,7 @@ impl TerminalEngine {
 
         let raw_cursor = renderable.cursor;
         let shape = convert_cursor_shape(raw_cursor.shape);
+        let cursor_abs_line = self.abs_tracker.line_to_abs(raw_cursor.point.line);
         let (cursor_col, cursor_row, cursor_visible) =
             match point_to_viewport(display_offset, raw_cursor.point) {
                 Some(vp) if vp.line < rows && (display_offset == 0 || in_vi_mode) => {
@@ -214,6 +268,22 @@ impl TerminalEngine {
             block: range.is_block,
         });
 
+        let abs_top_line = self
+            .abs_tracker
+            .abs_line_zero
+            .saturating_sub(display_offset as u64);
+
+        let visible_blocks = if in_alt_screen || self.blocks.blocks().is_empty() {
+            empty_visible_blocks()
+        } else {
+            collect_uncollapsed_visible_blocks(
+                self.blocks.blocks(),
+                abs_top_line,
+                rows,
+                cursor_abs_line,
+            )
+        };
+
         let snapshot_size = TerminalSize::with_cell_px(
             cols.min(u16::MAX as usize) as u16,
             rows.min(u16::MAX as usize) as u16,
@@ -237,6 +307,267 @@ impl TerminalEngine {
             title: self.title.clone(),
             generation: self.generation,
             damaged_rows_hint,
+            abs_top_line,
+            cwd,
+            visible_blocks,
+        });
+        self.last_snapshot = Some(Arc::clone(&snap));
+        snap
+    }
+
+    /// Projects a viewport snapshot when one or more OSC 133 command blocks are collapsed,
+    /// replacing each collapsed block's output range `[out_start..=out_end]` with one
+    /// synthetic summary row without mutating `alacritty_terminal::Grid`.
+    #[inline(never)]
+    fn sync_collapsed_snapshot(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        history_size: usize,
+        display_offset: usize,
+        row_gen: u64,
+        cwd: Option<Arc<str>>,
+    ) -> Arc<TerminalSnapshot> {
+        let _ = self.term.damage();
+        self.term.reset_damage();
+        self.force_full_damage = false;
+        self.grid_mutated_since_snapshot = false;
+        self.last_was_collapsed = true;
+        self.last_dims = (cols, rows);
+        self.last_display_offset = display_offset;
+        self.last_history_size = history_size;
+
+        let cursor_point = self.term.grid().cursor.point;
+        let cursor_abs_line = self.abs_tracker.line_to_abs(cursor_point.line);
+        let oldest_retained = self.abs_tracker.oldest_retained_abs_line(history_size);
+        let bottom_physical = self
+            .abs_tracker
+            .abs_line_zero
+            .saturating_add(rows.saturating_sub(1) as u64);
+
+        // Collect actively collapsible `(block_idx, clamped_start, clamped_end)` ranges in ascending order.
+        let blocks = self.blocks.blocks();
+        let mut collapsed_ranges: Vec<(usize, u64, u64)> =
+            Vec::with_capacity(self.blocks.collapsed_count());
+        let mut hidden_savings: u64 = 0;
+
+        for (idx, block) in blocks.iter().enumerate() {
+            let Some((raw_start, raw_end)) = collapsed_output_range(block, cursor_abs_line) else {
+                continue;
+            };
+            if raw_end < oldest_retained || raw_start > bottom_physical {
+                continue;
+            }
+            let clamped_start = raw_start.max(oldest_retained);
+            let clamped_end = raw_end.min(bottom_physical);
+            if clamped_end >= clamped_start {
+                hidden_savings = hidden_savings.saturating_add(clamped_end - clamped_start);
+                collapsed_ranges.push((idx, clamped_start, clamped_end));
+            }
+        }
+
+        let total_physical = bottom_physical
+            .saturating_sub(oldest_retained)
+            .saturating_add(1);
+        let total_virtual = total_physical.saturating_sub(hidden_savings);
+        let max_virtual_offset = total_virtual.saturating_sub(rows as u64);
+        let effective_skip = (display_offset as u64).min(max_virtual_offset);
+
+        // Walk backwards from `bottom_physical` down to `oldest_retained`, collapsing each
+        // `[out_start..=out_end]` range into a single synthetic summary row.
+        let mut rev_rows: Vec<Arc<TerminalRow>> = Vec::with_capacity(rows);
+        let mut rev_sources: Vec<ProjectedRowSource> = Vec::with_capacity(rows);
+
+        {
+            let grid = self.term.grid();
+            let min_grid_line = -(history_size as i32);
+            let max_grid_line = rows as i32 - 1;
+            let mut c_cursor = collapsed_ranges.len();
+            let mut skipped: u64 = 0;
+            let mut phys = bottom_physical;
+
+            loop {
+                while c_cursor > 0 && collapsed_ranges[c_cursor - 1].1 > phys {
+                    c_cursor -= 1;
+                }
+
+                let matched_collapsed = if c_cursor > 0 {
+                    let (b_idx, c_start, c_end) = collapsed_ranges[c_cursor - 1];
+                    if phys >= c_start && phys <= c_end {
+                        Some((b_idx, c_start, c_end))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                if let Some((b_idx, c_start, c_end)) = matched_collapsed {
+                    if skipped < effective_skip {
+                        skipped += 1;
+                    } else {
+                        let block = &blocks[b_idx];
+                        let hidden_lines = c_end.saturating_sub(c_start).saturating_add(1);
+                        let summary_text = format_collapsed_summary(block, hidden_lines);
+                        let exit_code = match block.state {
+                            CommandBlockState::Finished { exit_code } => exit_code,
+                            _ => None,
+                        };
+                        rev_rows.push(build_collapsed_summary_row(
+                            &summary_text,
+                            cols,
+                            row_gen,
+                            exit_code,
+                        ));
+                        rev_sources.push(ProjectedRowSource::CollapsedSummary {
+                            block_id: block.id,
+                            out_start: c_start,
+                            out_end: c_end,
+                        });
+                        if rev_rows.len() >= rows {
+                            break;
+                        }
+                    }
+
+                    c_cursor -= 1;
+                    if c_start <= oldest_retained {
+                        break;
+                    }
+                    phys = c_start - 1;
+                } else {
+                    if skipped < effective_skip {
+                        skipped += 1;
+                    } else {
+                        let row_arc = match self.abs_tracker.abs_to_line(phys) {
+                            Some(line) if line.0 >= min_grid_line && line.0 <= max_grid_line => {
+                                build_terminal_row(&grid[line], cols, row_gen)
+                            }
+                            _ => Arc::new(TerminalRow::blank(cols, row_gen)),
+                        };
+                        rev_rows.push(row_arc);
+                        rev_sources.push(ProjectedRowSource::Physical(phys));
+                        if rev_rows.len() >= rows {
+                            break;
+                        }
+                    }
+
+                    if phys <= oldest_retained {
+                        break;
+                    }
+                    phys -= 1;
+                }
+            }
+        }
+
+        rev_rows.reverse();
+        rev_sources.reverse();
+
+        if rev_rows.len() < rows {
+            let blank = Arc::new(TerminalRow::blank(cols, row_gen));
+            while rev_rows.len() < rows {
+                rev_rows.push(Arc::clone(&blank));
+                rev_sources.push(ProjectedRowSource::BlankPadding);
+            }
+        }
+
+        let abs_top_line = rev_sources
+            .first()
+            .and_then(|s| s.abs_range().map(|(start, _)| start))
+            .unwrap_or(self.abs_tracker.abs_line_zero);
+
+        let visible_blocks =
+            collect_projected_visible_blocks(blocks, &rev_sources, cursor_abs_line);
+
+        let renderable = self.term.renderable_content();
+        let mode = convert_mode(renderable.mode);
+        let in_vi_mode = renderable.mode.contains(TermMode::VI);
+        let raw_cursor = renderable.cursor;
+        let shape = convert_cursor_shape(raw_cursor.shape);
+
+        let (cursor_col, cursor_row, cursor_visible) = if display_offset == 0 || in_vi_mode {
+            let mut found = None;
+            for (vp_row, src) in rev_sources.iter().enumerate() {
+                match *src {
+                    ProjectedRowSource::Physical(line) if line == cursor_abs_line => {
+                        let visible = shape != CursorShape::Hidden
+                            && (renderable.mode.contains(TermMode::SHOW_CURSOR) || in_vi_mode);
+                        found = Some((
+                            raw_cursor.point.column.0.min(cols.saturating_sub(1)),
+                            vp_row,
+                            visible,
+                        ));
+                        break;
+                    }
+                    ProjectedRowSource::CollapsedSummary {
+                        out_start,
+                        out_end,
+                        ..
+                    } if cursor_abs_line >= out_start && cursor_abs_line <= out_end => {
+                        found = Some((
+                            raw_cursor.point.column.0.min(cols.saturating_sub(1)),
+                            vp_row,
+                            false,
+                        ));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            found.unwrap_or_else(|| {
+                (
+                    raw_cursor.point.column.0.min(cols.saturating_sub(1)),
+                    rows.saturating_sub(1),
+                    false,
+                )
+            })
+        } else {
+            (
+                raw_cursor.point.column.0.min(cols.saturating_sub(1)),
+                rows.saturating_sub(1),
+                false,
+            )
+        };
+
+        let selection = renderable.selection.map(|range| TerminalSelection {
+            start: SelectionPoint {
+                line: range.start.line.0,
+                col: range.start.column.0,
+            },
+            end: SelectionPoint {
+                line: range.end.line.0,
+                col: range.end.column.0,
+            },
+            block: range.is_block,
+        });
+
+        let snapshot_size = TerminalSize::with_cell_px(
+            cols.min(u16::MAX as usize) as u16,
+            rows.min(u16::MAX as usize) as u16,
+            self.size.cell_width_px,
+            self.size.cell_height_px,
+        );
+
+        let shared_rows: Arc<[Arc<TerminalRow>]> = Arc::from(rev_rows);
+
+        let snap = Arc::new(TerminalSnapshot {
+            size: snapshot_size,
+            rows: shared_rows,
+            cursor: CursorState {
+                col: cursor_col,
+                row: cursor_row,
+                shape,
+                visible: cursor_visible,
+            },
+            display_offset,
+            history_size,
+            selection,
+            mode,
+            title: self.title.clone(),
+            generation: self.generation,
+            damaged_rows_hint: u64::MAX,
+            abs_top_line,
+            cwd,
+            visible_blocks,
         });
         self.last_snapshot = Some(Arc::clone(&snap));
         snap
@@ -246,5 +577,231 @@ impl TerminalEngine {
     #[inline]
     pub fn snapshot(&mut self) -> Arc<TerminalSnapshot> {
         self.sync_snapshot()
+    }
+}
+
+#[inline]
+fn block_effective_end_abs_line(block: &CommandBlock, cursor_abs_line: u64) -> u64 {
+    let start = block
+        .prompt_start_abs_line
+        .min(block.command_start_abs_line);
+    match block.end_abs_line {
+        Some(end) => end.max(start),
+        None => cursor_abs_line
+            .max(block.output_start_abs_line.unwrap_or(block.command_start_abs_line))
+            .max(start),
+    }
+}
+
+#[inline]
+fn collapsed_output_range(block: &CommandBlock, cursor_abs_line: u64) -> Option<(u64, u64)> {
+    if !block.collapsed {
+        return None;
+    }
+    let out_start = block.output_start_abs_line?;
+    let out_end = match block.end_abs_line {
+        Some(end) => end,
+        None => {
+            if cursor_abs_line > out_start {
+                cursor_abs_line - 1
+            } else {
+                return None;
+            }
+        }
+    };
+    if out_end >= out_start {
+        Some((out_start, out_end))
+    } else {
+        None
+    }
+}
+
+fn format_collapsed_summary(block: &CommandBlock, hidden_lines: u64) -> String {
+    let noun = if hidden_lines == 1 { "line" } else { "lines" };
+    let mut s = format!("▶ {hidden_lines} {noun} collapsed");
+    if let CommandBlockState::Finished {
+        exit_code: Some(code),
+    } = block.state
+    {
+        use std::fmt::Write;
+        let _ = write!(s, " · exit {code}");
+    }
+    if let Some(ms) = block.duration_ms {
+        s.push_str(" · ");
+        s.push_str(&format_duration_compact(ms));
+    }
+    s
+}
+
+fn truncate_preview(cmd: &str) -> Arc<str> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return Arc::from("");
+    }
+    let single_line = trimmed.lines().next().unwrap_or(trimmed);
+    if single_line.chars().count() <= MAX_COMMAND_PREVIEW_CHARS {
+        Arc::from(single_line)
+    } else {
+        let mut preview: String = single_line
+            .chars()
+            .take(MAX_COMMAND_PREVIEW_CHARS.saturating_sub(1))
+            .collect();
+        preview.push('…');
+        Arc::from(preview)
+    }
+}
+
+fn collect_uncollapsed_visible_blocks(
+    blocks: &[CommandBlock],
+    abs_top_line: u64,
+    rows: usize,
+    cursor_abs_line: u64,
+) -> Arc<[CommandBlockVisualSpan]> {
+    if blocks.is_empty() || rows == 0 {
+        return empty_visible_blocks();
+    }
+    let abs_bottom_excl = abs_top_line.saturating_add(rows as u64);
+    let first_idx =
+        blocks.partition_point(|b| block_effective_end_abs_line(b, cursor_abs_line) < abs_top_line);
+    if first_idx >= blocks.len() {
+        return empty_visible_blocks();
+    }
+
+    let mut spans = Vec::new();
+    for block in &blocks[first_idx..] {
+        let b_start = block
+            .prompt_start_abs_line
+            .min(block.command_start_abs_line);
+        if b_start >= abs_bottom_excl {
+            break;
+        }
+        let b_end = block_effective_end_abs_line(block, cursor_abs_line);
+        if b_end < abs_top_line {
+            continue;
+        }
+        let start_row = b_start.max(abs_top_line).saturating_sub(abs_top_line);
+        let end_row = b_end
+            .min(abs_bottom_excl.saturating_sub(1))
+            .saturating_sub(abs_top_line);
+        spans.push(CommandBlockVisualSpan {
+            id: block.id,
+            start_row: start_row.min(u16::MAX as u64) as u16,
+            end_row: end_row.min(u16::MAX as u64) as u16,
+            state: block.state,
+            duration_ms: block.duration_ms,
+            started_at_unix_ms: block.started_at_unix_ms,
+            collapsed: false,
+            hidden_lines: 0,
+            command_preview: truncate_preview(&block.command_text),
+        });
+    }
+
+    if spans.is_empty() {
+        empty_visible_blocks()
+    } else {
+        Arc::from(spans)
+    }
+}
+
+fn collect_projected_visible_blocks(
+    blocks: &[CommandBlock],
+    sources: &[ProjectedRowSource],
+    cursor_abs_line: u64,
+) -> Arc<[CommandBlockVisualSpan]> {
+    if blocks.is_empty() || sources.is_empty() {
+        return empty_visible_blocks();
+    }
+
+    let mut min_abs = u64::MAX;
+    let mut max_abs = 0u64;
+    let mut has_any_abs = false;
+    for src in sources {
+        if let Some((s, e)) = src.abs_range() {
+            min_abs = min_abs.min(s);
+            max_abs = max_abs.max(e);
+            has_any_abs = true;
+        }
+    }
+    if !has_any_abs {
+        return empty_visible_blocks();
+    }
+
+    let first_idx =
+        blocks.partition_point(|b| block_effective_end_abs_line(b, cursor_abs_line) < min_abs);
+    if first_idx >= blocks.len() {
+        return empty_visible_blocks();
+    }
+
+    let mut spans = Vec::new();
+    for block in &blocks[first_idx..] {
+        let b_start = block
+            .prompt_start_abs_line
+            .min(block.command_start_abs_line);
+        if b_start > max_abs {
+            break;
+        }
+        let b_end = block_effective_end_abs_line(block, cursor_abs_line);
+        if b_end < min_abs {
+            continue;
+        }
+
+        let mut vis_start: Option<usize> = None;
+        let mut vis_end: usize = 0;
+        let mut hidden_lines: u32 = 0;
+        let mut is_collapsed_summary = false;
+
+        for (vp_row, src) in sources.iter().enumerate() {
+            match *src {
+                ProjectedRowSource::Physical(line) => {
+                    if line >= b_start && line <= b_end {
+                        if vis_start.is_none() {
+                            vis_start = Some(vp_row);
+                        }
+                        vis_end = vp_row;
+                    }
+                }
+                ProjectedRowSource::CollapsedSummary {
+                    block_id,
+                    out_start,
+                    out_end,
+                } => {
+                    if block_id == block.id || (out_end >= b_start && out_start <= b_end) {
+                        if vis_start.is_none() {
+                            vis_start = Some(vp_row);
+                        }
+                        vis_end = vp_row;
+                        if block_id == block.id {
+                            is_collapsed_summary = true;
+                            hidden_lines = out_end
+                                .saturating_sub(out_start)
+                                .saturating_add(1)
+                                .min(u32::MAX as u64)
+                                as u32;
+                        }
+                    }
+                }
+                ProjectedRowSource::BlankPadding => {}
+            }
+        }
+
+        if let Some(start_row) = vis_start {
+            spans.push(CommandBlockVisualSpan {
+                id: block.id,
+                start_row: start_row.min(u16::MAX as usize) as u16,
+                end_row: vis_end.min(u16::MAX as usize) as u16,
+                state: block.state,
+                duration_ms: block.duration_ms,
+                started_at_unix_ms: block.started_at_unix_ms,
+                collapsed: block.collapsed && is_collapsed_summary,
+                hidden_lines,
+                command_preview: truncate_preview(&block.command_text),
+            });
+        }
+    }
+
+    if spans.is_empty() {
+        empty_visible_blocks()
+    } else {
+        Arc::from(spans)
     }
 }
