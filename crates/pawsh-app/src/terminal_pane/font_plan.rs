@@ -100,7 +100,13 @@ pub const SAFETY_FALLBACK_FONTS: &[&str] = &[
     "PingFang SC",
     "Hiragino Sans GB",
     "Microsoft YaHei",
+    "Sarasa Mono SC",
+    "Source Han Sans SC",
+    "WenQuanYi Micro Hei Mono",
+    "WenQuanYi Micro Hei",
     "Noto Sans Mono CJK SC",
+    "Noto Sans CJK SC",
+    "Droid Sans Fallback",
     "Apple Color Emoji",
     "Segoe UI Emoji",
     "Noto Color Emoji",
@@ -231,9 +237,32 @@ pub fn resolve_window_font_plan(
 ) -> ResolvedFontPlan {
     let sys_map = cached_system_font_map(text_system);
 
+    // On Linux, demote variable-only safety fallbacks behind static safety fallbacks so
+    // `gpui_renderer_wgpu 0.3.0` never picks a Thin-weight VF CJK font when static CJK exists.
+    // User-explicit entries in `user_chain` are NEVER reordered.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let ordered_safety: Vec<&'static str> = {
+        let var_only = pawsh_ui::linux_variable_only_families();
+        let mut static_fb = Vec::with_capacity(SAFETY_FALLBACK_FONTS.len());
+        let mut var_fb = Vec::new();
+        for &name in SAFETY_FALLBACK_FONTS {
+            if var_only.contains(&name.to_ascii_lowercase()) {
+                var_fb.push(name);
+            } else {
+                static_fb.push(name);
+            }
+        }
+        static_fb.extend(var_fb);
+        static_fb
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let safety_slice: &[&str] = &ordered_safety;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let safety_slice: &[&str] = SAFETY_FALLBACK_FONTS;
+
     build_effective_font_plan(
         user_chain,
-        SAFETY_FALLBACK_FONTS,
+        safety_slice,
         |candidate| {
             if sys_map.is_empty() {
                 Some(candidate.to_string())

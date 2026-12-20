@@ -24,7 +24,9 @@ use gpui::{
     Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
     UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
-use pawsh_core::{CellFlags, CursorShape, RowHighlighter, TerminalSize, TerminalSnapshot};
+use pawsh_core::{
+    CellFlags, CursorShape, RowHighlighter, TerminalRow, TerminalSize, TerminalSnapshot,
+};
 use pawsh_ui::ResolvedTheme;
 use std::cell::{Cell, RefCell};
 use std::panic::Location;
@@ -102,6 +104,9 @@ pub struct TerminalCanvas {
     scrollbar_opacity: f32,
     scrollbar_width: f32,
     scrollbar_emphasized: bool,
+    scroll_offset_y: f32,
+    scroll_pos_lines: Option<f32>,
+    overscan_top_row: Option<Arc<TerminalRow>>,
     on_selection_end: Option<SelectionEndCallback>,
 }
 
@@ -138,6 +143,9 @@ impl TerminalCanvas {
             scrollbar_opacity: 1.0,
             scrollbar_width: 5.0,
             scrollbar_emphasized: false,
+            scroll_offset_y: 0.0,
+            scroll_pos_lines: None,
+            overscan_top_row: None,
             on_selection_end: None,
         }
     }
@@ -192,6 +200,21 @@ impl TerminalCanvas {
         self
     }
 
+    pub const fn scroll_offset_y(mut self, offset_px: f32) -> Self {
+        self.scroll_offset_y = offset_px.max(0.0);
+        self
+    }
+
+    pub const fn scroll_pos_lines(mut self, pos_lines: f32) -> Self {
+        self.scroll_pos_lines = Some(pos_lines);
+        self
+    }
+
+    pub fn overscan_top_row(mut self, row: Option<Arc<TerminalRow>>) -> Self {
+        self.overscan_top_row = row;
+        self
+    }
+
     pub fn on_selection_end(mut self, callback: Option<SelectionEndCallback>) -> Self {
         self.on_selection_end = callback;
         self
@@ -208,6 +231,8 @@ struct WatermarkPaint {
 pub struct TerminalCanvasPrepaint {
     grid_left: f32,
     grid_top: f32,
+    effective_grid_top: f32,
+    overscan_top_visual: Option<Arc<CachedRowVisual<ShapedLine>>>,
     watermark: Option<WatermarkPaint>,
     cursor_quad: Option<PaintQuad>,
     cursor_glyph: Option<CursorGlyphPaint>,
@@ -278,6 +303,7 @@ impl Element for TerminalCanvas {
         let origin_y: f32 = bounds.origin.y.into();
         let grid_left = origin_x + padding;
         let grid_top = origin_y + padding;
+        let effective_grid_top = grid_top + self.scroll_offset_y;
 
         let max_visible_rows =
             (((bounds_h - padding).max(0.0)) / metrics.line_height.max(1.0)).ceil() as usize + 1;
@@ -287,13 +313,14 @@ impl Element for TerminalCanvas {
 
         let allow_tier1 = self.font_bundle.ascii_atlas_ready && !self.font_bundle.ligatures_enabled;
 
-        let prep_stats = {
+        let (prep_stats, overscan_top_visual) = {
             let mut shaper = GpuiWindowShaper {
                 window,
                 font_size: px(metrics.font_size),
                 cell_width: px(metrics.cell_width),
             };
-            self.cache.borrow_mut().prepare_frame(
+            let mut cache = self.cache.borrow_mut();
+            let stats = cache.prepare_frame(
                 &self.snapshot,
                 visible_rows,
                 &self.theme,
@@ -303,7 +330,25 @@ impl Element for TerminalCanvas {
                 allow_tier1,
                 self.highlighter.as_deref(),
                 &mut shaper,
-            )
+            );
+            let overscan_visual = if self.scroll_offset_y > 0.001
+                && let Some(overscan) = &self.overscan_top_row
+            {
+                Some(cache.prepare_overscan_row(
+                    overscan,
+                    &self.snapshot,
+                    &self.theme,
+                    &self.font_bundle.fonts,
+                    self.font_bundle.font_gen,
+                    self.bold_as_bright,
+                    allow_tier1,
+                    self.highlighter.as_deref(),
+                    &mut shaper,
+                ))
+            } else {
+                None
+            };
+            (stats, overscan_visual)
         };
 
         // Record exact window-space cursor anchor bounds (independent of blink alpha so
@@ -311,11 +356,15 @@ impl Element for TerminalCanvas {
         if let Some(cursor_cell) = &self.cursor_rect_cell {
             let cursor = self.snapshot.cursor;
             let cx_px = grid_left + cursor.col as f32 * metrics.cell_width;
-            let cy_px = grid_top + cursor.row as f32 * metrics.line_height;
-            cursor_cell.set(Bounds::new(
+            let cy_px = effective_grid_top + cursor.row as f32 * metrics.line_height;
+            let next_rect = Bounds::new(
                 point(px(cx_px), px(cy_px)),
                 size(px(metrics.cell_width), px(metrics.line_height)),
-            ));
+            );
+            let prev_rect = cursor_cell.replace(next_rect);
+            if self.focused && next_rect != prev_rect {
+                window.invalidate_character_coordinates();
+            }
         }
 
         let (cursor_quad, cursor_glyph) = build_cursor_visual(
@@ -325,7 +374,7 @@ impl Element for TerminalCanvas {
             self.cursor_style,
             self.cursor_blink,
             grid_left,
-            grid_top,
+            effective_grid_top,
             self.focused,
             self.cursor_opacity,
             window,
@@ -339,6 +388,8 @@ impl Element for TerminalCanvas {
             self.scrollbar_opacity,
             self.scrollbar_width,
             self.scrollbar_emphasized,
+            self.scroll_pos_lines
+                .unwrap_or(self.snapshot.display_offset as f32),
         );
 
         let watermark = self.watermark.as_ref().and_then(|(text, color)| {
@@ -398,6 +449,8 @@ impl Element for TerminalCanvas {
         TerminalCanvasPrepaint {
             grid_left,
             grid_top,
+            effective_grid_top,
+            overscan_top_visual,
             watermark,
             cursor_quad,
             cursor_glyph,
@@ -424,6 +477,8 @@ impl Element for TerminalCanvas {
         let strikethrough_y_offset = self.font_bundle.strikethrough_y_offset;
         let grid_left = prepaint.grid_left;
         let grid_top = prepaint.grid_top;
+        let effective_grid_top = prepaint.effective_grid_top;
+        let padding = self.theme.surface_style.terminal_padding;
         let term_bg = self.theme.term_bg;
         let unfocused_veil = if !self.focused && self.theme.surface_style.dim_unfocused_panes {
             Some(self.theme.unfocused_pane_veil)
@@ -433,6 +488,16 @@ impl Element for TerminalCanvas {
 
         let cache = self.cache.borrow();
         let rows = cache.prepared_rows();
+        let overscan_visual = prepaint.overscan_top_visual.as_deref();
+        let scroll_mask = (self.scroll_offset_y > 0.001).then(|| ContentMask {
+            bounds: Bounds::new(
+                point(bounds.origin.x, px(grid_top)),
+                size(
+                    bounds.size.width,
+                    px((f32::from(bounds.size.height) - padding * 2.0).max(0.0)),
+                ),
+            ),
+        });
 
         if let Some(on_end) = &self.on_selection_end {
             let cb = Rc::clone(on_end);
@@ -452,108 +517,87 @@ impl Element for TerminalCanvas {
                     .paint(wm.origin, wm.line_height, TextAlign::Left, None, window, cx);
             }
 
-            // 1) Batched background quads across all visible rows first
-            for (row_idx, visual) in rows.iter().enumerate() {
-                let bg_spans = match visual.as_ref() {
-                    CachedRowVisual::Blank => continue,
-                    CachedRowVisual::AsciiDirect { bg_spans, .. }
-                    | CachedRowVisual::Shaped { bg_spans, .. } => bg_spans,
-                };
-                if bg_spans.is_empty() {
-                    continue;
+            window.with_content_mask(scroll_mask, |window| {
+                // 1) Batched background quads across overscan + visible rows first
+                if let Some(over) = overscan_visual {
+                    paint_row_bg(
+                        over,
+                        grid_left,
+                        effective_grid_top - metrics.line_height,
+                        metrics.cell_width,
+                        line_height_px,
+                        window,
+                    );
                 }
-                let row_y = grid_top + row_idx as f32 * metrics.line_height;
-                for span in bg_spans {
-                    let x = grid_left + span.start_col as f32 * metrics.cell_width;
-                    let w = (span.end_col - span.start_col) as f32 * metrics.cell_width;
-                    window.paint_quad(fill(
-                        Bounds::new(point(px(x), px(row_y)), size(px(w), line_height_px)),
-                        span.color,
-                    ));
+                for (row_idx, visual) in rows.iter().enumerate() {
+                    let row_y = effective_grid_top + row_idx as f32 * metrics.line_height;
+                    paint_row_bg(
+                        visual.as_ref(),
+                        grid_left,
+                        row_y,
+                        metrics.cell_width,
+                        line_height_px,
+                        window,
+                    );
                 }
-            }
 
-            // 2) Glyphs + decorations (Tier 1 direct glyph painting & Tier 2 shaped segments)
-            for (row_idx, visual) in rows.iter().enumerate() {
-                let row_y = grid_top + row_idx as f32 * metrics.line_height;
-                match visual.as_ref() {
-                    CachedRowVisual::Blank => {}
-                    CachedRowVisual::AsciiDirect {
-                        glyphs,
-                        decorations,
-                        ..
-                    } => {
-                        let row_y_px = px(row_y);
-                        for draw in glyphs {
-                            if let Some(entry) =
-                                self.font_bundle.ascii_glyph(draw.style_idx, draw.byte)
-                            {
-                                let gx = grid_left + draw.col as f32 * metrics.cell_width;
-                                let _ = window.paint_glyph(
-                                    point(px(gx), row_y_px + baseline_offset_y + entry.y_offset),
-                                    entry.font_id,
-                                    entry.glyph_id,
-                                    font_size_px,
-                                    draw.fg,
-                                );
-                            }
-                        }
+                // 2) Glyphs + decorations (Tier 1 direct glyph painting & Tier 2 shaped segments)
+                if let Some(over) = overscan_visual {
+                    paint_row_foreground(
+                        over,
+                        grid_left,
+                        effective_grid_top - metrics.line_height,
+                        metrics.cell_width,
+                        line_height_px,
+                        font_size_px,
+                        baseline_offset_y,
+                        underline_y_offset,
+                        strikethrough_y_offset,
+                        &self.font_bundle,
+                        window,
+                        cx,
+                    );
+                }
+                for (row_idx, visual) in rows.iter().enumerate() {
+                    let row_y = effective_grid_top + row_idx as f32 * metrics.line_height;
+                    paint_row_foreground(
+                        visual.as_ref(),
+                        grid_left,
+                        row_y,
+                        metrics.cell_width,
+                        line_height_px,
+                        font_size_px,
+                        baseline_offset_y,
+                        underline_y_offset,
+                        strikethrough_y_offset,
+                        &self.font_bundle,
+                        window,
+                        cx,
+                    );
+                }
 
-                        for dec in decorations {
-                            let dx = grid_left + dec.start_col as f32 * metrics.cell_width;
-                            let dw = px((dec.end_col - dec.start_col) as f32 * metrics.cell_width);
-                            match dec.kind {
-                                DecorationKind::Underline => {
-                                    window.paint_underline(
-                                        point(px(dx), row_y_px + underline_y_offset),
-                                        dw,
-                                        &UnderlineStyle {
-                                            thickness: px(1.0),
-                                            color: Some(dec.color),
-                                            wavy: false,
-                                        },
-                                    );
-                                }
-                                DecorationKind::DoubleUnderline => {
-                                    window.paint_underline(
-                                        point(px(dx), row_y_px + underline_y_offset),
-                                        dw,
-                                        &UnderlineStyle {
-                                            thickness: px(2.0),
-                                            color: Some(dec.color),
-                                            wavy: false,
-                                        },
-                                    );
-                                }
-                                DecorationKind::Undercurl => {
-                                    window.paint_underline(
-                                        point(px(dx), row_y_px + underline_y_offset),
-                                        dw,
-                                        &UnderlineStyle {
-                                            thickness: px(1.5),
-                                            color: Some(dec.color),
-                                            wavy: true,
-                                        },
-                                    );
-                                }
-                                DecorationKind::Strikeout => {
-                                    window.paint_strikethrough(
-                                        point(px(dx), row_y_px + strikethrough_y_offset),
-                                        dw,
-                                        &StrikethroughStyle {
-                                            thickness: px(1.0),
-                                            color: Some(dec.color),
-                                        },
-                                    );
-                                }
-                            }
+                // 3) Separate cursor layer (never invalidates row caches)
+                if let Some(quad) = prepaint.cursor_quad.take() {
+                    window.paint_quad(quad);
+                }
+                if let Some(glyph) = prepaint.cursor_glyph.take() {
+                    match glyph {
+                        CursorGlyphPaint::Direct {
+                            origin,
+                            entry,
+                            color,
+                        } => {
+                            let _ = window.paint_glyph(
+                                origin,
+                                entry.font_id,
+                                entry.glyph_id,
+                                font_size_px,
+                                color,
+                            );
                         }
-                    }
-                    CachedRowVisual::Shaped { segments, .. } => {
-                        for seg in segments {
-                            let sx = grid_left + seg.start_col as f32 * metrics.cell_width;
-                            let _ = seg.line.paint(
-                                point(px(sx), px(row_y)),
+                        CursorGlyphPaint::Shaped { origin, line } => {
+                            let _ = line.paint(
+                                origin,
                                 line_height_px,
                                 TextAlign::Left,
                                 None,
@@ -563,33 +607,7 @@ impl Element for TerminalCanvas {
                         }
                     }
                 }
-            }
-
-            // 3) Separate cursor layer (never invalidates row caches)
-            if let Some(quad) = prepaint.cursor_quad.take() {
-                window.paint_quad(quad);
-            }
-            if let Some(glyph) = prepaint.cursor_glyph.take() {
-                match glyph {
-                    CursorGlyphPaint::Direct {
-                        origin,
-                        entry,
-                        color,
-                    } => {
-                        let _ = window.paint_glyph(
-                            origin,
-                            entry.font_id,
-                            entry.glyph_id,
-                            font_size_px,
-                            color,
-                        );
-                    }
-                    CursorGlyphPaint::Shaped { origin, line } => {
-                        let _ =
-                            line.paint(origin, line_height_px, TextAlign::Left, None, window, cx);
-                    }
-                }
-            }
+            });
 
             // 4) Thin overlay scrollback indicator + optional unfocused dim veil
             if let Some(scrollbar) = prepaint.scrollbar_quad.take() {
@@ -599,6 +617,136 @@ impl Element for TerminalCanvas {
                 window.paint_quad(fill(bounds, veil));
             }
         });
+    }
+}
+
+#[inline]
+fn paint_row_bg(
+    visual: &CachedRowVisual<ShapedLine>,
+    grid_left: f32,
+    row_y: f32,
+    cell_width: f32,
+    line_height_px: Pixels,
+    window: &mut Window,
+) {
+    let bg_spans = match visual {
+        CachedRowVisual::Blank => return,
+        CachedRowVisual::AsciiDirect { bg_spans, .. }
+        | CachedRowVisual::Shaped { bg_spans, .. } => bg_spans,
+    };
+    if bg_spans.is_empty() {
+        return;
+    }
+    for span in bg_spans {
+        let x = grid_left + span.start_col as f32 * cell_width;
+        let w = (span.end_col - span.start_col) as f32 * cell_width;
+        window.paint_quad(fill(
+            Bounds::new(point(px(x), px(row_y)), size(px(w), line_height_px)),
+            span.color,
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn paint_row_foreground(
+    visual: &CachedRowVisual<ShapedLine>,
+    grid_left: f32,
+    row_y: f32,
+    cell_width: f32,
+    line_height_px: Pixels,
+    font_size_px: Pixels,
+    baseline_offset_y: Pixels,
+    underline_y_offset: Pixels,
+    strikethrough_y_offset: Pixels,
+    font_bundle: &ResolvedFontBundle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match visual {
+        CachedRowVisual::Blank => {}
+        CachedRowVisual::AsciiDirect {
+            glyphs,
+            decorations,
+            ..
+        } => {
+            let row_y_px = px(row_y);
+            for draw in glyphs {
+                if let Some(entry) = font_bundle.ascii_glyph(draw.style_idx, draw.byte) {
+                    let gx = grid_left + draw.col as f32 * cell_width;
+                    let _ = window.paint_glyph(
+                        point(px(gx), row_y_px + baseline_offset_y + entry.y_offset),
+                        entry.font_id,
+                        entry.glyph_id,
+                        font_size_px,
+                        draw.fg,
+                    );
+                }
+            }
+
+            for dec in decorations {
+                let dx = grid_left + dec.start_col as f32 * cell_width;
+                let dw = px((dec.end_col - dec.start_col) as f32 * cell_width);
+                match dec.kind {
+                    DecorationKind::Underline => {
+                        window.paint_underline(
+                            point(px(dx), row_y_px + underline_y_offset),
+                            dw,
+                            &UnderlineStyle {
+                                thickness: px(1.0),
+                                color: Some(dec.color),
+                                wavy: false,
+                            },
+                        );
+                    }
+                    DecorationKind::DoubleUnderline => {
+                        window.paint_underline(
+                            point(px(dx), row_y_px + underline_y_offset),
+                            dw,
+                            &UnderlineStyle {
+                                thickness: px(2.0),
+                                color: Some(dec.color),
+                                wavy: false,
+                            },
+                        );
+                    }
+                    DecorationKind::Undercurl => {
+                        window.paint_underline(
+                            point(px(dx), row_y_px + underline_y_offset),
+                            dw,
+                            &UnderlineStyle {
+                                thickness: px(1.5),
+                                color: Some(dec.color),
+                                wavy: true,
+                            },
+                        );
+                    }
+                    DecorationKind::Strikeout => {
+                        window.paint_strikethrough(
+                            point(px(dx), row_y_px + strikethrough_y_offset),
+                            dw,
+                            &StrikethroughStyle {
+                                thickness: px(1.0),
+                                color: Some(dec.color),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        CachedRowVisual::Shaped { segments, .. } => {
+            for seg in segments {
+                let sx = grid_left + seg.start_col as f32 * cell_width;
+                let _ = seg.line.paint(
+                    point(px(sx), px(row_y)),
+                    line_height_px,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
     }
 }
 
@@ -744,6 +892,7 @@ fn build_cursor_visual(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_scrollbar_quad(
     snapshot: &TerminalSnapshot,
     theme: &ResolvedTheme,
@@ -752,8 +901,9 @@ fn build_scrollbar_quad(
     opacity: f32,
     width_px: f32,
     emphasized: bool,
+    scroll_pos_lines: f32,
 ) -> Option<PaintQuad> {
-    if snapshot.history_size == 0 && snapshot.display_offset == 0 {
+    if snapshot.history_size == 0 && snapshot.display_offset == 0 && scroll_pos_lines <= 0.001 {
         return None;
     }
 
@@ -770,7 +920,7 @@ fn build_scrollbar_quad(
 
     let thumb_h = ((visible_rows / total_lines) * track_h).clamp(24.0, track_h);
     let max_offset = snapshot.history_size.max(1) as f32;
-    let scroll_fraction = 1.0 - (snapshot.display_offset as f32 / max_offset).clamp(0.0, 1.0);
+    let scroll_fraction = 1.0 - (scroll_pos_lines / max_offset).clamp(0.0, 1.0);
     let thumb_y =
         Into::<f32>::into(bounds.origin.y) + track_pad + scroll_fraction * (track_h - thumb_h);
 
@@ -780,7 +930,7 @@ fn build_scrollbar_quad(
         - 3.0
         - right_inset_px;
 
-    let emphasis_t = if emphasized || snapshot.display_offset > 0 {
+    let emphasis_t = if emphasized || snapshot.display_offset > 0 || scroll_pos_lines > 0.001 {
         1.0
     } else {
         ((thumb_w - 4.0) / 3.0).clamp(0.0, 1.0)

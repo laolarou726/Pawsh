@@ -12,8 +12,8 @@ use font_plan::{CellMetrics, FontConfigKey, ResolvedFontBundle, pixel_to_cell};
 use gpui::{
     Bounds, ClipboardItem, Context, ElementId, ExternalPaths, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled, Task,
-    Window, div, point, px,
+    Render, ScrollDelta, ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement, Styled,
+    Task, TouchPhase, Window, div, point, px,
 };
 use input::ScrollAccumulator;
 use pawsh_config::TerminalSettings;
@@ -22,7 +22,7 @@ use pawsh_core::{
     MouseButton as TermMouseButton, MouseEventKind, PaneId, RgbColor, RowHighlighter, SessionId,
     TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot,
 };
-use pawsh_motion::{SpringPreset, SpringValue};
+use pawsh_motion::{SmoothScrollAxis, SpringPreset, SpringValue, schedule_frame_wake};
 use pawsh_plugin_api::{HookFlags, HostAction};
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::{HostActionSink, MotionPolicy, ResolvedTheme, rgb_to_hsla};
@@ -230,6 +230,12 @@ pub struct TerminalPaneView {
 
     // Local mouse selection, scrolling, overlay scrollbar & debounced resize state
     scroll_acc: ScrollAccumulator,
+    scroll_axis: SmoothScrollAxis,
+    scroll_last_step_at: Option<Instant>,
+    scroll_wake_task: Option<(Instant, Task<()>)>,
+    last_synced_display_offset: usize,
+    overscan_top_cache: Option<(u64, usize, usize, Option<Arc<pawsh_core::TerminalRow>>)>,
+    last_overlay_scroll_y: f32,
     dragging_selection: bool,
     last_drag_cell: Option<(u16, u16)>,
     scrollbar_hovered: bool,
@@ -299,6 +305,12 @@ impl TerminalPaneView {
             is_file_drag_over: false,
             drag_clear_task: None,
             scroll_acc: ScrollAccumulator::default(),
+            scroll_axis: SmoothScrollAxis::new(0.0),
+            scroll_last_step_at: None,
+            scroll_wake_task: None,
+            last_synced_display_offset: 0,
+            overscan_top_cache: None,
+            last_overlay_scroll_y: 0.0,
             dragging_selection: false,
             last_drag_cell: None,
             scrollbar_hovered: false,
@@ -351,6 +363,27 @@ impl TerminalPaneView {
     #[inline]
     pub fn cell_metrics(&self) -> CellMetrics {
         self.current_metrics()
+    }
+
+    /// Current sub-pixel vertical smooth-scroll offset in logical pixels (`0.0..line_height`).
+    #[inline]
+    pub fn scroll_offset_y(&self) -> f32 {
+        if self.in_alt_screen() || self.snapshot.history_size == 0 {
+            return 0.0;
+        }
+        let frac = (self.scroll_axis.current - self.snapshot.display_offset as f32).clamp(0.0, 1.0);
+        if frac <= 0.001 {
+            return 0.0;
+        }
+        if let Some((snap_gen, disp, hist, ref row)) = self.overscan_top_cache
+            && snap_gen == self.snapshot.generation
+            && disp == self.snapshot.display_offset
+            && hist == self.snapshot.history_size
+            && row.is_none()
+        {
+            return 0.0;
+        }
+        frac * self.current_metrics().line_height
     }
 
     #[inline]
@@ -438,6 +471,7 @@ impl TerminalPaneView {
         if let Some(worker) = &self.worker {
             let _ = worker.take_dirty();
             self.snapshot = worker.latest_snapshot();
+            self.reconcile_external_snapshot_scroll();
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
@@ -453,6 +487,7 @@ impl TerminalPaneView {
     ) {
         worker.set_visible(self.is_visible);
         self.snapshot = worker.latest_snapshot();
+        self.snap_scroll_to_snapshot();
         self.last_blocks_fp = visible_blocks_fingerprint(&self.snapshot.visible_blocks);
         self.last_cursor_sig = snapshot_cursor_signature(&self.snapshot);
         self.worker = Some(worker);
@@ -470,6 +505,7 @@ impl TerminalPaneView {
                         };
                         if worker.take_dirty() {
                             pane.snapshot = worker.latest_snapshot();
+                            pane.reconcile_external_snapshot_scroll();
                             pane.sync_workbench_overlays_if_changed(cx);
                             cx.notify();
                         }
@@ -510,6 +546,19 @@ impl TerminalPaneView {
         self.terminal_settings = terminal_settings;
         self.bold_as_bright = bold_as_bright;
         self.reduce_motion = next_reduce_motion;
+
+        if !self.motion.allows_smooth_scrolling() || self.reduce_motion {
+            let max_history = self.snapshot.history_size;
+            let snapped = (self.scroll_axis.target.round().max(0.0) as usize).min(max_history);
+            if snapped != self.snapshot.display_offset
+                && let Some(worker) = &self.worker
+            {
+                let delta = snapped as i32 - self.snapshot.display_offset as i32;
+                worker.with_engine(|engine| engine.scroll_lines(delta));
+                self.snapshot = worker.latest_snapshot();
+            }
+            self.snap_scroll_to_snapshot();
+        }
 
         if !self.motion.should_animate_control() || self.reduce_motion {
             self.scrollbar_idle_task = None;
@@ -597,21 +646,30 @@ impl TerminalPaneView {
                 | TerminalInputEvent::RawBytes(_)
         );
 
-        let scrolled_back = if resets_scroll && self.snapshot.display_offset > 0 {
-            worker.with_engine(|engine| {
-                if engine.display_offset() > 0 {
-                    engine.scroll_to_bottom();
-                    true
-                } else {
-                    false
-                }
-            })
-        } else {
-            false
-        };
+        let had_subpixel_scroll =
+            resets_scroll && (self.scroll_axis.current > 0.0 || self.scroll_axis.target > 0.0);
+        let scrolled_back =
+            if resets_scroll && (self.snapshot.display_offset > 0 || had_subpixel_scroll) {
+                worker.with_engine(|engine| {
+                    if engine.display_offset() > 0 {
+                        engine.scroll_to_bottom();
+                        true
+                    } else {
+                        false
+                    }
+                })
+            } else {
+                false
+            };
 
         if resets_scroll {
             self.cursor_phase_start = Instant::now();
+            self.scroll_axis.snap(0.0);
+            self.scroll_last_step_at = None;
+            self.scroll_wake_task = None;
+            self.last_synced_display_offset = 0;
+            self.overscan_top_cache = None;
+            self.last_overlay_scroll_y = 0.0;
         }
 
         let encoded = worker.encode_input(event);
@@ -619,8 +677,11 @@ impl TerminalPaneView {
             worker.write_bytes(encoded);
         }
 
-        if scrolled_back {
-            self.snapshot = worker.latest_snapshot();
+        if scrolled_back || had_subpixel_scroll {
+            if scrolled_back {
+                self.snapshot = worker.latest_snapshot();
+            }
+            self.snap_scroll_to_snapshot();
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
@@ -632,19 +693,157 @@ impl TerminalPaneView {
         worker.with_engine(|engine| engine.selected_text())
     }
 
+    #[inline]
+    fn smooth_scrolling_active(&self) -> bool {
+        !self.in_alt_screen() && !self.reduce_motion && self.motion.allows_smooth_scrolling()
+    }
+
+    #[inline]
+    fn scroll_line_epsilons(&self) -> (f32, f32) {
+        let lh = self.current_metrics().line_height.max(12.0);
+        (
+            (0.25 / lh).clamp(0.005, 0.025),
+            (2.0 / lh).clamp(0.05, 0.25),
+        )
+    }
+
+    fn snap_scroll_to_snapshot(&mut self) {
+        self.scroll_axis.snap(self.snapshot.display_offset as f32);
+        self.last_synced_display_offset = self.snapshot.display_offset;
+        self.scroll_last_step_at = None;
+        self.scroll_wake_task = None;
+        self.overscan_top_cache = None;
+        self.last_overlay_scroll_y = 0.0;
+    }
+
+    fn reconcile_external_snapshot_scroll(&mut self) {
+        if self.in_alt_screen() || self.snapshot.history_size == 0 {
+            self.snap_scroll_to_snapshot();
+            return;
+        }
+        let max_history = self.snapshot.history_size as f32;
+        if self.snapshot.display_offset == self.last_synced_display_offset {
+            let (pos_eps, vel_eps) = self.scroll_line_epsilons();
+            self.scroll_axis
+                .clamp_range(0.0, max_history, pos_eps, vel_eps);
+        } else {
+            let ext_delta =
+                self.snapshot.display_offset as i64 - self.last_synced_display_offset as i64;
+            self.scroll_axis.shift(ext_delta as f32, 0.0, max_history);
+            self.last_synced_display_offset = self.snapshot.display_offset;
+            self.overscan_top_cache = None;
+        }
+    }
+
+    /// Synchronizes the terminal engine's integer `display_offset` to `scroll_axis.current.floor()`.
+    ///
+    /// Returns `true` when visible OSC 133 command blocks or focused IntelliSense cursor state
+    /// changed so callers inside `render` can defer `on_overlay_sync` safely.
+    fn sync_engine_to_scroll_floor_inner(&mut self) -> bool {
+        let Some(worker) = self.worker.clone() else {
+            return false;
+        };
+        let max_history = self.snapshot.history_size;
+        let base = (self.scroll_axis.current.max(0.0).floor() as usize).min(max_history);
+        let current_offset = self.snapshot.display_offset;
+        if base == current_offset {
+            return false;
+        }
+        let delta = base as i32 - current_offset as i32;
+        let overscan = worker.with_engine(|engine| {
+            engine.scroll_lines(delta);
+            engine.overscan_top_row()
+        });
+        self.snapshot = worker.latest_snapshot();
+        self.last_synced_display_offset = self.snapshot.display_offset;
+        self.overscan_top_cache = Some((
+            self.snapshot.generation,
+            self.snapshot.display_offset,
+            self.snapshot.history_size,
+            overscan,
+        ));
+        if self.snapshot.display_offset != base {
+            self.scroll_axis.snap(self.snapshot.display_offset as f32);
+        }
+
+        let blocks_fp = visible_blocks_fingerprint(&self.snapshot.visible_blocks);
+        let blocks_changed = blocks_fp != self.last_blocks_fp;
+        self.last_blocks_fp = blocks_fp;
+
+        let cursor_sig = snapshot_cursor_signature(&self.snapshot);
+        let intellisense_active = self.is_focused
+            && self.is_visible
+            && (worker.active_hooks_bits() & HookFlags::ON_INTELLISENSE.bits()) != 0;
+        let cursor_changed = intellisense_active && cursor_sig != self.last_cursor_sig;
+        self.last_cursor_sig = cursor_sig;
+
+        blocks_changed || cursor_changed
+    }
+
+    fn sync_engine_to_scroll_floor(&mut self, cx: &mut Context<Self>) {
+        if self.sync_engine_to_scroll_floor_inner()
+            && let Some(cb) = &self.on_overlay_sync
+        {
+            cb(cx);
+        }
+    }
+
+    fn ensure_overscan_top_row(&mut self) -> Option<Arc<pawsh_core::TerminalRow>> {
+        if self.in_alt_screen() || self.snapshot.display_offset >= self.snapshot.history_size {
+            return None;
+        }
+        let key = (
+            self.snapshot.generation,
+            self.snapshot.display_offset,
+            self.snapshot.history_size,
+        );
+        if let Some((snap_gen, disp, hist, ref row)) = self.overscan_top_cache
+            && (snap_gen, disp, hist) == key
+        {
+            return row.clone();
+        }
+        let fetched = self
+            .worker
+            .as_ref()
+            .and_then(SessionWorkerHandle::overscan_top_row);
+        self.overscan_top_cache = Some((key.0, key.1, key.2, fetched.clone()));
+        fetched
+    }
+
     pub fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
         if let Some(worker) = &self.worker {
             worker.with_engine(pawsh_term::TerminalEngine::clear_scrollback);
             self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
     }
 
     pub fn scroll_page_up(&mut self, cx: &mut Context<Self>) {
+        if self.worker.is_none() {
+            return;
+        }
+        if self.smooth_scrolling_active() {
+            let page = self.snapshot.size.rows.max(1) as f32;
+            let max_history = self.snapshot.history_size as f32;
+            let (pos_eps, vel_eps) = self.scroll_line_epsilons();
+            if !self.scroll_axis.animating {
+                self.scroll_last_step_at = Some(cx.background_executor().now());
+            }
+            if self
+                .scroll_axis
+                .add_wheel_delta(page, 0.0, max_history, pos_eps, vel_eps)
+            {
+                self.wake_scrollbar(cx);
+                cx.notify();
+            }
+            return;
+        }
         if let Some(worker) = &self.worker {
             worker.with_engine(pawsh_term::TerminalEngine::scroll_page_up);
             self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
             self.wake_scrollbar(cx);
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
@@ -652,9 +851,29 @@ impl TerminalPaneView {
     }
 
     pub fn scroll_page_down(&mut self, cx: &mut Context<Self>) {
+        if self.worker.is_none() {
+            return;
+        }
+        if self.smooth_scrolling_active() {
+            let page = self.snapshot.size.rows.max(1) as f32;
+            let max_history = self.snapshot.history_size as f32;
+            let (pos_eps, vel_eps) = self.scroll_line_epsilons();
+            if !self.scroll_axis.animating {
+                self.scroll_last_step_at = Some(cx.background_executor().now());
+            }
+            if self
+                .scroll_axis
+                .add_wheel_delta(-page, 0.0, max_history, pos_eps, vel_eps)
+            {
+                self.wake_scrollbar(cx);
+                cx.notify();
+            }
+            return;
+        }
         if let Some(worker) = &self.worker {
             worker.with_engine(pawsh_term::TerminalEngine::scroll_page_down);
             self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
             self.wake_scrollbar(cx);
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
@@ -662,9 +881,31 @@ impl TerminalPaneView {
     }
 
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        if self.worker.is_none() {
+            return;
+        }
+        if self.smooth_scrolling_active() && self.scroll_axis.current > 0.0 {
+            let page = self.snapshot.size.rows.max(1) as f32;
+            let max_history = self.snapshot.history_size as f32;
+            let (pos_eps, vel_eps) = self.scroll_line_epsilons();
+            if self.scroll_axis.current > page * 2.0 {
+                self.scroll_axis.current = (page * 1.5).min(max_history);
+                self.scroll_axis.velocity = 0.0;
+                self.sync_engine_to_scroll_floor(cx);
+            }
+            if !self.scroll_axis.animating {
+                self.scroll_last_step_at = Some(cx.background_executor().now());
+            }
+            self.scroll_axis
+                .set_target(0.0, 0.0, max_history, pos_eps, vel_eps);
+            self.wake_scrollbar(cx);
+            cx.notify();
+            return;
+        }
         if let Some(worker) = &self.worker {
             worker.with_engine(pawsh_term::TerminalEngine::scroll_to_bottom);
             self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
             self.wake_scrollbar(cx);
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
@@ -701,9 +942,13 @@ impl TerminalPaneView {
     }
 
     fn sync_scrollbar_targets(&mut self, cx: &Context<Self>) {
+        let effective_display_offset = self
+            .snapshot
+            .display_offset
+            .max(usize::from(self.scroll_axis.current > 0.001));
         let (alpha, width) = compute_scrollbar_target(
             self.snapshot.history_size,
-            self.snapshot.display_offset,
+            effective_display_offset,
             self.scrollbar_hovered,
             self.scrollbar_dragging,
             self.scrollbar_active,
@@ -752,6 +997,15 @@ impl TerminalPaneView {
         let track_h = (bounds_h - track_pad * 2.0).max(24.0);
         let rel_y = f32::from(window_y) - f32::from(bounds.origin.y) - track_pad;
         let frac = (rel_y / track_h).clamp(0.0, 1.0);
+        if self.smooth_scrolling_active() {
+            let target_pos = (1.0 - frac) * max_offset as f32;
+            self.scroll_axis.snap(target_pos);
+            self.scroll_wake_task = None;
+            self.scroll_last_step_at = None;
+            self.sync_engine_to_scroll_floor(cx);
+            cx.notify();
+            return;
+        }
         let target_offset = ((1.0 - frac) * max_offset as f32).round() as usize;
         let current_offset = self.snapshot.display_offset;
         let delta = target_offset as i32 - current_offset as i32;
@@ -761,6 +1015,7 @@ impl TerminalPaneView {
         if let Some(worker) = &self.worker {
             worker.with_engine(|engine| engine.scroll_lines(delta));
             self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
@@ -869,7 +1124,7 @@ impl TerminalPaneView {
         let bounds = self.bounds_cell.get();
         let local = point(
             window_pos.x - bounds.origin.x,
-            window_pos.y - bounds.origin.y,
+            window_pos.y - bounds.origin.y - px(self.scroll_offset_y()),
         );
         let metrics = self.current_metrics();
         let padding = self.theme.surface_style.terminal_padding;
@@ -932,6 +1187,7 @@ impl TerminalPaneView {
         if let Some(worker) = &self.worker {
             worker.resize(measured);
             self.snapshot = worker.latest_snapshot();
+            self.reconcile_external_snapshot_scroll();
             if let Some(cb) = &self.on_size_changed {
                 cb(self.session_id, measured, cx);
             }
@@ -970,6 +1226,13 @@ impl TerminalPaneView {
             self.scroll_to_scrollbar_y(event.position.y, cx);
             cx.notify();
             return;
+        }
+
+        // Freeze any in-flight smooth wheel coast immediately so text stays steady under selection.
+        if !mouse_reporting && self.scroll_axis.animating {
+            self.scroll_axis.snap(self.scroll_axis.current);
+            self.scroll_wake_task = None;
+            self.scroll_last_step_at = None;
         }
 
         if mouse_reporting {
@@ -1057,6 +1320,16 @@ impl TerminalPaneView {
         let mut changed = false;
         if self.scrollbar_dragging {
             self.scrollbar_dragging = false;
+            if self.smooth_scrolling_active() {
+                let max_history = self.snapshot.history_size as f32;
+                let (pos_eps, vel_eps) = self.scroll_line_epsilons();
+                let rounded = self.scroll_axis.current.round().clamp(0.0, max_history);
+                self.scroll_axis
+                    .set_target(rounded, 0.0, max_history, pos_eps, vel_eps);
+                if self.scroll_axis.animating {
+                    self.scroll_last_step_at = Some(cx.background_executor().now());
+                }
+            }
             self.wake_scrollbar(cx);
             changed = true;
         }
@@ -1090,21 +1363,11 @@ impl TerminalPaneView {
             return;
         }
 
-        let metrics = self.current_metrics();
-        let delta_lines = self.scroll_acc.consume(
-            event.delta,
-            event.touch_phase,
-            metrics.line_height,
-            Instant::now(),
-        );
-        if delta_lines == 0 {
-            return;
-        }
-
         let Some(worker) = self.worker.clone() else {
             return;
         };
         let mode = worker.mode_flags();
+        let metrics = self.current_metrics();
 
         if mode.intersects(
             TerminalModeFlags::MOUSE_REPORT_CLICK
@@ -1112,6 +1375,15 @@ impl TerminalPaneView {
                 | TerminalModeFlags::MOUSE_MOTION,
         ) || mode.contains(TerminalModeFlags::ALT_SCREEN)
         {
+            let delta_lines = self.scroll_acc.consume(
+                event.delta,
+                event.touch_phase,
+                metrics.line_height,
+                Instant::now(),
+            );
+            if delta_lines == 0 {
+                return;
+            }
             let (col, row) = self.local_cell_for_window_pos(event.position);
             let button = if delta_lines > 0 {
                 TermMouseButton::WheelUp
@@ -1132,11 +1404,83 @@ impl TerminalPaneView {
             return;
         }
 
-        worker.with_engine(|engine| engine.scroll_lines(delta_lines));
-        self.snapshot = worker.latest_snapshot();
-        self.wake_scrollbar(cx);
-        self.sync_workbench_overlays_if_changed(cx);
-        cx.notify();
+        if !self.smooth_scrolling_active() {
+            let delta_lines = self.scroll_acc.consume(
+                event.delta,
+                event.touch_phase,
+                metrics.line_height,
+                Instant::now(),
+            );
+            if delta_lines == 0 {
+                return;
+            }
+            worker.with_engine(|engine| engine.scroll_lines(delta_lines));
+            self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
+            self.wake_scrollbar(cx);
+            self.sync_workbench_overlays_if_changed(cx);
+            cx.notify();
+            return;
+        }
+
+        let max_history = self.snapshot.history_size as f32;
+        if max_history <= 0.0 {
+            return;
+        }
+        let (pos_eps, vel_eps) = self.scroll_line_epsilons();
+        let now = cx.background_executor().now();
+
+        match event.delta {
+            ScrollDelta::Lines(_) => {
+                let delta_lines = self.scroll_acc.consume(
+                    event.delta,
+                    event.touch_phase,
+                    metrics.line_height,
+                    Instant::now(),
+                );
+                if delta_lines == 0 {
+                    return;
+                }
+                if !self.scroll_axis.animating {
+                    self.scroll_last_step_at = Some(now);
+                }
+                let active = self.scroll_axis.add_wheel_delta(
+                    delta_lines as f32,
+                    0.0,
+                    max_history,
+                    pos_eps,
+                    vel_eps,
+                );
+                if active {
+                    self.wake_scrollbar(cx);
+                    cx.notify();
+                }
+            }
+            ScrollDelta::Pixels(p) => {
+                let py = f32::from(p.y);
+                if py.abs() <= f32::EPSILON && !matches!(event.touch_phase, TouchPhase::Ended) {
+                    return;
+                }
+                let lh = metrics.line_height.max(12.0);
+                let delta_lines = py / lh;
+                let next = (self.scroll_axis.current + delta_lines).clamp(0.0, max_history);
+                if matches!(event.touch_phase, TouchPhase::Ended) {
+                    self.scroll_axis.snap(next);
+                    self.scroll_axis
+                        .set_target(next.round(), 0.0, max_history, pos_eps, vel_eps);
+                    if self.scroll_axis.animating {
+                        self.scroll_last_step_at = Some(now);
+                    }
+                } else {
+                    self.scroll_axis.snap(next);
+                    self.scroll_wake_task = None;
+                    self.scroll_last_step_at = None;
+                }
+                self.sync_engine_to_scroll_floor(cx);
+                self.wake_scrollbar(cx);
+                cx.notify();
+            }
+        }
     }
 
     fn on_external_paths_hover(
@@ -1241,12 +1585,113 @@ impl TerminalPaneView {
         }
         cx.notify();
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_focused_for_test(&self) -> bool {
+        self.is_focused
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_scroll_suppressed_for_test(&self) -> bool {
+        self.suppress_scroll
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_left_click_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_mouse_down(&MouseDownEvent::default(), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fire_callbacks_for_test(
+        &mut self,
+        size: TerminalSize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(cb) = &self.on_size_changed {
+            cb(self.session_id, size, cx);
+        }
+        if let Some(cb) = &self.on_file_hover {
+            cb(self.pane_id, self.session_id, true, 1, window, cx);
+        }
+        if let Some(cb) = &self.on_overlay_sync {
+            cb(cx);
+        }
+    }
 }
 
 impl Render for TerminalPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font_bundle = self.ensure_font_bundle(window);
         let reduce_motion = cx.reduce_motion();
+        self.reduce_motion = reduce_motion;
+
+        // Advance sub-pixel terminal smooth-scroll axis when animating.
+        let mut defer_overlay_sync = false;
+        if self.scroll_axis.animating {
+            if self.smooth_scrolling_active() {
+                let now = cx.background_executor().now();
+                let dt = self.scroll_last_step_at.map_or(0.0, |prev| {
+                    now.saturating_duration_since(prev).as_secs_f32()
+                });
+                self.scroll_last_step_at = Some(now);
+                let max_history = self.snapshot.history_size as f32;
+                let (pos_eps, vel_eps) = self.scroll_line_epsilons();
+                let still_moving =
+                    self.scroll_axis
+                        .step(dt, &self.motion, 0.0, max_history, pos_eps, vel_eps);
+                defer_overlay_sync |= self.sync_engine_to_scroll_floor_inner();
+                if still_moving {
+                    schedule_frame_wake(&mut self.scroll_wake_task, &self.motion, now, window, cx);
+                } else {
+                    self.scroll_wake_task = None;
+                    self.scroll_last_step_at = None;
+                }
+            } else {
+                let max_history = self.snapshot.history_size as f32;
+                self.scroll_axis
+                    .snap(self.scroll_axis.target.round().clamp(0.0, max_history));
+                self.scroll_wake_task = None;
+                self.scroll_last_step_at = None;
+                defer_overlay_sync |= self.sync_engine_to_scroll_floor_inner();
+            }
+        }
+
+        let frac_lines = if self.in_alt_screen() || self.snapshot.history_size == 0 {
+            0.0
+        } else {
+            (self.scroll_axis.current - self.snapshot.display_offset as f32).clamp(0.0, 1.0)
+        };
+        let overscan_top_row = if frac_lines > 0.001 {
+            self.ensure_overscan_top_row()
+        } else {
+            None
+        };
+        let scroll_offset_y = if overscan_top_row.is_some() {
+            frac_lines * font_bundle.metrics.line_height
+        } else {
+            0.0
+        };
+        let scroll_pos_lines = if self.in_alt_screen() || self.snapshot.history_size == 0 {
+            0.0
+        } else {
+            self.scroll_axis.current
+        };
+
+        if self.last_blocks_fp != 0 && (scroll_offset_y - self.last_overlay_scroll_y).abs() > 0.05 {
+            self.last_overlay_scroll_y = scroll_offset_y;
+            defer_overlay_sync = true;
+        }
+        if defer_overlay_sync && let Some(cb) = self.on_overlay_sync.clone() {
+            window.defer(cx, move |_, cx| {
+                cb(cx);
+            });
+        }
+
         let blink_style = self.effective_blink_style(reduce_motion);
         let cursor_alpha = blink_style.opacity_at(
             self.cursor_phase_start.elapsed().as_secs_f32(),
@@ -1284,15 +1729,19 @@ impl Render for TerminalPaneView {
 
         let scrollbar_right_inset = self.scrollbar_right_inset();
 
+        let effective_display_offset = self
+            .snapshot
+            .display_offset
+            .max(usize::from(scroll_pos_lines > 0.001));
         let (scrollbar_alpha, scrollbar_width) =
-            if self.snapshot.history_size == 0 && self.snapshot.display_offset == 0 {
+            if self.snapshot.history_size == 0 && effective_display_offset == 0 {
                 (0.0, 4.0)
             } else if !self.motion.should_animate_control() || reduce_motion {
                 (1.0, 5.0)
             } else {
                 let (target_alpha, target_width) = compute_scrollbar_target(
                     self.snapshot.history_size,
-                    self.snapshot.display_offset,
+                    effective_display_offset,
                     self.scrollbar_hovered,
                     self.scrollbar_dragging,
                     self.scrollbar_active,
@@ -1314,8 +1763,10 @@ impl Render for TerminalPaneView {
                     .clamp(3.0, 9.0);
                 (alpha, width)
             };
-        let scrollbar_emphasized =
-            self.scrollbar_hovered || self.scrollbar_dragging || self.snapshot.display_offset > 0;
+        let scrollbar_emphasized = self.scrollbar_hovered
+            || self.scrollbar_dragging
+            || self.snapshot.display_offset > 0
+            || scroll_pos_lines > 0.001;
 
         let on_selection_end: Option<SelectionEndCallback> =
             (self.dragging_selection || self.scrollbar_dragging).then(|| {
@@ -1349,6 +1800,9 @@ impl Render for TerminalPaneView {
         .scrollbar_opacity(scrollbar_alpha)
         .scrollbar_width(scrollbar_width)
         .scrollbar_emphasized(scrollbar_emphasized)
+        .scroll_offset_y(scroll_offset_y)
+        .scroll_pos_lines(scroll_pos_lines)
+        .overscan_top_row(overscan_top_row)
         .on_selection_end(on_selection_end)
         .on_resize(move |measured| {
             let weak = weak.clone();
@@ -1591,6 +2045,39 @@ mod overlay_sync_tests {
         assert_eq!(
             compute_scrollbar_target(200, 0, true, false, false, &balanced, true),
             (1.0, 5.0)
+        );
+    }
+
+    #[test]
+    fn smooth_scroll_line_offset_and_hit_test_math_match_policy() {
+        // Balanced / Ultra allow smooth scrolling; Low-End / Minimal / Off do not.
+        assert!(MotionPolicy::ultra().allows_smooth_scrolling());
+        assert!(MotionPolicy::balanced().allows_smooth_scrolling());
+        assert!(!MotionPolicy::low_end().allows_smooth_scrolling());
+        assert!(!MotionPolicy::minimal().allows_smooth_scrolling());
+        assert!(!MotionPolicy::instant().allows_smooth_scrolling());
+
+        // Sub-pixel pixel_to_cell inverse: when scrolled by +9px (half of 18px line height),
+        // subtracting scroll_offset_y maps the shifted row back to row 0.
+        let metrics = CellMetrics {
+            cell_width: 9.0,
+            line_height: 18.0,
+            font_size: 14.0,
+        };
+        let padding = 6.0;
+        let scroll_offset_y = 9.0;
+        let local_on_row0 = point(px(padding + 2.0), px(padding + scroll_offset_y + 2.0));
+        let adjusted = point(local_on_row0.x, local_on_row0.y - px(scroll_offset_y));
+        assert_eq!(pixel_to_cell(adjusted, metrics, padding, 80, 24), (0, 0));
+
+        let local_on_row1 = point(
+            px(padding + 10.0),
+            px(padding + scroll_offset_y + metrics.line_height + 2.0),
+        );
+        let adjusted_row1 = point(local_on_row1.x, local_on_row1.y - px(scroll_offset_y));
+        assert_eq!(
+            pixel_to_cell(adjusted_row1, metrics, padding, 80, 24),
+            (1, 1)
         );
     }
 }

@@ -57,20 +57,18 @@ pub fn is_pua_or_icon_glyph(ch: char) -> bool {
     )
 }
 
-/// Computes the inclusive selected column range `(start_col, end_col)` for visible `row`
-/// in **O(1)** time, eliminating per-cell selection boundary checks across the grid.
+/// Computes the inclusive selected column range `(start_col, end_col)` for logical grid `line`
+/// in **O(1)** time (negative lines sit in scrollback above the live screen).
 #[inline]
-pub fn selection_cols_for_row(
+pub fn selection_cols_for_line(
     selection: Option<TerminalSelection>,
-    display_offset: usize,
-    row: usize,
+    line: i32,
     cols: usize,
 ) -> Option<(u16, u16)> {
     let sel = selection?;
     if cols == 0 {
         return None;
     }
-    let line = row as i32 - display_offset as i32;
     let (start, end) = sel.ordered();
     if line < start.line || line > end.line {
         return None;
@@ -95,6 +93,18 @@ pub fn selection_cols_for_row(
         }
         Some((c0 as u16, c1 as u16))
     }
+}
+
+/// Computes the inclusive selected column range `(start_col, end_col)` for visible `row`
+/// in **O(1)** time, eliminating per-cell selection boundary checks across the grid.
+#[inline]
+pub fn selection_cols_for_row(
+    selection: Option<TerminalSelection>,
+    display_offset: usize,
+    row: usize,
+    cols: usize,
+) -> Option<(u16, u16)> {
+    selection_cols_for_line(selection, row as i32 - display_offset as i32, cols)
 }
 
 /// Point-wise selection test retained for unit test clarity and compatibility.
@@ -689,6 +699,78 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         }
 
         stats
+    }
+
+    /// Prepares a single overscan scrollback row sitting immediately above `rows[0]`
+    /// (`line = -(display_offset as i32) - 1`), sharing `self.shaped_row_lru` so when
+    /// it crosses into `rows[0]` on the next whole-line boundary it hits the LRU in O(1).
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_overscan_row<S: RowTextShaper<TLine>>(
+        &mut self,
+        row: &TerminalRow,
+        snapshot: &TerminalSnapshot,
+        theme: &ResolvedTheme,
+        fonts: &[gpui::Font; 4],
+        font_gen: u64,
+        bold_as_bright: bool,
+        allow_tier1: bool,
+        highlighter: Option<&dyn RowHighlighter>,
+        shaper: &mut S,
+    ) -> Arc<CachedRowVisual<TLine>> {
+        let active_highlighter = highlighter.filter(|h| h.is_enabled());
+        let highlight_gen = active_highlighter.map_or(0, |h| h.revision().max(1));
+        let cols = snapshot.size.cols as usize;
+        let overscan_line = -(snapshot.display_offset as i32) - 1;
+        let sel_range = selection_cols_for_line(snapshot.selection, overscan_line, cols);
+
+        if row.last_visible_col.is_none()
+            && !row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG)
+            && sel_range.is_none()
+        {
+            return Arc::clone(&self.blank_row);
+        }
+
+        let content_key = RowContentKey {
+            content_hash: row.content_hash,
+            last_visible_col: row.last_visible_col,
+            row_flags: row.row_flags.bits(),
+            cols: row.cells.len().min(u16::MAX as usize) as u16,
+            sel_range,
+            theme_gen: theme.theme_gen,
+            font_gen,
+            highlight_gen,
+            bold_as_bright,
+            allow_tier1,
+        };
+
+        if let Some(cached) = self.shaped_row_lru.get(&content_key).cloned() {
+            return cached;
+        }
+
+        let mut stats = FramePrepStats::default();
+        let visual = if allow_tier1 && row.row_flags.contains(RowFlags::ASCII_ONLY) {
+            Arc::new(self.build_tier1_ascii_row(
+                row,
+                sel_range,
+                theme,
+                bold_as_bright,
+                active_highlighter,
+            ))
+        } else {
+            Arc::new(self.build_tier2_shaped_row(
+                row,
+                sel_range,
+                theme,
+                fonts,
+                font_gen,
+                bold_as_bright,
+                active_highlighter,
+                shaper,
+                &mut stats,
+            ))
+        };
+        self.shaped_row_lru.put(content_key, Arc::clone(&visual));
+        visual
     }
 
     /// Evaluates `highlighter` into `self.scratch_hl_spans` for an ASCII Tier 1 row using
