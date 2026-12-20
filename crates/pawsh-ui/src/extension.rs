@@ -4,17 +4,20 @@
 
 use crate::motion::MotionPolicy;
 use crate::theme_runtime::ResolvedTheme;
-use gpui::{Action, AnyElement, App, Keystroke, Pixels, Size, Window};
+use gpui::{Action, AnyElement, App, Bounds, Keystroke, Pixels, Size, Window};
 use pawsh_config::TerminalSettings;
 use pawsh_core::{
-    ConnectionState, LayoutNode, PaneId, PluginId, SessionId, SessionTarget, SurfaceStyle, TabId,
-    TerminalSize, ThemePalette,
+    CommandBlockVisualSpan, ConnectionState, EnvironmentVisualStyle, I18nSnapshot, LayoutNode,
+    PaneId, PluginId, RgbColor, RowHighlighter, SessionId, SessionTarget, SurfaceStyle, TabId,
+    TerminalSize, ThemePalette, ThemeTone, WindowId,
 };
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    PluginDescriptor, QuickConnectProvider, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    PluginDescriptor, QuickConnectProvider, ServiceRegistry, SettingsTabDescriptor, StatusAlign,
+    TerminalBarDock, TitlebarSlot,
 };
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -75,21 +78,60 @@ pub struct ActiveSessionSummary {
     pub is_active: bool,
 }
 
-/// Output returned by a sidebar plugin panel (includes animating flag so Core defers PTY resize).
+/// Output returned by a sidebar or right-drawer plugin panel (includes animating flag so Core
+/// defers PTY resize).
 pub struct SidebarRenderOutput {
     pub element: AnyElement,
     pub is_animating: bool,
 }
 
+/// Cursor geometry & command-line snapshot for the currently focused terminal pane
+/// (consumed by cursor-anchored popups such as `pawsh.intellisense`).
+#[derive(Clone, Debug)]
+pub struct ActiveCursorContext {
+    pub pane_id: PaneId,
+    pub session_id: SessionId,
+    pub pane_bounds: Bounds<Pixels>,
+    pub cursor_rect: Bounds<Pixels>,
+    pub line_before_cursor: String,
+    pub cwd: Option<Arc<str>>,
+    pub in_alt_screen: bool,
+}
+
+/// Per-pane geometry & state passed into [`UiPlugin::render_pane_overlay`]
+/// (consumed by `pawsh.command_blocks`, `pawsh.intellisense`, `pawsh.scp`,
+/// `pawsh.env_isolation`, and subtle reconnect/notice badges).
+#[derive(Clone, Debug)]
+pub struct PaneOverlayContext<'a> {
+    pub pane_id: PaneId,
+    pub session_id: SessionId,
+    pub target: &'a SessionTarget,
+    pub pane_bounds: Bounds<Pixels>,
+    pub cursor_rect: Bounds<Pixels>,
+    pub cell_width: f32,
+    pub line_height: f32,
+    pub padding: f32,
+    pub visible_blocks: &'a [CommandBlockVisualSpan],
+    pub is_focused: bool,
+    pub is_file_drag_over: bool,
+    pub active_env_style: Option<&'a EnvironmentVisualStyle>,
+}
+
 /// Read-only view of workspace state passed into UI plugin render & input hooks.
 pub struct WorkspaceRenderView<'a> {
+    pub window_id: WindowId,
     pub theme: &'a Arc<ResolvedTheme>,
     pub motion: &'a MotionPolicy,
+    pub i18n: &'a Arc<I18nSnapshot>,
+    pub system_tone: ThemeTone,
+    pub system_accent: Option<RgbColor>,
     pub terminal_settings: &'a TerminalSettings,
     pub tabs: &'a [TabSummary],
     pub active_tab: TabId,
     pub active_pane: Option<PaneId>,
     pub active_session: Option<&'a SessionSummary>,
+    pub active_cursor: Option<&'a ActiveCursorContext>,
+    pub active_env_style: Option<&'a EnvironmentVisualStyle>,
     pub all_sessions: &'a [ActiveSessionSummary],
     pub zoomed_pane: Option<PaneId>,
     pub font_zoom_percent: Option<u16>,
@@ -104,6 +146,21 @@ pub struct WorkspaceRenderView<'a> {
     pub commands: &'a CommandRegistry,
     pub quick_connect: &'a [Arc<dyn QuickConnectProvider>],
     pub plugin_descriptors: &'a [PluginDescriptor],
+    pub services: &'a ServiceRegistry,
+}
+
+impl WorkspaceRenderView<'_> {
+    /// Lock-free translation lookup against the frame's [`I18nSnapshot`].
+    #[inline]
+    pub fn t<'b>(&'b self, key: &'b str) -> Cow<'b, str> {
+        self.i18n.t(key)
+    }
+
+    /// Lock-free formatted translation lookup against the frame's [`I18nSnapshot`].
+    #[inline]
+    pub fn t_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.t_args(key, args)
+    }
 }
 
 /// Complete GPUI 0.3 UI plugin trait covering all visual & interactive extension points.
@@ -288,11 +345,86 @@ pub trait UiPlugin: 'static {
         None
     }
 
+    /// Tone-aware theme palette hook for follow-system theme providers.
+    /// Defaults to [`Self::provide_theme_palette`].
+    fn provide_theme_palette_for_tone(&self, _system_tone: ThemeTone) -> Option<ThemePalette> {
+        self.provide_theme_palette()
+    }
+
+    /// Tone- and accent-aware theme palette hook for follow-system theme providers.
+    /// Defaults to [`Self::provide_theme_palette_for_tone`].
+    fn provide_theme_palette_for_appearance(
+        &self,
+        system_tone: ThemeTone,
+        _system_accent: Option<RgbColor>,
+    ) -> Option<ThemePalette> {
+        self.provide_theme_palette_for_tone(system_tone)
+    }
+
     fn decorate_surface(&self, _style: &mut SurfaceStyle) {}
 
     fn apply_window_surface(&self, _window: &mut Window, _is_light: bool) {}
 
     fn provide_motion_policy(&self) -> Option<MotionPolicy> {
+        None
+    }
+
+    // --- Wave 2 Extended Visual & Render-Pipeline Contribution Points ---
+
+    /// Top or bottom workspace accessory bar (requires `PluginCapabilities::TERMINAL_BAR_UI`;
+    /// e.g. `pawsh.telemetry`, `pawsh.broadcast`).
+    fn render_terminal_bar(
+        &self,
+        _dock: TerminalBarDock,
+        _view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
+    /// Per-pane floating overlay layer (requires `PluginCapabilities::PANE_OVERLAY_UI`;
+    /// e.g. command block gutter, IntelliSense popup, SCP drop zone, environment watermark).
+    fn render_pane_overlay(
+        &self,
+        _ctx: &PaneOverlayContext<'_>,
+        _view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
+    /// Right-docked collapsible workspace drawer (requires `PluginCapabilities::WORKSPACE_VIEW`;
+    /// e.g. session-bound SFTP panel).
+    fn render_right_drawer(
+        &mut self,
+        _view: &WorkspaceRenderView<'_>,
+        _window: &Window,
+        _sink: &HostActionSink,
+    ) -> Option<SidebarRenderOutput> {
+        None
+    }
+
+    /// Full-tab or standalone-window workspace view (requires `PluginCapabilities::WORKSPACE_VIEW`;
+    /// e.g. SSH Tunnels, standalone SFTP).
+    fn render_workspace_view(
+        &self,
+        _view_id: &str,
+        _bound_session: Option<SessionId>,
+        _view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        None
+    }
+
+    /// High-performance output row highlighter (requires `PluginCapabilities::ROW_HIGHLIGHTER`;
+    /// queried ONLY on change / refresh, never per frame).
+    fn provide_row_highlighter(&self) -> Option<Arc<dyn RowHighlighter>> {
+        None
+    }
+
+    /// Visual environment isolation style resolver for a session target (requires
+    /// `PluginCapabilities::ENV_ISOLATION`; Prod/Staging/Dev/custom).
+    fn resolve_environment_style(&self, _target: &SessionTarget) -> Option<EnvironmentVisualStyle> {
         None
     }
 }
@@ -326,6 +458,11 @@ pub struct UiExtensionRegistry {
     active_theme: Vec<usize>,
     active_surface: Vec<usize>,
     active_motion: Vec<usize>,
+    active_terminal_bars: Vec<usize>,
+    active_pane_overlays: Vec<usize>,
+    active_workspace_views: Vec<usize>,
+    active_highlighters: Vec<usize>,
+    active_env_isolation: Vec<usize>,
     cached_settings_tabs: Vec<SettingsTabDescriptor>,
 }
 
@@ -413,6 +550,26 @@ impl UiExtensionRegistry {
         !self.active_bottom_bar.is_empty()
     }
 
+    pub fn has_terminal_bars(&self) -> bool {
+        !self.active_terminal_bars.is_empty()
+    }
+
+    pub fn has_pane_overlays(&self) -> bool {
+        !self.active_pane_overlays.is_empty()
+    }
+
+    pub fn has_workspace_views(&self) -> bool {
+        !self.active_workspace_views.is_empty()
+    }
+
+    pub fn has_row_highlighter(&self) -> bool {
+        !self.active_highlighters.is_empty()
+    }
+
+    pub fn has_env_isolation(&self) -> bool {
+        !self.active_env_isolation.is_empty()
+    }
+
     pub fn handle_message(
         &mut self,
         id: &PluginId,
@@ -485,6 +642,23 @@ impl UiExtensionRegistry {
         None
     }
 
+    pub fn handle_key_down_for_plugin(
+        &mut self,
+        plugin_id: &PluginId,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        let &idx = self.index_by_id.get(plugin_id)?;
+        if !self.slots[idx].active {
+            return None;
+        }
+        self.slots[idx]
+            .plugin
+            .handle_key_down(keystroke, view, window, cx)
+    }
+
     pub fn handle_paste(
         &mut self,
         text: &str,
@@ -499,6 +673,19 @@ impl UiExtensionRegistry {
             }
         }
         None
+    }
+
+    pub fn handle_paste_for_plugin(
+        &mut self,
+        plugin_id: &PluginId,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        let &idx = self.index_by_id.get(plugin_id)?;
+        if !self.slots[idx].active {
+            return None;
+        }
+        self.slots[idx].plugin.handle_paste(text, view)
     }
 
     pub fn render_titlebar_slot(
@@ -630,6 +817,17 @@ impl UiExtensionRegistry {
         &self.cached_settings_tabs
     }
 
+    /// Re-queries [`UiPlugin::settings_tabs`] across active settings plugins (e.g. after live
+    /// locale switching so translated tab labels update immediately).
+    pub fn refresh_settings_tabs(&mut self) {
+        self.cached_settings_tabs.clear();
+        for &idx in &self.active_settings {
+            self.cached_settings_tabs
+                .extend(self.slots[idx].plugin.settings_tabs());
+        }
+        self.cached_settings_tabs.sort_by_key(|t| t.priority);
+    }
+
     pub fn render_settings_tab(
         &self,
         tab_id: &str,
@@ -647,17 +845,199 @@ impl UiExtensionRegistry {
         None
     }
 
+    /// Renders top or bottom terminal accessory bars from active `TERMINAL_BAR_UI` plugins.
+    pub fn render_terminal_bar(
+        &self,
+        dock: TerminalBarDock,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if self.active_terminal_bars.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for &idx in &self.active_terminal_bars {
+            out.extend(
+                self.slots[idx]
+                    .plugin
+                    .render_terminal_bar(dock, view, sink),
+            );
+        }
+        out
+    }
+
+    /// Renders per-pane floating overlays from active `PANE_OVERLAY_UI` plugins.
+    pub fn render_pane_overlay(
+        &self,
+        ctx: &PaneOverlayContext<'_>,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if self.active_pane_overlays.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for &idx in &self.active_pane_overlays {
+            out.extend(
+                self.slots[idx]
+                    .plugin
+                    .render_pane_overlay(ctx, view, sink),
+            );
+        }
+        out
+    }
+
+    /// Renders the first active right-docked workspace drawer from active `WORKSPACE_VIEW` plugins.
+    pub fn render_right_drawer(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> Option<SidebarRenderOutput> {
+        if self.active_workspace_views.is_empty() {
+            return None;
+        }
+        for &idx in &self.active_workspace_views {
+            if let Some(drawer) = self.slots[idx]
+                .plugin
+                .render_right_drawer(view, window, sink)
+            {
+                return Some(drawer);
+            }
+        }
+        None
+    }
+
+    /// Renders all active right-docked workspace drawers from active `WORKSPACE_VIEW` plugins.
+    pub fn render_right_drawers(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> Vec<SidebarRenderOutput> {
+        if self.active_workspace_views.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for &idx in &self.active_workspace_views {
+            if let Some(drawer) = self.slots[idx]
+                .plugin
+                .render_right_drawer(view, window, sink)
+            {
+                out.push(drawer);
+            }
+        }
+        out
+    }
+
+    /// Renders a plugin-contributed workspace tab/window view across active `WORKSPACE_VIEW` plugins.
+    pub fn render_workspace_view(
+        &self,
+        view_id: &str,
+        bound_session: Option<SessionId>,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if self.active_workspace_views.is_empty() {
+            return None;
+        }
+        for &idx in &self.active_workspace_views {
+            if let Some(el) = self.slots[idx].plugin.render_workspace_view(
+                view_id,
+                bound_session,
+                view,
+                sink,
+            ) {
+                return Some(el);
+            }
+        }
+        None
+    }
+
+    /// Renders a workspace view owned by a specific active `plugin_id` (O(1) slot lookup).
+    pub fn render_workspace_view_for_plugin(
+        &self,
+        plugin_id: &PluginId,
+        view_id: &str,
+        bound_session: Option<SessionId>,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        let &idx = self.index_by_id.get(plugin_id)?;
+        let slot = &self.slots[idx];
+        if !slot.active || !slot.caps.contains(PluginCapabilities::WORKSPACE_VIEW) {
+            return None;
+        }
+        slot.plugin
+            .render_workspace_view(view_id, bound_session, view, sink)
+    }
+
+    /// Resolves the active output [`RowHighlighter`] from active `ROW_HIGHLIGHTER` plugins
+    /// (`None` when disabled -> zero per-frame terminal render overhead).
+    pub fn provide_row_highlighter(&self) -> Option<Arc<dyn RowHighlighter>> {
+        if self.active_highlighters.is_empty() {
+            return None;
+        }
+        self.active_highlighters
+            .iter()
+            .find_map(|&idx| self.slots[idx].plugin.provide_row_highlighter())
+    }
+
+    /// Resolves the [`EnvironmentVisualStyle`] for `target` from active `ENV_ISOLATION` plugins.
+    pub fn resolve_environment_style(
+        &self,
+        target: &SessionTarget,
+    ) -> Option<EnvironmentVisualStyle> {
+        if self.active_env_isolation.is_empty() {
+            return None;
+        }
+        self.active_env_isolation
+            .iter()
+            .find_map(|&idx| self.slots[idx].plugin.resolve_environment_style(target))
+    }
+
     /// Computes the active [`ResolvedTheme`] from active theme/surface plugins (or returns Core's
     /// zero-cost static default when neither plugin is active).
     pub fn resolve_appearance(&self) -> Arc<ResolvedTheme> {
-        if self.active_theme.is_empty() && self.active_surface.is_empty() {
-            return ResolvedTheme::core_default();
+        self.resolve_appearance_for_tone(ThemeTone::Dark)
+    }
+
+    /// Computes the active [`ResolvedTheme`] using OS `system_tone` for follow-system theme
+    /// providers and Core's light/dark fallback when `pawsh.themes` is disabled.
+    pub fn resolve_appearance_for_tone(&self, system_tone: ThemeTone) -> Arc<ResolvedTheme> {
+        self.resolve_appearance_for(system_tone, None)
+    }
+
+    /// Computes the active [`ResolvedTheme`] using OS `system_tone` and optional `system_accent`
+    /// for follow-system theme providers, falling back to Core's light/dark palette when
+    /// `pawsh.themes` is disabled.
+    pub fn resolve_appearance_for(
+        &self,
+        system_tone: ThemeTone,
+        system_accent: Option<RgbColor>,
+    ) -> Arc<ResolvedTheme> {
+        if self.active_theme.is_empty() && self.active_surface.is_empty() && system_accent.is_none()
+        {
+            return ResolvedTheme::core_default_for_tone(system_tone);
         }
         let palette = self
             .active_theme
             .iter()
-            .find_map(|&idx| self.slots[idx].plugin.provide_theme_palette())
-            .unwrap_or_else(ThemePalette::core_default);
+            .find_map(|&idx| {
+                self.slots[idx]
+                    .plugin
+                    .provide_theme_palette_for_appearance(system_tone, system_accent)
+            })
+            .unwrap_or_else(|| {
+                let base = match system_tone {
+                    ThemeTone::Dark => ThemePalette::core_default(),
+                    ThemeTone::Light => ThemePalette::core_light_default(),
+                };
+                match system_accent {
+                    Some(accent) => base.with_accent(accent),
+                    None => base,
+                }
+            });
         let mut surface = SurfaceStyle::core_opaque();
         for &idx in &self.active_surface {
             self.slots[idx].plugin.decorate_surface(&mut surface);
@@ -698,6 +1078,11 @@ impl UiExtensionRegistry {
         self.active_theme.clear();
         self.active_surface.clear();
         self.active_motion.clear();
+        self.active_terminal_bars.clear();
+        self.active_pane_overlays.clear();
+        self.active_workspace_views.clear();
+        self.active_highlighters.clear();
+        self.active_env_isolation.clear();
         self.cached_settings_tabs.clear();
 
         let mut active_sorted: Vec<(i32, usize)> = self
@@ -744,7 +1129,283 @@ impl UiExtensionRegistry {
             if caps.contains(PluginCapabilities::MOTION_EFFECTS) {
                 self.active_motion.push(idx);
             }
+            if caps.contains(PluginCapabilities::TERMINAL_BAR_UI) {
+                self.active_terminal_bars.push(idx);
+            }
+            if caps.contains(PluginCapabilities::PANE_OVERLAY_UI) {
+                self.active_pane_overlays.push(idx);
+            }
+            if caps.contains(PluginCapabilities::WORKSPACE_VIEW) {
+                self.active_workspace_views.push(idx);
+            }
+            if caps.contains(PluginCapabilities::ROW_HIGHLIGHTER) {
+                self.active_highlighters.push(idx);
+            }
+            if caps.contains(PluginCapabilities::ENV_ISOLATION) {
+                self.active_env_isolation.push(idx);
+            }
         }
         self.cached_settings_tabs.sort_by_key(|t| t.priority);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::HighlightSpan;
+
+    struct DummyHighlighter(u64);
+
+    impl RowHighlighter for DummyHighlighter {
+        fn revision(&self) -> u64 {
+            self.0
+        }
+
+        fn is_enabled(&self) -> bool {
+            true
+        }
+
+        fn highlight_row(
+            &self,
+            _row_text: &str,
+            _col_map: Option<&[u16]>,
+            _out: &mut Vec<HighlightSpan>,
+        ) {
+        }
+    }
+
+    struct MockUiPlugin {
+        id: &'static str,
+        caps: PluginCapabilities,
+        priority: i32,
+        hl_rev: Option<u64>,
+        env_style: Option<EnvironmentVisualStyle>,
+        follow_system: bool,
+    }
+
+    impl UiPlugin for MockUiPlugin {
+        fn id(&self) -> PluginId {
+            PluginId::from(self.id)
+        }
+
+        fn capabilities(&self) -> PluginCapabilities {
+            self.caps
+        }
+
+        fn priority(&self) -> i32 {
+            self.priority
+        }
+
+        fn provide_theme_palette_for_tone(&self, system_tone: ThemeTone) -> Option<ThemePalette> {
+            if !self.follow_system {
+                return None;
+            }
+            Some(match system_tone {
+                ThemeTone::Light => ThemePalette::core_light_default(),
+                ThemeTone::Dark => ThemePalette::core_default(),
+            })
+        }
+
+        fn provide_row_highlighter(&self) -> Option<Arc<dyn RowHighlighter>> {
+            self.hl_rev
+                .map(|rev| Arc::new(DummyHighlighter(rev)) as Arc<dyn RowHighlighter>)
+        }
+
+        fn resolve_environment_style(
+            &self,
+            target: &SessionTarget,
+        ) -> Option<EnvironmentVisualStyle> {
+            if target.env_tag.as_deref() == Some("prod") {
+                self.env_style.clone()
+            } else {
+                None
+            }
+        }
+    }
+
+    fn activate_slot_for_test(reg: &mut UiExtensionRegistry, id: &str) {
+        let pid = PluginId::from(id);
+        let idx = reg.index_by_id[&pid];
+        reg.slots[idx].active = true;
+        reg.rebuild_indices();
+    }
+
+    fn deactivate_slot_for_test(reg: &mut UiExtensionRegistry, id: &str) {
+        let pid = PluginId::from(id);
+        let idx = reg.index_by_id[&pid];
+        reg.slots[idx].active = false;
+        reg.rebuild_indices();
+    }
+
+    #[test]
+    fn registry_indexes_new_capabilities_active_only_and_priority_sorted() {
+        let mut reg = UiExtensionRegistry::new();
+
+        // Register plugins covering all new Wave 2 capabilities (initially inactive).
+        reg.register(Box::new(MockUiPlugin {
+            id: "test.hl_low",
+            caps: PluginCapabilities::ROW_HIGHLIGHTER,
+            priority: 200,
+            hl_rev: Some(2),
+            env_style: None,
+            follow_system: false,
+        }));
+        reg.register(Box::new(MockUiPlugin {
+            id: "test.hl_high",
+            caps: PluginCapabilities::ROW_HIGHLIGHTER,
+            priority: 50,
+            hl_rev: Some(1),
+            env_style: None,
+            follow_system: false,
+        }));
+        reg.register(Box::new(MockUiPlugin {
+            id: "test.env",
+            caps: PluginCapabilities::ENV_ISOLATION | PluginCapabilities::PANE_OVERLAY_UI,
+            priority: 100,
+            hl_rev: None,
+            env_style: EnvironmentVisualStyle::preset("prod"),
+            follow_system: false,
+        }));
+        reg.register(Box::new(MockUiPlugin {
+            id: "test.bar_and_view",
+            caps: PluginCapabilities::TERMINAL_BAR_UI | PluginCapabilities::WORKSPACE_VIEW,
+            priority: 100,
+            hl_rev: None,
+            env_style: None,
+            follow_system: false,
+        }));
+
+        let prod_target =
+            SessionTarget::local(&pawsh_core::LocalShellConfig::default()).with_env_tag("prod");
+        let dev_target =
+            SessionTarget::local(&pawsh_core::LocalShellConfig::default()).with_env_tag("dev");
+
+        // Inactive plugins incur zero active dispatch
+        assert!(!reg.has_terminal_bars());
+        assert!(!reg.has_pane_overlays());
+        assert!(!reg.has_workspace_views());
+        assert!(!reg.has_row_highlighter());
+        assert!(!reg.has_env_isolation());
+        assert!(reg.provide_row_highlighter().is_none());
+        assert!(reg.resolve_environment_style(&prod_target).is_none());
+
+        // Activate low-priority highlighter first, then high-priority highlighter
+        activate_slot_for_test(&mut reg, "test.hl_low");
+        assert!(reg.has_row_highlighter());
+        assert_eq!(reg.provide_row_highlighter().unwrap().revision(), 2);
+
+        activate_slot_for_test(&mut reg, "test.hl_high");
+        // Lower numeric priority (50) wins over 200
+        assert_eq!(reg.provide_row_highlighter().unwrap().revision(), 1);
+
+        // Activate env isolation + terminal bar / workspace view
+        activate_slot_for_test(&mut reg, "test.env");
+        activate_slot_for_test(&mut reg, "test.bar_and_view");
+        assert!(reg.has_terminal_bars());
+        assert!(reg.has_pane_overlays());
+        assert!(reg.has_workspace_views());
+        assert!(reg.has_env_isolation());
+        assert_eq!(
+            reg.resolve_environment_style(&prod_target)
+                .unwrap()
+                .label,
+            "PRODUCTION"
+        );
+        assert!(reg.resolve_environment_style(&dev_target).is_none());
+
+        // Deactivate restores zero-cost empty indices
+        deactivate_slot_for_test(&mut reg, "test.hl_high");
+        deactivate_slot_for_test(&mut reg, "test.hl_low");
+        deactivate_slot_for_test(&mut reg, "test.env");
+        deactivate_slot_for_test(&mut reg, "test.bar_and_view");
+        assert!(!reg.has_terminal_bars());
+        assert!(!reg.has_pane_overlays());
+        assert!(!reg.has_workspace_views());
+        assert!(!reg.has_row_highlighter());
+        assert!(!reg.has_env_isolation());
+        assert!(reg.provide_row_highlighter().is_none());
+        assert!(reg.resolve_environment_style(&prod_target).is_none());
+    }
+
+    #[test]
+    fn resolve_appearance_for_tone_falls_back_in_core_only_and_delegates_to_theme_plugin() {
+        let mut reg = UiExtensionRegistry::new();
+
+        // Core-only mode returns cached Core dark/light defaults
+        let core_dark = reg.resolve_appearance_for_tone(ThemeTone::Dark);
+        let core_light = reg.resolve_appearance_for_tone(ThemeTone::Light);
+        assert!(Arc::ptr_eq(&core_dark, &ResolvedTheme::core_default()));
+        assert!(Arc::ptr_eq(&core_light, &ResolvedTheme::core_light_default()));
+        assert!(!core_dark.palette.is_light);
+        assert!(core_light.palette.is_light);
+
+        // Active follow-system theme plugin receives system_tone
+        reg.register(Box::new(MockUiPlugin {
+            id: "test.themes",
+            caps: PluginCapabilities::THEME_PROVIDER,
+            priority: 100,
+            hl_rev: None,
+            env_style: None,
+            follow_system: true,
+        }));
+        activate_slot_for_test(&mut reg, "test.themes");
+
+        let themed_light = reg.resolve_appearance_for_tone(ThemeTone::Light);
+        let themed_dark = reg.resolve_appearance_for_tone(ThemeTone::Dark);
+        assert!(themed_light.palette.is_light);
+        assert!(!themed_dark.palette.is_light);
+    }
+
+    #[test]
+    fn resolve_appearance_for_passes_system_accent_to_plugins_and_core_fallback() {
+        struct AccentAwareThemePlugin;
+
+        impl UiPlugin for AccentAwareThemePlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from("test.accent_themes")
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::THEME_PROVIDER
+            }
+
+            fn provide_theme_palette_for_appearance(
+                &self,
+                system_tone: ThemeTone,
+                system_accent: Option<RgbColor>,
+            ) -> Option<ThemePalette> {
+                let base = match system_tone {
+                    ThemeTone::Dark => ThemePalette::core_default(),
+                    ThemeTone::Light => ThemePalette::core_light_default(),
+                };
+                Some(match system_accent {
+                    Some(accent) => base.with_accent(accent),
+                    None => base,
+                })
+            }
+        }
+
+        let accent = RgbColor::from_u32(0xFF2D55);
+
+        // Core-only mode adapts and applies `system_accent` when provided
+        let mut reg = UiExtensionRegistry::new();
+        let core_accented = reg.resolve_appearance_for(ThemeTone::Dark, Some(accent));
+        assert_eq!(core_accented.palette.colors.accent, accent);
+
+        // Active theme plugin receives `(system_tone, system_accent)` via `provide_theme_palette_for_appearance`
+        reg.register(Box::new(AccentAwareThemePlugin));
+        activate_slot_for_test(&mut reg, "test.accent_themes");
+
+        let bright_yellow = RgbColor::from_u32(0xFFCC00);
+        let light_resolved = reg.resolve_appearance_for(ThemeTone::Light, Some(bright_yellow));
+        assert!(light_resolved.palette.is_light);
+        assert!(
+            light_resolved.palette.colors.accent.relative_luminance()
+                <= pawsh_core::LIGHT_ACCENT_LUMINANCE_CEILING
+        );
+
+        let dark_resolved = reg.resolve_appearance_for(ThemeTone::Dark, Some(accent));
+        assert!(!dark_resolved.palette.is_light);
+        assert_eq!(dark_resolved.palette.colors.accent, accent);
     }
 }

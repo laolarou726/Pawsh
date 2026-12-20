@@ -73,6 +73,7 @@ mod tests {
 
     #[test]
     fn pawsh_assets_loads_all_core_icons_and_dynamic_plugin_svgs() {
+        const DEMO_SVG: &[u8] = b"<svg viewBox=\"0 0 24 24\"></svg>";
         let assets = PawshAssets::new();
         let listed = assets.list("icons/").unwrap();
         assert_eq!(listed.len(), IconName::ALL.len());
@@ -92,7 +93,6 @@ mod tests {
             assert!(xml.ends_with("</svg>"), "{path} missing </svg> close tag");
         }
 
-        const DEMO_SVG: &[u8] = b"<svg viewBox=\"0 0 24 24\"></svg>";
         assets.register_svg("icons/plugin-demo.svg", DEMO_SVG);
         assert_eq!(
             assets.load("icons/plugin-demo.svg").unwrap().as_deref(),

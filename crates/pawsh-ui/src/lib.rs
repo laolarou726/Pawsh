@@ -7,24 +7,30 @@ pub mod assets;
 pub mod extension;
 pub mod icons;
 pub mod motion;
+pub mod system_accent;
 pub mod theme_runtime;
 pub mod widgets;
 pub mod window_chrome;
 
 pub use assets::PawshAssets;
 pub use extension::{
-    ActiveSessionSummary, DispatchPluginCommand, HostActionSink, SessionSummary,
-    SidebarRenderOutput, TabSummary, UiExtensionRegistry, UiPlugin, WorkspaceRenderView,
-    host_action_sink,
+    ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, HostActionSink,
+    PaneOverlayContext, SessionSummary, SidebarRenderOutput, TabSummary, UiExtensionRegistry,
+    UiPlugin, WorkspaceRenderView, host_action_sink,
 };
 pub use icons::{
     ICON_EMPTY, ICON_INLINE, ICON_SECTION, ICON_SM, ICON_TOOLBAR, ICON_TOOLBAR_LG, IconName,
     render_icon, render_icon_path,
 };
 pub use motion::{AnimatedPresence, MotionPolicy};
+pub use system_accent::{
+    MACOS_DEFAULT_ACCENT, SystemAccentWatcher, detect_system_accent, parse_gnome_accent_name,
+    parse_kde_globals_accent, parse_macos_accent_id, parse_windows_abgr_accent,
+    parse_windows_argb_colorization, spawn_system_accent_watcher,
+};
 pub use theme_runtime::{
-    GlassTokens, ResolvedTheme, resolve_color_tag, rgb_to_gpui, rgb_to_hsla, status_dot_color,
-    status_label,
+    GlassTokens, ResolvedTheme, accent_foreground_rgb, resolve_color_tag, rgb_to_gpui,
+    rgb_to_hsla, status_dot_color, status_label, status_label_i18n,
 };
 pub use widgets::{
     SliderPickHandler, WhenExt, continuous_fill_slider, continuous_gradient_slider,
@@ -35,8 +41,8 @@ pub use window_chrome::{
     LINUX_RIGHT_CONTROLS_WIDTH, MACOS_RIGHT_CONTROLS_WIDTH, MACOS_TRAFFIC_LIGHT_INSET,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, NON_MACOS_LEFT_BRAND_INSET, PANE_HEADER_HEIGHT,
     SIDEBAR_DEFAULT_WIDTH, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT, WINDOWS_RIGHT_CONTROLS_WIDTH,
-    apply_opaque_surface, apply_surface_backdrop, gpui_background_appearance,
-    handle_titlebar_drag_mouse_down, pawsh_window_options, platform_blur_backend_label,
-    platform_left_titlebar_inset, platform_right_controls_width, render_client_resize_handles,
-    supports_os_blur,
+    appearance_is_light, appearance_tone, apply_opaque_surface, apply_surface_backdrop,
+    gpui_background_appearance, handle_titlebar_drag_mouse_down, pawsh_window_options,
+    platform_blur_backend_label, platform_left_titlebar_inset, platform_right_controls_width,
+    render_client_resize_handles, supports_os_blur,
 };

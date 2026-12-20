@@ -3,15 +3,208 @@
 use crate::icons::{ICON_SM, IconName, render_icon};
 use crate::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use gpui::{
-    AnyElement, App, BoxShadow, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
-    relative,
+    AnyElement, App, Bounds, BoxShadow, CursorStyle, DispatchPhase, Div, Element, ElementId,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Style, Styled,
+    Window, div, point, px, relative,
 };
 use pawsh_core::RgbColor;
+use std::cell::Cell;
+use std::panic::Location;
 use std::rc::Rc;
 
-/// Callback invoked when a user clicks a position (`0.0..=1.0`) along a continuous slider.
+/// Callback invoked when a user clicks or drags to a position (`0.0..=1.0`) along a continuous slider.
 pub type SliderPickHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
+
+/// Horizontal hit slop extending beyond the slider track so the 14px thumb stays grabbable at 0% / 100%.
+const SLIDER_THUMB_HIT_SLOP_PX: f32 = 4.0;
+const SLIDER_DRAG_EPSILON: f32 = 1e-4;
+
+#[inline]
+fn normalized_slider_position(x: Pixels, bounds: Bounds<Pixels>) -> f32 {
+    let width = f32::from(bounds.size.width);
+    let x_val = f32::from(x);
+    if !width.is_finite() || width <= f32::EPSILON || !x_val.is_finite() {
+        return 0.0;
+    }
+    ((x_val - f32::from(bounds.origin.x)) / width).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn slider_hit_bounds(track_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds {
+        origin: point(
+            track_bounds.origin.x - px(SLIDER_THUMB_HIT_SLOP_PX),
+            track_bounds.origin.y,
+        ),
+        size: gpui::size(
+            track_bounds.size.width + px(SLIDER_THUMB_HIT_SLOP_PX * 2.0),
+            track_bounds.size.height,
+        ),
+    }
+}
+
+#[derive(Clone, Default)]
+struct SliderDragState {
+    dragging: Rc<Cell<bool>>,
+    last_emitted: Rc<Cell<Option<f32>>>,
+}
+
+struct SliderDragPrepaint {
+    hitbox: Hitbox,
+    state: SliderDragState,
+}
+
+struct SliderDragOverlay {
+    id: ElementId,
+    disabled: bool,
+    on_pick: SliderPickHandler,
+}
+
+impl Element for SliderDragOverlay {
+    type RequestLayoutState = ();
+    type PrepaintState = SliderDragPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+        let state = window.with_element_state::<SliderDragState, _>(
+            id.expect("SliderDragOverlay requires ElementId"),
+            |prev, _| {
+                let state = prev.unwrap_or_default();
+                (state.clone(), state)
+            },
+        );
+        if self.disabled {
+            state.dragging.set(false);
+            state.last_emitted.set(None);
+        }
+        let hitbox = window.insert_hitbox(slider_hit_bounds(bounds), HitboxBehavior::Normal);
+        SliderDragPrepaint { hitbox, state }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        if self.disabled {
+            return;
+        }
+        let hitbox = prepaint.hitbox.clone();
+        let state = prepaint.state.clone();
+
+        if state.dragging.get() {
+            window.set_window_cursor_style(CursorStyle::PointingHand);
+        } else {
+            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+        }
+
+        // Mouse down (bubble): begin drag and emit initial position immediately.
+        let down_hitbox = hitbox.clone();
+        let down_dragging = Rc::clone(&state.dragging);
+        let down_last = Rc::clone(&state.last_emitted);
+        let down_cb = Rc::clone(&self.on_pick);
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Left
+                && down_hitbox.is_hovered(window)
+            {
+                let t = normalized_slider_position(event.position.x, bounds);
+                down_dragging.set(true);
+                down_last.set(Some(t));
+                cx.stop_propagation();
+                window.refresh();
+                down_cb(t, window, cx);
+            }
+        });
+
+        // Mouse move (capture): track pointer anywhere in/outside bounds while dragging.
+        let move_dragging = Rc::clone(&state.dragging);
+        let move_last = Rc::clone(&state.last_emitted);
+        let move_cb = Rc::clone(&self.on_pick);
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || !move_dragging.get() {
+                return;
+            }
+            if event.pressed_button != Some(MouseButton::Left) {
+                move_dragging.set(false);
+                move_last.set(None);
+                window.refresh();
+                return;
+            }
+            let t = normalized_slider_position(event.position.x, bounds);
+            cx.stop_propagation();
+            if move_last
+                .get()
+                .is_none_or(|prev| (t - prev).abs() >= SLIDER_DRAG_EPSILON)
+            {
+                move_last.set(Some(t));
+                move_cb(t, window, cx);
+            }
+        });
+
+        // Mouse up (capture): end drag cleanly.
+        let up_dragging = Rc::clone(&state.dragging);
+        let up_last = Rc::clone(&state.last_emitted);
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && event.button == MouseButton::Left
+                && up_dragging.get()
+            {
+                up_dragging.set(false);
+                up_last.set(None);
+                cx.stop_propagation();
+                window.refresh();
+            }
+        });
+    }
+}
+
+fn slider_drag_overlay(
+    id_prefix: &'static str,
+    disabled: bool,
+    on_pick: SliderPickHandler,
+) -> Div {
+    div().absolute().inset_0().child(SliderDragOverlay {
+        id: ElementId::NamedInteger(SharedString::new_static(id_prefix), 0),
+        disabled,
+        on_pick,
+    })
+}
 
 /// Fluent `.when(cond, f)` helper for clean GPUI builder chains.
 pub trait WhenExt: Sized {
@@ -82,17 +275,24 @@ pub fn section_header(
         .flex()
         .items_center()
         .justify_between()
+        .gap(px(8.0))
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .truncate()
                 .child(title.into()),
         );
 
     if let Some(right_text) = trailing {
         row = row.child(
             div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
@@ -135,6 +335,8 @@ pub fn quiet_chip(
 
     let mut el = div()
         .id(id.into())
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(8.0))
         .py(px(4.0))
         .rounded(px(6.0))
@@ -183,6 +385,8 @@ pub fn icon_action_button(
 
     div()
         .id(id.into())
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(9.0))
         .py(px(5.0))
         .rounded(px(6.0))
@@ -223,6 +427,7 @@ pub fn quiet_icon_button(
         .id(id.into())
         .w(px(box_size))
         .h(px(box_size))
+        .flex_shrink_0()
         .rounded(px(6.0))
         .flex()
         .items_center()
@@ -248,9 +453,12 @@ pub fn continuous_fill_slider(
     theme: &ResolvedTheme,
     on_pick: SliderPickHandler,
 ) -> AnyElement {
-    const HIT_ZONES: usize = 28;
     let frac = normalized.clamp(0.0, 1.0);
-    let track_bg = theme.control_active_bg;
+    let track_bg = if theme.palette.is_light {
+        rgb_to_hsla(RgbColor::new(24, 28, 42), 0.16)
+    } else {
+        theme.control_active_bg
+    };
     let fill_bg = if disabled {
         rgb_to_hsla(theme.palette.colors.text_muted, 0.30)
     } else {
@@ -264,53 +472,49 @@ pub fn continuous_fill_slider(
     let thumb_ring = if disabled {
         theme.subtle_border
     } else if theme.palette.is_light {
-        rgb_to_hsla(theme.palette.colors.accent, 0.55)
+        rgb_to_hsla(theme.palette.colors.accent, 0.65)
     } else {
         rgb_to_hsla(RgbColor::BLACK, 0.25)
     };
 
-    let mut hit_overlay = div().absolute().inset_0().flex();
-    for idx in 0..HIT_ZONES {
-        let t = idx as f32 / (HIT_ZONES - 1) as f32;
-        let cb = Rc::clone(&on_pick);
-        let mut zone = div().id((id_prefix, idx)).flex_1().h_full();
-        if !disabled {
-            zone = zone.cursor_pointer().on_click(move |_, window, cx| {
-                cb(t, window, cx);
-            });
-        }
-        hit_overlay = hit_overlay.child(zone);
-    }
-
     div()
-        .relative()
         .flex_1()
+        .min_w(px(48.0))
         .h(px(22.0))
+        .px(px(7.0))
         .flex()
         .items_center()
         .child(
             div()
+                .relative()
                 .w_full()
-                .h(px(6.0))
-                .rounded_full()
-                .overflow_hidden()
-                .bg(track_bg)
-                .child(div().h_full().w(relative(frac)).rounded_full().bg(fill_bg)),
+                .h_full()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.0))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(track_bg)
+                        .child(div().h_full().w(relative(frac)).rounded_full().bg(fill_bg)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(frac))
+                        .ml(px(-7.0))
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .rounded_full()
+                        .bg(thumb_bg)
+                        .border_1()
+                        .border_color(thumb_ring)
+                        .shadow(thumb_shadow(theme)),
+                )
+                .child(slider_drag_overlay(id_prefix, disabled, on_pick)),
         )
-        .child(
-            div()
-                .absolute()
-                .left(relative(frac))
-                .ml(px(-7.0))
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded_full()
-                .bg(thumb_bg)
-                .border_1()
-                .border_color(thumb_ring)
-                .shadow(thumb_shadow(theme)),
-        )
-        .child(hit_overlay)
         .into_any_element()
 }
 
@@ -324,7 +528,6 @@ pub fn continuous_gradient_slider(
     on_pick: SliderPickHandler,
 ) -> AnyElement {
     const VISUAL_STOPS: usize = 32;
-    const HIT_ZONES: usize = 28;
     let frac = normalized.clamp(0.0, 1.0);
 
     let mut spectrum = div()
@@ -339,49 +542,49 @@ pub fn continuous_gradient_slider(
         spectrum = spectrum.child(div().flex_1().h_full().bg(rgb_to_hsla(c, 1.0)));
     }
 
-    let mut hit_overlay = div().absolute().inset_0().flex();
-    for idx in 0..HIT_ZONES {
-        let t = idx as f32 / (HIT_ZONES - 1) as f32;
-        let cb = Rc::clone(&on_pick);
-        hit_overlay = hit_overlay.child(
-            div()
-                .id((id_prefix, idx))
-                .flex_1()
-                .h_full()
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    cb(t, window, cx);
-                }),
-        );
-    }
-
-    let thumb_ring = if theme.palette.is_light {
-        rgb_to_hsla(RgbColor::WHITE, 0.98)
+    let thumb_outer_border = if theme.palette.is_light {
+        rgb_to_hsla(RgbColor::new(24, 28, 42), 0.36)
     } else {
-        rgb_to_hsla(RgbColor::WHITE, 0.92)
+        rgb_to_hsla(RgbColor::BLACK, 0.35)
     };
 
     div()
-        .relative()
         .flex_1()
+        .min_w(px(48.0))
         .h(px(22.0))
+        .px(px(7.0))
         .flex()
         .items_center()
-        .child(spectrum)
         .child(
             div()
-                .absolute()
-                .left(relative(frac))
-                .ml(px(-7.0))
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded_full()
-                .bg(rgb_to_hsla(thumb_color, 1.0))
-                .border_2()
-                .border_color(thumb_ring)
-                .shadow(thumb_shadow(theme)),
+                .relative()
+                .w_full()
+                .h_full()
+                .flex()
+                .items_center()
+                .child(spectrum)
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(frac))
+                        .ml(px(-7.0))
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .p(px(1.5))
+                        .rounded_full()
+                        .bg(rgb_to_hsla(RgbColor::WHITE, 0.96))
+                        .border_1()
+                        .border_color(thumb_outer_border)
+                        .shadow(thumb_shadow(theme))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded_full()
+                                .bg(rgb_to_hsla(thumb_color, 1.0)),
+                        ),
+                )
+                .child(slider_drag_overlay(id_prefix, false, on_pick)),
         )
-        .child(hit_overlay)
         .into_any_element()
 }
 
@@ -396,8 +599,15 @@ pub fn toggle_row(
 ) -> impl IntoElement {
     let track_bg = if enabled {
         theme.accent
+    } else if theme.palette.is_light {
+        rgb_to_hsla(RgbColor::new(24, 28, 42), 0.22)
     } else {
         theme.control_active_bg
+    };
+    let track_border = if enabled {
+        rgb_to_hsla(theme.palette.colors.accent, 0.0)
+    } else {
+        theme.subtle_border
     };
     let knob_color = rgb_to_hsla(RgbColor::WHITE, 0.98);
     let hover_bg = theme.control_hover_bg;
@@ -420,6 +630,7 @@ pub fn toggle_row(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
@@ -441,17 +652,20 @@ pub fn toggle_row(
             div()
                 .w(px(34.0))
                 .h(px(19.0))
+                .flex_shrink_0()
                 .rounded_full()
                 .bg(track_bg)
-                .p(px(2.0))
+                .border_1()
+                .border_color(track_border)
+                .p(px(1.5))
                 .flex()
                 .items_center()
-                .when(enabled, |d| d.justify_end())
-                .when(!enabled, |d| d.justify_start())
+                .when(enabled, Styled::justify_end)
+                .when(!enabled, Styled::justify_start)
                 .child(
                     div()
-                        .w(px(15.0))
-                        .h(px(15.0))
+                        .w(px(14.0))
+                        .h(px(14.0))
                         .rounded_full()
                         .bg(knob_color)
                         .shadow(thumb_shadow(theme)),
@@ -476,9 +690,11 @@ pub fn segmented_option(
     let mut el = div()
         .id(id.into())
         .flex_1()
+        .min_w(px(0.0))
         .h(px(26.0))
         .px(px(6.0))
         .rounded(px(6.0))
+        .overflow_hidden()
         .bg(if active {
             active_bg
         } else {
@@ -504,5 +720,47 @@ pub fn segmented_option(
     if let Some(ic) = icon {
         el = el.child(render_icon(ic, ICON_SM, icon_fg));
     }
-    el.child(label.into())
+    el.child(
+        div()
+            .min_w(px(0.0))
+            .whitespace_nowrap()
+            .truncate()
+            .child(label.into()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn normalized_slider_position_maps_and_clamps() {
+        let bounds = Bounds::new(point(px(100.0), px(20.0)), size(px(200.0), px(22.0)));
+        assert_eq!(normalized_slider_position(px(100.0), bounds), 0.0);
+        assert_eq!(normalized_slider_position(px(200.0), bounds), 0.5);
+        assert_eq!(normalized_slider_position(px(300.0), bounds), 1.0);
+        assert_eq!(normalized_slider_position(px(40.0), bounds), 0.0);
+        assert_eq!(normalized_slider_position(px(420.0), bounds), 1.0);
+    }
+
+    #[test]
+    fn normalized_slider_position_handles_degenerate_inputs() {
+        let zero = Bounds::new(point(px(50.0), px(0.0)), size(px(0.0), px(22.0)));
+        assert_eq!(normalized_slider_position(px(50.0), zero), 0.0);
+        let neg = Bounds::new(point(px(50.0), px(0.0)), size(px(-10.0), px(22.0)));
+        assert_eq!(normalized_slider_position(px(60.0), neg), 0.0);
+        let valid = Bounds::new(point(px(50.0), px(0.0)), size(px(100.0), px(22.0)));
+        assert_eq!(normalized_slider_position(px(f32::NAN), valid), 0.0);
+    }
+
+    #[test]
+    fn slider_hit_bounds_expands_horizontally_only() {
+        let track = Bounds::new(point(px(100.0), px(20.0)), size(px(200.0), px(22.0)));
+        let hit = slider_hit_bounds(track);
+        assert_eq!(hit.origin.x, px(100.0 - SLIDER_THUMB_HIT_SLOP_PX));
+        assert_eq!(hit.origin.y, track.origin.y);
+        assert_eq!(hit.size.width, px(200.0 + SLIDER_THUMB_HIT_SLOP_PX * 2.0));
+        assert_eq!(hit.size.height, track.size.height);
+    }
 }

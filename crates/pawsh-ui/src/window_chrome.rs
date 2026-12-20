@@ -4,11 +4,11 @@
 
 use gpui::{
     AnyElement, Bounds, CursorStyle, Decorations, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, ResizeEdge, Styled, TitlebarOptions, Window,
+    MouseDownEvent, Pixels, ResizeEdge, Styled, TitlebarOptions, Window, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, point, px,
     size,
 };
-use pawsh_core::{BackdropMode, SurfaceStyle};
+use pawsh_core::{BackdropMode, SurfaceStyle, ThemeTone};
 
 /// Unified custom titlebar height across all platforms (logical pixels).
 pub const TITLEBAR_HEIGHT: f32 = 38.0;
@@ -28,11 +28,11 @@ pub const MACOS_TRAFFIC_LIGHT_INSET: f32 = 78.0;
 /// Left padding on Windows & Linux for the Pawsh app icon.
 pub const NON_MACOS_LEFT_BRAND_INSET: f32 = 36.0;
 
-/// Right window control cluster width on Windows (3 × 46px Fluent buttons).
-pub const WINDOWS_RIGHT_CONTROLS_WIDTH: f32 = 138.0;
+/// Right window control cluster width on Windows (9px leading divider + 3 × 46px Fluent buttons).
+pub const WINDOWS_RIGHT_CONTROLS_WIDTH: f32 = 147.0;
 
-/// Right window control cluster width on Linux CSD (3 × 28px rounded buttons + gaps).
-pub const LINUX_RIGHT_CONTROLS_WIDTH: f32 = 100.0;
+/// Right window control cluster width on Linux CSD (9px divider + 3 × 28px rounded buttons + gaps + right pad).
+pub const LINUX_RIGHT_CONTROLS_WIDTH: f32 = 109.0;
 
 /// Right window control cluster width on macOS (controls sit on the left).
 pub const MACOS_RIGHT_CONTROLS_WIDTH: f32 = 0.0;
@@ -41,8 +41,10 @@ pub const MACOS_RIGHT_CONTROLS_WIDTH: f32 = 0.0;
 pub const MIN_WINDOW_WIDTH: f32 = 720.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 480.0;
 
-const CLIENT_RESIZE_EDGE_PX: f32 = 6.0;
-const CLIENT_RESIZE_CORNER_PX: f32 = 10.0;
+const CLIENT_RESIZE_EDGE_PX: f32 = 4.0;
+const CLIENT_RESIZE_TOP_EDGE_PX: f32 = 3.0;
+const CLIENT_RESIZE_CORNER_PX: f32 = 8.0;
+const CLIENT_RESIZE_TOP_RIGHT_CORNER_PX: f32 = 4.0;
 
 #[inline]
 pub const fn platform_left_titlebar_inset() -> f32 {
@@ -106,6 +108,25 @@ pub fn gpui_background_appearance(mode: BackdropMode) -> WindowBackgroundAppeara
     }
 }
 
+/// Returns `true` when GPUI's OS [`WindowAppearance`] represents a light desktop appearance.
+#[inline]
+pub const fn appearance_is_light(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Light | WindowAppearance::VibrantLight
+    )
+}
+
+/// Maps GPUI's OS [`WindowAppearance`] to Pawsh's platform-agnostic [`ThemeTone`].
+#[inline]
+pub const fn appearance_tone(appearance: WindowAppearance) -> ThemeTone {
+    if appearance_is_light(appearance) {
+        ThemeTone::Light
+    } else {
+        ThemeTone::Dark
+    }
+}
+
 /// Builds verified GPUI 0.3 [`WindowOptions`] guaranteeing smooth window dragging,
 /// edge/corner resizing, native macOS traffic lights, and `app_id: Some("pawsh")`.
 ///
@@ -163,15 +184,27 @@ pub fn apply_surface_backdrop(window: &mut Window, style: &SurfaceStyle, is_ligh
     );
 }
 
-/// Handles left mouse-down on non-interactive titlebar drag regions across all platforms.
+/// Handles left mouse-down on non-interactive titlebar drag regions across platforms.
+///
+/// Callers must NOT call `cx.stop_propagation()` on titlebar drag regions: on Windows,
+/// native dragging and double-click maximize are performed by `DefWindowProcW` handling
+/// `WM_NCLBUTTONDOWN` / `WM_NCLBUTTONDBLCLK` on `HTCAPTION`, which `gpui_platform_windows`
+/// skips whenever a GPUI mouse-down listener stops propagation.
 pub fn handle_titlebar_drag_mouse_down(event: &MouseDownEvent, window: &mut Window) {
     if event.button != MouseButton::Left {
         return;
     }
-    if event.click_count >= 2 {
-        window.titlebar_double_click();
-    } else {
-        window.start_window_move();
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if event.click_count >= 2 {
+            window.titlebar_double_click();
+        } else {
+            window.start_window_move();
+        }
     }
 }
 
@@ -185,7 +218,9 @@ pub fn render_client_resize_handles(window: &Window) -> Vec<AnyElement> {
     }
 
     let edge = px(CLIENT_RESIZE_EDGE_PX);
+    let top_edge = px(CLIENT_RESIZE_TOP_EDGE_PX);
     let corner = px(CLIENT_RESIZE_CORNER_PX);
+    let top_right_corner = px(CLIENT_RESIZE_TOP_RIGHT_CORNER_PX);
 
     let make_edge = |edge_kind: ResizeEdge, cursor: CursorStyle| {
         div()
@@ -204,8 +239,8 @@ pub fn render_client_resize_handles(window: &Window) -> Vec<AnyElement> {
             make_edge(ResizeEdge::Top, CursorStyle::ResizeUpDown)
                 .top_0()
                 .left(corner)
-                .right(corner)
-                .h(edge)
+                .right(top_right_corner)
+                .h(top_edge)
                 .into_any_element(),
         );
     }
@@ -233,7 +268,7 @@ pub fn render_client_resize_handles(window: &Window) -> Vec<AnyElement> {
         handles.push(
             make_edge(ResizeEdge::Right, CursorStyle::ResizeLeftRight)
                 .right_0()
-                .top(corner)
+                .top(top_right_corner)
                 .bottom(corner)
                 .w(edge)
                 .into_any_element(),
@@ -255,8 +290,8 @@ pub fn render_client_resize_handles(window: &Window) -> Vec<AnyElement> {
             make_edge(ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft)
                 .top_0()
                 .right_0()
-                .w(corner)
-                .h(corner)
+                .w(top_right_corner)
+                .h(top_right_corner)
                 .into_any_element(),
         );
     }
@@ -300,5 +335,24 @@ mod tests {
         let tb = opts.titlebar.expect("titlebar options must be present");
         assert!(tb.appears_transparent);
         assert!(tb.traffic_light_position.is_some());
+    }
+
+    #[test]
+    fn appearance_helpers_map_all_gpui_window_appearances() {
+        assert!(appearance_is_light(WindowAppearance::Light));
+        assert!(appearance_is_light(WindowAppearance::VibrantLight));
+        assert!(!appearance_is_light(WindowAppearance::Dark));
+        assert!(!appearance_is_light(WindowAppearance::VibrantDark));
+
+        assert_eq!(appearance_tone(WindowAppearance::Light), ThemeTone::Light);
+        assert_eq!(
+            appearance_tone(WindowAppearance::VibrantLight),
+            ThemeTone::Light
+        );
+        assert_eq!(appearance_tone(WindowAppearance::Dark), ThemeTone::Dark);
+        assert_eq!(
+            appearance_tone(WindowAppearance::VibrantDark),
+            ThemeTone::Dark
+        );
     }
 }
