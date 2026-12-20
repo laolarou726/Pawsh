@@ -23,8 +23,8 @@ use pawsh_ui::components::{
     TooltipView,
 };
 use pawsh_ui::motion::{
-    MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset,
-    with_motion_value,
+    MotionChannel, MotionExt, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset,
+    TransitionPreset, with_motion_value,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone, WorkspaceRenderView,
@@ -1396,7 +1396,7 @@ fn render_remote_nav_bar(
         .items_center()
         .justify_between()
         .gap(px(4.0))
-        .child(crumb_row)
+        .child(crumb_row.smooth_scroll())
         .child(nav_btns)
         .into_any_element()
 }
@@ -1462,7 +1462,8 @@ fn render_local_file_list(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(1.0));
+        .gap(px(1.0))
+        .smooth_scroll();
 
     if snap.local_loading && snap.local_entries.is_empty() {
         list = list.child(empty_notice(
@@ -1692,7 +1693,8 @@ fn render_remote_file_list(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(1.0));
+        .gap(px(1.0))
+        .smooth_scroll();
 
     if snap.remote_loading && snap.remote_entries.is_empty() {
         list = list.child(empty_notice(
@@ -1960,7 +1962,7 @@ fn render_disconnected_panel(
         );
     }
 
-    panel.into_any_element()
+    panel.smooth_scroll().into_any_element()
 }
 
 fn render_transfer_queue(
@@ -2206,7 +2208,7 @@ fn render_transfer_queue(
                 list = list.child(row);
             }
         }
-        container = container.child(list.motion_enter(
+        container = container.child(list.smooth_scroll().motion_enter(
             SharedString::from(format!("sftp-{prefix}-queue-list-enter")),
             view.motion,
             TransitionPreset::Fade,

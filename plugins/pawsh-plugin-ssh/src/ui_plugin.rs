@@ -1283,6 +1283,25 @@ impl UiPlugin for SshUiPlugin {
         }
     }
 
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        let active_overlay = view.active_overlay.map(OverlayId::as_str);
+        let sidebar_visible = self.sidebar_presence.is_visible()
+            && !view.settings_open
+            && view.active_popover.is_none();
+        if self
+            .ui_state
+            .handle_text_input(text, active_overlay, sidebar_visible)
+        {
+            Some(vec![HostAction::NotifyPluginUi])
+        } else {
+            None
+        }
+    }
+
     fn render_titlebar_slot(
         &self,
         slot: TitlebarSlot,

@@ -9,8 +9,8 @@ use gpui::{
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::Badge;
 use pawsh_ui::motion::{
-    MotionChannel, MotionPolicy, MotionTokens, PopoverEdge, PrepaintMotionElement, SpringPreset,
-    lerp_hsla, with_motion_value,
+    MotionChannel, MotionPolicy, MotionTokens, PopoverEdge, PrepaintMotionElement, SmoothScrollExt,
+    SpringPreset, lerp_hsla, with_motion_value,
 };
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, ControlSize, GlassTokens, HostActionSink, IconName,
@@ -290,7 +290,7 @@ pub fn render_completion_popup(
             AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingPopover, ct.popover_bg, ct)
                 .radius(ct.radius_md),
         )
-        .child(rows)
+        .child(rows.smooth_scroll())
         .child(footer);
 
     let animated_surface: AnyElement = if popup_should_animate(&motion, view.reduce_motion) {

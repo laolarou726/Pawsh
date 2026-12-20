@@ -10,6 +10,7 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Divider, IconButton, ListRow, Popover, SectionHeader,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, PopoverEdge, ResolvedTheme, STATUSBAR_HEIGHT,
     WorkspaceRenderView, render_icon, rgb_to_hsla,
@@ -82,9 +83,6 @@ pub fn render_theme_popover_with_scroll(
         .flex()
         .flex_col()
         .gap(px(2.0));
-    if let Some((handle, _)) = scroll {
-        list = list.track_scroll(handle);
-    }
 
     let mut active_idx = None;
     for (idx, preset) in themes.into_iter().enumerate() {
@@ -270,7 +268,7 @@ pub fn render_theme_popover_with_scroll(
         .child(header)
         .child(follow_row)
         .child(system_accent_row)
-        .child(list)
+        .child(list.smooth_scroll_opt(scroll.map(|(h, _)| h)))
         .child(Divider::horizontal(ct))
         .child(customize_btn);
 

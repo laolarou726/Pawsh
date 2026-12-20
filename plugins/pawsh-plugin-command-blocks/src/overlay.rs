@@ -52,7 +52,7 @@ pub fn render_command_blocks_overlay(
             .end_row
             .saturating_sub(block.start_row)
             .saturating_add(1) as f32;
-        let top_px = padding + block.start_row as f32 * line_height;
+        let top_px = padding + ctx.scroll_offset_y + block.start_row as f32 * line_height;
         let height_px = (row_span * line_height).max(line_height);
         let accent = block_accent_color(block.state, theme);
 

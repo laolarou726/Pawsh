@@ -19,7 +19,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, ControlSize, EmptyState, IconButton, ListRow,
     SearchInput, SectionHeader, Tone,
 };
-use pawsh_ui::motion::{MotionExt, MotionPolicy, TransitionPreset};
+use pawsh_ui::motion::{MotionExt, MotionPolicy, SmoothScrollExt, TransitionPreset};
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
     ResolvedTheme, WorkspaceRenderView, render_icon, resolve_color_tag, rgb_to_hsla,
@@ -423,7 +423,7 @@ pub fn render_ssh_sidebar(
         .flex()
         .flex_col()
         .child(top_bar)
-        .child(scroll)
+        .child(scroll.smooth_scroll())
         .child(footer_bar)
 }
 

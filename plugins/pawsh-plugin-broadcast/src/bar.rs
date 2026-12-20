@@ -17,7 +17,7 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, PrepaintMotionElement,
-    PresenceController, PresencePhase, SpringPreset, TransitionPreset, lerp_hsla,
+    PresenceController, PresencePhase, SmoothScrollExt, SpringPreset, TransitionPreset, lerp_hsla,
     with_motion_value,
 };
 use pawsh_ui::{
@@ -443,7 +443,8 @@ fn build_broadcast_bar_div(
         .w_full()
         .max_h(px(78.0))
         .overflow_y_scroll()
-        .child(target_row);
+        .child(target_row)
+        .smooth_scroll();
 
     let mut bar = div()
         .id("pawsh-broadcast-bar")

@@ -18,7 +18,7 @@ use pawsh_ui::components::{
     Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Modal, SecretInput,
     SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
-use pawsh_ui::motion::MotionPolicy;
+use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, rgb_to_hsla};
 use std::path::Path;
 use std::rc::Rc;
@@ -671,7 +671,7 @@ pub fn render_host_editor_modal(
         .close_tooltip(view.t("ssh.tooltip.close").into_owned())
         .motion(motion)
         .footer(footer)
-        .child(body);
+        .child(body.smooth_scroll());
 
     if !exiting {
         modal = modal.on_dismiss(move |window, cx| {

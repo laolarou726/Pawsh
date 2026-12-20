@@ -325,6 +325,33 @@ impl CommandPaletteUiPlugin {
         Some(vec![HostAction::NotifyPluginUi])
     }
 
+    /// Pure text input handler for keyboard typing and IME commits (preserves spaces).
+    pub fn process_text_input(
+        &mut self,
+        text: &str,
+        active_overlay: Option<&OverlayId>,
+    ) -> Option<Vec<HostAction>> {
+        if !Self::overlay_matches(active_overlay) {
+            return None;
+        }
+        let mut cleaned = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if matches!(ch, '\r' | '\n' | '\t') {
+                cleaned.push(' ');
+            } else if !ch.is_control() {
+                cleaned.push(ch);
+            }
+        }
+        if cleaned.is_empty() {
+            return Some(Vec::new());
+        }
+        self.query.push_str(&cleaned);
+        self.selected = 0;
+        self.input_focused = true;
+        self.scroll_pending.set(true);
+        Some(vec![HostAction::NotifyPluginUi])
+    }
+
     fn execute_item(item: &PaletteItem, in_split: bool) -> Vec<HostAction> {
         match item {
             PaletteItem::QuickConnect(entry) => {
@@ -504,6 +531,14 @@ impl UiPlugin for CommandPaletteUiPlugin {
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
         self.process_paste(text, view.active_overlay)
+    }
+
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        self.process_text_input(text, view.active_overlay)
     }
 
     fn render_titlebar_slot(
@@ -893,5 +928,25 @@ mod tests {
             item,
             PaletteItem::Command(spec) if spec.id.as_str() == "split.right"
         )));
+    }
+
+    #[test]
+    fn text_input_preserves_spaces_while_paste_keeps_trim_end() {
+        let mut ui = CommandPaletteUiPlugin::new();
+        let overlay = OverlayId::new(OVERLAY_ID);
+
+        assert!(ui.process_text_input("split", Some(&overlay)).is_some());
+        assert!(ui.process_text_input(" ", Some(&overlay)).is_some());
+        assert!(ui.process_text_input("right", Some(&overlay)).is_some());
+        assert_eq!(ui.query(), "split right");
+
+        // CJK IME commit with trailing space must remain intact.
+        assert!(ui.process_text_input(" 分屏 ", Some(&overlay)).is_some());
+        assert_eq!(ui.query(), "split right 分屏 ");
+
+        // Paste continues to trim trailing spaces as before.
+        ui.query.clear();
+        assert!(ui.process_paste("split   ", Some(&overlay)).is_some());
+        assert_eq!(ui.query(), "split");
     }
 }

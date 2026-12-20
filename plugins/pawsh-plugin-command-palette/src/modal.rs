@@ -20,7 +20,7 @@ use pawsh_ui::components::{
     Badge, ButtonVariant, ControlSize, EmptyState, Icon, IconButton, IconSource, ListRow,
     SearchInput, SectionHeader, Tone,
 };
-use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement};
+use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, SmoothScrollExt};
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
     ResolvedTheme, WhenExt, WorkspaceRenderView, resolve_color_tag,
@@ -217,9 +217,6 @@ pub fn render_command_palette_modal_with_scroll(
         .flex()
         .flex_col()
         .gap(px(2.0));
-    if let Some((handle, _)) = scroll {
-        results = results.track_scroll(handle);
-    }
 
     let mut selected_child_ix = None;
     if items.is_empty() {
@@ -354,7 +351,7 @@ pub fn render_command_palette_modal_with_scroll(
             )
         })
         .child(input_row)
-        .child(results)
+        .child(results.smooth_scroll_opt(scroll.map(|(h, _)| h)))
         .child(footer);
 
     // Zero-reflow top-anchored drop (`dy: -10px -> 0`) + independent scrim opacity fade.

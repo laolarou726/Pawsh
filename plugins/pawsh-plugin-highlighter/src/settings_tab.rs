@@ -25,7 +25,7 @@ use pawsh_ui::components::{
     IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
     StatusDot, SwatchPill, Switch, TextInput, ToggleRow, Tone,
 };
-use pawsh_ui::motion::{MotionExt, TransitionPreset};
+use pawsh_ui::motion::{MotionExt, SmoothScrollExt, TransitionPreset};
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, ResolvedTheme, WhenExt, WorkspaceRenderView, rgb_to_hsla,
 };
@@ -319,7 +319,7 @@ fn render_live_preview(
             engine.highlight_row(sample, col_map.as_deref(), &mut spans);
             lines_col = lines_col.child(render_highlighted_line(sample, &spans, theme));
         }
-        lines_col.into_any_element()
+        lines_col.smooth_scroll().into_any_element()
     } else {
         Banner::new(
             "hl-preview-disabled",

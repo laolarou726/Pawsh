@@ -19,7 +19,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, ControlSize, Modal, SecretInput,
     StatusDot, TextInput, Tone,
 };
-use pawsh_ui::motion::MotionPolicy;
+use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::{GlassTokens, HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -124,7 +124,8 @@ pub fn render_host_key_modal(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(10.0));
+        .gap(px(10.0))
+        .smooth_scroll();
 
     if let HostKeyStatus::Mismatch {
         expected_fingerprint,
@@ -364,7 +365,8 @@ fn render_fingerprint_card(
                         .font_family(platform_mono_font())
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(expected.to_string()),
+                        .child(expected.to_string())
+                        .smooth_scroll(),
                 ),
         );
     }
@@ -431,7 +433,8 @@ fn render_fingerprint_card(
                     .font_family(platform_mono_font())
                     .text_size(px(11.0))
                     .text_color(theme.text)
-                    .child(received_fp.to_string()),
+                    .child(received_fp.to_string())
+                    .smooth_scroll(),
             ),
     );
 
@@ -533,7 +536,8 @@ pub fn render_auth_modal(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(10.0));
+        .gap(px(10.0))
+        .smooth_scroll();
 
     if let Some(callout) = server_callout {
         body = body.child(
@@ -545,7 +549,8 @@ pub fn render_auth_modal(
                     .font_family(platform_mono_font())
                     .text_size(px(11.0))
                     .text_color(theme.text)
-                    .child(callout),
+                    .child(callout)
+                    .smooth_scroll(),
             ),
         );
     }
@@ -754,6 +759,7 @@ pub fn render_hardware_key_touch_modal(
         .flex()
         .flex_col()
         .gap(px(8.0))
+        .smooth_scroll()
         .child(
             Card::new(ct).padding(10.0).motion(motion).child(
                 div()

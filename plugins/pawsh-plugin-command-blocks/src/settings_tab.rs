@@ -15,6 +15,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, Icon, IconButton,
     SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, StatusDot, ToggleRow, Tone,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{HostActionSink, ICON_SM, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -565,7 +566,8 @@ pub fn render_settings_tab(
             .font_family(mono_font)
             .text_size(px(11.0))
             .text_color(ct.text)
-            .child(snippet_lines),
+            .child(snippet_lines)
+            .smooth_scroll(),
     );
 
     let snippet_box = Card::new(ct)

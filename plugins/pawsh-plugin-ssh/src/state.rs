@@ -1397,6 +1397,47 @@ impl SshUiState {
         false
     }
 
+    /// Routes committed keyboard/IME text to the focused SSH text input, if any.
+    pub fn handle_text_input(
+        &mut self,
+        text: &str,
+        active_overlay: Option<&str>,
+        sidebar_visible: bool,
+    ) -> bool {
+        let sanitized: String = text.chars().filter(|c| !c.is_control()).collect();
+        if sanitized.is_empty() {
+            return false;
+        }
+
+        if active_overlay == Some(crate::OVERLAY_AUTH) {
+            self.focused_input = Some(SshInputFocus::AuthSecret);
+            self.auth_input.push_str(&sanitized);
+            self.auth_error = None;
+            return true;
+        }
+
+        if active_overlay == Some(crate::OVERLAY_HOST_EDITOR) {
+            let field = if let Some(SshInputFocus::HostDraft(f)) = self.focused_input {
+                f
+            } else {
+                self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
+                HostDraftField::Name
+            };
+            self.append_to_host_field(field, &sanitized);
+            return true;
+        }
+
+        if active_overlay.is_none()
+            && sidebar_visible
+            && self.focused_input == Some(SshInputFocus::SidebarFilter)
+        {
+            self.sidebar_filter.push_str(&sanitized);
+            return true;
+        }
+
+        false
+    }
+
     fn apply_text_editing(&mut self, focus: SshInputFocus, keystroke: &Keystroke) -> bool {
         let key = keystroke.key.as_str();
         let mods = &keystroke.modifiers;

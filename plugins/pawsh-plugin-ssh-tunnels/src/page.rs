@@ -19,7 +19,7 @@ use pawsh_ui::components::{
     ToggleRow, TooltipView,
 };
 use pawsh_ui::motion::{
-    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, with_motion_value,
+    MotionChannel, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset, with_motion_value,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
@@ -607,7 +607,8 @@ pub fn render_tunnels_page(
                 .h_full()
                 .bg(theme.window_bg)
                 .overflow_y_scroll()
-                .child(content),
+                .child(content)
+                .smooth_scroll(),
         )
         .child(editor_drawer)
         .into_any_element()
@@ -1129,7 +1130,7 @@ fn render_editor_drawer(
                 )),
             );
         }
-        chips.into_any_element()
+        chips.smooth_scroll().into_any_element()
     };
 
     // 3. Mode-adapted bind/target fields
@@ -1377,7 +1378,7 @@ fn render_editor_drawer(
         .flex_col()
         .overflow_hidden()
         .child(header)
-        .child(body)
+        .child(body.smooth_scroll())
         .child(footer)
 }
 
