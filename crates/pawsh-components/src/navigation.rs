@@ -1,0 +1,938 @@
+//! Navigation, tab bar, sidebar rail, breadcrumb, and wizard step-progress components.
+//!
+//! Includes:
+//! - [`TabPill`]: active specular rim + animated bottom accent indicator + hover close reveal
+//! - [`NavGroupHeader`] & [`NavRailItem`]: animated left `3px` accent bar indicator
+//! - [`Stepper`] & [`StepItem`]: animated connector fill bars + GPU-scaled checkmark pop-in
+//! - [`StepDots`]: morphing `6px ↔ 20px` active step indicator pills (ideal for OOBE footers)
+//! - [`BreadcrumbBar`]: clickable path segments with icon separators
+
+use crate::button::{ButtonVariant, IconButton};
+use crate::icon::{Icon, IconSource, render_svg_icon};
+use crate::tokens::{ClickHandler, ComponentTheme, WhenExt, resolve_motion};
+use gpui::{
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    transparent_black,
+};
+use pawsh_motion::{
+    MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
+    lerp_hsla, with_motion_value,
+};
+use std::rc::Rc;
+
+/// Callback taking a selected item/step index.
+pub type IndexClickHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Titlebar/workbench tab pill with animated bottom accent underline, active specular top hairline,
+/// optional status dot, hover-revealed close button, and optional `TabEnter` mount reveal.
+#[derive(IntoElement)]
+pub struct TabPill {
+    id: ElementId,
+    title: SharedString,
+    active: bool,
+    icon: Option<IconSource>,
+    status_color: Option<Hsla>,
+    badge: Option<AnyElement>,
+    close_icon: Option<IconSource>,
+    close_tooltip: Option<(SharedString, Option<SharedString>)>,
+    animate_enter: bool,
+    max_width: f32,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_select: Option<ClickHandler>,
+    on_close: Option<ClickHandler>,
+}
+
+impl TabPill {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        active: bool,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            active,
+            icon: None,
+            status_color: None,
+            badge: None,
+            close_icon: None,
+            close_tooltip: None,
+            animate_enter: false,
+            max_width: 210.0,
+            theme: *theme,
+            motion: None,
+            on_select: None,
+            on_close: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn status_color(mut self, color: Hsla) -> Self {
+        self.status_color = Some(color);
+        self
+    }
+
+    pub fn badge(mut self, badge: impl IntoElement) -> Self {
+        self.badge = Some(badge.into_any_element());
+        self
+    }
+
+    pub fn close_icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.close_icon = Some(icon.into());
+        self
+    }
+
+    pub fn close_tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.close_tooltip = Some((tooltip.into(), None));
+        self
+    }
+
+    pub fn close_tooltip_with_shortcut(
+        mut self,
+        tooltip: impl Into<SharedString>,
+        shortcut: impl Into<SharedString>,
+    ) -> Self {
+        self.close_tooltip = Some((tooltip.into(), Some(shortcut.into())));
+        self
+    }
+
+    pub fn animate_enter(mut self, animate: bool) -> Self {
+        self.animate_enter = animate;
+        self
+    }
+
+    pub fn max_width(mut self, width_px: f32) -> Self {
+        self.max_width = width_px;
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_select(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for TabPill {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
+        let active = self.active;
+        let title = self.title;
+        let icon = self.icon;
+        let status_color = self.status_color;
+        let badge = self.badge;
+        let close_icon = self.close_icon;
+        let close_tooltip = self.close_tooltip;
+        let max_width = self.max_width;
+        let on_select = self.on_select;
+        let on_close = self.on_close;
+        let allow_detent = !policy.effective_reduced_motion();
+        let target = if active { 1.0 } else { 0.0 };
+        let enter_id = self.id.clone();
+
+        let body = with_motion_value(
+            self.id,
+            div(),
+            target,
+            &policy,
+            SpringPreset::Snappy,
+            MotionTokens::DEFAULT.fast,
+            move |root, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                let bg = lerp_hsla(transparent_black(), theme.elevated, clamped);
+                let fg = lerp_hsla(theme.text_muted, theme.text, clamped);
+                let icon_fg = lerp_hsla(theme.text_muted, theme.accent, clamped);
+                let border = lerp_hsla(transparent_black(), theme.border_subtle, clamped);
+
+                let mut el = root
+                    .id("tab-pill-body")
+                    .group("tab-pill")
+                    .relative()
+                    .h(px(28.0))
+                    .max_w(px(max_width))
+                    .px(px(9.0))
+                    .rounded(px(theme.radius_sm))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .when(active, |d| d.shadow(theme.control_shadow()))
+                    .when(!active, |d| {
+                        let hover_bg = theme.control_hover;
+                        let hover_fg = theme.text;
+                        d.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    })
+                    .active(move |s| {
+                        if allow_detent {
+                            s.relative().top(px(0.5))
+                        } else {
+                            s
+                        }
+                    })
+                    .when_some(on_select, |d, handler| {
+                        d.on_click(move |_, window, cx| handler(window, cx))
+                    });
+
+                // Subtle specular top rim when active
+                if clamped > 0.05 {
+                    el = el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(6.0))
+                            .right(px(6.0))
+                            .h(px(1.0))
+                            .bg(theme.specular_rim.alpha(theme.specular_rim.a * clamped)),
+                    );
+                }
+
+                // Animated bottom accent underline bar
+                if clamped > 0.02 {
+                    el = el.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(px(8.0))
+                            .right(px(8.0))
+                            .h(px(2.0))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(clamped))
+                                    .rounded_full()
+                                    .bg(theme.accent.alpha(clamped)),
+                            ),
+                    );
+                }
+
+                if let Some(dot_color) = status_color {
+                    el = el.child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(dot_color),
+                    );
+                }
+
+                if let Some(ic) = icon {
+                    el = el.child(render_svg_icon(ic, 13.0, icon_fg));
+                }
+
+                el = el.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(fg)
+                        .child(title),
+                );
+
+                if let Some(b) = badge {
+                    el = el.child(div().flex_shrink_0().child(b));
+                }
+
+                if let (Some(close_ic), Some(close_cb)) = (close_icon, on_close) {
+                    let mut close_btn = IconButton::new("tab-close-btn", close_ic, &theme)
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(18.0)
+                        .icon_size(11.0)
+                        .radius(4.0)
+                        .motion(policy)
+                        .on_click(move |w, cx| close_cb(w, cx));
+                    if let Some((tip, shortcut)) = close_tooltip {
+                        close_btn = match shortcut {
+                            Some(s) => close_btn.tooltip_with_shortcut(tip, s),
+                            None => close_btn.tooltip(tip),
+                        };
+                    }
+                    el = el.child(
+                        div()
+                            .flex_shrink_0()
+                            .when(!active, |d| {
+                                d.opacity(0.0).group_hover("tab-pill", |s| s.opacity(1.0))
+                            })
+                            .child(close_btn),
+                    );
+                }
+
+                div().flex_shrink_0().child(el)
+            },
+        )
+        .channel(MotionChannel::Control);
+
+        if self.animate_enter {
+            div().flex_shrink_0().child(body).motion_enter(
+                enter_id,
+                &policy,
+                TransitionPreset::TabEnter,
+            )
+        } else {
+            body.into_any_element()
+        }
+    }
+}
+
+/// Compact uppercase/semibold navigation rail section header.
+#[derive(IntoElement)]
+pub struct NavGroupHeader {
+    label: SharedString,
+    theme: ComponentTheme,
+}
+
+impl NavGroupHeader {
+    pub fn new(label: impl Into<SharedString>, theme: &ComponentTheme) -> Self {
+        Self {
+            label: label.into(),
+            theme: *theme,
+        }
+    }
+}
+
+impl RenderOnce for NavGroupHeader {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div()
+            .w_full()
+            .px(px(10.0))
+            .pt(px(8.0))
+            .pb(px(3.0))
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.theme.text_muted.alpha(0.85))
+            .whitespace_nowrap()
+            .truncate()
+            .child(self.label)
+    }
+}
+
+/// Sidebar / Preferences navigation rail item with an animated `3px` left accent indicator pill.
+#[derive(IntoElement)]
+pub struct NavRailItem {
+    id: ElementId,
+    label: SharedString,
+    active: bool,
+    disabled: bool,
+    icon: Option<IconSource>,
+    badge: Option<SharedString>,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_click: Option<ClickHandler>,
+}
+
+impl NavRailItem {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        active: bool,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            active,
+            disabled: false,
+            icon: None,
+            badge: None,
+            theme: *theme,
+            motion: None,
+            on_click: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for NavRailItem {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
+        let active = self.active;
+        let disabled = self.disabled;
+        let label = self.label;
+        let icon = self.icon;
+        let badge = self.badge;
+        let on_click = self.on_click;
+        let allow_detent = !disabled && !policy.effective_reduced_motion();
+        let target = if active && !disabled { 1.0 } else { 0.0 };
+
+        with_motion_value(
+            self.id,
+            div(),
+            target,
+            &policy,
+            SpringPreset::Snappy,
+            MotionTokens::DEFAULT.fast,
+            move |root, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                let bg = lerp_hsla(transparent_black(), theme.accent_subtle, clamped);
+                let fg = if disabled {
+                    theme.disabled_text()
+                } else {
+                    lerp_hsla(theme.text_muted, theme.text, clamped)
+                };
+                let icon_fg = if disabled {
+                    theme.disabled_text()
+                } else {
+                    lerp_hsla(theme.text_muted, theme.accent, clamped)
+                };
+                let bar_h = lerp_f32(0.0, 16.0, clamped);
+
+                let mut el = root
+                    .id("nav-rail-body")
+                    .relative()
+                    .w_full()
+                    .h(px(30.0))
+                    .pl(px(11.0))
+                    .pr(px(8.0))
+                    .rounded(px(theme.radius_sm))
+                    .bg(bg)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0));
+
+                // Animated left active accent bar
+                if clamped > 0.02 {
+                    el = el.child(
+                        div()
+                            .absolute()
+                            .left(px(2.0))
+                            .top(px((30.0 - bar_h) * 0.5))
+                            .w(px(3.0))
+                            .h(px(bar_h))
+                            .rounded_full()
+                            .bg(theme.accent.alpha(clamped)),
+                    );
+                }
+
+                if let Some(ic) = icon {
+                    el = el.child(render_svg_icon(ic, 14.0, icon_fg));
+                }
+
+                el = el.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(fg)
+                        .child(label),
+                );
+
+                if let Some(b) = badge {
+                    el = el.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(theme.radius_xs))
+                            .bg(theme.pill_bg)
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_muted)
+                            .child(b),
+                    );
+                }
+
+                if !disabled {
+                    let hover_bg = if active {
+                        theme.accent_subtle_hover()
+                    } else {
+                        theme.control_hover
+                    };
+                    let hover_fg = theme.text;
+                    el = el
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                        .active(move |s| {
+                            if allow_detent {
+                                s.relative().top(px(0.5))
+                            } else {
+                                s
+                            }
+                        })
+                        .when_some(on_click, |d, handler| {
+                            d.on_click(move |_, window, cx| handler(window, cx))
+                        });
+                }
+
+                div().w_full().child(el)
+            },
+        )
+        .channel(MotionChannel::Control)
+    }
+}
+
+/// Step metadata item passed to [`Stepper`].
+pub struct StepItem {
+    pub label: SharedString,
+    pub completed: bool,
+    pub disabled: bool,
+}
+
+impl StepItem {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            completed: false,
+            disabled: false,
+        }
+    }
+
+    pub fn completed(mut self, completed: bool) -> Self {
+        self.completed = completed;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// Multi-step horizontal wizard progress header with GPU-scaled checkmark pop-in and
+/// smoothly sweeping connector fill bars (ideal for OOBE and multi-step dialogs).
+#[derive(IntoElement)]
+pub struct Stepper {
+    id: ElementId,
+    steps: Vec<StepItem>,
+    active_index: usize,
+    check_icon: IconSource,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_step_click: Option<IndexClickHandler>,
+}
+
+impl Stepper {
+    pub fn new(
+        id: impl Into<ElementId>,
+        steps: Vec<StepItem>,
+        active_index: usize,
+        check_icon: impl Into<IconSource>,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            steps,
+            active_index,
+            check_icon: check_icon.into(),
+            theme: *theme,
+            motion: None,
+            on_step_click: None,
+        }
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_step_click(
+        mut self,
+        handler: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_step_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Stepper {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let count = self.steps.len();
+        if count == 0 {
+            return div().into_any_element();
+        }
+        let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
+        let active_idx = self.active_index.min(count - 1);
+        let check_icon = self.check_icon;
+        let on_step_click = self.on_step_click;
+
+        let mut row = div()
+            .id(self.id)
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.0));
+
+        for (idx, step) in self.steps.into_iter().enumerate() {
+            let is_active = idx == active_idx;
+            let is_completed = step.completed || idx < active_idx;
+            let num_label = SharedString::from(format!("{}", idx + 1));
+            let check_ic = check_icon.clone();
+
+            let badge_target = if is_completed {
+                1.0
+            } else if is_active {
+                0.5
+            } else {
+                0.0
+            };
+
+            let circle = with_motion_value(
+                ("step-badge", idx),
+                div(),
+                badge_target,
+                &policy,
+                SpringPreset::Bouncy,
+                MotionTokens::DEFAULT.fast,
+                move |wrap, t| {
+                    let clamped = t.clamp(0.0, 1.0);
+                    let completed_t = ((clamped - 0.5) * 2.0).clamp(0.0, 1.0);
+                    let active_or_done = (clamped * 2.0).clamp(0.0, 1.0);
+
+                    let bg = if is_completed {
+                        lerp_hsla(theme.accent_subtle, theme.accent, completed_t)
+                    } else {
+                        lerp_hsla(theme.control_bg, theme.accent_subtle, active_or_done)
+                    };
+                    let border = lerp_hsla(theme.border_subtle, theme.accent, active_or_done);
+
+                    let inner = if is_completed && completed_t > 0.05 {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(check_ic, 11.0, theme.accent_fg)
+                                    .scale(lerp_f32(0.55, 1.0, t.clamp(0.5, 1.1) * 2.0 - 1.0))
+                                    .alpha(completed_t),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if is_active {
+                                theme.accent
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(num_label)
+                            .into_any_element()
+                    };
+
+                    wrap.w(px(20.0))
+                        .h(px(20.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(inner)
+                },
+            )
+            .channel(MotionChannel::Control);
+
+            let label_color = if step.disabled {
+                theme.disabled_text()
+            } else if is_active {
+                theme.text
+            } else if is_completed {
+                theme.text.alpha(0.85)
+            } else {
+                theme.text_muted
+            };
+
+            let mut step_btn = div()
+                .id(("step-item", idx))
+                .flex_shrink_0()
+                .px(px(4.0))
+                .py(px(2.0))
+                .rounded(px(theme.radius_sm))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(circle)
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_size(px(11.5))
+                        .font_weight(if is_active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(label_color)
+                        .child(step.label),
+                );
+
+            if !step.disabled
+                && let Some(ref handler) = on_step_click
+            {
+                let cb = Rc::clone(handler);
+                let hover_bg = theme.control_hover;
+                step_btn = step_btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |_, window, cx| cb(idx, window, cx));
+            }
+
+            row = row.child(step_btn);
+
+            if idx + 1 < count {
+                let conn_target = if idx < active_idx { 1.0 } else { 0.0 };
+                let connector = with_motion_value(
+                    ("step-conn", idx),
+                    div(),
+                    conn_target,
+                    &policy,
+                    SpringPreset::Smooth,
+                    MotionTokens::DEFAULT.normal,
+                    move |bar, fill_t| {
+                        bar.flex_1()
+                            .min_w(px(12.0))
+                            .h(px(2.0))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(theme.border_divider)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fill_t.clamp(0.0, 1.0)))
+                                    .rounded_full()
+                                    .bg(theme.accent),
+                            )
+                    },
+                )
+                .channel(MotionChannel::Page);
+                row = row.child(connector);
+            }
+        }
+
+        row.into_any_element()
+    }
+}
+
+/// Morphing step progress dots (`6px` circle ↔ `20px` accent capsule) with spring interpolation.
+#[derive(IntoElement)]
+pub struct StepDots {
+    id: ElementId,
+    count: usize,
+    active_index: usize,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_select: Option<IndexClickHandler>,
+}
+
+impl StepDots {
+    pub fn new(
+        id: impl Into<ElementId>,
+        count: usize,
+        active_index: usize,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            count,
+            active_index,
+            theme: *theme,
+            motion: None,
+            on_select: None,
+        }
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_select(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for StepDots {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.count == 0 {
+            return div().into_any_element();
+        }
+        let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
+        let active_idx = self.active_index.min(self.count - 1);
+        let on_select = self.on_select;
+
+        let mut row = div().id(self.id).flex().items_center().gap(px(6.0));
+        for idx in 0..self.count {
+            let target = if idx == active_idx { 1.0 } else { 0.0 };
+            let on_click = on_select.clone();
+            let dot = with_motion_value(
+                ("step-dot", idx),
+                div(),
+                target,
+                &policy,
+                SpringPreset::Snappy,
+                MotionTokens::DEFAULT.fast,
+                move |wrap, t| {
+                    let clamped = t.clamp(0.0, 1.0);
+                    let width = lerp_f32(6.0, 20.0, clamped);
+                    let bg = lerp_hsla(theme.border_overlay, theme.accent, clamped);
+                    let mut el = wrap
+                        .id("dot-pill")
+                        .w(px(width))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(bg);
+                    if let Some(cb) = on_click {
+                        el = el
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| cb(idx, window, cx));
+                    }
+                    div().flex_shrink_0().child(el)
+                },
+            )
+            .channel(MotionChannel::Control);
+            row = row.child(dot);
+        }
+
+        row.into_any_element()
+    }
+}
+
+/// Interactive breadcrumb navigation bar with chevron separators.
+#[derive(IntoElement)]
+pub struct BreadcrumbBar {
+    id: ElementId,
+    items: Vec<SharedString>,
+    separator_icon: IconSource,
+    theme: ComponentTheme,
+    on_click: Option<IndexClickHandler>,
+}
+
+impl BreadcrumbBar {
+    pub fn new(
+        id: impl Into<ElementId>,
+        items: Vec<SharedString>,
+        separator_icon: impl Into<IconSource>,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            items,
+            separator_icon: separator_icon.into(),
+            theme: *theme,
+            on_click: None,
+        }
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for BreadcrumbBar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let count = self.items.len();
+        let mut row = div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .overflow_hidden();
+
+        for (idx, item) in self.items.into_iter().enumerate() {
+            let is_last = idx + 1 == count;
+            let mut seg = div()
+                .id(("crumb", idx))
+                .px(px(5.0))
+                .py(px(2.0))
+                .rounded(px(self.theme.radius_xs))
+                .whitespace_nowrap()
+                .text_size(px(11.5))
+                .font_weight(if is_last {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if is_last {
+                    self.theme.text
+                } else {
+                    self.theme.text_muted
+                })
+                .child(item);
+
+            if !is_last && let Some(ref handler) = self.on_click {
+                let cb = Rc::clone(handler);
+                let hover_bg = self.theme.control_hover;
+                let hover_fg = self.theme.text;
+                seg = seg
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    .on_click(move |_, window, cx| cb(idx, window, cx));
+            }
+
+            row = row.child(seg);
+            if !is_last {
+                row = row.child(render_svg_icon(
+                    self.separator_icon.clone(),
+                    11.0,
+                    self.theme.text_muted.alpha(0.65),
+                ));
+            }
+        }
+        row
+    }
+}

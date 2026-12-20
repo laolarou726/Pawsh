@@ -1,0 +1,1270 @@
+//! Floating overlay, drawer, collapsible disclosure, and list row components:
+//!
+//! - [`Modal`]: Z5 blocking sheet with backdrop scrim fade + zero-reflow [`PrepaintMotionElement`]
+//!   entrance/exit choreography (supports both stateless mount enter and stateful [`PresencePhase`]).
+//! - [`Popover`]: Z4 floating popover with directional [`PopoverEdge`] slide+fade.
+//! - [`Tooltip`] & [`TooltipView`]: lightweight floating hint view ready for GPUI `.tooltip(...)`.
+//! - [`Toast`]: semantic transient notification banner with optional countdown progress bar.
+//! - [`DrawerContainer`]: docked left/right clipping drawer translating full-width inner content
+//!   via `PrepaintMotionElement` with **zero inner text reflow**.
+//! - [`CollapsibleSection`]: GPU-rotated chevron (`0° ↔ 90°`) + smooth body fade reveal.
+//! - [`ListRow`]: interactive row for command palettes, session lists, and menus.
+
+use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind};
+use crate::button::{ButtonVariant, IconButton};
+use crate::icon::{Icon, IconSource, render_svg_icon};
+use crate::surface::ProgressBar;
+use crate::tokens::{ClickHandler, ComponentTheme, Tone, WhenExt, resolve_motion};
+use gpui::{
+    AnyElement, AnyView, App, AppContext, Context, ElementId, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, point, px, transparent_black,
+};
+use pawsh_motion::{
+    MotionChannel, MotionExt, MotionPolicy, MotionTokens, PopoverEdge, PrepaintMotionElement,
+    PresencePhase, SpringPreset, TransitionPreset, lerp_hsla, with_motion_value,
+};
+use std::rc::Rc;
+
+/// Centered Z5 modal sheet with dimmed scrim, specular top rim, policy-aware shadow, optional
+/// header/footer, and zero-reflow enter/exit choreography.
+#[derive(IntoElement)]
+pub struct Modal {
+    id: ElementId,
+    width: Option<f32>,
+    max_width: f32,
+    max_height: Option<f32>,
+    title: Option<SharedString>,
+    subtitle: Option<SharedString>,
+    icon: Option<IconSource>,
+    close_icon: Option<IconSource>,
+    close_tooltip: Option<SharedString>,
+    footer: Option<AnyElement>,
+    presence: Option<(PresencePhase, f32)>,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_dismiss: Option<ClickHandler>,
+    children: Vec<AnyElement>,
+}
+
+impl Modal {
+    pub fn new(id: impl Into<ElementId>, theme: &ComponentTheme) -> Self {
+        Self {
+            id: id.into(),
+            width: None,
+            max_width: 520.0,
+            max_height: None,
+            title: None,
+            subtitle: None,
+            icon: None,
+            close_icon: None,
+            close_tooltip: None,
+            footer: None,
+            presence: None,
+            theme: *theme,
+            motion: None,
+            on_dismiss: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn width(mut self, width_px: f32) -> Self {
+        self.width = Some(width_px);
+        self
+    }
+
+    pub fn max_width(mut self, width_px: f32) -> Self {
+        self.max_width = width_px;
+        self
+    }
+
+    pub fn max_height(mut self, height_px: f32) -> Self {
+        self.max_height = Some(height_px);
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn close_icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.close_icon = Some(icon.into());
+        self
+    }
+
+    pub fn close_tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.close_tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// Drives both enter and exit choreography from a [`pawsh_motion::PresenceController`].
+    /// While [`PresencePhase::Exiting`], dismiss clicks are ignored so the exit completes cleanly.
+    pub fn presence(mut self, phase: PresencePhase, progress: f32) -> Self {
+        self.presence = Some((phase, progress));
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl ParentElement for Modal {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Modal {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some((PresencePhase::Hidden, _)) = self.presence {
+            return div().into_any_element();
+        }
+
+        let policy = resolve_motion(self.motion, cx);
+        let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
+        let dismiss_for_header = self.on_dismiss.clone();
+
+        let mut card = div()
+            .id("modal-card")
+            .relative()
+            .w_full()
+            .max_w(px(self.max_width))
+            .when_some(self.width, |d, w| d.w(px(w)))
+            .when_some(self.max_height, |d, h| d.max_h(px(h)))
+            .rounded(px(self.theme.radius_lg))
+            .overflow_hidden()
+            .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.modal_bg))
+            .border_1()
+            .border_color(self.theme.border_overlay)
+            .shadow(self.theme.modal_shadow(&policy))
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                AcrylicBackdrop::new(
+                    AcrylicSurfaceKind::FloatingModal,
+                    self.theme.modal_bg,
+                    &self.theme,
+                )
+                .radius(self.theme.radius_lg),
+            );
+
+        // Subtle specular top rim (AcrylicBackdrop already paints one when acrylic_blur is on)
+        if !self.theme.acrylic_blur {
+            card = card.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.0))
+                    .bg(self.theme.specular_rim),
+            );
+        }
+
+        // Optional header
+        if self.title.is_some() || self.close_icon.is_some() {
+            let mut header_left = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0));
+            if let Some(ic) = self.icon {
+                header_left = header_left.child(render_svg_icon(ic, 17.0, self.theme.accent));
+            }
+            let mut title_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
+            if let Some(title) = self.title {
+                title_col = title_col.child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(self.theme.text)
+                        .truncate()
+                        .child(title),
+                );
+            }
+            if let Some(sub) = self.subtitle {
+                title_col = title_col.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(self.theme.text_muted)
+                        .truncate()
+                        .child(sub),
+                );
+            }
+            header_left = header_left.child(title_col);
+
+            let mut header = div()
+                .w_full()
+                .px(px(16.0))
+                .py(px(12.0))
+                .border_b_1()
+                .border_color(self.theme.border_divider)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(header_left);
+
+            if let Some(close_ic) = self.close_icon {
+                let mut close_btn = IconButton::new("modal-close-btn", close_ic, &self.theme)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(24.0)
+                    .icon_size(14.0)
+                    .disabled(exiting)
+                    .motion(policy);
+                if let Some(tip) = self.close_tooltip {
+                    close_btn = close_btn.tooltip(tip);
+                }
+                if let Some(cb) = dismiss_for_header {
+                    close_btn = close_btn.on_click(move |w, cx| cb(w, cx));
+                }
+                header = header.child(close_btn);
+            }
+            card = card.child(header);
+        }
+
+        // Body
+        card = card.child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .px(px(16.0))
+                .py(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .children(self.children),
+        );
+
+        // Optional footer
+        if let Some(footer) = self.footer {
+            card = card.child(
+                div()
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .border_t_1()
+                    .border_color(self.theme.border_divider)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(footer),
+            );
+        }
+
+        let (scrim_alpha, card_el): (f32, AnyElement) = if let Some((_phase, progress)) =
+            self.presence
+        {
+            let p = progress.clamp(0.0, 1.0);
+            let travel_y = if policy.should_animate_overlay() && policy.page_slide_motion {
+                MotionTokens::DEFAULT.slide_md * (1.0 - p)
+            } else {
+                0.0
+            };
+            let el =
+                PrepaintMotionElement::new(card.opacity(p), point(px(0.0), px(travel_y)), false)
+                    .into_any_element();
+            (p, el)
+        } else {
+            let el = card.motion_enter(self.id.clone(), &policy, TransitionPreset::ModalEnter);
+            (1.0, el)
+        };
+
+        let mut backdrop = div()
+            .id(self.id)
+            .absolute()
+            .inset_0()
+            .bg(self.theme.scrim.alpha(self.theme.scrim.a * scrim_alpha))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(20.0))
+            .child(card_el);
+
+        if !exiting && let Some(dismiss_cb) = self.on_dismiss {
+            backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                dismiss_cb(window, cx);
+            });
+        }
+
+        backdrop.into_any_element()
+    }
+}
+
+/// Edge-anchored Z4 floating popover with zero-reflow directional slide+fade animation.
+#[derive(IntoElement)]
+pub struct Popover {
+    id: ElementId,
+    edge: PopoverEdge,
+    width: Option<f32>,
+    max_height: Option<f32>,
+    padding: f32,
+    presence: Option<(PresencePhase, f32)>,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    children: Vec<AnyElement>,
+}
+
+impl Popover {
+    pub fn new(id: impl Into<ElementId>, theme: &ComponentTheme) -> Self {
+        Self {
+            id: id.into(),
+            edge: PopoverEdge::Bottom,
+            width: None,
+            max_height: None,
+            padding: 10.0,
+            presence: None,
+            theme: *theme,
+            motion: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn edge(mut self, edge: PopoverEdge) -> Self {
+        self.edge = edge;
+        self
+    }
+
+    pub fn width(mut self, width_px: f32) -> Self {
+        self.width = Some(width_px);
+        self
+    }
+
+    pub fn max_height(mut self, height_px: f32) -> Self {
+        self.max_height = Some(height_px);
+        self
+    }
+
+    pub fn padding(mut self, padding_px: f32) -> Self {
+        self.padding = padding_px;
+        self
+    }
+
+    pub fn presence(mut self, phase: PresencePhase, progress: f32) -> Self {
+        self.presence = Some((phase, progress));
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+}
+
+impl ParentElement for Popover {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Popover {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some((PresencePhase::Hidden, _)) = self.presence {
+            return div().into_any_element();
+        }
+
+        let policy = resolve_motion(self.motion, cx);
+        let panel = div()
+            .id("popover-surface")
+            .relative()
+            .when_some(self.width, |d, w| d.w(px(w)))
+            .when_some(self.max_height, |d, h| d.max_h(px(h)))
+            .p(px(self.padding))
+            .rounded(px(self.theme.radius_md))
+            .overflow_hidden()
+            .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.popover_bg))
+            .border_1()
+            .border_color(self.theme.border_overlay)
+            .shadow(self.theme.popover_shadow(&policy))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                AcrylicBackdrop::new(
+                    AcrylicSurfaceKind::FloatingPopover,
+                    self.theme.popover_bg,
+                    &self.theme,
+                )
+                .radius(self.theme.radius_md),
+            )
+            .children(self.children);
+
+        if let Some((_phase, progress)) = self.presence {
+            let p = progress.clamp(0.0, 1.0);
+            let travel = if policy.should_animate_overlay() && policy.page_slide_motion {
+                MotionTokens::DEFAULT.slide_sm
+            } else {
+                0.0
+            };
+            let (dx, dy) = self.edge.enter_offset(travel);
+            let inv = 1.0 - p;
+            PrepaintMotionElement::new(panel.opacity(p), point(px(dx * inv), px(dy * inv)), false)
+                .into_any_element()
+        } else {
+            panel.motion_enter(
+                self.id,
+                &policy,
+                TransitionPreset::PopoverEnter { edge: self.edge },
+            )
+        }
+    }
+}
+
+/// Compact floating tooltip element with optional keyboard shortcut pill.
+#[derive(IntoElement)]
+pub struct Tooltip {
+    text: SharedString,
+    shortcut: Option<SharedString>,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+}
+
+impl Tooltip {
+    pub fn new(text: impl Into<SharedString>, theme: &ComponentTheme) -> Self {
+        Self {
+            text: text.into(),
+            shortcut: None,
+            theme: *theme,
+            motion: None,
+        }
+    }
+
+    pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+}
+
+impl RenderOnce for Tooltip {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let policy = resolve_motion(self.motion, cx);
+        let mut pill = div()
+            .relative()
+            .overflow_hidden()
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(self.theme.radius_sm))
+            .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.popover_bg))
+            .border_1()
+            .border_color(self.theme.border_overlay)
+            .shadow(self.theme.popover_shadow(&policy))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                AcrylicBackdrop::new(
+                    AcrylicSurfaceKind::FloatingPopover,
+                    self.theme.popover_bg,
+                    &self.theme,
+                )
+                .radius(self.theme.radius_sm),
+            )
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(self.theme.text)
+                    .child(self.text),
+            );
+
+        if let Some(key) = self.shortcut {
+            pill = pill.child(
+                div()
+                    .px(px(4.5))
+                    .py(px(1.0))
+                    .rounded(px(self.theme.radius_xs))
+                    .bg(self.theme.pill_bg)
+                    .border_1()
+                    .border_color(self.theme.border_subtle)
+                    .whitespace_nowrap()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(self.theme.text_muted)
+                    .child(key),
+            );
+        }
+
+        pill.motion_enter(
+            "component-tooltip",
+            &policy,
+            TransitionPreset::PopoverEnter {
+                edge: PopoverEdge::Top,
+            },
+        )
+    }
+}
+
+/// Ready-to-use GPUI [`Render`] view wrapper around [`Tooltip`] for `.tooltip(|_, cx| ...)`.
+pub struct TooltipView {
+    text: SharedString,
+    shortcut: Option<SharedString>,
+    theme: ComponentTheme,
+    policy: MotionPolicy,
+}
+
+impl TooltipView {
+    pub fn new(
+        text: impl Into<SharedString>,
+        shortcut: Option<SharedString>,
+        theme: &ComponentTheme,
+        policy: MotionPolicy,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            shortcut,
+            theme: *theme,
+            policy,
+        }
+    }
+
+    /// Returns a reusable `.tooltip(...)` closure rendering a themed, motion-aware tooltip.
+    pub fn for_text(
+        text: impl Into<SharedString>,
+        theme: &ComponentTheme,
+        policy: MotionPolicy,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let text = text.into();
+        let theme = *theme;
+        move |_window, cx| {
+            let p = resolve_motion(Some(policy), cx);
+            cx.new(|_| Self::new(text.clone(), None, &theme, p)).into()
+        }
+    }
+
+    /// Returns a reusable `.tooltip(...)` closure rendering a tooltip with a shortcut pill.
+    pub fn for_shortcut(
+        text: impl Into<SharedString>,
+        shortcut: impl Into<SharedString>,
+        theme: &ComponentTheme,
+        policy: MotionPolicy,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let text = text.into();
+        let shortcut = shortcut.into();
+        let theme = *theme;
+        move |_window, cx| {
+            let p = resolve_motion(Some(policy), cx);
+            cx.new(|_| Self::new(text.clone(), Some(shortcut.clone()), &theme, p))
+                .into()
+        }
+    }
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut tip = Tooltip::new(self.text.clone(), &self.theme).motion(self.policy);
+        if let Some(ref key) = self.shortcut {
+            tip = tip.shortcut(key.clone());
+        }
+        tip
+    }
+}
+
+/// Floating transient notification toast with semantic tone, optional countdown bar, and
+/// zero-reflow enter/exit choreography.
+#[derive(IntoElement)]
+pub struct Toast {
+    id: ElementId,
+    title: Option<SharedString>,
+    message: SharedString,
+    tone: Tone,
+    icon: Option<IconSource>,
+    close_icon: Option<IconSource>,
+    dismiss_tooltip: Option<SharedString>,
+    progress: Option<f32>,
+    presence: Option<(PresencePhase, f32)>,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_dismiss: Option<ClickHandler>,
+}
+
+impl Toast {
+    pub fn new(
+        id: impl Into<ElementId>,
+        message: impl Into<SharedString>,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: None,
+            message: message.into(),
+            tone: Tone::Neutral,
+            icon: None,
+            close_icon: None,
+            dismiss_tooltip: None,
+            progress: None,
+            presence: None,
+            theme: *theme,
+            motion: None,
+            on_dismiss: None,
+        }
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn close_icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.close_icon = Some(icon.into());
+        self
+    }
+
+    pub fn dismiss_tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.dismiss_tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn progress(mut self, progress: f32) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    pub fn presence(mut self, phase: PresencePhase, progress: f32) -> Self {
+        self.presence = Some((phase, progress));
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Toast {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some((PresencePhase::Hidden, _)) = self.presence {
+            return div().into_any_element();
+        }
+        let policy = resolve_motion(self.motion, cx);
+        let (_tint, accent_fg, border) = self.theme.tone_colors(self.tone);
+        let border_color = match self.tone {
+            Tone::Neutral => self.theme.border_overlay,
+            _ => border,
+        };
+
+        let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
+        if let Some(title) = self.title {
+            text_col = text_col.child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.text)
+                    .child(title),
+            );
+        }
+        text_col = text_col.child(
+            div()
+                .text_size(px(11.5))
+                .text_color(self.theme.text_muted)
+                .child(self.message),
+        );
+
+        let mut body_row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .when_some(self.icon, |d, ic| {
+                d.child(render_svg_icon(ic, 15.0, accent_fg))
+            })
+            .child(text_col);
+
+        if let (Some(close_ic), Some(cb)) = (self.close_icon, self.on_dismiss) {
+            let mut dismiss_btn = IconButton::new("toast-dismiss", close_ic, &self.theme)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .motion(policy)
+                .on_click(move |w, cx| cb(w, cx));
+            if let Some(tip) = self.dismiss_tooltip {
+                dismiss_btn = dismiss_btn.tooltip(tip);
+            }
+            body_row = body_row.child(dismiss_btn);
+        }
+
+        let mut card = div()
+            .relative()
+            .overflow_hidden()
+            .min_w(px(220.0))
+            .max_w(px(360.0))
+            .px(px(12.0))
+            .py(px(9.0))
+            .rounded(px(self.theme.radius_md))
+            .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.popover_bg))
+            .border_1()
+            .border_color(border_color)
+            .shadow(self.theme.popover_shadow(&policy))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                AcrylicBackdrop::new(
+                    AcrylicSurfaceKind::FloatingPopover,
+                    self.theme.popover_bg,
+                    &self.theme,
+                )
+                .radius(self.theme.radius_md),
+            )
+            .child(body_row);
+
+        if let Some(prog) = self.progress {
+            card = card.child(
+                ProgressBar::new("toast-progress", prog, &self.theme)
+                    .height(3.0)
+                    .tone(self.tone)
+                    .motion(policy),
+            );
+        }
+
+        if let Some((_phase, progress)) = self.presence {
+            let p = progress.clamp(0.0, 1.0);
+            let dy = if policy.should_animate_overlay() && policy.page_slide_motion {
+                MotionTokens::DEFAULT.slide_md * (1.0 - p)
+            } else {
+                0.0
+            };
+            PrepaintMotionElement::new(card.opacity(p), point(px(0.0), px(dy)), false)
+                .into_any_element()
+        } else {
+            card.motion_enter(self.id, &policy, TransitionPreset::ToastEnter)
+        }
+    }
+}
+
+/// Docked edge for [`DrawerContainer`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DrawerDock {
+    #[default]
+    Left,
+    Right,
+}
+
+impl DrawerDock {
+    /// Computes `(visible_width_px, inner_prepaint_offset_x_px)` for a docked drawer of
+    /// `full_width_px` at reveal `progress` (`0.0..=1.0`).
+    ///
+    /// - [`Self::Left`]: outer container grows rightward from `0..=visible_w`; inner fixed-width
+    ///   content shifts left by `-(full_w - visible_w)` so its right edge stays flush with the
+    ///   outer sliding edge while its left excess clips cleanly off-screen.
+    /// - [`Self::Right`]: outer container is right-aligned at `(viewport_w - visible_w)..viewport_w`
+    ///   so its child already lays out starting at the sliding left edge (`offset_x == 0.0`),
+    ///   while the trailing right excess clips cleanly past the viewport edge.
+    #[inline]
+    #[must_use]
+    pub fn slide_geometry(self, full_width_px: f32, progress: f32) -> (f32, f32) {
+        let full_w = full_width_px.max(0.0);
+        let p = progress.clamp(0.0, 1.0);
+        let visible_w = full_w * p;
+        let offset_x = match self {
+            Self::Left => -(full_w - visible_w),
+            Self::Right => 0.0,
+        };
+        (visible_w, offset_x)
+    }
+}
+
+/// Docked slide-over drawer container that smoothly reveals width (`0..=width_px`) while
+/// translating its fixed-width inner subtree via [`PrepaintMotionElement`] so inner controls
+/// and labels **never reflow or re-wrap** mid-animation.
+#[derive(IntoElement)]
+pub struct DrawerContainer {
+    dock: DrawerDock,
+    width_px: f32,
+    progress: f32,
+    bordered: bool,
+    shadowed: bool,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    children: Vec<AnyElement>,
+}
+
+impl DrawerContainer {
+    pub fn new(dock: DrawerDock, width_px: f32, progress: f32, theme: &ComponentTheme) -> Self {
+        Self {
+            dock,
+            width_px,
+            progress,
+            bordered: true,
+            shadowed: false,
+            theme: *theme,
+            motion: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn bordered(mut self, bordered: bool) -> Self {
+        self.bordered = bordered;
+        self
+    }
+
+    pub fn shadowed(mut self, shadowed: bool) -> Self {
+        self.shadowed = shadowed;
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+}
+
+impl ParentElement for DrawerContainer {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for DrawerContainer {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = self.progress.clamp(0.0, 1.0);
+        if p <= 0.001 {
+            return div().w(px(0.0)).h_full().into_any_element();
+        }
+        let policy = resolve_motion(self.motion, cx);
+        let full_w = self.width_px.max(0.0);
+        let (visible_w, offset_x) = self.dock.slide_geometry(full_w, p);
+
+        let inner = div()
+            .relative()
+            .w(px(full_w))
+            .h_full()
+            .flex_shrink_0()
+            .bg(self.theme.surface)
+            .opacity((0.25 + 0.75 * p).clamp(0.0, 1.0))
+            .flex()
+            .flex_col()
+            .when(self.bordered && self.dock == DrawerDock::Left, |d| {
+                d.border_r_1().border_color(self.theme.border_divider)
+            })
+            .when(self.bordered && self.dock == DrawerDock::Right, |d| {
+                d.border_l_1().border_color(self.theme.border_divider)
+            })
+            .child(AcrylicBackdrop::new(
+                AcrylicSurfaceKind::DockedPanel,
+                self.theme.surface,
+                &self.theme,
+            ))
+            .children(self.children);
+
+        let clipped = PrepaintMotionElement::new(inner, point(px(offset_x), px(0.0)), true);
+
+        div()
+            .w(px(visible_w))
+            .h_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .when(self.shadowed, |d| {
+                d.shadow(self.theme.popover_shadow(&policy))
+            })
+            .child(clipped)
+            .into_any_element()
+    }
+}
+
+/// Expandable disclosure section with smooth GPU-rotated chevron (`0° ↔ 90°`) and body fade reveal.
+#[derive(IntoElement)]
+pub struct CollapsibleSection {
+    id: ElementId,
+    title: SharedString,
+    trailing: Option<SharedString>,
+    open: bool,
+    chevron_icon: IconSource,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_toggle: Option<ClickHandler>,
+    children: Vec<AnyElement>,
+}
+
+impl CollapsibleSection {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        open: bool,
+        chevron_icon: impl Into<IconSource>,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            trailing: None,
+            open,
+            chevron_icon: chevron_icon.into(),
+            theme: *theme,
+            motion: None,
+            on_toggle: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn trailing(mut self, trailing: impl Into<SharedString>) -> Self {
+        self.trailing = Some(trailing.into());
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_toggle(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl ParentElement for CollapsibleSection {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for CollapsibleSection {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let policy = resolve_motion(self.motion, cx);
+        let hover_bg = self.theme.control_hover;
+        let chevron_ic = self.chevron_icon;
+        let chevron_fg = self.theme.text_muted;
+        let rot_target = if self.open { 90.0 } else { 0.0 };
+
+        let header = div()
+            .id("collapsible-header")
+            .w_full()
+            .px(px(6.0))
+            .py(px(6.0))
+            .rounded(px(self.theme.radius_sm))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .when_some(self.on_toggle, |d, cb| {
+                d.on_click(move |_, window, cx| cb(window, cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        with_motion_value(
+                            "collapsible-chevron",
+                            div().flex().items_center().justify_center(),
+                            rot_target,
+                            &policy,
+                            SpringPreset::Snappy,
+                            MotionTokens::DEFAULT.fast,
+                            move |wrap, deg| {
+                                wrap.child(Icon::new(chevron_ic, 13.0, chevron_fg).rotate_deg(deg))
+                            },
+                        )
+                        .channel(MotionChannel::Control),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.theme.text)
+                            .truncate()
+                            .child(self.title),
+                    ),
+            )
+            .when_some(self.trailing, |d, right| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.0))
+                        .text_color(self.theme.text_muted)
+                        .child(right),
+                )
+            });
+
+        let mut root = div()
+            .id(self.id)
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(header);
+
+        if self.open {
+            root = root.child(
+                div()
+                    .w_full()
+                    .pl(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .children(self.children)
+                    .motion_enter("collapsible-body-enter", &policy, TransitionPreset::Fade),
+            );
+        }
+
+        root
+    }
+}
+
+/// Interactive list/menu row with leading icon or status dot, title/subtitle, trailing slot,
+/// smooth active highlight, and tactile hover/press feedback.
+#[derive(IntoElement)]
+pub struct ListRow {
+    id: ElementId,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    icon: Option<IconSource>,
+    status_color: Option<Hsla>,
+    trailing: Option<AnyElement>,
+    selected: bool,
+    disabled: bool,
+    compact: bool,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_click: Option<ClickHandler>,
+}
+
+impl ListRow {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: None,
+            icon: None,
+            status_color: None,
+            trailing: None,
+            selected: false,
+            disabled: false,
+            compact: false,
+            theme: *theme,
+            motion: None,
+            on_click: None,
+        }
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn status_color(mut self, color: Hsla) -> Self {
+        self.status_color = Some(color);
+        self
+    }
+
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing = Some(element.into_any_element());
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ListRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
+        let selected = self.selected;
+        let disabled = self.disabled;
+        let compact = self.compact;
+        let title = self.title;
+        let subtitle = self.subtitle;
+        let icon = self.icon;
+        let status_color = self.status_color;
+        let trailing = self.trailing;
+        let on_click = self.on_click;
+        let allow_detent = !disabled && !policy.effective_reduced_motion();
+        let target = if selected && !disabled { 1.0 } else { 0.0 };
+
+        with_motion_value(
+            self.id,
+            div(),
+            target,
+            &policy,
+            SpringPreset::Snappy,
+            MotionTokens::DEFAULT.micro,
+            move |root, t| {
+                let clamped = t.clamp(0.0, 1.0);
+                let bg = lerp_hsla(transparent_black(), theme.accent_subtle, clamped);
+                let title_fg = if disabled {
+                    theme.disabled_text()
+                } else {
+                    lerp_hsla(theme.text, theme.accent, clamped * 0.35)
+                };
+                let icon_fg = if disabled {
+                    theme.disabled_text()
+                } else {
+                    lerp_hsla(theme.text_muted, theme.accent, clamped)
+                };
+
+                let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(1.5));
+                text_col = text_col.child(
+                    div()
+                        .text_size(px(if compact { 11.5 } else { 12.5 }))
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(title_fg)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(title),
+                );
+                if let Some(sub) = subtitle {
+                    text_col = text_col.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(if disabled {
+                                theme.disabled_text()
+                            } else {
+                                theme.text_muted
+                            })
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(sub),
+                    );
+                }
+
+                let mut row = root
+                    .id("list-row-body")
+                    .w_full()
+                    .px(px(if compact { 7.0 } else { 9.0 }))
+                    .py(px(if compact { 5.0 } else { 7.0 }))
+                    .rounded(px(theme.radius_sm))
+                    .bg(bg)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when_some(status_color, |d, color| {
+                        d.child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(color),
+                        )
+                    })
+                    .when_some(icon, |d, ic| d.child(render_svg_icon(ic, 14.0, icon_fg)))
+                    .child(text_col)
+                    .when_some(trailing, |d, extra| {
+                        d.child(div().flex_shrink_0().child(extra))
+                    });
+
+                if !disabled {
+                    let hover_bg = if selected {
+                        theme.accent_subtle_hover()
+                    } else {
+                        theme.control_hover
+                    };
+                    let active_bg = if selected {
+                        theme.accent_subtle_pressed()
+                    } else {
+                        theme.control_active
+                    };
+                    row = row
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| {
+                            let styled = s.bg(active_bg);
+                            if allow_detent {
+                                styled.relative().top(px(0.5))
+                            } else {
+                                styled
+                            }
+                        })
+                        .when_some(on_click, |d, handler| {
+                            d.on_click(move |_, window, cx| handler(window, cx))
+                        });
+                }
+
+                div().w_full().child(row)
+            },
+        )
+        .channel(MotionChannel::Control)
+    }
+}

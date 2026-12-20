@@ -1,0 +1,422 @@
+//! Segmented controls featuring a unified spring-gliding active pill indicator.
+//!
+//! - [`SegmentedControl`]: renders a single recessed track with an `absolute`-positioned sliding
+//!   pill driven by [`pawsh_motion::with_motion_value`] (`MotionChannel::Control`) — **zero
+//!   layout thrash** and smooth text/icon color handoff as the pill crosses segments.
+//! - [`SegmentedOption`]: standalone segment pill for custom/legacy segmented tracks.
+
+use crate::icon::{IconSource, render_svg_icon};
+use crate::overlay::TooltipView;
+use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
+use gpui::{
+    App, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    transparent_black,
+};
+use pawsh_motion::{
+    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_motion_value,
+};
+use std::rc::Rc;
+
+/// Callback invoked when the user selects a segment index in [`SegmentedControl`].
+pub type SegmentChangeHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Visual appearance of the sliding active pill in [`SegmentedControl`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SegmentedPillStyle {
+    /// Quiet native elevated pill (`theme.elevated` + subtle specular hairline + shadow).
+    #[default]
+    Elevated,
+    /// Accent-tinted pill (`theme.accent_subtle` + accent ring + accent text).
+    Accent,
+}
+
+/// Single segment item descriptor passed to [`SegmentedControl`].
+pub struct SegmentedItem {
+    pub label: SharedString,
+    pub icon: Option<IconSource>,
+    pub disabled: bool,
+    pub tooltip: Option<SharedString>,
+    pub on_select: Option<ClickHandler>,
+}
+
+impl SegmentedItem {
+    /// Creates a new enabled segment item with `label`.
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            disabled: false,
+            tooltip: None,
+            on_select: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn on_select(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// Multi-option segmented control with a single smoothly sliding active pill indicator.
+#[derive(IntoElement)]
+pub struct SegmentedControl {
+    id: ElementId,
+    items: Vec<SegmentedItem>,
+    active_index: usize,
+    theme: ComponentTheme,
+    size: ControlSize,
+    pill_style: SegmentedPillStyle,
+    full_width: bool,
+    motion: Option<MotionPolicy>,
+    on_change: Option<SegmentChangeHandler>,
+}
+
+impl SegmentedControl {
+    /// Creates a segmented control from `items` with `active_index` selected.
+    pub fn new(
+        id: impl Into<ElementId>,
+        items: Vec<SegmentedItem>,
+        active_index: usize,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            items,
+            active_index,
+            theme: *theme,
+            size: ControlSize::Sm,
+            pill_style: SegmentedPillStyle::Elevated,
+            full_width: true,
+            motion: None,
+            on_change: None,
+        }
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn pill_style(mut self, style: SegmentedPillStyle) -> Self {
+        self.pill_style = style;
+        self
+    }
+
+    pub fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_change(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SegmentedControl {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let count = self.items.len();
+        if count == 0 {
+            return div().into_any_element();
+        }
+
+        let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
+        let clamped_idx = self.active_index.min(count - 1);
+        let pill_style = self.pill_style;
+        let full_width = self.full_width;
+        let size = self.size;
+        let items = self.items;
+        let on_change = self.on_change;
+        let motion_override = self.motion;
+
+        let item_h = size.height_px();
+        let font_px = size.font_size_px();
+        let icon_px = size.icon_size_px();
+        let inner_radius = size.radius_px();
+        let outer_radius = inner_radius + 2.0;
+
+        let (pill_bg, pill_border, active_text, active_icon) = match pill_style {
+            SegmentedPillStyle::Elevated => {
+                (theme.elevated, theme.specular_rim, theme.text, theme.accent)
+            }
+            SegmentedPillStyle::Accent => (
+                theme.accent_subtle,
+                theme.accent.alpha(if theme.is_light { 0.42 } else { 0.46 }),
+                theme.accent,
+                theme.accent,
+            ),
+        };
+        let pill_shadow = theme.control_shadow();
+        let hover_bg = theme.control_hover.alpha(0.65);
+
+        with_motion_value(
+            self.id,
+            div(),
+            clamped_idx as f32,
+            &policy,
+            SpringPreset::Snappy,
+            MotionTokens::DEFAULT.fast,
+            move |track_root, animated_idx| {
+                let n = count as f32;
+                let max_pos = (count.saturating_sub(1)) as f32;
+                let pos = animated_idx.clamp(0.0, max_pos);
+
+                let sliding_pill = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(pos / n))
+                    .w(relative(1.0 / n))
+                    .rounded(px(inner_radius))
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_border)
+                    .shadow(pill_shadow);
+
+                let mut inner = div()
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .child(sliding_pill);
+
+                for (idx, item) in items.into_iter().enumerate() {
+                    let is_active = idx == clamped_idx;
+                    let focus = (1.0 - (pos - idx as f32).abs()).clamp(0.0, 1.0);
+                    let fg = if item.disabled {
+                        theme.disabled_text()
+                    } else {
+                        lerp_hsla(theme.text_muted, active_text, focus)
+                    };
+                    let icon_fg = if item.disabled {
+                        theme.disabled_text()
+                    } else {
+                        lerp_hsla(theme.text_muted, active_icon, focus)
+                    };
+
+                    let mut seg = div()
+                        .id(("seg-item", idx))
+                        .relative()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(px(item_h))
+                        .px(px(8.0))
+                        .rounded(px(inner_radius))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .text_size(px(font_px))
+                        .font_weight(if is_active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(fg)
+                        .when_some(item.icon, |d, ic| {
+                            d.child(render_svg_icon(ic, icon_px, icon_fg))
+                        })
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(item.label),
+                        );
+
+                    if let Some(tip) = item.tooltip {
+                        seg = seg.tooltip(move |_window, cx| {
+                            let p = resolve_motion(motion_override, cx);
+                            cx.new(|_| TooltipView::new(tip.clone(), None, &theme, p))
+                                .into()
+                        });
+                    }
+
+                    if !item.disabled {
+                        let on_select = item.on_select;
+                        let on_change = on_change.clone();
+                        seg = seg
+                            .cursor_pointer()
+                            .when(!is_active, |d| d.hover(move |s| s.bg(hover_bg)))
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref f) = on_select {
+                                    f(window, cx);
+                                }
+                                if let Some(ref f) = on_change {
+                                    f(idx, window, cx);
+                                }
+                            });
+                    }
+
+                    inner = inner.child(seg);
+                }
+
+                track_root
+                    .p(px(2.0))
+                    .rounded(px(outer_radius))
+                    .bg(theme.control_bg)
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .when(full_width, Styled::w_full)
+                    .child(inner)
+            },
+        )
+        .channel(MotionChannel::Control)
+        .into_any_element()
+    }
+}
+
+/// Standalone segmented option pill for custom recessed tracks (smoothly blends active state
+/// via [`with_motion_value`]).
+#[derive(IntoElement)]
+pub struct SegmentedOption {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<IconSource>,
+    active: bool,
+    disabled: bool,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+    on_select: Option<ClickHandler>,
+}
+
+impl SegmentedOption {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        active: bool,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            active,
+            disabled: false,
+            theme: *theme,
+            motion: None,
+            on_select: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
+    pub fn on_select(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SegmentedOption {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
+        let active = self.active;
+        let disabled = self.disabled;
+        let label = self.label;
+        let icon = self.icon;
+        let on_select = self.on_select;
+        let hover_bg = theme.control_hover;
+        let active_bg = theme.control_active;
+        let target = if active && !disabled { 1.0 } else { 0.0 };
+
+        with_motion_value(
+            self.id,
+            div(),
+            target,
+            &policy,
+            SpringPreset::Snappy,
+            MotionTokens::DEFAULT.micro,
+            move |root, t| {
+                let t = t.clamp(0.0, 1.0);
+                let bg = lerp_hsla(transparent_black(), active_bg, t);
+                let fg = if disabled {
+                    theme.disabled_text()
+                } else {
+                    lerp_hsla(theme.text_muted, theme.text, t)
+                };
+                let icon_fg = if disabled {
+                    theme.disabled_text()
+                } else {
+                    lerp_hsla(theme.text_muted, theme.accent, t)
+                };
+
+                let mut el = root
+                    .id("seg-opt-body")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(26.0))
+                    .px(px(6.0))
+                    .rounded(px(6.0))
+                    .overflow_hidden()
+                    .bg(bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0))
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(fg)
+                    .when_some(icon, |d, ic| d.child(render_svg_icon(ic, 14.0, icon_fg)))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(label),
+                    );
+
+                if !disabled {
+                    el = el
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(if active { active_bg } else { hover_bg }))
+                        .when_some(on_select, |d, handler| {
+                            d.on_click(move |_, window, cx| handler(window, cx))
+                        });
+                }
+                div().flex_1().min_w(px(0.0)).child(el)
+            },
+        )
+        .channel(MotionChannel::Control)
+    }
+}

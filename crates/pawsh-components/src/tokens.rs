@@ -1,0 +1,538 @@
+//! Decoupled design tokens, semantic tones, elevation shadows, and builder ergonomics
+//! shared across all [`crate`] components.
+//!
+//! Zero coupling to `pawsh-core`, `pawsh-config`, or `pawsh-plugin-api` — depends strictly
+//! on GPUI color/geometry primitives and [`pawsh_motion::MotionPolicy`].
+
+use gpui::{BoxShadow, Global, Hsla, point, px, rgba};
+use pawsh_motion::MotionPolicy;
+use std::rc::Rc;
+
+/// Shared click callback type used by interactive components.
+pub type ClickHandler = Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>;
+
+/// Fluent `.when(cond, f)` and `.when_some(opt, f)` helper for GPUI builder chains.
+pub trait WhenExt: Sized {
+    /// Applies `f` to `self` when `condition` is `true`.
+    #[inline]
+    fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if condition { f(self) } else { self }
+    }
+
+    /// Applies `f` to `self` when `option` is `Some(value)`.
+    #[inline]
+    fn when_some<T>(self, option: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
+        if let Some(value) = option {
+            f(self, value)
+        } else {
+            self
+        }
+    }
+}
+
+impl<T> WhenExt for T {}
+
+/// Surface elevation tier controlling background fill and shadow depth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Elevation {
+    /// Flush recessed or inline container (no drop shadow).
+    #[default]
+    Flat,
+    /// Subtle control elevation (active tab, toggle knob, elevated card).
+    Control,
+    /// Floating Z4 overlay (popover, tooltip, toast, completion menu).
+    Popover,
+    /// Blocking Z5 sheet / modal dialog.
+    Modal,
+}
+
+/// Standard component sizing scale aligned to the `4px` spatial grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ControlSize {
+    /// Compact micro control (`22px` height, `10.5px` font).
+    Xs,
+    /// Dense toolbar / inline control (`26px` height, `11.5px` font).
+    Sm,
+    /// Standard form / action control (`30px` height, `12px` font).
+    #[default]
+    Md,
+    /// Prominent primary / wizard control (`34px` height, `12.5px` font).
+    Lg,
+}
+
+impl ControlSize {
+    /// Logical height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height_px(self) -> f32 {
+        match self {
+            Self::Xs => 22.0,
+            Self::Sm => 26.0,
+            Self::Md => 30.0,
+            Self::Lg => 34.0,
+        }
+    }
+
+    /// Horizontal padding in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn padding_x_px(self) -> f32 {
+        match self {
+            Self::Xs => 6.0,
+            Self::Sm => 9.0,
+            Self::Md => 12.0,
+            Self::Lg => 16.0,
+        }
+    }
+
+    /// Text size in logical pixels.
+    #[inline]
+    #[must_use]
+    pub const fn font_size_px(self) -> f32 {
+        match self {
+            Self::Xs => 10.5,
+            Self::Sm => 11.5,
+            Self::Md => 12.0,
+            Self::Lg => 12.5,
+        }
+    }
+
+    /// Icon size in logical pixels.
+    #[inline]
+    #[must_use]
+    pub const fn icon_size_px(self) -> f32 {
+        match self {
+            Self::Xs => 12.0,
+            Self::Sm => 14.0,
+            Self::Md => 15.0,
+            Self::Lg => 16.0,
+        }
+    }
+
+    /// Corner radius in logical pixels.
+    #[inline]
+    #[must_use]
+    pub const fn radius_px(self) -> f32 {
+        match self {
+            Self::Xs => 5.0,
+            Self::Sm => 6.0,
+            Self::Md => 7.0,
+            Self::Lg => 8.0,
+        }
+    }
+}
+
+/// Semantic visual intent for badges, banners, buttons, cards, status dots, and toasts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tone {
+    #[default]
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+/// Pure, app-agnostic UI color, radius, and elevation token sheet consumed by all components.
+///
+/// Implements [`gpui::Global`] for standalone applications that want a global theme, while all
+/// component constructors accept `&ComponentTheme` explicitly so multi-theme windows (such as a
+/// live theme-preview OOBE wizard) work simultaneously without global state collisions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ComponentTheme {
+    pub is_light: bool,
+
+    // Surface layers
+    pub bg: Hsla,
+    pub surface: Hsla,
+    pub elevated: Hsla,
+    pub modal_bg: Hsla,
+    pub popover_bg: Hsla,
+    pub scrim: Hsla,
+
+    // Foreground & semantic colors
+    pub text: Hsla,
+    pub text_muted: Hsla,
+    pub accent: Hsla,
+    /// WCAG AA (`>= 4.5:1`) ink rendered on top of solid [`Self::accent`].
+    pub accent_fg: Hsla,
+    pub accent_subtle: Hsla,
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub danger: Hsla,
+
+    // Borders & specular highlights
+    pub border_subtle: Hsla,
+    pub border_divider: Hsla,
+    pub border_overlay: Hsla,
+    pub specular_rim: Hsla,
+    pub focus_ring: Hsla,
+
+    // Quiet interactive control fills
+    pub control_bg: Hsla,
+    pub control_hover: Hsla,
+    pub control_active: Hsla,
+    pub pill_bg: Hsla,
+
+    // Elevation & geometry tokens
+    pub shadow_alpha: f32,
+    pub radius_xs: f32,
+    pub radius_sm: f32,
+    pub radius_md: f32,
+    pub radius_lg: f32,
+
+    // In-app frosted acrylic backdrop blur tokens
+    pub acrylic_blur: bool,
+    pub blur_radius: f32,
+}
+
+impl Global for ComponentTheme {}
+
+impl Default for ComponentTheme {
+    fn default() -> Self {
+        Self::dark_default()
+    }
+}
+
+impl ComponentTheme {
+    /// Clean standalone dark theme (usable outside Pawsh in tests, previews, and standalone apps).
+    #[must_use]
+    pub fn dark_default() -> Self {
+        let accent: Hsla = rgba(0x5B9CF6FF).into();
+        let white_ink: Hsla = rgba(0xFFFFFFFF).into();
+        Self {
+            is_light: false,
+            bg: rgba(0x0D1117FF).into(),
+            surface: rgba(0x131922FF).into(),
+            elevated: rgba(0x1B2330FF).into(),
+            modal_bg: rgba(0x151B25FA).into(),
+            popover_bg: rgba(0x171E29FA).into(),
+            scrim: rgba(0x00000070).into(),
+            text: rgba(0xE6EDF3FF).into(),
+            text_muted: rgba(0x8B949EFF).into(),
+            accent,
+            accent_fg: rgba(0x0B0E14FF).into(),
+            accent_subtle: accent.alpha(0.15),
+            success: rgba(0x3FB950FF).into(),
+            warning: rgba(0xD29922FF).into(),
+            danger: rgba(0xF85149FF).into(),
+            border_subtle: white_ink.alpha(0.07),
+            border_divider: white_ink.alpha(0.08),
+            border_overlay: rgba(0x30363DB8).into(),
+            specular_rim: white_ink.alpha(0.055),
+            focus_ring: accent.alpha(0.72),
+            control_bg: white_ink.alpha(0.045),
+            control_hover: white_ink.alpha(0.09),
+            control_active: white_ink.alpha(0.14),
+            pill_bg: white_ink.alpha(0.065),
+            shadow_alpha: 0.38,
+            radius_xs: 4.0,
+            radius_sm: 6.0,
+            radius_md: 8.0,
+            radius_lg: 12.0,
+            acrylic_blur: false,
+            blur_radius: 0.0,
+        }
+    }
+
+    /// Clean standalone light theme.
+    #[must_use]
+    pub fn light_default() -> Self {
+        let accent: Hsla = rgba(0x2563EBFF).into();
+        let dark_ink: Hsla = rgba(0x181C2AFF).into();
+        Self {
+            is_light: true,
+            bg: rgba(0xF6F8FAFF).into(),
+            surface: rgba(0xFFFFFFFF).into(),
+            elevated: rgba(0xF0F3F7FF).into(),
+            modal_bg: rgba(0xFFFFFFFA).into(),
+            popover_bg: rgba(0xFFFFFFFA).into(),
+            scrim: rgba(0x181C2A3D).into(),
+            text: rgba(0x1F2328FF).into(),
+            text_muted: rgba(0x59636EFF).into(),
+            accent,
+            accent_fg: rgba(0xFFFFFFFF).into(),
+            accent_subtle: accent.alpha(0.13),
+            success: rgba(0x1A7F37FF).into(),
+            warning: rgba(0x9A6700FF).into(),
+            danger: rgba(0xCF222EFF).into(),
+            border_subtle: dark_ink.alpha(0.09),
+            border_divider: dark_ink.alpha(0.11),
+            border_overlay: rgba(0xD0D7DEC7).into(),
+            specular_rim: rgba(0xFFFFFF80).into(),
+            focus_ring: accent.alpha(0.65),
+            control_bg: dark_ink.alpha(0.04),
+            control_hover: dark_ink.alpha(0.08),
+            control_active: dark_ink.alpha(0.12),
+            pill_bg: dark_ink.alpha(0.06),
+            shadow_alpha: 0.12,
+            radius_xs: 4.0,
+            radius_sm: 6.0,
+            radius_md: 8.0,
+            radius_lg: 12.0,
+            acrylic_blur: false,
+            blur_radius: 0.0,
+        }
+    }
+
+    /// Returns a subtle hover tint for solid [`Self::accent`] primary buttons.
+    #[inline]
+    #[must_use]
+    pub fn accent_hover(&self) -> Hsla {
+        self.accent.alpha(0.88)
+    }
+
+    /// Returns a pressed/active tint for solid [`Self::accent`] primary buttons.
+    #[inline]
+    #[must_use]
+    pub fn accent_pressed(&self) -> Hsla {
+        self.accent.alpha(0.76)
+    }
+
+    /// Returns a subtle hover fill for tinted accent buttons/chips.
+    #[inline]
+    #[must_use]
+    pub fn accent_subtle_hover(&self) -> Hsla {
+        self.accent.alpha(if self.is_light { 0.20 } else { 0.24 })
+    }
+
+    /// Returns a subtle pressed fill for tinted accent buttons/chips.
+    #[inline]
+    #[must_use]
+    pub fn accent_subtle_pressed(&self) -> Hsla {
+        self.accent.alpha(if self.is_light { 0.26 } else { 0.30 })
+    }
+
+    /// Disabled foreground text/icon color.
+    #[inline]
+    #[must_use]
+    pub fn disabled_text(&self) -> Hsla {
+        self.text_muted.alpha(0.45)
+    }
+
+    /// Off-state track background for switches and sliders with reliable light/dark contrast.
+    #[inline]
+    #[must_use]
+    pub fn track_off_bg(&self) -> Hsla {
+        if self.is_light {
+            let ink: Hsla = rgba(0x181C2AFF).into();
+            ink.alpha(0.20)
+        } else {
+            self.control_active
+        }
+    }
+
+    /// Resolves `(tint_bg, foreground, border)` for a semantic [`Tone`].
+    #[inline]
+    #[must_use]
+    pub fn tone_colors(&self, tone: Tone) -> (Hsla, Hsla, Hsla) {
+        let tint_a = if self.is_light { 0.12 } else { 0.15 };
+        let border_a = if self.is_light { 0.44 } else { 0.48 };
+        match tone {
+            Tone::Neutral => (self.pill_bg, self.text_muted, self.border_subtle),
+            Tone::Accent => (self.accent_subtle, self.accent, self.accent.alpha(border_a)),
+            Tone::Success => (
+                self.success.alpha(tint_a),
+                self.success,
+                self.success.alpha(border_a),
+            ),
+            Tone::Warning => (
+                self.warning.alpha(tint_a),
+                self.warning,
+                self.warning.alpha(border_a),
+            ),
+            Tone::Danger => (
+                self.danger.alpha(tint_a),
+                self.danger,
+                self.danger.alpha(border_a),
+            ),
+        }
+    }
+
+    /// Resolves high-contrast foreground ink (`>= 4.5:1` heuristic) over a solid semantic color.
+    #[inline]
+    #[must_use]
+    pub fn solid_tone_fg(&self, tone: Tone) -> Hsla {
+        match tone {
+            Tone::Accent => self.accent_fg,
+            Tone::Neutral => self.text,
+            Tone::Success | Tone::Warning | Tone::Danger => rgba(0xFFFFFFFF).into(),
+        }
+    }
+
+    /// Shadow ink tinted appropriately for light vs dark palettes.
+    #[inline]
+    #[must_use]
+    pub fn shadow_ink(&self, alpha: f32) -> Hsla {
+        let base: Hsla = if self.is_light {
+            rgba(0x181C2AFF).into()
+        } else {
+            rgba(0x000000FF).into()
+        };
+        base.alpha(alpha.clamp(0.0, 0.85))
+    }
+
+    /// Subtle control/tab elevation shadow.
+    #[must_use]
+    pub fn control_shadow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.shadow_ink(self.shadow_alpha * 0.32),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    }
+
+    /// Soft shadow under floating slider thumbs and toggle knobs.
+    #[must_use]
+    pub fn thumb_shadow(&self) -> Vec<BoxShadow> {
+        let alpha = if self.is_light { 0.20 } else { 0.45 };
+        vec![BoxShadow {
+            color: Hsla::black().alpha(alpha),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(4.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    }
+
+    /// Subtle focus/hover halo around focused inputs or active slider thumbs.
+    #[must_use]
+    pub fn focus_halo_shadow(&self, intensity: f32) -> Vec<BoxShadow> {
+        let t = intensity.clamp(0.0, 1.0);
+        if t <= 0.01 {
+            return Vec::new();
+        }
+        vec![BoxShadow {
+            color: self
+                .accent
+                .alpha(if self.is_light { 0.20 } else { 0.24 } * t),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(2.5 * t),
+            inset: false,
+        }]
+    }
+
+    /// Policy-aware elevation shadow for popovers, tooltips, and floating panels.
+    ///
+    /// Degrades to a crisp single-pass shadow when `policy.allows_animated_shadows()` is `false`
+    /// (Low-End / Minimal / Off presets) to reduce GPU blur fill-rate cost.
+    #[must_use]
+    pub fn popover_shadow(&self, policy: &MotionPolicy) -> Vec<BoxShadow> {
+        if !policy.allows_animated_shadows() {
+            return vec![BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.65),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(12.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }];
+        }
+        vec![
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha),
+                offset: point(px(-4.0), px(10.0)),
+                blur_radius: px(28.0),
+                spread_radius: px(-2.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.45),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(6.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    }
+
+    /// Policy-aware deep elevation shadow for Z5 blocking modals.
+    #[must_use]
+    pub fn modal_shadow(&self, policy: &MotionPolicy) -> Vec<BoxShadow> {
+        if !policy.allows_animated_shadows() {
+            return vec![BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.85),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(20.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }];
+        }
+        vec![
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 1.35),
+                offset: point(px(0.0), px(24.0)),
+                blur_radius: px(56.0),
+                spread_radius: px(-6.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.50),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(12.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    }
+
+    /// Resolves elevation shadow for `elevation` respecting `policy`.
+    #[must_use]
+    pub fn shadow_for(&self, elevation: Elevation, policy: &MotionPolicy) -> Vec<BoxShadow> {
+        match elevation {
+            Elevation::Flat => Vec::new(),
+            Elevation::Control => self.control_shadow(),
+            Elevation::Popover => self.popover_shadow(policy),
+            Elevation::Modal => self.modal_shadow(policy),
+        }
+    }
+}
+
+/// Resolves the effective [`MotionPolicy`] for a component: explicit override if set,
+/// otherwise [`MotionPolicy::from_cx`].
+#[inline]
+#[must_use]
+pub(crate) fn resolve_motion(
+    override_policy: Option<MotionPolicy>,
+    cx: &gpui::App,
+) -> MotionPolicy {
+    match override_policy {
+        Some(policy) => {
+            if cx.reduce_motion() {
+                MotionPolicy::instant()
+            } else {
+                policy
+            }
+        }
+        None => MotionPolicy::from_cx(cx),
+    }
+}
+
+/// Standalone helper mirroring `pawsh_ui::overlay_shadow` for full-depth popovers/panels.
+#[must_use]
+pub fn overlay_shadow(theme: &ComponentTheme) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: theme.shadow_ink(theme.shadow_alpha),
+            offset: point(px(-8.0), px(8.0)),
+            blur_radius: px(28.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: theme.shadow_ink(theme.shadow_alpha * 0.45),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(6.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
+}
+
+/// Standalone helper mirroring `pawsh_ui::thumb_shadow`.
+#[must_use]
+pub fn thumb_shadow(theme: &ComponentTheme) -> Vec<BoxShadow> {
+    theme.thumb_shadow()
+}
