@@ -4,24 +4,50 @@
 use crate::color_math::{HslColor, hsl_to_rgb, parse_hex_lenient, rgb_to_hsl};
 use crate::registry::ThemeRegistry;
 use gpui::Keystroke;
-use pawsh_core::{RgbColor, ThemePalette};
+use pawsh_core::{RgbColor, ThemePalette, ThemeTone};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Default built-in theme identifier when none is persisted.
 pub const DEFAULT_THEME_ID: &str = "pawsh-obsidian";
 
+/// Default dark theme used when Follow-System mode is enabled.
+pub const DEFAULT_DARK_THEME_ID: &str = "pawsh-obsidian";
+
+/// Default light theme used when Follow-System mode is enabled.
+pub const DEFAULT_LIGHT_THEME_ID: &str = "pawsh-porcelain";
+
 /// Persisted plugin configuration stored under `[plugins.settings."pawsh.themes"]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemesConfig {
     pub active_theme: String,
+    #[serde(default)]
+    pub follow_system: bool,
+    #[serde(default)]
+    pub use_system_accent: bool,
+    #[serde(default = "default_light_theme_id")]
+    pub light_theme_id: String,
+    #[serde(default = "default_dark_theme_id")]
+    pub dark_theme_id: String,
+}
+
+fn default_light_theme_id() -> String {
+    DEFAULT_LIGHT_THEME_ID.to_string()
+}
+
+fn default_dark_theme_id() -> String {
+    DEFAULT_DARK_THEME_ID.to_string()
 }
 
 impl Default for ThemesConfig {
     fn default() -> Self {
         Self {
             active_theme: DEFAULT_THEME_ID.to_string(),
+            follow_system: false,
+            use_system_accent: false,
+            light_theme_id: default_light_theme_id(),
+            dark_theme_id: default_dark_theme_id(),
         }
     }
 }
@@ -35,6 +61,12 @@ impl ThemesConfig {
             Ok(mut cfg) => {
                 if cfg.active_theme.trim().is_empty() {
                     cfg.active_theme = DEFAULT_THEME_ID.to_string();
+                }
+                if cfg.light_theme_id.trim().is_empty() {
+                    cfg.light_theme_id = default_light_theme_id();
+                }
+                if cfg.dark_theme_id.trim().is_empty() {
+                    cfg.dark_theme_id = default_dark_theme_id();
                 }
                 cfg
             }
@@ -69,6 +101,15 @@ impl ThemeFilter {
             Self::Dark => "Dark",
             Self::Light => "Light",
             Self::Custom => "Custom",
+        }
+    }
+
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::All => "themes.filter.all",
+            Self::Dark => "themes.filter.dark",
+            Self::Light => "themes.filter.light",
+            Self::Custom => "themes.filter.custom",
         }
     }
 
@@ -225,6 +266,45 @@ impl ColorSlotId {
         }
     }
 
+    /// Translation key for this color slot under the `themes` namespace.
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Bg => "themes.slot.bg",
+            Self::Surface => "themes.slot.surface",
+            Self::Elevated => "themes.slot.elevated",
+            Self::Border => "themes.slot.border",
+            Self::Text => "themes.slot.text",
+            Self::TextMuted => "themes.slot.text_muted",
+            Self::Accent => "themes.slot.accent",
+            Self::Success => "themes.slot.success",
+            Self::Warning => "themes.slot.warning",
+            Self::Danger => "themes.slot.danger",
+            Self::TermBg => "themes.slot.term_bg",
+            Self::TermFg => "themes.slot.term_fg",
+            Self::Cursor => "themes.slot.cursor",
+            Self::CursorText => "themes.slot.cursor_text",
+            Self::SelectionBg => "themes.slot.selection_bg",
+            Self::SelectionFg => "themes.slot.selection_fg",
+            // ANSI 0 and any out-of-range index fall through to `Self::Ansi(_)`.
+            Self::Ansi(1) => "themes.slot.ansi.1",
+            Self::Ansi(2) => "themes.slot.ansi.2",
+            Self::Ansi(3) => "themes.slot.ansi.3",
+            Self::Ansi(4) => "themes.slot.ansi.4",
+            Self::Ansi(5) => "themes.slot.ansi.5",
+            Self::Ansi(6) => "themes.slot.ansi.6",
+            Self::Ansi(7) => "themes.slot.ansi.7",
+            Self::Ansi(8) => "themes.slot.ansi.8",
+            Self::Ansi(9) => "themes.slot.ansi.9",
+            Self::Ansi(10) => "themes.slot.ansi.10",
+            Self::Ansi(11) => "themes.slot.ansi.11",
+            Self::Ansi(12) => "themes.slot.ansi.12",
+            Self::Ansi(13) => "themes.slot.ansi.13",
+            Self::Ansi(14) => "themes.slot.ansi.14",
+            Self::Ansi(15) => "themes.slot.ansi.15",
+            Self::Ansi(_) => "themes.slot.ansi.0",
+        }
+    }
+
     /// Reads this color slot's current [`RgbColor`] from a [`ThemePalette`].
     pub fn read_from(self, theme: &ThemePalette) -> RgbColor {
         let c = &theme.colors;
@@ -302,6 +382,12 @@ pub struct ThemesSharedState {
     pub themes_dir: PathBuf,
     pub active: bool,
     pub active_theme_id: String,
+    pub follow_system: bool,
+    pub use_system_accent: bool,
+    pub light_theme_id: String,
+    pub dark_theme_id: String,
+    pub system_tone: ThemeTone,
+    pub system_accent: Option<RgbColor>,
     pub registry: ThemeRegistry,
     pub cli_theme_override: Option<String>,
 }
@@ -312,6 +398,12 @@ impl ThemesSharedState {
             themes_dir,
             active: false,
             active_theme_id: DEFAULT_THEME_ID.to_string(),
+            follow_system: false,
+            use_system_accent: false,
+            light_theme_id: DEFAULT_LIGHT_THEME_ID.to_string(),
+            dark_theme_id: DEFAULT_DARK_THEME_ID.to_string(),
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
             registry: ThemeRegistry::empty(),
             cli_theme_override: None,
         }
@@ -338,12 +430,21 @@ impl ThemesSharedState {
             }
         };
 
+        self.follow_system = cfg.follow_system;
+        self.use_system_accent = cfg.use_system_accent;
+        self.light_theme_id = self
+            .registry
+            .find_flexible(&cfg.light_theme_id).map_or_else(|| DEFAULT_LIGHT_THEME_ID.to_string(), |t| t.id.clone());
+        self.dark_theme_id = self
+            .registry
+            .find_flexible(&cfg.dark_theme_id).map_or_else(|| DEFAULT_DARK_THEME_ID.to_string(), |t| t.id.clone());
+
         let target_id = self
             .cli_theme_override
             .as_deref()
             .unwrap_or(&cfg.active_theme);
         if let Some(found) = self.registry.find_flexible(target_id) {
-            self.active_theme_id = found.id.clone();
+            self.active_theme_id.clone_from(&found.id);
         } else {
             self.active_theme_id = DEFAULT_THEME_ID.to_string();
         }
@@ -356,10 +457,62 @@ impl ThemesSharedState {
         self.registry.clear();
     }
 
+    /// Resolves the effective theme identifier for `tone`, honoring `--theme` CLI overrides
+    /// first and `follow_system` light/dark pairs second.
+    pub fn effective_theme_id_for_tone(&self, tone: ThemeTone) -> &str {
+        if self.cli_theme_override.is_some() {
+            return &self.active_theme_id;
+        }
+        if self.follow_system {
+            match tone {
+                ThemeTone::Light => &self.light_theme_id,
+                ThemeTone::Dark => &self.dark_theme_id,
+            }
+        } else {
+            &self.active_theme_id
+        }
+    }
+
+    /// Resolves the effective theme identifier for the currently observed `system_tone`.
+    pub fn effective_theme_id(&self) -> &str {
+        self.effective_theme_id_for_tone(self.system_tone)
+    }
+
+    /// Returns the resolved [`ThemePalette`] for `(system_tone, system_accent)` when active,
+    /// or `None` when disabled.
+    ///
+    /// Resolves the active theme via `follow_system` / `system_tone`, then if `use_system_accent`
+    /// is enabled and an OS accent (`system_accent.or(self.system_accent)`) is available, applies
+    /// [`ThemePalette::with_accent`] (gently adapting luminance for legibility against the theme's
+    /// tone via [`pawsh_core::adapt_accent_for_tone`]).
+    pub fn active_palette_for_appearance(
+        &self,
+        system_tone: ThemeTone,
+        system_accent: Option<RgbColor>,
+    ) -> Option<ThemePalette> {
+        if !self.active {
+            return None;
+        }
+        let palette = self
+            .registry
+            .get_or_default(self.effective_theme_id_for_tone(system_tone));
+        if self.use_system_accent
+            && let Some(accent) = system_accent.or(self.system_accent)
+        {
+            Some(palette.with_accent(accent))
+        } else {
+            Some(palette)
+        }
+    }
+
+    /// Returns the resolved [`ThemePalette`] for `tone` when active, or `None` when disabled.
+    pub fn active_palette_for_tone(&self, tone: ThemeTone) -> Option<ThemePalette> {
+        self.active_palette_for_appearance(tone, self.system_accent)
+    }
+
     /// Returns the active [`ThemePalette`] when active, or `None` when disabled.
     pub fn active_palette(&self) -> Option<ThemePalette> {
-        self.active
-            .then(|| self.registry.get_or_default(&self.active_theme_id))
+        self.active_palette_for_appearance(self.system_tone, self.system_accent)
     }
 
     /// Applies `--theme <id>` CLI override. Returns `true` if recognized.
@@ -374,17 +527,46 @@ impl ThemesSharedState {
         if self.active
             && let Some(found) = self.registry.find_flexible(raw)
         {
-            self.active_theme_id = found.id.clone();
+            self.active_theme_id.clone_from(&found.id);
             return true;
         }
         true
     }
 
-    /// Selects an existing theme by ID (or flexible name/slug match).
+    /// Selects an existing theme manually (clears any CLI override and turns off `follow_system`).
     pub fn select_theme(&mut self, id: &str) -> Option<ThemePalette> {
         let found = self.registry.find_flexible(id)?.clone();
-        self.active_theme_id = found.id.clone();
-        Some(found)
+        self.cli_theme_override = None;
+        self.follow_system = false;
+        self.active_theme_id.clone_from(&found.id);
+        self.active_palette().or(Some(found))
+    }
+
+    /// Enables or disables Follow-System Light/Dark auto-switching.
+    pub fn set_follow_system(&mut self, enabled: bool) -> Option<ThemePalette> {
+        self.cli_theme_override = None;
+        self.follow_system = enabled;
+        self.active_palette()
+    }
+
+    /// Enables or disables overriding the active theme's accent color with the OS accent color.
+    pub fn set_use_system_accent(&mut self, enabled: bool) -> Option<ThemePalette> {
+        self.use_system_accent = enabled;
+        self.active_palette()
+    }
+
+    /// Updates the preferred Light theme used when `follow_system` is enabled.
+    pub fn set_light_theme(&mut self, id: &str) -> Option<ThemePalette> {
+        let found = self.registry.find_flexible(id)?.clone();
+        self.light_theme_id = found.id;
+        self.active_palette()
+    }
+
+    /// Updates the preferred Dark theme used when `follow_system` is enabled.
+    pub fn set_dark_theme(&mut self, id: &str) -> Option<ThemePalette> {
+        let found = self.registry.find_flexible(id)?.clone();
+        self.dark_theme_id = found.id;
+        self.active_palette()
     }
 
     /// Steps through the ordered theme catalog by `delta` (`+1` next, `-1` previous).
@@ -398,15 +580,19 @@ impl ThemesSharedState {
         if ordered.is_empty() {
             return None;
         }
+        let current_id = self.effective_theme_id().to_string();
         let cur = ordered
             .iter()
-            .position(|id| id == &self.active_theme_id)
+            .position(|id| id == &current_id)
             .unwrap_or(0);
         let len = ordered.len() as isize;
         let next_idx = (cur as isize + delta).rem_euclid(len) as usize;
         let next_id = &ordered[next_idx];
-        self.active_theme_id = next_id.clone();
-        self.registry.get(next_id).cloned()
+        self.cli_theme_override = None;
+        self.follow_system = false;
+        self.active_theme_id.clone_from(next_id);
+        self.active_palette()
+            .or_else(|| self.registry.get(next_id).cloned())
     }
 
     /// Synchronizes custom themes and modified built-ins to `<themes_dir>/*.toml`.
@@ -427,6 +613,10 @@ impl ThemesSharedState {
     pub fn config_toml(&self) -> toml::Value {
         ThemesConfig {
             active_theme: self.active_theme_id.clone(),
+            follow_system: self.follow_system,
+            use_system_accent: self.use_system_accent,
+            light_theme_id: self.light_theme_id.clone(),
+            dark_theme_id: self.dark_theme_id.clone(),
         }
         .to_toml()
     }
@@ -602,10 +792,14 @@ impl ThemesUiState {
 }
 
 /// Plugin-private UI messages dispatched via [`pawsh_plugin_api::HostAction::PluginMessage`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemesMessage {
     SetThemeFilter(ThemeFilter),
     SelectTheme(String),
+    SetFollowSystem(bool),
+    SetUseSystemAccent(bool),
+    SetLightTheme(String),
+    SetDarkTheme(String),
     DuplicateTheme(String),
     ResetTheme(String),
     ExportActiveThemeToml,
@@ -640,7 +834,7 @@ mod tests {
 
         for slot in all_slots {
             slot.apply_to(&mut theme, test_rgb);
-            assert_eq!(slot.read_from(&theme), test_rgb, "slot {:?} failed", slot);
+            assert_eq!(slot.read_from(&theme), test_rgb, "slot {slot:?} failed");
         }
     }
 

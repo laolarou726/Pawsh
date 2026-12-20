@@ -22,6 +22,7 @@ pub fn render_acrylic_popover(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let i18n = view.i18n.as_ref();
     let is_opaque = config.backdrop_mode == BackdropMode::Opaque;
 
     let make_mode = |mode: BackdropMode| {
@@ -45,7 +46,7 @@ pub fn render_acrylic_popover(
         .gap(px(2.0))
         .child(segmented_option(
             "popover-mode-acrylic",
-            "Acrylic",
+            i18n.t("window_effects.mode.acrylic").into_owned(),
             None,
             config.backdrop_mode == BackdropMode::Acrylic,
             theme,
@@ -53,7 +54,7 @@ pub fn render_acrylic_popover(
         ))
         .child(segmented_option(
             "popover-mode-transparent",
-            "Glass",
+            i18n.t("window_effects.mode.glass").into_owned(),
             None,
             config.backdrop_mode == BackdropMode::Transparent,
             theme,
@@ -61,7 +62,7 @@ pub fn render_acrylic_popover(
         ))
         .child(segmented_option(
             "popover-mode-opaque",
-            "Opaque",
+            i18n.t("window_effects.mode.opaque").into_owned(),
             None,
             config.backdrop_mode == BackdropMode::Opaque,
             theme,
@@ -70,7 +71,7 @@ pub fn render_acrylic_popover(
 
     let opacity_bar = render_opacity_control(
         "popover-win-opacity",
-        "WINDOW OPACITY",
+        i18n.t("window_effects.section.window_opacity").into_owned(),
         config.window_opacity,
         SurfaceStyle::MIN_WINDOW_OPACITY,
         SurfaceStyle::MAX_OPACITY,
@@ -86,11 +87,19 @@ pub fn render_acrylic_popover(
     let sink_open = Rc::clone(sink);
     let footer_hover = theme.control_hover_bg;
 
+    let vw = f32::from(view.viewport_size.width);
+    let card_w = if vw > 1.0 {
+        (vw - 24.0).clamp(220.0, 272.0)
+    } else {
+        272.0
+    };
+
     let card = div()
         .id("quick-acrylic-popover")
-        .w(px(272.0))
+        .w(px(card_w))
         .p(px(10.0))
         .rounded(px(10.0))
+        .overflow_hidden()
         .bg(theme.popover_bg)
         .border_1()
         .border_color(theme.subtle_border)
@@ -104,18 +113,26 @@ pub fn render_acrylic_popover(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(6.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
                         .child(render_icon(IconName::Layers, ICON_SM, theme.text_muted))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(px(0.0))
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_muted)
-                                .child("BACKDROP & OPACITY"),
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(i18n.t("window_effects.popover.title").into_owned()),
                         ),
                 )
                 .child(quiet_icon_button(
@@ -140,6 +157,7 @@ pub fn render_acrylic_popover(
                 .px(px(8.0))
                 .py(px(6.0))
                 .rounded(px(6.0))
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -159,7 +177,14 @@ pub fn render_acrylic_popover(
                     );
                 })
                 .child(render_icon(IconName::Settings, ICON_INLINE, theme.accent))
-                .child("Appearance Settings…"),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(i18n.t("window_effects.popover.open_settings").into_owned()),
+                ),
         );
 
     let animated = view
@@ -172,6 +197,7 @@ pub fn render_acrylic_popover(
         .bottom(px(STATUSBAR_HEIGHT + 6.0))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(animated)
         .into_any_element()

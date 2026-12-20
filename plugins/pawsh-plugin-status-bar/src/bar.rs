@@ -9,7 +9,7 @@ use pawsh_core::{ConnectionState, TerminalSize};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, IconName, STATUSBAR_HEIGHT, WorkspaceRenderView,
-    render_icon, render_icon_path, status_dot_color, status_label,
+    render_icon, render_icon_path, status_dot_color, status_label_i18n,
 };
 
 /// Formats the compact terminal dimensions segment (`·  149×38`).
@@ -50,7 +50,7 @@ pub fn render_status_bar(
             None => (
                 false,
                 None,
-                "No Session".to_string(),
+                view.t("status_bar.no_session").into_owned(),
                 None,
                 ConnectionState::Disconnected { reason: None },
                 TerminalSize::default(),
@@ -61,14 +61,15 @@ pub fn render_status_bar(
     let is_connected = matches!(connection_state, ConnectionState::Connected);
 
     let status_text_color = match connection_state {
-        ConnectionState::Connected => theme.text_muted,
+        ConnectionState::Connected | ConnectionState::Disconnected { reason: None } => {
+            theme.text_muted
+        }
         ConnectionState::Connecting
         | ConnectionState::Authenticating
         | ConnectionState::Reconnecting { .. } => theme.warning,
         ConnectionState::Failed { .. } | ConnectionState::Disconnected { reason: Some(_) } => {
             theme.danger
         }
-        ConnectionState::Disconnected { reason: None } => theme.text_muted,
     };
 
     let icon_color = if is_remote {
@@ -86,11 +87,13 @@ pub fn render_status_bar(
 
     // Left cluster: quiet dot + 14px SVG icon + concise label + cols×rows + detail + plugin segments
     let mut left = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(7.0))
-        .min_w(px(0.0))
         .child(
             div()
                 .w(px(6.0))
@@ -102,15 +105,19 @@ pub fn render_status_bar(
         .child(protocol_icon)
         .child(
             div()
+                .min_w(px(0.0))
+                .max_w(px(240.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
+                .whitespace_nowrap()
                 .truncate()
                 .child(session_label),
         )
         .child(
             div()
                 .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
                 .child(format_dimensions(dimensions)),
@@ -119,16 +126,22 @@ pub fn render_status_bar(
     if !is_connected {
         left = left.child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(11.0))
                 .text_color(status_text_color)
+                .whitespace_nowrap()
                 .truncate()
-                .child(format!("·  {}", status_label(&connection_state))),
+                .child(format!("·  {}", status_label_i18n(&connection_state, view.i18n))),
         );
     } else if let Some(detail) = detail_text {
         left = left.child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
+                .whitespace_nowrap()
                 .truncate()
                 .child(format!("·  {detail}")),
         );
@@ -139,12 +152,17 @@ pub fn render_status_bar(
     }
 
     // Right cluster: optional font zoom chip + plugin segments + Settings quick icon
+    let vw = f32::from(view.viewport_size.width);
     let mut right = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(4.0))
-        .flex_shrink_0();
+        .flex_shrink_0()
+        .overflow_hidden();
+    if vw > 1.0 {
+        right = right.max_w(px((vw - 120.0).max(160.0)));
+    }
 
     let hover_bg = glass.control_hover_bg;
 
@@ -156,6 +174,8 @@ pub fn render_status_bar(
                 .h(px(20.0))
                 .px(px(6.0))
                 .rounded(px(4.0))
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -185,6 +205,7 @@ pub fn render_status_bar(
             .id("statusbar-settings")
             .w(px(22.0))
             .h(px(20.0))
+            .flex_shrink_0()
             .rounded(px(4.0))
             .cursor_pointer()
             .bg(if view.settings_open {
@@ -207,6 +228,7 @@ pub fn render_status_bar(
         .h(px(STATUSBAR_HEIGHT))
         .w_full()
         .flex_shrink_0()
+        .overflow_hidden()
         .px(px(10.0))
         .flex()
         .flex_row()

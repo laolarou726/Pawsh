@@ -126,6 +126,7 @@ fn titlebar_icon_button(
         .id(id)
         .w(px(28.0))
         .h(px(26.0))
+        .flex_shrink_0()
         .rounded(px(6.0))
         .flex()
         .items_center()
@@ -149,6 +150,7 @@ pub fn render_tab_pane_badge(tab: &TabSummary, view: &WorkspaceRenderView<'_>) -
         div()
             .id(("tab-pane-badge", tab.id.as_u64()))
             .flex_shrink_0()
+            .whitespace_nowrap()
             .px(px(5.0))
             .py(px(1.0))
             .rounded(px(4.0))
@@ -330,10 +332,12 @@ fn render_node(
                     .child(
                         div()
                             .id(("split-divider", tree_key))
-                            .w(px(1.0))
+                            .w(px(5.0))
                             .h_full()
+                            .px(px(2.0))
                             .flex_shrink_0()
-                            .bg(glass.divider)
+                            .flex()
+                            .items_stretch()
                             .cursor_col_resize()
                             .hover(move |s| s.bg(divider_hover))
                             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
@@ -350,7 +354,8 @@ fn render_node(
                                     );
                                 }
                             })
-                            .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview)),
+                            .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
+                            .child(div().w(px(1.0)).h_full().bg(glass.divider)),
                     )
                     .child(
                         div()
@@ -401,10 +406,13 @@ fn render_node(
                     .child(
                         div()
                             .id(("split-divider", tree_key))
-                            .h(px(1.0))
+                            .h(px(5.0))
                             .w_full()
+                            .py(px(2.0))
                             .flex_shrink_0()
-                            .bg(glass.divider)
+                            .flex()
+                            .flex_col()
+                            .items_stretch()
                             .cursor_row_resize()
                             .hover(move |s| s.bg(divider_hover))
                             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
@@ -421,7 +429,8 @@ fn render_node(
                                     );
                                 }
                             })
-                            .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview)),
+                            .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
+                            .child(div().h(px(1.0)).w_full().bg(glass.divider)),
                     )
                     .child(
                         div()
@@ -439,7 +448,7 @@ fn render_node(
 }
 
 struct LeafDisplayMeta<'a> {
-    title: &'a str,
+    title: std::borrow::Cow<'a, str>,
     icon_path: Option<&'a str>,
     is_remote: bool,
     connection_state: ConnectionState,
@@ -457,12 +466,12 @@ fn resolve_leaf_meta<'a>(
         return LeafDisplayMeta {
             title: if s.title.is_empty() {
                 if s.subtitle.is_empty() {
-                    "Terminal"
+                    view.t("split_panes.terminal")
                 } else {
-                    s.subtitle.as_str()
+                    std::borrow::Cow::Borrowed(s.subtitle.as_str())
                 }
             } else {
-                s.title.as_str()
+                std::borrow::Cow::Borrowed(s.title.as_str())
             },
             icon_path: s.icon_path.as_deref(),
             is_remote: s.transport_id != LOCAL_TRANSPORT_ID,
@@ -474,11 +483,11 @@ fn resolve_leaf_meta<'a>(
         && active.id == session_id
     {
         let title = if !active.title.is_empty() {
-            active.title.as_str()
+            std::borrow::Cow::Borrowed(active.title.as_str())
         } else if !active.target.label.is_empty() {
-            active.target.label.as_str()
+            std::borrow::Cow::Borrowed(active.target.label.as_str())
         } else {
-            "Terminal"
+            view.t("split_panes.terminal")
         };
         return LeafDisplayMeta {
             title,
@@ -489,7 +498,7 @@ fn resolve_leaf_meta<'a>(
     }
 
     LeafDisplayMeta {
-        title: "Terminal",
+        title: view.t("split_panes.terminal"),
         icon_path: None,
         is_remote: false,
         connection_state: ConnectionState::Connected,
@@ -630,6 +639,7 @@ fn render_pane_header(
         .gap(px(6.0))
         .min_w(px(0.0))
         .flex_1()
+        .overflow_hidden()
         .child(
             div()
                 .w(px(5.5))
@@ -650,6 +660,7 @@ fn render_pane_header(
                 } else {
                     glass.tab_inactive_text
                 })
+                .whitespace_nowrap()
                 .truncate()
                 .child(meta.title.to_string()),
         );
@@ -658,6 +669,7 @@ fn render_pane_header(
         left = left.child(
             div()
                 .flex_shrink_0()
+                .whitespace_nowrap()
                 .px(px(5.0))
                 .py(px(1.0))
                 .rounded(px(4.0))
@@ -665,7 +677,7 @@ fn render_pane_header(
                 .text_size(px(10.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.accent)
-                .child("Zoomed"),
+                .child(view.t("split_panes.zoomed").into_owned()),
         );
     }
 
@@ -782,6 +794,7 @@ fn pane_micro_btn(
         .id(id)
         .w(px(20.0))
         .h(px(18.0))
+        .flex_shrink_0()
         .rounded(px(4.0))
         .flex()
         .items_center()

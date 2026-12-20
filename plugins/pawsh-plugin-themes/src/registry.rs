@@ -449,7 +449,7 @@ mod tests {
         ansi_hex: [&'a str; 16],
     }
 
-    fn assert_theme_spec(theme: &ThemePalette, exp: ThemeSpecExpectation<'_>) {
+    fn assert_theme_spec(theme: &ThemePalette, exp: &ThemeSpecExpectation<'_>) {
         assert_eq!(theme.id, exp.id);
         assert_eq!(theme.name, exp.name);
         assert_eq!(theme.is_light, exp.is_light);
@@ -505,25 +505,43 @@ mod tests {
     fn all_eight_builtin_themes_match_design_spec_verbatim() {
         let reg = ThemeRegistry::with_builtins();
         let all = reg.list();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), BUILTIN_THEME_IDS.len());
 
         let ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, BUILTIN_THEME_IDS);
         let unique: HashSet<&str> = ids.iter().copied().collect();
-        assert_eq!(unique.len(), 8);
+        assert_eq!(unique.len(), BUILTIN_THEME_IDS.len());
 
-        // Exactly Catppuccin Latte is light.
+        // 3 curated light themes: Pawsh Porcelain, Tokyo Night Day, and Catppuccin Latte.
         let light_ids: Vec<&str> = all
             .iter()
             .filter(|t| t.is_light)
             .map(|t| t.id.as_str())
             .collect();
-        assert_eq!(light_ids, vec!["catppuccin-latte"]);
+        assert_eq!(
+            light_ids,
+            vec!["pawsh-porcelain", "tokyo-night-day", "catppuccin-latte"]
+        );
+
+        // Verify the two additional light themes meet WCAG AA and >= 7:1 terminal contrast.
+        for extra_light in ["pawsh-porcelain", "tokyo-night-day"] {
+            let theme = reg.get(extra_light).unwrap();
+            assert!(theme.is_light);
+            assert!(theme.builtin);
+            assert!(theme.validate().is_ok());
+            assert!(meets_wcag_aa(theme.colors.text, theme.colors.bg));
+            assert!(meets_wcag_aa(theme.colors.term_fg, theme.colors.term_bg));
+            assert!(
+                theme.terminal_contrast_ratio() >= 7.0,
+                "theme {extra_light} terminal contrast was {:.2}",
+                theme.terminal_contrast_ratio()
+            );
+        }
 
         // 4.1 Pawsh Obsidian
         assert_theme_spec(
             reg.get("pawsh-obsidian").unwrap(),
-            ThemeSpecExpectation {
+            &ThemeSpecExpectation {
                 id: "pawsh-obsidian",
                 name: "Pawsh Obsidian",
                 is_light: false,
@@ -545,7 +563,7 @@ mod tests {
         // 4.2 Tokyo Night
         assert_theme_spec(
             reg.get("tokyo-night").unwrap(),
-            ThemeSpecExpectation {
+            &ThemeSpecExpectation {
                 id: "tokyo-night",
                 name: "Tokyo Night",
                 is_light: false,
@@ -567,7 +585,7 @@ mod tests {
         // 4.3 Catppuccin Mocha
         assert_theme_spec(
             reg.get("catppuccin-mocha").unwrap(),
-            ThemeSpecExpectation {
+            &ThemeSpecExpectation {
                 id: "catppuccin-mocha",
                 name: "Catppuccin Mocha",
                 is_light: false,
@@ -589,7 +607,7 @@ mod tests {
         // 4.4 Catppuccin Latte (Light)
         assert_theme_spec(
             reg.get("catppuccin-latte").unwrap(),
-            ThemeSpecExpectation {
+            &ThemeSpecExpectation {
                 id: "catppuccin-latte",
                 name: "Catppuccin Latte",
                 is_light: true,
@@ -611,7 +629,7 @@ mod tests {
         // 4.5 Dracula
         assert_theme_spec(
             reg.get("dracula").unwrap(),
-            ThemeSpecExpectation {
+            &ThemeSpecExpectation {
                 id: "dracula",
                 name: "Dracula",
                 is_light: false,
@@ -633,7 +651,7 @@ mod tests {
         // 4.6 Nord
         assert_theme_spec(
             reg.get("nord").unwrap(),
-            ThemeSpecExpectation {
+            &ThemeSpecExpectation {
                 id: "nord",
                 name: "Nord",
                 is_light: false,
@@ -655,7 +673,7 @@ mod tests {
         // 4.7 Rosé Pine
         assert_theme_spec(
             reg.get("rose-pine").unwrap(),
-            ThemeSpecExpectation {
+            &ThemeSpecExpectation {
                 id: "rose-pine",
                 name: "Rosé Pine",
                 is_light: false,
@@ -677,7 +695,7 @@ mod tests {
         // 4.8 Gruvbox Dark
         assert_theme_spec(
             reg.get("gruvbox-dark").unwrap(),
-            ThemeSpecExpectation {
+            &ThemeSpecExpectation {
                 id: "gruvbox-dark",
                 name: "Gruvbox Dark",
                 is_light: false,
@@ -884,7 +902,7 @@ mod tests {
         assert!(themes_dir.join("dracula.toml").exists());
 
         let reloaded = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
-        assert_eq!(reloaded.list().len(), 9);
+        assert_eq!(reloaded.list().len(), BUILTIN_THEME_IDS.len() + 1);
         assert_eq!(
             reloaded.get("gruvbox-sunset").unwrap().colors.accent,
             RgbColor::from_u32(0xFF5E5B)
@@ -898,12 +916,12 @@ mod tests {
         registry.reset_to_builtin("dracula").unwrap();
         assert!(registry.delete_custom("gruvbox-sunset"));
         let saved_after_reset = registry.sync_to_dir(&themes_dir).unwrap();
-        assert!(saved_after_reset.is_empty());
+        assert_eq!(saved_after_reset, [] as [PathBuf; 0]);
         assert!(!themes_dir.join("gruvbox-sunset.toml").exists());
         assert!(!themes_dir.join("dracula.toml").exists());
 
         let reloaded_clean = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
-        assert_eq!(reloaded_clean.list().len(), 8);
+        assert_eq!(reloaded_clean.list().len(), BUILTIN_THEME_IDS.len());
         assert!(!reloaded_clean.is_modified_builtin("dracula"));
         assert_eq!(
             reloaded_clean.get("dracula").unwrap().colors.cursor,
@@ -923,7 +941,7 @@ mod tests {
         ThemeRegistry::save_custom_theme(&themes_dir, &valid).unwrap();
 
         let loaded = ThemeRegistry::load_from_dir(&themes_dir).unwrap();
-        assert_eq!(loaded.list().len(), 9);
+        assert_eq!(loaded.list().len(), BUILTIN_THEME_IDS.len() + 1);
         assert!(loaded.get("nord-ice").is_some());
 
         let mut bad_theme = valid;

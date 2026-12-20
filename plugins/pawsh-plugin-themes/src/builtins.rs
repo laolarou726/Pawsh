@@ -1,13 +1,16 @@
-//! All 8 curated built-in Pawsh color themes preserved verbatim from `docs/design-spec.md` §4:
-//! `Pawsh Obsidian`, `Tokyo Night`, `Catppuccin Mocha`, `Catppuccin Latte`,
-//! `Dracula`, `Nord`, `Rosé Pine`, and `Gruvbox Dark`.
+//! Curated built-in Pawsh color themes:
+//! 8 original themes from `docs/design-spec.md` §4 (`Pawsh Obsidian`, `Tokyo Night`,
+//! `Catppuccin Mocha`, `Catppuccin Latte`, `Dracula`, `Nord`, `Rosé Pine`, `Gruvbox Dark`)
+//! plus 2 crisp Light themes (`Pawsh Porcelain`, `Tokyo Night Day`) for Follow-System light/dark pairs.
 
 use pawsh_core::{AnsiPalette, RgbColor, ThemeColors, ThemePalette};
 
-/// Canonical ordering of Pawsh's 8 curated built-in themes (`docs/design-spec.md` §4).
-pub const BUILTIN_THEME_IDS: [&str; 8] = [
+/// Canonical ordering of Pawsh's 10 curated built-in themes.
+pub const BUILTIN_THEME_IDS: [&str; 10] = [
     "pawsh-obsidian",
+    "pawsh-porcelain",
     "tokyo-night",
+    "tokyo-night-day",
     "catppuccin-mocha",
     "catppuccin-latte",
     "dracula",
@@ -400,11 +403,109 @@ pub fn gruvbox_dark() -> ThemePalette {
     }
 }
 
-/// Returns all 8 curated built-in themes in canonical display order.
+/// Built-in `Pawsh Porcelain` light counterpart to `Pawsh Obsidian` (high contrast >= 16:1).
+pub fn pawsh_porcelain() -> ThemePalette {
+    ThemePalette {
+        id: "pawsh-porcelain".to_string(),
+        name: "Pawsh Porcelain".to_string(),
+        is_light: true,
+        builtin: true,
+        default_window_opacity: 0.90,
+        default_chrome_opacity: 0.88,
+        colors: ThemeColors {
+            bg: RgbColor::from_u32(0xF6F8FB),
+            surface: RgbColor::from_u32(0xEDF1F7),
+            elevated: RgbColor::from_u32(0xFFFFFF),
+            border: RgbColor::from_u32(0xCBD5E1),
+            text: RgbColor::from_u32(0x111827),
+            text_muted: RgbColor::from_u32(0x4B5563),
+            accent: RgbColor::from_u32(0x2563EB),
+            success: RgbColor::from_u32(0x059669),
+            warning: RgbColor::from_u32(0xD97706),
+            danger: RgbColor::from_u32(0xDC2626),
+            term_bg: RgbColor::from_u32(0xF6F8FB),
+            term_fg: RgbColor::from_u32(0x111827),
+            cursor: RgbColor::from_u32(0x2563EB),
+            cursor_text: RgbColor::from_u32(0xFFFFFF),
+            selection_bg: RgbColor::from_u32(0xBFDBFE),
+            selection_fg: RgbColor::from_u32(0x111827),
+        },
+        ansi: AnsiPalette {
+            black: RgbColor::from_u32(0x1F2937),
+            red: RgbColor::from_u32(0xDC2626),
+            green: RgbColor::from_u32(0x059669),
+            yellow: RgbColor::from_u32(0xB45309),
+            blue: RgbColor::from_u32(0x2563EB),
+            magenta: RgbColor::from_u32(0x7C3AED),
+            cyan: RgbColor::from_u32(0x0891B2),
+            white: RgbColor::from_u32(0x6B7280),
+            bright_black: RgbColor::from_u32(0x4B5563),
+            bright_red: RgbColor::from_u32(0xEF4444),
+            bright_green: RgbColor::from_u32(0x10B981),
+            bright_yellow: RgbColor::from_u32(0xD97706),
+            bright_blue: RgbColor::from_u32(0x3B82F6),
+            bright_magenta: RgbColor::from_u32(0x8B5CF6),
+            bright_cyan: RgbColor::from_u32(0x06B6D4),
+            bright_white: RgbColor::from_u32(0x111827),
+        },
+    }
+}
+
+/// Built-in `Tokyo Night Day` crisp light counterpart to `Tokyo Night`.
+pub fn tokyo_night_day() -> ThemePalette {
+    ThemePalette {
+        id: "tokyo-night-day".to_string(),
+        name: "Tokyo Night Day".to_string(),
+        is_light: true,
+        builtin: true,
+        default_window_opacity: 0.90,
+        default_chrome_opacity: 0.88,
+        colors: ThemeColors {
+            bg: RgbColor::from_u32(0xE1E2E7),
+            surface: RgbColor::from_u32(0xD5D6DB),
+            elevated: RgbColor::from_u32(0xECEEF4),
+            border: RgbColor::from_u32(0xB4B5B9),
+            text: RgbColor::from_u32(0x22263A),
+            text_muted: RgbColor::from_u32(0x555A75),
+            accent: RgbColor::from_u32(0x2E7DE9),
+            success: RgbColor::from_u32(0x387068),
+            warning: RgbColor::from_u32(0x8C6C3E),
+            danger: RgbColor::from_u32(0xC64343),
+            term_bg: RgbColor::from_u32(0xE1E2E7),
+            term_fg: RgbColor::from_u32(0x22263A),
+            cursor: RgbColor::from_u32(0x2E7DE9),
+            cursor_text: RgbColor::from_u32(0xFFFFFF),
+            selection_bg: RgbColor::from_u32(0xB7C1E3),
+            selection_fg: RgbColor::from_u32(0x22263A),
+        },
+        ansi: AnsiPalette {
+            black: RgbColor::from_u32(0x22263A),
+            red: RgbColor::from_u32(0xC64343),
+            green: RgbColor::from_u32(0x387068),
+            yellow: RgbColor::from_u32(0x8C6C3E),
+            blue: RgbColor::from_u32(0x2E7DE9),
+            magenta: RgbColor::from_u32(0x7847BD),
+            cyan: RgbColor::from_u32(0x007197),
+            white: RgbColor::from_u32(0x6172B0),
+            bright_black: RgbColor::from_u32(0x555A75),
+            bright_red: RgbColor::from_u32(0xF52A65),
+            bright_green: RgbColor::from_u32(0x587539),
+            bright_yellow: RgbColor::from_u32(0xB15C00),
+            bright_blue: RgbColor::from_u32(0x3760BF),
+            bright_magenta: RgbColor::from_u32(0x9854F1),
+            bright_cyan: RgbColor::from_u32(0x07879D),
+            bright_white: RgbColor::from_u32(0x3760BF),
+        },
+    }
+}
+
+/// Returns all 10 curated built-in themes in canonical display order.
 pub fn all_builtins() -> Vec<ThemePalette> {
     vec![
         pawsh_obsidian(),
+        pawsh_porcelain(),
         tokyo_night(),
+        tokyo_night_day(),
         catppuccin_mocha(),
         catppuccin_latte(),
         dracula(),
@@ -418,7 +519,9 @@ pub fn all_builtins() -> Vec<ThemePalette> {
 pub fn builtin_theme(id: &str) -> Option<ThemePalette> {
     match id {
         "pawsh-obsidian" => Some(pawsh_obsidian()),
+        "pawsh-porcelain" => Some(pawsh_porcelain()),
         "tokyo-night" => Some(tokyo_night()),
+        "tokyo-night-day" => Some(tokyo_night_day()),
         "catppuccin-mocha" => Some(catppuccin_mocha()),
         "catppuccin-latte" => Some(catppuccin_latte()),
         "dracula" => Some(dracula()),
@@ -429,7 +532,7 @@ pub fn builtin_theme(id: &str) -> Option<ThemePalette> {
     }
 }
 
-/// Returns `true` if `id` corresponds to one of the 8 built-in curated themes.
+/// Returns `true` if `id` corresponds to one of the 10 built-in curated themes.
 pub fn is_builtin_id(id: &str) -> bool {
     BUILTIN_THEME_IDS.contains(&id)
 }

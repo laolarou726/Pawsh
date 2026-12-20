@@ -6,6 +6,7 @@
 //! zero animation-frame requests, low-power `530ms` binary cursor blink).
 
 pub mod curves;
+pub mod i18n;
 
 pub use curves::{
     CURSOR_BINARY_TICK, CURSOR_BREATHING_TICK, DURATION_FAST, DURATION_MODAL, DURATION_PANEL,
@@ -18,7 +19,7 @@ use gpui::{App, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HostAction, PawshPlugin, PluginActivateContext, PluginCapabilities,
-    PluginCategory, PluginDeactivateContext, PluginManifest, PluginResult,
+    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
 };
 use pawsh_ui::{IconName, MotionPolicy, UiPlugin, WorkspaceRenderView};
 use serde::{Deserialize, Serialize};
@@ -162,6 +163,11 @@ impl PawshPlugin for MotionPlugin {
             optional_dependencies: &[],
             enabled_by_default: true,
         }
+    }
+
+    fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(i18n::BUNDLES);
+        Ok(())
     }
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
@@ -377,7 +383,7 @@ mod tests {
         // Inactive initially -> provides None (Core uses MotionPolicy::instant()).
         assert!(ui.provide_motion_policy().is_none());
 
-        host.activate_configured(&Default::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
         assert!(host.is_active(&id));
         assert!(
             host.commands()
@@ -407,5 +413,39 @@ mod tests {
                 .is_none()
         );
         assert!(ui.provide_motion_policy().is_none());
+    }
+
+    #[test]
+    fn i18n_bundles_register_and_have_en_zh_parity() {
+        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(en_keys, zh_keys);
+
+        let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let cmd_zh: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(cmd_en, cmd_zh);
+
+        let (domain, _) = create_plugin();
+        let mut host = PluginHost::new();
+        host.register(domain).unwrap();
+        assert_eq!(host.i18n().t("motion.plugin.name"), "Smooth Motion");
+        host.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        assert_eq!(host.i18n().t("motion.plugin.name"), "平滑动效");
     }
 }

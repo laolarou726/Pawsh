@@ -5,19 +5,21 @@
 //! plugin like `pawsh.ssh` is enabled), while continuing to work seamlessly with zero
 //! transport plugins enabled.
 
+pub mod i18n;
 pub mod modal;
 pub mod search;
 
-use gpui::{AnyElement, App, Keystroke, Window};
-use pawsh_core::{PluginId, SessionTarget, SplitDirection};
+use gpui::{AnyElement, App, Keystroke, ScrollHandle, Window};
+use pawsh_core::{I18nSnapshot, PluginId, SessionTarget, SplitDirection};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory, PluginInitContext,
     PluginManifest, PluginResult, QuickConnectProvider, TitlebarSlot,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
-use search::{PaletteItem, build_palette_items};
+use search::{PaletteItem, build_palette_items_i18n};
 use std::any::Any;
+use std::cell::Cell;
 use std::sync::Arc;
 
 pub const PLUGIN_ID: &str = "pawsh.command_palette";
@@ -78,6 +80,7 @@ impl PawshPlugin for CommandPalettePlugin {
     }
 
     fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(i18n::BUNDLES);
         ctx.register_cli_flag(
             CLI_FLAG_OPEN_QUICK_CONNECT,
             false,
@@ -111,6 +114,8 @@ pub struct CommandPaletteUiPlugin {
     query: String,
     selected: usize,
     input_focused: bool,
+    scroll_handle: ScrollHandle,
+    scroll_pending: Cell<bool>,
 }
 
 impl CommandPaletteUiPlugin {
@@ -134,12 +139,14 @@ impl CommandPaletteUiPlugin {
         self.query.clear();
         self.selected = 0;
         self.input_focused = true;
+        self.scroll_pending.set(true);
     }
 
     fn reset_closed(&mut self) {
         self.query.clear();
         self.selected = 0;
         self.input_focused = false;
+        self.scroll_pending.set(false);
     }
 
     fn overlay_matches(active_overlay: Option<&OverlayId>) -> bool {
@@ -176,6 +183,18 @@ impl CommandPaletteUiPlugin {
         commands: &CommandRegistry,
         providers: &[Arc<dyn QuickConnectProvider>],
     ) -> Option<Vec<HostAction>> {
+        self.process_key_down_i18n(keystroke, active_overlay, commands, providers, None)
+    }
+
+    /// Locale-aware keyboard handler matching both English and localized command labels.
+    pub fn process_key_down_i18n(
+        &mut self,
+        keystroke: &Keystroke,
+        active_overlay: Option<&OverlayId>,
+        commands: &CommandRegistry,
+        providers: &[Arc<dyn QuickConnectProvider>],
+        i18n: Option<&I18nSnapshot>,
+    ) -> Option<Vec<HostAction>> {
         if !Self::overlay_matches(active_overlay) {
             return None;
         }
@@ -188,7 +207,7 @@ impl CommandPaletteUiPlugin {
             return Some(vec![HostAction::CloseOverlay]);
         }
 
-        let items = build_palette_items(&self.query, commands, providers);
+        let items = build_palette_items_i18n(&self.query, commands, providers, i18n);
 
         // Downward navigation (`↓`, `Ctrl+N`, `Tab`)
         if key == "down"
@@ -197,6 +216,7 @@ impl CommandPaletteUiPlugin {
         {
             if !items.is_empty() {
                 self.selected = (self.selected + 1) % items.len();
+                self.scroll_pending.set(true);
             }
             return Some(vec![HostAction::NotifyPluginUi]);
         }
@@ -212,6 +232,7 @@ impl CommandPaletteUiPlugin {
                 } else {
                     self.selected - 1
                 };
+                self.scroll_pending.set(true);
             }
             return Some(vec![HostAction::NotifyPluginUi]);
         }
@@ -219,7 +240,7 @@ impl CommandPaletteUiPlugin {
         // Submit (`Enter` / `Shift+Enter`)
         if key == "enter" {
             if let Some(item) = items.get(self.selected).or_else(|| items.first()) {
-                let actions = self.execute_item(item, mods.shift);
+                let actions = Self::execute_item(item, mods.shift);
                 self.reset_closed();
                 return Some(actions);
             }
@@ -234,6 +255,7 @@ impl CommandPaletteUiPlugin {
             if !self.query.is_empty() {
                 self.query.clear();
                 self.selected = 0;
+                self.scroll_pending.set(true);
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
             return Some(Vec::new());
@@ -243,6 +265,7 @@ impl CommandPaletteUiPlugin {
         if key == "backspace" {
             if self.query.pop().is_some() {
                 self.selected = 0;
+                self.scroll_pending.set(true);
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
             return Some(Vec::new());
@@ -272,6 +295,7 @@ impl CommandPaletteUiPlugin {
             self.query.push_str(text);
             self.selected = 0;
             self.input_focused = true;
+            self.scroll_pending.set(true);
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
@@ -295,10 +319,11 @@ impl CommandPaletteUiPlugin {
         self.query.push_str(&cleaned);
         self.selected = 0;
         self.input_focused = true;
+        self.scroll_pending.set(true);
         Some(vec![HostAction::NotifyPluginUi])
     }
 
-    fn execute_item(&self, item: &PaletteItem, in_split: bool) -> Vec<HostAction> {
+    fn execute_item(item: &PaletteItem, in_split: bool) -> Vec<HostAction> {
         match item {
             PaletteItem::QuickConnect(entry) => {
                 let open_action = if in_split {
@@ -390,6 +415,7 @@ impl UiPlugin for CommandPaletteUiPlugin {
                 self.query.clear();
                 self.selected = 0;
                 self.input_focused = true;
+                self.scroll_pending.set(true);
                 vec![HostAction::NotifyPluginUi]
             }
             PaletteMsg::Close => {
@@ -459,7 +485,13 @@ impl UiPlugin for CommandPaletteUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Option<Vec<HostAction>> {
-        self.process_key_down(keystroke, view.active_overlay, view.commands, view.quick_connect)
+        self.process_key_down_i18n(
+            keystroke,
+            view.active_overlay,
+            view.commands,
+            view.quick_connect,
+            Some(view.i18n.as_ref()),
+        )
     }
 
     fn handle_paste(
@@ -491,10 +523,11 @@ impl UiPlugin for CommandPaletteUiPlugin {
         if overlay_id.as_str() != OVERLAY_ID {
             return None;
         }
-        Some(modal::render_command_palette_modal(
+        Some(modal::render_command_palette_modal_with_scroll(
             &self.query,
             self.selected,
             self.input_focused,
+            Some((&self.scroll_handle, &self.scroll_pending)),
             view,
             sink,
         ))
@@ -575,7 +608,7 @@ mod tests {
                 .any(|f| f.flag == CLI_FLAG_OPEN_QUICK_CONNECT && !f.takes_value)
         );
 
-        host.activate_configured(&Default::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
         assert!(host.is_active(&id));
         let spec = host
             .commands()
@@ -585,7 +618,7 @@ mod tests {
         assert!(!spec.show_in_palette);
 
         host.deactivate_plugin(&id).expect("deactivate palette");
-        assert!(host.commands().all().is_empty());
+        assert_eq!(host.commands().all(), []);
     }
 
     #[test]
@@ -661,7 +694,7 @@ mod tests {
             [HostAction::CloseOverlay, HostAction::OpenTab(target)]
                 if target.transport_id == "ssh" && target.label == "ubuntu@10.0.1.42"
         ));
-        assert!(ui.query().is_empty());
+        assert_eq!(ui.query(), "");
 
         // Shift+Enter dispatches SplitActive with target
         ui.process_paste("admin@prod.internal", Some(&active));
@@ -714,7 +747,7 @@ mod tests {
             key_char: None,
         };
         ui.process_key_down(&ctrl_u, Some(&active), &cmds, &[]);
-        assert!(ui.query().is_empty());
+        assert_eq!(ui.query(), "");
 
         // Global Cmd+K shortcut passes through (returns None) so GPUI can toggle close
         let cmd_k = Keystroke {
@@ -731,7 +764,57 @@ mod tests {
             .process_key_down(&ks("escape", None), Some(&active), &cmds, &[])
             .expect("esc closes");
         assert!(matches!(esc.as_slice(), [HostAction::CloseOverlay]));
-        assert!(ui.query().is_empty());
+        assert_eq!(ui.query(), "");
         assert!(!ui.is_input_focused());
+    }
+
+    #[test]
+    fn i18n_bundles_have_en_zh_parity_and_support_chinese_command_search() {
+        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(en_keys, zh_keys);
+
+        let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let cmd_zh: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(cmd_en, cmd_zh);
+
+        let (domain, _) = create_plugin();
+        let mut host = PluginHost::new();
+        host.register(domain).unwrap();
+        host.i18n().register_bundles(
+            &PluginId::from("test.ext"),
+            &[pawsh_core::TranslationBundle::new(
+                "cmd",
+                pawsh_core::Locale::ZhCn,
+                &[("split.right.title", "向右分屏")],
+            )],
+        );
+        host.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        let zh_snap = host.i18n().snapshot();
+
+        let mut cmds = CommandRegistry::new();
+        cmds.register(CommandSpec::new("split.right", "pawsh.split_panes", "Split Right"));
+
+        let items = build_palette_items_i18n("分屏", &cmds, &[], Some(&zh_snap));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            PaletteItem::Command(spec) if spec.id.as_str() == "split.right"
+        )));
     }
 }

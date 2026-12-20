@@ -5,7 +5,7 @@
 use crate::PLUGIN_ID;
 use crate::state::{WindowEffectsConfig, WindowEffectsMessage};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use pawsh_core::{BackdropMode, SurfaceStyle};
+use pawsh_core::{BackdropMode, I18nSnapshot, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, ResolvedTheme, SliderPickHandler, continuous_fill_slider,
@@ -24,6 +24,7 @@ fn dispatch_msg(sink: &HostActionSink, msg: WindowEffectsMessage) -> impl Fn(&mu
 /// Renders the `Acrylic` Preferences tab contributed by `pawsh.window_effects`.
 pub fn render_acrylic_tab(
     config: &WindowEffectsConfig,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -41,7 +42,7 @@ pub fn render_acrylic_tab(
         .gap(px(2.0))
         .child(segmented_option(
             "backdrop-mode-acrylic",
-            "Acrylic",
+            i18n.t("window_effects.mode.acrylic").into_owned(),
             None,
             config.backdrop_mode == BackdropMode::Acrylic,
             theme,
@@ -49,7 +50,7 @@ pub fn render_acrylic_tab(
         ))
         .child(segmented_option(
             "backdrop-mode-transparent",
-            "Transparent",
+            i18n.t("window_effects.mode.transparent").into_owned(),
             None,
             config.backdrop_mode == BackdropMode::Transparent,
             theme,
@@ -60,7 +61,7 @@ pub fn render_acrylic_tab(
         ))
         .child(segmented_option(
             "backdrop-mode-opaque",
-            "Opaque",
+            i18n.t("window_effects.mode.opaque").into_owned(),
             None,
             config.backdrop_mode == BackdropMode::Opaque,
             theme,
@@ -73,7 +74,7 @@ pub fn render_acrylic_tab(
         .is_low_legibility(theme.palette.is_light);
     let window_opacity_section = render_opacity_control(
         "win-opacity",
-        "WINDOW OPACITY",
+        i18n.t("window_effects.section.window_opacity").into_owned(),
         config.window_opacity,
         SurfaceStyle::MIN_WINDOW_OPACITY,
         SurfaceStyle::MAX_OPACITY,
@@ -88,7 +89,7 @@ pub fn render_acrylic_tab(
     // 3. Chrome surface opacity slider (0.40..=1.00)
     let chrome_opacity_section = render_opacity_control(
         "chrome-opacity",
-        "CHROME OPACITY",
+        i18n.t("window_effects.section.chrome_opacity").into_owned(),
         config.chrome_opacity,
         SurfaceStyle::MIN_CHROME_OPACITY,
         SurfaceStyle::MAX_OPACITY,
@@ -126,15 +127,21 @@ pub fn render_acrylic_tab(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
-                        .child("TERMINAL PADDING"),
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(i18n.t("window_effects.section.terminal_padding").into_owned()),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .gap(px(4.0))
@@ -155,7 +162,9 @@ pub fn render_acrylic_tab(
                         ))
                         .child(
                             div()
-                                .w(px(38.0))
+                                .w(px(42.0))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .flex()
                                 .justify_center()
                                 .text_size(px(11.5))
@@ -190,16 +199,16 @@ pub fn render_acrylic_tab(
         .gap(px(2.0))
         .child(toggle_row(
             "toggle-focus-glow",
-            "Focus Glow",
-            "Subtle accent edge on the active split pane",
+            i18n.t("window_effects.toggle.focus_glow.title").into_owned(),
+            i18n.t("window_effects.toggle.focus_glow.desc").into_owned(),
             config.focus_glow,
             theme,
             dispatch_msg(sink, WindowEffectsMessage::SetFocusGlow(!config.focus_glow)),
         ))
         .child(toggle_row(
             "toggle-dim-unfocused",
-            "Dim Unfocused Panes",
-            "Gentle veil over inactive panes in split view",
+            i18n.t("window_effects.toggle.dim_unfocused.title").into_owned(),
+            i18n.t("window_effects.toggle.dim_unfocused.desc").into_owned(),
             config.dim_unfocused_panes,
             theme,
             dispatch_msg(
@@ -219,7 +228,11 @@ pub fn render_acrylic_tab(
                 .flex()
                 .flex_col()
                 .gap(px(7.0))
-                .child(section_header("BACKDROP", Some(platform_hint.into()), theme))
+                .child(section_header(
+                    i18n.t("window_effects.section.backdrop").into_owned(),
+                    Some(platform_hint.into()),
+                    theme,
+                ))
                 .child(mode_segmented),
         );
 
@@ -229,7 +242,7 @@ pub fn render_acrylic_tab(
                 .w_full()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child("Opacity controls apply in Acrylic or Transparent mode."),
+                .child(i18n.t("window_effects.hint.opaque_disabled").into_owned()),
         );
     }
 
@@ -247,7 +260,7 @@ pub fn render_acrylic_tab(
                 .bg(rgb_to_hsla(theme.palette.colors.warning, 0.12))
                 .text_size(px(10.5))
                 .text_color(theme.warning)
-                .child("Low opacity may reduce legibility over bright wallpapers."),
+                .child(i18n.t("window_effects.hint.low_legibility").into_owned()),
         );
     }
 
@@ -264,7 +277,7 @@ pub fn render_acrylic_tab(
 #[allow(clippy::too_many_arguments)]
 pub fn render_opacity_control(
     id_prefix: &'static str,
-    title: &'static str,
+    title: impl Into<gpui::SharedString>,
     value: f32,
     min_val: f32,
     max_val: f32,
@@ -287,7 +300,11 @@ pub fn render_opacity_control(
     let slider = continuous_fill_slider(id_prefix, normalized, disabled, theme, on_pick);
 
     // Header right: optional theme-default reset button + tabular % readout
-    let mut header_right = div().flex().items_center().gap(px(6.0));
+    let mut header_right = div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0));
     if let Some(def_val) = theme_default
         && !disabled
         && (clamped - def_val).abs() > 0.015
@@ -304,6 +321,8 @@ pub fn render_opacity_control(
     }
     header_right = header_right.child(
         div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
             .text_size(px(11.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(if disabled {
@@ -315,7 +334,12 @@ pub fn render_opacity_control(
     );
 
     // Quiet preset stops
-    let mut chip_row = div().w_full().flex().items_center().gap(px(5.0));
+    let mut chip_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0));
     for &p in presets {
         let p_pct = (p * 100.0).round() as u32;
         let active = !disabled && (clamped - p).abs() < 0.015;
@@ -343,12 +367,17 @@ pub fn render_opacity_control(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
-                        .child(title),
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(title.into()),
                 )
                 .child(header_right),
         )

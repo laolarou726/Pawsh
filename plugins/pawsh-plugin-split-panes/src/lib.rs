@@ -3,13 +3,15 @@
 //! When deactivated live at runtime, emits [`HostAction::PromoteSplitsToTabs`] so every secondary
 //! split pane is promoted gracefully into its own top-level tab without killing any running shell.
 
+pub mod i18n;
 pub mod layout;
 
 use gpui::{AnyElement, App, Window};
 use pawsh_core::{LayoutNode, PaneId, PluginId, SessionId, SplitDirection, TabId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HostAction, KeybindingSpec, PawshPlugin, PluginActivateContext,
-    PluginCapabilities, PluginCategory, PluginManifest, PluginResult, TitlebarSlot,
+    PluginCapabilities, PluginCategory, PluginInitContext, PluginManifest, PluginResult,
+    TitlebarSlot,
 };
 use pawsh_ui::{
     ActiveSessionSummary, HostActionSink, IconName, TabSummary, UiPlugin, WorkspaceRenderView,
@@ -61,6 +63,11 @@ impl PawshPlugin for SplitPanesPlugin {
             optional_dependencies: &[],
             enabled_by_default: true,
         }
+    }
+
+    fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(i18n::BUNDLES);
+        Ok(())
     }
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
@@ -133,13 +140,12 @@ impl SplitPanesUiPlugin {
     }
 
     /// Pure deactivation hook payload returned when `pawsh.split_panes` is toggled OFF.
-    pub fn deactivate_actions(&self) -> Vec<HostAction> {
+    pub fn deactivate_actions() -> Vec<HostAction> {
         vec![HostAction::PromoteSplitsToTabs]
     }
 
     /// Pure command dispatcher converting split-pane [`CommandId`]s into [`HostAction`]s.
     pub fn dispatch_command(
-        &self,
         command_id: &CommandId,
         active_tab: TabId,
         active_pane: Option<PaneId>,
@@ -155,18 +161,14 @@ impl SplitPanesUiPlugin {
                 target: None,
             }],
             CMD_TOGGLE_ZOOM => active_pane
-                .map(|pane_id| vec![HostAction::TogglePaneZoom(pane_id)])
-                .unwrap_or_default(),
+                .map_or_default(|pane_id| vec![HostAction::TogglePaneZoom(pane_id)]),
             CMD_CLOSE_PANE => active_pane
-                .map(|pane_id| vec![HostAction::ClosePane(pane_id)])
-                .unwrap_or_default(),
+                .map_or_default(|pane_id| vec![HostAction::ClosePane(pane_id)]),
             CMD_FOCUS_NEXT => layout::cycle_pane_in_tab(active_tab, active_pane, all_sessions, true)
-                .map(|pane_id| vec![HostAction::FocusPane(pane_id)])
-                .unwrap_or_default(),
+                .map_or_default(|pane_id| vec![HostAction::FocusPane(pane_id)]),
             CMD_FOCUS_PREV => {
                 layout::cycle_pane_in_tab(active_tab, active_pane, all_sessions, false)
-                    .map(|pane_id| vec![HostAction::FocusPane(pane_id)])
-                    .unwrap_or_default()
+                    .map_or_default(|pane_id| vec![HostAction::FocusPane(pane_id)])
             }
             _ => Vec::new(),
         }
@@ -187,7 +189,7 @@ impl UiPlugin for SplitPanesUiPlugin {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
-        self.deactivate_actions()
+        SplitPanesUiPlugin::deactivate_actions()
     }
 
     fn handle_command(
@@ -197,7 +199,7 @@ impl UiPlugin for SplitPanesUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
-        self.dispatch_command(command_id, view.active_tab, view.active_pane, view.all_sessions)
+        SplitPanesUiPlugin::dispatch_command(command_id, view.active_tab, view.active_pane, view.all_sessions)
     }
 
     fn render_titlebar_slot(
@@ -268,7 +270,7 @@ mod tests {
 
         let mut host = PluginHost::new();
         let id = host.register(domain).expect("register split panes");
-        host.activate_configured(&Default::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
         assert!(host.is_active(&id));
 
         for cmd_id in [
@@ -288,21 +290,19 @@ mod tests {
 
         host.deactivate_plugin(&id).expect("deactivate split panes");
         assert!(!host.is_active(&id));
-        assert!(host.commands().all().is_empty());
-        assert!(host.commands().active_keybindings().is_empty());
+        assert_eq!(host.commands().all(), []);
+        assert_eq!(host.commands().active_keybindings(), [] as [(&CommandId, &str, Option<&str>); 0]);
     }
 
     #[test]
     fn deactivate_promotes_splits_to_standalone_tabs() {
-        let ui = SplitPanesUiPlugin::new();
-        let actions = ui.deactivate_actions();
+        let actions = SplitPanesUiPlugin::deactivate_actions();
         assert_eq!(actions.len(), 1);
         assert!(matches!(actions[0], HostAction::PromoteSplitsToTabs));
     }
 
     #[test]
     fn command_dispatch_handles_splits_zoom_close_and_focus_cycling() {
-        let ui = SplitPanesUiPlugin::new();
         let tab1 = TabId::new();
         let tab2 = TabId::new();
         let p1 = PaneId::new();
@@ -318,45 +318,45 @@ mod tests {
         ];
 
         assert!(matches!(
-            ui.dispatch_command(&CommandId::from(CMD_SPLIT_RIGHT), tab1, Some(p1), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_SPLIT_RIGHT), tab1, Some(p1), &sessions)[..],
             [HostAction::SplitActive {
                 direction: SplitDirection::Horizontal,
                 target: None,
             }]
         ));
         assert!(matches!(
-            ui.dispatch_command(&CommandId::from(CMD_SPLIT_DOWN), tab1, Some(p1), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_SPLIT_DOWN), tab1, Some(p1), &sessions)[..],
             [HostAction::SplitActive {
                 direction: SplitDirection::Vertical,
                 target: None,
             }]
         ));
         assert!(matches!(
-            ui.dispatch_command(&CommandId::from(CMD_TOGGLE_ZOOM), tab1, Some(p2), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_TOGGLE_ZOOM), tab1, Some(p2), &sessions)[..],
             [HostAction::TogglePaneZoom(id)] if id == p2
         ));
         assert!(matches!(
-            ui.dispatch_command(&CommandId::from(CMD_CLOSE_PANE), tab1, Some(p2), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_CLOSE_PANE), tab1, Some(p2), &sessions)[..],
             [HostAction::ClosePane(id)] if id == p2
         ));
 
         // Forward focus wraps p3 -> p1 while ignoring tab2's pane
         assert!(matches!(
-            ui.dispatch_command(&CommandId::from(CMD_FOCUS_NEXT), tab1, Some(p1), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_FOCUS_NEXT), tab1, Some(p1), &sessions)[..],
             [HostAction::FocusPane(id)] if id == p2
         ));
         assert!(matches!(
-            ui.dispatch_command(&CommandId::from(CMD_FOCUS_NEXT), tab1, Some(p3), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_FOCUS_NEXT), tab1, Some(p3), &sessions)[..],
             [HostAction::FocusPane(id)] if id == p1
         ));
         // Backward focus wraps p1 -> p3
         assert!(matches!(
-            ui.dispatch_command(&CommandId::from(CMD_FOCUS_PREV), tab1, Some(p1), &sessions)[..],
+            SplitPanesUiPlugin::dispatch_command(&CommandId::from(CMD_FOCUS_PREV), tab1, Some(p1), &sessions)[..],
             [HostAction::FocusPane(id)] if id == p3
         ));
         // Single-pane tab emits nothing for focus cycling
         assert!(
-            ui.dispatch_command(
+            SplitPanesUiPlugin::dispatch_command(
                 &CommandId::from(CMD_FOCUS_NEXT),
                 tab2,
                 Some(other_pane),
@@ -400,5 +400,39 @@ mod tests {
         assert_eq!(layout::tab_pane_badge_text(1), None);
         assert_eq!(layout::tab_pane_badge_text(2), Some("2".to_string()));
         assert_eq!(layout::tab_pane_badge_text(4), Some("4".to_string()));
+    }
+
+    #[test]
+    fn i18n_bundles_register_and_have_en_zh_parity() {
+        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(en_keys, zh_keys);
+
+        let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let cmd_zh: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(cmd_en, cmd_zh);
+
+        let (domain, _) = create_plugin();
+        let mut host = PluginHost::new();
+        host.register(domain).unwrap();
+        assert_eq!(host.i18n().t("split_panes.zoomed"), "Zoomed");
+        host.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        assert_eq!(host.i18n().t("split_panes.zoomed"), "已放大");
     }
 }

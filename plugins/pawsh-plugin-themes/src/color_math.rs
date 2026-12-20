@@ -38,7 +38,7 @@ pub fn rgb_to_hsl(rgb: RgbColor) -> HslColor {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let delta = max - min;
-    let l = (max + min) * 0.5;
+    let l = f32::midpoint(max, min);
 
     if delta <= f32::EPSILON {
         return HslColor {

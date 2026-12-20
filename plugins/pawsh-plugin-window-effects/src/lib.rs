@@ -11,12 +11,13 @@
 //! When disabled, Core automatically restores `WindowBackgroundAppearance::Opaque` (`1.0` opacity).
 
 pub mod acrylic_tab;
+pub mod i18n;
 pub mod popover;
 pub mod state;
 
 pub use state::{
     WindowEffectsConfig, WindowEffectsMessage, WindowEffectsState, format_backdrop_badge,
-    parse_backdrop_mode,
+    format_backdrop_badge_i18n, parse_backdrop_mode,
 };
 
 use gpui::{
@@ -100,6 +101,7 @@ impl PawshPlugin for WindowEffectsPlugin {
     }
 
     fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(i18n::BUNDLES);
         ctx.register_cli_flag(
             "--backdrop",
             true,
@@ -202,18 +204,14 @@ impl UiPlugin for WindowEffectsUiPlugin {
         &mut self,
         config: Option<&toml::Value>,
         _config_root: &Path,
-        window: &mut Window,
+        _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
-        let style = if let Ok(mut guard) = self.shared.write() {
-            if !guard.active {
-                guard.activate_with(config);
-            }
-            guard.config.to_surface_style()
-        } else {
-            SurfaceStyle::acrylic_default()
-        };
-        apply_surface_backdrop(window, &style, false);
+        if let Ok(mut guard) = self.shared.write()
+            && !guard.active
+        {
+            guard.activate_with(config);
+        }
         vec![
             HostAction::NotifyAppearanceChanged,
             HostAction::RefreshWindowSurface,
@@ -251,7 +249,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
         vec![SettingsTabDescriptor {
             id: TAB_ACRYLIC.to_string(),
             owner: PluginId::from(PLUGIN_ID),
-            label: "Acrylic".to_string(),
+            label: pawsh_core::t("window_effects.tab.acrylic").into_owned(),
             icon_path: Some(IconName::Layers.asset_path().to_string()),
             priority: 30,
         }]
@@ -269,6 +267,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
         let config = self.shared.read().ok()?.config.clone();
         Some(acrylic_tab::render_acrylic_tab(
             &config,
+            view.i18n.as_ref(),
             view.theme.as_ref(),
             sink,
         ))
@@ -295,7 +294,11 @@ impl UiPlugin for WindowEffectsUiPlugin {
         let popover_open = view
             .active_popover
             .is_some_and(|id| id.as_str() == OVERLAY_ACRYLIC_POPOVER);
-        let badge = format_backdrop_badge(guard.config.backdrop_mode, guard.config.window_opacity);
+        let badge = format_backdrop_badge_i18n(
+            guard.config.backdrop_mode,
+            guard.config.window_opacity,
+            view.i18n.as_ref(),
+        );
         let fg = if popover_open {
             theme.accent
         } else {
@@ -311,6 +314,8 @@ impl UiPlugin for WindowEffectsUiPlugin {
                 .h(px(20.0))
                 .px(px(6.0))
                 .rounded(px(4.0))
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .cursor_pointer()
                 .bg(if popover_open {
                     glass.control_active_bg
@@ -332,7 +337,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     );
                 })
                 .child(render_icon(IconName::Layers, ICON_SM, fg))
-                .child(badge)
+                .child(div().whitespace_nowrap().child(badge))
                 .into_any_element(),
         ]
     }
@@ -353,17 +358,13 @@ impl UiPlugin for WindowEffectsUiPlugin {
     fn handle_event(
         &mut self,
         event: &HostEvent,
-        window: &mut Window,
+        _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
         if let HostEvent::CliFlag { flag, value } = event
             && let Ok(mut guard) = self.shared.write()
             && guard.apply_cli_flag(flag, value.as_deref())
         {
-            if guard.active {
-                let style = guard.config.to_surface_style();
-                apply_surface_backdrop(window, &style, false);
-            }
             return vec![
                 HostAction::NotifyAppearanceChanged,
                 HostAction::RefreshWindowSurface,
@@ -413,7 +414,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
     fn handle_message(
         &mut self,
         msg: Box<dyn Any>,
-        window: &mut Window,
+        _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
         let Ok(action) = msg.downcast::<WindowEffectsMessage>() else {
@@ -437,12 +438,20 @@ impl UiPlugin for WindowEffectsUiPlugin {
                         refresh_surface = true;
                     }
                     WindowEffectsMessage::SetWindowOpacity(opacity) => {
-                        guard.config.window_opacity = opacity
+                        let clamped = opacity
                             .clamp(SurfaceStyle::MIN_WINDOW_OPACITY, SurfaceStyle::MAX_OPACITY);
+                        if (guard.config.window_opacity - clamped).abs() < 1e-4 {
+                            return Vec::new();
+                        }
+                        guard.config.window_opacity = clamped;
                     }
                     WindowEffectsMessage::SetChromeOpacity(opacity) => {
-                        guard.config.chrome_opacity = opacity
+                        let clamped = opacity
                             .clamp(SurfaceStyle::MIN_CHROME_OPACITY, SurfaceStyle::MAX_OPACITY);
+                        if (guard.config.chrome_opacity - clamped).abs() < 1e-4 {
+                            return Vec::new();
+                        }
+                        guard.config.chrome_opacity = clamped;
                     }
                     WindowEffectsMessage::SetTerminalPadding(pad) => {
                         guard.config.terminal_padding = pad.clamp(
@@ -459,13 +468,11 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     WindowEffectsMessage::OpenAcrylicSettings => unreachable!(),
                 }
                 guard.config = guard.config.clamped();
-                let style = guard.config.to_surface_style();
                 let save = Self::save_config_action(&guard.config);
                 drop(guard);
 
                 let mut actions = vec![save, HostAction::NotifyAppearanceChanged];
                 if refresh_surface {
-                    apply_surface_backdrop(window, &style, false);
                     actions.push(HostAction::RefreshWindowSurface);
                 }
                 actions
@@ -585,7 +592,7 @@ terminal_padding = 99.0
         ui.decorate_surface(&mut style);
         assert_eq!(style, SurfaceStyle::core_opaque());
 
-        host.activate_configured(&Default::default(), &PathBuf::from("/tmp"));
+        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
         assert!(host.is_active(&id));
         assert!(
             host.commands()
@@ -628,5 +635,47 @@ terminal_padding = 99.0
         let mut opaque_again = SurfaceStyle::core_opaque();
         ui.decorate_surface(&mut opaque_again);
         assert_eq!(opaque_again, SurfaceStyle::core_opaque());
+    }
+
+    #[test]
+    fn i18n_bundles_register_and_have_en_zh_parity() {
+        let en_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let zh_keys: std::collections::BTreeSet<&str> = i18n::BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(en_keys, zh_keys);
+
+        let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let cmd_zh: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_ZH_CN
+            .entries
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(cmd_en, cmd_zh);
+
+        let (domain, _) = create_plugin();
+        let mut host = PluginHost::new();
+        host.register(domain).unwrap();
+        let en_snap = host.i18n().snapshot();
+        assert_eq!(
+            format_backdrop_badge_i18n(BackdropMode::Opaque, 1.0, &en_snap),
+            "Opaque"
+        );
+        host.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        let zh_snap = host.i18n().snapshot();
+        assert_eq!(
+            format_backdrop_badge_i18n(BackdropMode::Opaque, 1.0, &zh_snap),
+            "纯色"
+        );
     }
 }

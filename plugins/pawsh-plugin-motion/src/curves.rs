@@ -73,7 +73,7 @@ pub fn cursor_opacity(phase_secs: f32) -> f32 {
     const PERIOD_SECS: f32 = 1.06;
     let theta = (phase_secs.rem_euclid(PERIOD_SECS) / PERIOD_SECS) * TAU;
     // Cosine starts at 1.0 at phase 0, dips softly to 0.20 at half-period, returns to 1.0.
-    let wave = 0.5 * (1.0 + theta.cos());
+    let wave = f32::midpoint(1.0, theta.cos());
     // Slight hold near full opacity for crisp readability.
     let shaped = wave.powf(0.85);
     0.20 + 0.80 * shaped

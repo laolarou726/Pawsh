@@ -1,6 +1,6 @@
 //! Configuration, shared runtime state, and plugin-private UI messages for `pawsh.window_effects`.
 
-use pawsh_core::{BackdropMode, SurfaceStyle};
+use pawsh_core::{BackdropMode, I18nSnapshot, SurfaceStyle};
 use serde::{Deserialize, Serialize};
 
 /// Persisted settings stored under `[plugins.settings."pawsh.window_effects"]`.
@@ -96,6 +96,21 @@ pub fn format_backdrop_badge(mode: BackdropMode, window_opacity: f32) -> String 
         BackdropMode::Acrylic => format!("{pct}%"),
         BackdropMode::Transparent => format!("Glass {pct}%"),
         BackdropMode::Opaque => "Opaque".to_string(),
+    }
+}
+
+/// Localized status-bar backdrop + opacity readout (`82%`, `Glass 82%` / `玻璃 82%`, `Opaque` / `纯色`).
+pub fn format_backdrop_badge_i18n(
+    mode: BackdropMode,
+    window_opacity: f32,
+    i18n: &I18nSnapshot,
+) -> String {
+    let pct = (window_opacity.clamp(0.0, 1.0) * 100.0).round() as u16;
+    let pct_s = pct.to_string();
+    match mode {
+        BackdropMode::Acrylic => format!("{pct}%"),
+        BackdropMode::Transparent => i18n.t_args("window_effects.badge.glass", &[("pct", &pct_s)]),
+        BackdropMode::Opaque => i18n.t("window_effects.badge.opaque").into_owned(),
     }
 }
 

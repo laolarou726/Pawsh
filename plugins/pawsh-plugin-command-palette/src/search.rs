@@ -8,7 +8,9 @@
 //!    when no core/plugin command already provides one, so the palette always works cleanly
 //!    even with zero transport plugins enabled).
 
+use pawsh_core::I18nSnapshot;
 use pawsh_plugin_api::{CommandRegistry, CommandSpec, QuickConnectEntry, QuickConnectProvider};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -30,6 +32,58 @@ impl PaletteSection {
             Self::Commands => "Commands",
         }
     }
+
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::DirectConnect => "palette.section.direct_connect",
+            Self::QuickConnect => "palette.section.quick_connect",
+            Self::Commands => "palette.section.commands",
+        }
+    }
+}
+
+/// Resolves a localized command title via `cmd.<id>.title` if registered, else `spec.title`.
+pub fn localized_command_title<'a>(
+    spec: &'a CommandSpec,
+    i18n: Option<&'a I18nSnapshot>,
+) -> Cow<'a, str> {
+    if let Some(snap) = i18n {
+        let key = format!("cmd.{}.title", spec.id.as_str());
+        if let Some(found) = snap.get_cow(&key) {
+            return found;
+        }
+    }
+    Cow::Borrowed(spec.title.as_str())
+}
+
+/// Resolves a localized command description via `cmd.<id>.desc` if registered, else `spec.description`.
+pub fn localized_command_description<'a>(
+    spec: &'a CommandSpec,
+    i18n: Option<&'a I18nSnapshot>,
+) -> Cow<'a, str> {
+    if let Some(snap) = i18n {
+        let key = format!("cmd.{}.desc", spec.id.as_str());
+        if let Some(found) = snap.get_cow(&key) {
+            return found;
+        }
+    }
+    Cow::Borrowed(spec.description.as_str())
+}
+
+/// Resolves a localized command category via `cmd.category.<lower>` if registered, else `spec.category`.
+pub fn localized_command_category<'a>(
+    spec: &'a CommandSpec,
+    i18n: Option<&'a I18nSnapshot>,
+) -> Cow<'a, str> {
+    if let Some(snap) = i18n
+        && !spec.category.is_empty()
+    {
+        let key = format!("cmd.category.{}", spec.category.to_ascii_lowercase());
+        if let Some(found) = snap.get_cow(&key) {
+            return found;
+        }
+    }
+    Cow::Borrowed(spec.category.as_str())
 }
 
 /// Unified result row inside the Command Palette & Quick Connect modal.
@@ -90,7 +144,7 @@ pub fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
 
     let mut total_score = 0i32;
     for token in tokens {
-        let tok_lower: Vec<char> = token.chars().flat_map(|c| c.to_lowercase()).collect();
+        let tok_lower: Vec<char> = token.chars().flat_map(char::to_lowercase).collect();
         if tok_lower.is_empty() {
             continue;
         }
@@ -209,7 +263,7 @@ fn is_word_boundary_byte(hay_lower: &str, byte_pos: usize) -> bool {
         .is_none_or(is_separator)
 }
 
-fn score_command(spec: &CommandSpec, query: &str) -> Option<i32> {
+fn score_command(spec: &CommandSpec, query: &str, i18n: Option<&I18nSnapshot>) -> Option<i32> {
     if query.is_empty() {
         return Some(0);
     }
@@ -227,6 +281,27 @@ fn score_command(spec: &CommandSpec, query: &str) -> Option<i32> {
     }
     if let Some(s) = fuzzy_score(spec.id.as_str(), query) {
         best = Some(best.map_or(s, |b| b.max(s)));
+    }
+
+    if let Some(snap) = i18n {
+        let loc_title = localized_command_title(spec, Some(snap));
+        if loc_title.as_ref() != spec.title.as_str()
+            && let Some(s) = fuzzy_score(&loc_title, query)
+        {
+            best = Some(best.map_or(s * 2 + 120, |b| b.max(s * 2 + 120)));
+        }
+        let loc_desc = localized_command_description(spec, Some(snap));
+        if loc_desc.as_ref() != spec.description.as_str()
+            && let Some(s) = fuzzy_score(&loc_desc, query)
+        {
+            best = Some(best.map_or(s + 30, |b| b.max(s + 30)));
+        }
+        let loc_cat = localized_command_category(spec, Some(snap));
+        if loc_cat.as_ref() != spec.category.as_str()
+            && let Some(s) = fuzzy_score(&loc_cat, query)
+        {
+            best = Some(best.map_or(s + 20, |b| b.max(s + 20)));
+        }
     }
 
     // Support cross-field queries such as "layout right" or "view status".
@@ -299,6 +374,17 @@ pub fn build_palette_items(
     query: &str,
     commands: &CommandRegistry,
     providers: &[Arc<dyn QuickConnectProvider>],
+) -> Vec<PaletteItem> {
+    build_palette_items_i18n(query, commands, providers, None)
+}
+
+/// Locale-aware variant of [`build_palette_items`] matching both canonical English command names
+/// and active localized titles/descriptions/categories (e.g. `zh-CN`).
+pub fn build_palette_items_i18n(
+    query: &str,
+    commands: &CommandRegistry,
+    providers: &[Arc<dyn QuickConnectProvider>],
+    i18n: Option<&I18nSnapshot>,
 ) -> Vec<PaletteItem> {
     let trimmed = query.trim();
     let command_only = trimmed.starts_with('>');
@@ -373,9 +459,19 @@ pub fn build_palette_items(
             Some(0)
         } else {
             let combined = "Terminal New Local Tab Open a new local PTY shell tab";
-            fuzzy_score("New Local Tab", cmd_query)
+            let mut best = fuzzy_score("New Local Tab", cmd_query)
                 .map(|s| s * 2 + 120)
-                .or_else(|| fuzzy_score(combined, cmd_query))
+                .or_else(|| fuzzy_score(combined, cmd_query));
+            if let Some(snap) = i18n {
+                let loc_title = snap.t("palette.local_tab.title");
+                let loc_desc = snap.t("palette.local_tab.desc");
+                if let Some(s) = fuzzy_score(&loc_title, cmd_query) {
+                    best = Some(best.map_or(s * 2 + 120, |b| b.max(s * 2 + 120)));
+                } else if let Some(s) = fuzzy_score(&loc_desc, cmd_query) {
+                    best = Some(best.map_or(s + 30, |b| b.max(s + 30)));
+                }
+            }
+            best
         };
         if let Some(score) = fallback_score {
             scored_commands.push((score, order_idx, PaletteItem::OpenLocalTab));
@@ -387,7 +483,7 @@ pub fn build_palette_items(
         if spec.id.as_str() == CMD_TOGGLE_PALETTE {
             continue;
         }
-        if let Some(score) = score_command(spec, cmd_query) {
+        if let Some(score) = score_command(spec, cmd_query, i18n) {
             scored_commands.push((score, order_idx, PaletteItem::Command(spec.clone())));
             order_idx += 1;
         }
