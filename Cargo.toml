@@ -78,7 +78,7 @@ bytes = "1.12"
 memchr = "2.8"
 rustc-hash = "2.1"
 arc-swap = "1.9"
-lru = "0.12"
+lru = "0.16"
 
 # Config, serialization, errors, logging & utilities
 serde = { version = "1.0", features = ["derive"] }
