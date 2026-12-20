@@ -72,6 +72,9 @@ scripts:
   postinstall: "packaging/linux/postinstall.sh"
   postremove: "packaging/linux/postremove.sh"
 
+rpm:
+  group: "Applications/System"
+
 overrides:
   deb:
     depends:
@@ -86,7 +89,6 @@ overrides:
       - libvulkan1
       - mesa-vulkan-drivers
   rpm:
-    group: "Applications/System"
     depends:
       - fontconfig
       - freetype
