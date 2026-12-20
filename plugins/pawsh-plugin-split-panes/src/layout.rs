@@ -4,6 +4,7 @@
 //! Uses zero-allocation GPUI tuple `ElementId`s (`(&'static str, u64)`) throughout so hot
 //! layout trees avoid per-frame `format!()` string allocations.
 
+use crate::{CMD_SPLIT_DOWN, CMD_SPLIT_RIGHT};
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Empty, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
@@ -13,12 +14,27 @@ use pawsh_core::{
     ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, SessionId, SessionTarget,
     SplitDirection, TabId,
 };
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::{CommandId, CommandSpec, HostAction};
+use pawsh_ui::components::{
+    Badge, ButtonVariant, ControlSize, Divider, Icon, IconButton, IconSource, StatusDot, Tone,
+};
+use pawsh_ui::motion::{
+    MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset,
+    lerp_hsla, with_motion_value,
+};
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
-    PANE_HEADER_HEIGHT, ResolvedTheme, TabSummary, WorkspaceRenderView, render_icon,
-    render_icon_path, status_dot_color,
+    PANE_HEADER_HEIGHT, ResolvedTheme, TabSummary, WorkspaceRenderView, status_dot_color,
 };
+
+#[inline]
+fn active_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
+    if view.reduce_motion {
+        MotionPolicy::instant()
+    } else {
+        *view.motion
+    }
+}
 
 /// Active drag state for a 1px split divider inside a specific tab and binary tree path.
 #[derive(Clone, Debug)]
@@ -72,19 +88,27 @@ pub fn render_titlebar_split_buttons(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> Vec<AnyElement> {
-    let glass = GlassTokens::from_theme(view.theme);
-    let hover_bg = glass.control_hover_bg;
-    let icon_fg = glass.tab_inactive_text;
-
+    let policy = active_motion(view);
     let split_right_sink = sink.clone();
     let split_down_sink = sink.clone();
+
+    let right_shortcut = view
+        .commands
+        .get(&CommandId::from(CMD_SPLIT_RIGHT))
+        .and_then(CommandSpec::shortcut_hint);
+    let down_shortcut = view
+        .commands
+        .get(&CommandId::from(CMD_SPLIT_DOWN))
+        .and_then(CommandSpec::shortcut_hint);
 
     vec![
         titlebar_icon_button(
             "titlebar-split-right",
             IconName::SplitHorizontal,
-            icon_fg,
-            hover_bg,
+            view.t("cmd.split.right.title").into_owned(),
+            right_shortcut,
+            &view.theme.components,
+            policy,
             move |window, cx| {
                 split_right_sink(
                     HostAction::SplitActive {
@@ -99,8 +123,10 @@ pub fn render_titlebar_split_buttons(
         titlebar_icon_button(
             "titlebar-split-down",
             IconName::SplitVertical,
-            icon_fg,
-            hover_bg,
+            view.t("cmd.split.down.title").into_owned(),
+            down_shortcut,
+            &view.theme.components,
+            policy,
             move |window, cx| {
                 split_down_sink(
                     HostAction::SplitActive {
@@ -118,26 +144,33 @@ pub fn render_titlebar_split_buttons(
 fn titlebar_icon_button(
     id: &'static str,
     icon: IconName,
-    fg: gpui::Hsla,
-    hover_bg: gpui::Hsla,
+    tooltip: String,
+    shortcut: Option<&str>,
+    components: &pawsh_ui::ComponentTheme,
+    policy: MotionPolicy,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    let mut btn = IconButton::new(id, icon, components)
+        .variant(ButtonVariant::Ghost)
+        .box_size(26.0)
+        .icon_size(ICON_TOOLBAR)
+        .radius(6.0)
+        .motion(policy)
+        .on_click(on_click);
+
+    btn = if let Some(hint) = shortcut {
+        btn.tooltip_with_shortcut(tooltip, hint.to_string())
+    } else {
+        btn.tooltip(tooltip)
+    };
+
+    // Stop mouse-down propagation so clicking never triggers titlebar window drag.
     div()
-        .id(id)
-        .w(px(28.0))
-        .h(px(26.0))
         .flex_shrink_0()
-        .rounded(px(6.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .on_click(move |_ev, window, cx| on_click(window, cx))
-        .child(render_icon(icon, ICON_TOOLBAR, fg))
+        .child(btn)
         .into_any_element()
 }
 
@@ -147,21 +180,16 @@ pub fn render_tab_pane_badge(
     view: &WorkspaceRenderView<'_>,
 ) -> Option<AnyElement> {
     let label = tab_pane_badge_text(tab.pane_count)?;
-    let glass = GlassTokens::from_theme(view.theme);
 
     Some(
         div()
             .id(("tab-pane-badge", tab.id.as_u64()))
             .flex_shrink_0()
-            .whitespace_nowrap()
-            .px(px(5.0))
-            .py(px(1.0))
-            .rounded(px(4.0))
-            .bg(glass.pill_bg)
-            .text_size(px(10.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(view.theme.text_muted)
-            .child(label)
+            .child(
+                Badge::new(label, &view.theme.components)
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+            )
             .into_any_element(),
     )
 }
@@ -339,6 +367,7 @@ fn render_node(
                             .h_full()
                             .px(px(2.0))
                             .flex_shrink_0()
+                            .bg(view.theme.window_bg)
                             .flex()
                             .items_stretch()
                             .cursor_col_resize()
@@ -358,7 +387,7 @@ fn render_node(
                                 }
                             })
                             .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-                            .child(div().w(px(1.0)).h_full().bg(glass.divider)),
+                            .child(Divider::vertical(&view.theme.components).margin(0.0)),
                     )
                     .child(
                         div()
@@ -413,6 +442,7 @@ fn render_node(
                             .w_full()
                             .py(px(2.0))
                             .flex_shrink_0()
+                            .bg(view.theme.window_bg)
                             .flex()
                             .flex_col()
                             .items_stretch()
@@ -433,7 +463,7 @@ fn render_node(
                                 }
                             })
                             .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-                            .child(div().h(px(1.0)).w_full().bg(glass.divider)),
+                            .child(Divider::horizontal(&view.theme.components).margin(0.0)),
                     )
                     .child(
                         div()
@@ -607,14 +637,20 @@ fn render_pane_header(
     sink: &HostActionSink,
 ) -> AnyElement {
     let pane_key = pane_id.as_u64();
+    let policy = active_motion(view);
+    let components = theme.components;
     let dot_color = status_dot_color(&meta.connection_state, theme);
-    let header_bg = if is_focused {
-        glass.pane_header_bg
-    } else {
-        glass.titlebar_bg
-    };
-    let hover_bg = glass.control_hover_bg;
-    let danger_bg = glass.danger_tint;
+    let is_connecting = matches!(
+        meta.connection_state,
+        ConnectionState::Connecting
+            | ConnectionState::Authenticating
+            | ConnectionState::Reconnecting { .. }
+    );
+    let focused_bg = glass.pane_header_bg;
+    let unfocused_bg = glass.titlebar_bg;
+    let focused_fg = theme.text;
+    let unfocused_fg = glass.tab_inactive_text;
+    let divider_color = components.border_divider;
 
     let focus_hdr = sink.clone();
     let split_r = sink.clone();
@@ -627,62 +663,15 @@ fn render_pane_header(
     } else {
         theme.text_muted
     };
-    let leading_icon = if let Some(path) = meta.icon_path {
-        render_icon_path(path.to_string(), ICON_SM, icon_color)
+    let leading_icon_source = if let Some(path) = meta.icon_path {
+        IconSource::from(path.to_string())
     } else if meta.is_remote {
-        render_icon(IconName::Server, ICON_SM, icon_color)
+        IconSource::from(IconName::Server)
     } else {
-        render_icon(IconName::Terminal, ICON_SM, icon_color)
+        IconSource::from(IconName::Terminal)
     };
-
-    let mut left = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .min_w(px(0.0))
-        .flex_1()
-        .overflow_hidden()
-        .child(
-            div()
-                .w(px(5.5))
-                .h(px(5.5))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(dot_color),
-        )
-        .child(leading_icon)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_focused {
-                    theme.text
-                } else {
-                    glass.tab_inactive_text
-                })
-                .whitespace_nowrap()
-                .truncate()
-                .child(meta.title.to_string()),
-        );
-
-    if is_zoomed {
-        left = left.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .bg(glass.accent_tint)
-                .text_size(px(10.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.accent)
-                .child(view.t("split_panes.zoomed").into_owned()),
-        );
-    }
+    let title_text = meta.title.to_string();
+    let zoomed_label = is_zoomed.then(|| view.t("split_panes.zoomed").into_owned());
 
     let mut controls = div()
         .flex()
@@ -693,8 +682,10 @@ fn render_pane_header(
         .child(pane_micro_btn(
             ("pane-sr", pane_key),
             IconName::SplitHorizontal,
-            theme.text_muted,
-            hover_bg,
+            false,
+            view.t("cmd.split.right.title").into_owned(),
+            &components,
+            policy,
             move |window, cx| {
                 split_r(
                     HostAction::SplitPane {
@@ -710,8 +701,10 @@ fn render_pane_header(
         .child(pane_micro_btn(
             ("pane-sd", pane_key),
             IconName::SplitVertical,
-            theme.text_muted,
-            hover_bg,
+            false,
+            view.t("cmd.split.down.title").into_owned(),
+            &components,
+            policy,
             move |window, cx| {
                 split_d(
                     HostAction::SplitPane {
@@ -731,12 +724,10 @@ fn render_pane_header(
             } else {
                 IconName::Maximize
             },
-            if is_zoomed {
-                theme.accent
-            } else {
-                theme.text_muted
-            },
-            hover_bg,
+            is_zoomed,
+            view.t("cmd.split.toggle_zoom.title").into_owned(),
+            &components,
+            policy,
             move |window, cx| {
                 zoom_act(HostAction::TogglePaneZoom(pane_id), window, cx);
             },
@@ -744,8 +735,10 @@ fn render_pane_header(
         .child(pane_micro_btn(
             ("pane-cl", pane_key),
             IconName::Close,
-            theme.text_muted,
-            danger_bg,
+            false,
+            view.t("cmd.split.close_pane.title").into_owned(),
+            &components,
+            policy,
             move |window, cx| {
                 close_act(HostAction::ClosePane(pane_id), window, cx);
             },
@@ -757,61 +750,120 @@ fn render_pane_header(
             .group_hover(group_name, |s| s.opacity(1.0));
     }
 
-    let header = div()
-        .id(("pane-hdr", pane_key))
-        .h(px(PANE_HEADER_HEIGHT))
+    let focus_target = if is_focused { 1.0 } else { 0.0 };
+    let header_body = with_motion_value(
+        ("pane-hdr-focus", pane_key),
+        div(),
+        focus_target,
+        &policy,
+        SpringPreset::Snappy,
+        MotionTokens::DEFAULT.fast,
+        move |root, t| {
+            let clamped = t.clamp(0.0, 1.0);
+            let header_bg = lerp_hsla(unfocused_bg, focused_bg, clamped);
+            let title_fg = lerp_hsla(unfocused_fg, focused_fg, clamped);
+
+            let mut left = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .min_w(px(0.0))
+                .flex_1()
+                .overflow_hidden()
+                .child(
+                    StatusDot::new(dot_color)
+                        .size(6.0)
+                        .pulsing(("pane-dot", pane_key), is_connecting)
+                        .motion(policy),
+                )
+                .child(Icon::new(leading_icon_source, ICON_SM, icon_color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(title_fg)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(title_text),
+                );
+
+            if let Some(label) = zoomed_label {
+                left = left.child(
+                    Badge::new(label, &components)
+                        .tone(Tone::Accent)
+                        .size(ControlSize::Xs),
+                );
+            }
+
+            div().w_full().flex_shrink_0().child(
+                root.id(("pane-hdr", pane_key))
+                    .h(px(PANE_HEADER_HEIGHT))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .bg(header_bg)
+                    .border_b_1()
+                    .border_color(divider_color)
+                    .cursor_pointer()
+                    .on_click(move |_ev, window, cx| {
+                        focus_hdr(HostAction::FocusPane(pane_id), window, cx);
+                    })
+                    .child(left)
+                    .child(controls),
+            )
+        },
+    )
+    .channel(MotionChannel::Control);
+
+    div()
         .w_full()
         .flex_shrink_0()
-        .px(px(8.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .bg(header_bg)
-        .border_b_1()
-        .border_color(glass.divider)
-        .cursor_pointer()
-        .on_click(move |_ev, window, cx| {
-            focus_hdr(HostAction::FocusPane(pane_id), window, cx);
-        })
-        .child(left)
-        .child(controls);
-
-    view.motion.wrap_fade_in(
-        ("pane-hdr-fade", pane_key),
-        view.motion.fast_duration,
-        view.reduce_motion,
-        header,
-    )
+        .child(header_body)
+        .motion_enter(
+            ("pane-hdr-enter", pane_key),
+            &policy,
+            TransitionPreset::Slide { dx: 0.0, dy: -6.0 },
+        )
 }
 
 fn pane_micro_btn(
     id: (&'static str, u64),
     icon: IconName,
-    fg: gpui::Hsla,
-    hover_bg: gpui::Hsla,
+    active: bool,
+    tooltip: String,
+    components: &pawsh_ui::ComponentTheme,
+    policy: MotionPolicy,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    // Stop mouse-down and click propagation so pane micro actions never fire FocusPane on the
+    // header or enclosing leaf container.
     div()
-        .id(id)
-        .w(px(20.0))
-        .h(px(18.0))
         .flex_shrink_0()
-        .rounded(px(4.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .on_click(move |_ev, window, cx| {
-            cx.stop_propagation();
-            on_click(window, cx);
-        })
-        .child(render_icon(icon, ICON_SM, fg))
+        .child(
+            IconButton::new(id, icon, components)
+                .variant(ButtonVariant::Ghost)
+                .box_size(19.0)
+                .icon_size(13.0)
+                .radius(4.0)
+                .active(active)
+                .tooltip(tooltip)
+                .motion(policy)
+                .on_click(move |window, cx| {
+                    cx.stop_propagation();
+                    on_click(window, cx);
+                }),
+        )
         .into_any_element()
 }
 

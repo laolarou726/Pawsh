@@ -195,6 +195,7 @@ pub enum WindowEffectsMessage {
     SetBackdropMode(BackdropMode),
     SetWindowOpacity(f32),
     SetChromeOpacity(f32),
+    SetBlurRadius(f32),
     SetTerminalPadding(f32),
     SetFocusGlow(bool),
     SetDimUnfocusedPanes(bool),

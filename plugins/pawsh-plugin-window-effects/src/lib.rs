@@ -31,7 +31,7 @@ use pawsh_plugin_api::{
     PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, IconName, UiPlugin, WorkspaceRenderView,
+    GlassTokens, HostActionSink, ICON_SM, IconName, MotionPolicy, UiPlugin, WorkspaceRenderView,
     apply_opaque_surface, apply_surface_backdrop, render_icon,
 };
 use std::any::Any;
@@ -56,6 +56,16 @@ pub const OVERLAY_ACRYLIC_POPOVER: &str = "pawsh.window_effects.popover";
 
 /// Settings tab slug contributed to Core's Preferences drawer.
 pub const TAB_ACRYLIC: &str = "acrylic";
+
+/// Resolves the effective [`MotionPolicy`] for a render frame, honoring `view.reduce_motion`.
+#[inline]
+pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
+    if view.reduce_motion {
+        MotionPolicy::instant()
+    } else {
+        *view.motion
+    }
+}
 
 fn plugin_capabilities() -> PluginCapabilities {
     PluginCapabilities::COMMANDS
@@ -265,12 +275,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
             return None;
         }
         let config = self.shared.read().ok()?.config.clone();
-        Some(acrylic_tab::render_acrylic_tab(
-            &config,
-            view.i18n.as_ref(),
-            view.theme.as_ref(),
-            sink,
-        ))
+        Some(acrylic_tab::render_acrylic_tab(&config, view, sink))
     }
 
     fn render_status_segments(
@@ -452,6 +457,14 @@ impl UiPlugin for WindowEffectsUiPlugin {
                             return Vec::new();
                         }
                         guard.config.chrome_opacity = clamped;
+                    }
+                    WindowEffectsMessage::SetBlurRadius(radius) => {
+                        let clamped = radius
+                            .clamp(SurfaceStyle::MIN_BLUR_RADIUS, SurfaceStyle::MAX_BLUR_RADIUS);
+                        if (guard.config.blur_radius - clamped).abs() < 0.1 {
+                            return Vec::new();
+                        }
+                        guard.config.blur_radius = clamped;
                     }
                     WindowEffectsMessage::SetTerminalPadding(pad) => {
                         guard.config.terminal_padding = pad.clamp(
@@ -677,5 +690,131 @@ terminal_padding = 99.0
             format_backdrop_badge_i18n(BackdropMode::Opaque, 1.0, &zh_snap),
             "纯色"
         );
+    }
+
+    struct WindowEffectsRenderHarness {
+        config: WindowEffectsConfig,
+        theme: Arc<pawsh_ui::ResolvedTheme>,
+        motion: MotionPolicy,
+        reduce_motion: bool,
+        i18n: Arc<pawsh_core::I18nSnapshot>,
+        terminal_settings: pawsh_config::TerminalSettings,
+        commands: pawsh_plugin_api::CommandRegistry,
+        services: pawsh_plugin_api::ServiceRegistry,
+        window_id: pawsh_core::WindowId,
+        tab_id: pawsh_core::TabId,
+    }
+
+    impl gpui::Render for WindowEffectsRenderHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+            let view = WorkspaceRenderView {
+                window_id: self.window_id,
+                theme: &self.theme,
+                motion: &self.motion,
+                i18n: &self.i18n,
+                system_tone: pawsh_core::ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &self.terminal_settings,
+                tabs: &[],
+                active_tab: self.tab_id,
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: gpui::size(px(1024.0), px(720.0)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: true,
+                active_settings_tab: Some(TAB_ACRYLIC),
+                reduce_motion: self.reduce_motion,
+                commands: &self.commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &self.services,
+            };
+
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(acrylic_tab::render_acrylic_tab(&self.config, &view, &sink))
+                .child(popover::render_acrylic_popover(&self.config, &view, &sink))
+        }
+    }
+
+    #[gpui::test]
+    fn migrated_window_effects_popover_and_tab_render_cleanly_across_modes_and_policies(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (domain, _) = create_plugin();
+        let mut host = PluginHost::new();
+        host.register(domain).unwrap();
+        let i18n = host.i18n().snapshot();
+
+        for (policy, reduce_motion) in [
+            (MotionPolicy::ultra(), false),
+            (MotionPolicy::low_end(), false),
+            (MotionPolicy::instant(), false),
+            (MotionPolicy::ultra(), true),
+        ] {
+            let i18n_clone = Arc::clone(&i18n);
+            let window = cx.open_window(gpui::size(px(1024.0), px(720.0)), move |_, _| {
+                WindowEffectsRenderHarness {
+                    config: WindowEffectsConfig {
+                        backdrop_mode: BackdropMode::Acrylic,
+                        window_opacity: 0.50, // triggers low-legibility warning banner
+                        chrome_opacity: 0.72,
+                        terminal_padding: 16.0,
+                        focus_glow: true,
+                        dim_unfocused_panes: true,
+                        blur_radius: 24.0,
+                    },
+                    theme: pawsh_ui::ResolvedTheme::core_default(),
+                    motion: policy,
+                    reduce_motion,
+                    i18n: i18n_clone,
+                    terminal_settings: pawsh_config::TerminalSettings::default(),
+                    commands: pawsh_plugin_api::CommandRegistry::new(),
+                    services: pawsh_plugin_api::ServiceRegistry::new(),
+                    window_id: pawsh_core::WindowId::new(),
+                    tab_id: pawsh_core::TabId::new(),
+                }
+            });
+            cx.run_until_parked();
+
+            // Switch to Opaque (triggers opaque disabled banner + disables opacity controls)
+            // and toggle focus glow / dim unfocused / padding bounds.
+            window
+                .update(cx, |v, _, cx| {
+                    v.config.backdrop_mode = BackdropMode::Opaque;
+                    v.config.terminal_padding = SurfaceStyle::MIN_TERMINAL_PADDING;
+                    v.config.focus_glow = false;
+                    v.config.dim_unfocused_panes = false;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+
+            if !policy.enabled || reduce_motion {
+                let raf = window
+                    .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                assert_eq!(
+                    raf, 0,
+                    "Off/reduce_motion must schedule zero animation frames in pawsh-plugin-window-effects"
+                );
+            }
+        }
     }
 }

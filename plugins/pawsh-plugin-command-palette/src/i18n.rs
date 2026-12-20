@@ -33,6 +33,8 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("footer.commands_prefix", "> Commands"),
         ("local_tab.title", "New Local Tab"),
         ("local_tab.desc", "Open a new local PTY shell tab"),
+        ("tooltip.open_in_split", "Open in Split Pane"),
+        ("tooltip.clear", "Clear"),
     ],
 );
 
@@ -64,6 +66,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("footer.commands_prefix", "> 命令模式"),
         ("local_tab.title", "新建本地终端标签页"),
         ("local_tab.desc", "打开一个新的本地 PTY 终端标签页"),
+        ("tooltip.open_in_split", "在分屏中打开"),
+        ("tooltip.clear", "清空"),
     ],
 );
 

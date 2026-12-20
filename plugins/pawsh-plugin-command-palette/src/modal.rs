@@ -11,63 +11,79 @@ use crate::search::{
 };
 use crate::{CMD_TOGGLE_PALETTE, OVERLAY_ID, PLUGIN_ID, PaletteMsg};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, div, px, rgba,
+    AnimationExt, AnyElement, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    ScrollHandle, StatefulInteractiveElement, Styled, div, point, px,
 };
 use pawsh_core::I18nSnapshot;
-use pawsh_plugin_api::{CommandId, HostAction, QuickConnectEntry};
+use pawsh_plugin_api::{CommandId, CommandSpec, HostAction, QuickConnectEntry};
+use pawsh_ui::components::{
+    Badge, ButtonVariant, ControlSize, EmptyState, Icon, IconButton, IconSource, ListRow,
+    SearchInput, SectionHeader, Tone,
+};
+use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement};
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, ICON_TOOLBAR_LG, IconName, ResolvedTheme,
-    WhenExt, WorkspaceRenderView, render_icon, render_icon_path, resolve_color_tag,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
+    ResolvedTheme, WhenExt, WorkspaceRenderView, resolve_color_tag,
 };
 use std::cell::Cell;
+
+#[inline]
+fn active_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
+    if view.reduce_motion {
+        MotionPolicy::instant()
+    } else {
+        *view.motion
+    }
+}
 
 /// Renders the quiet Search button in `TitlebarSlot::Right` toggling the Command Palette.
 pub fn render_titlebar_search_button(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let glass = GlassTokens::from_theme(view.theme);
     let is_open = view
         .active_overlay
         .is_some_and(|id| id.as_str() == OVERLAY_ID);
-
-    let bg = if is_open {
-        glass.control_active_bg
-    } else {
-        rgba(0x00000000).into()
-    };
-    let fg = if is_open {
-        view.theme.accent
-    } else {
-        glass.tab_inactive_text
-    };
-    let hover_bg = glass.control_hover_bg;
+    let policy = active_motion(view);
     let toggle_sink = sink.clone();
+    let title = view.t("cmd.palette.toggle.title").into_owned();
+    let shortcut = view
+        .commands
+        .get(&CommandId::from(CMD_TOGGLE_PALETTE))
+        .and_then(CommandSpec::shortcut_hint);
 
+    let mut btn = IconButton::new(
+        "titlebar-command-palette",
+        IconName::Search,
+        &view.theme.components,
+    )
+    .variant(ButtonVariant::Ghost)
+    .box_size(26.0)
+    .icon_size(ICON_TOOLBAR)
+    .radius(6.0)
+    .active(is_open)
+    .motion(policy)
+    .on_click(move |window, cx| {
+        toggle_sink(
+            HostAction::InvokeCommand(CommandId::from(CMD_TOGGLE_PALETTE)),
+            window,
+            cx,
+        );
+    });
+
+    btn = if let Some(hint) = shortcut {
+        btn.tooltip_with_shortcut(title, hint.to_string())
+    } else {
+        btn.tooltip(title)
+    };
+
+    // Stop mouse-down propagation so clicking never triggers titlebar window drag.
     div()
-        .id("titlebar-command-palette")
-        .w(px(28.0))
-        .h(px(26.0))
         .flex_shrink_0()
-        .rounded(px(6.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .bg(bg)
-        .hover(move |s| s.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .on_click(move |_ev, window, cx| {
-            toggle_sink(
-                HostAction::InvokeCommand(CommandId::from(CMD_TOGGLE_PALETTE)),
-                window,
-                cx,
-            );
-        })
-        .child(render_icon(IconName::Search, ICON_TOOLBAR, fg))
+        .child(btn)
         .into_any_element()
 }
 
@@ -93,8 +109,9 @@ pub fn render_command_palette_modal_with_scroll(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
+    let components = &theme.components;
+    let policy = active_motion(view);
     let i18n = view.i18n.as_ref();
-    let glass = GlassTokens::from_theme(theme);
     let trimmed = query.trim();
     let has_providers = !view.quick_connect.is_empty();
     let items = build_palette_items_i18n(trimmed, view.commands, view.quick_connect, Some(i18n));
@@ -117,18 +134,17 @@ pub fn render_command_palette_modal_with_scroll(
         84.0
     };
     let results_max_h = if vh > 1.0 {
-        (vh - top_pad - 48.0 - 30.0 - 24.0).clamp(120.0, 340.0)
+        (vh - top_pad - 54.0 - 30.0 - 24.0).clamp(120.0, 340.0)
     } else {
         340.0
     };
-    let title_max_w = (card_w * 0.46).clamp(116.0, 240.0);
 
-    let (leading_icon, leading_color) = if trimmed.starts_with('>') {
-        (IconName::Command, theme.accent)
+    let leading_icon = if trimmed.starts_with('>') {
+        IconName::Command
     } else if has_direct_target(trimmed, view.quick_connect) {
-        (IconName::Zap, theme.accent)
+        IconName::Zap
     } else {
-        (IconName::Search, theme.text_muted)
+        IconName::Search
     };
 
     let placeholder = if has_providers {
@@ -148,118 +164,47 @@ pub fn render_command_palette_modal_with_scroll(
     let focus_sink = sink.clone();
     let clear_sink = sink.clone();
 
-    // Generous 48px omni-search input header
-    let mut input_row = div()
+    let mut search_input = SearchInput::new(
+        "command-palette-search",
+        query.to_string(),
+        leading_icon,
+        components,
+    )
+    .placeholder(placeholder)
+    .focused(input_focused)
+    .size(ControlSize::Lg)
+    .clear_icon(IconName::Close)
+    .clear_tooltip(i18n.t("palette.tooltip.clear").into_owned())
+    .motion(policy)
+    .on_focus(move |window, cx| {
+        focus_sink(
+            HostAction::plugin_message(PLUGIN_ID, PaletteMsg::FocusInput),
+            window,
+            cx,
+        );
+    })
+    .on_clear(move |window, cx| {
+        clear_sink(
+            HostAction::plugin_message(PLUGIN_ID, PaletteMsg::ClearQuery),
+            window,
+            cx,
+        );
+    });
+
+    if !trimmed.is_empty() {
+        search_input = search_input.result_count(items.len().to_string());
+    }
+
+    // Generous omni-search input header
+    let input_row = div()
         .id("command-palette-input-row")
-        .h(px(48.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(16.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
+        .px(px(12.0))
+        .py(px(10.0))
         .border_b_1()
-        .border_color(glass.divider)
-        .cursor_text()
-        .on_click(move |_ev, window, cx| {
-            focus_sink(
-                HostAction::plugin_message(PLUGIN_ID, PaletteMsg::FocusInput),
-                window,
-                cx,
-            );
-        })
-        .child(render_icon(leading_icon, ICON_TOOLBAR_LG, leading_color));
-
-    if query.is_empty() {
-        input_row = input_row.child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(if input_focused {
-                    div()
-                        .w(px(1.5))
-                        .h(px(16.0))
-                        .mr(px(2.0))
-                        .flex_shrink_0()
-                        .bg(theme.accent)
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(14.0))
-                        .text_color(theme.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(placeholder),
-                ),
-        );
-    } else {
-        input_row = input_row.child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(14.0))
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(query.to_string()),
-                )
-                .child(if input_focused {
-                    div()
-                        .w(px(1.5))
-                        .h(px(16.0))
-                        .ml(px(1.0))
-                        .flex_shrink_0()
-                        .bg(theme.accent)
-                        .into_any_element()
-                } else {
-                    div().into_any_element()
-                }),
-        );
-    }
-
-    if !query.is_empty() {
-        let hover_bg = glass.control_hover_bg;
-        input_row = input_row.child(
-            div()
-                .id("command-palette-clear")
-                .w(px(22.0))
-                .h(px(22.0))
-                .flex_shrink_0()
-                .rounded(px(5.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_ev, window, cx| {
-                    cx.stop_propagation();
-                    clear_sink(
-                        HostAction::plugin_message(PLUGIN_ID, PaletteMsg::ClearQuery),
-                        window,
-                        cx,
-                    );
-                })
-                .child(render_icon(IconName::Close, ICON_SM, theme.text_muted)),
-        );
-    }
+        .border_color(components.border_divider)
+        .child(search_input);
 
     // Scrollable results list grouped by section
     let mut results = div()
@@ -278,16 +223,7 @@ pub fn render_command_palette_modal_with_scroll(
 
     let mut selected_child_ix = None;
     if items.is_empty() {
-        results = results.child(
-            div()
-                .px(px(16.0))
-                .py(px(28.0))
-                .flex()
-                .justify_center()
-                .text_xs()
-                .text_color(theme.text_muted)
-                .child(empty_hint),
-        );
+        results = results.child(render_empty_state(empty_hint, theme, policy));
     } else {
         let mut last_section: Option<PaletteSection> = None;
         let mut child_ix = 0usize;
@@ -295,18 +231,11 @@ pub fn render_command_palette_modal_with_scroll(
             let section = item.section();
             if last_section != Some(section) {
                 last_section = Some(section);
-                results = results.child(
-                    div()
-                        .px(px(16.0))
-                        .pt(if idx == 0 { px(4.0) } else { px(10.0) })
-                        .pb(px(3.0))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(i18n.t(section.i18n_key()).into_owned()),
-                );
+                results = results.child(render_section_header(
+                    i18n.t(section.i18n_key()).into_owned(),
+                    idx == 0,
+                    theme,
+                ));
                 child_ix += 1;
             }
             if idx == selected_idx {
@@ -316,10 +245,9 @@ pub fn render_command_palette_modal_with_scroll(
                 idx,
                 item,
                 idx == selected_idx,
-                title_max_w,
                 i18n,
                 theme,
-                &glass,
+                policy,
                 sink,
             ));
             child_ix += 1;
@@ -328,9 +256,15 @@ pub fn render_command_palette_modal_with_scroll(
 
     if let Some((handle, pending)) = scroll
         && pending.replace(false)
-        && let Some(ci) = selected_child_ix
     {
-        handle.scroll_to_item(ci);
+        if selected_idx == 0 {
+            handle.set_offset(point(px(0.0), px(0.0)));
+            if selected_child_ix.is_some() {
+                handle.scroll_to_item(0);
+            }
+        } else if let Some(ci) = selected_child_ix {
+            handle.scroll_to_item(ci);
+        }
     }
 
     let footer_left = if has_providers {
@@ -344,16 +278,16 @@ pub fn render_command_palette_modal_with_scroll(
         .w_full()
         .flex_shrink_0()
         .overflow_hidden()
-        .px(px(16.0))
+        .px(px(14.0))
         .border_t_1()
-        .border_color(glass.divider)
+        .border_color(components.border_divider)
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(px(8.0))
         .text_size(px(11.0))
-        .text_color(theme.text_muted)
+        .text_color(components.text_muted)
         .child(
             div()
                 .flex_1()
@@ -363,328 +297,325 @@ pub fn render_command_palette_modal_with_scroll(
                 .child(footer_left),
         )
         .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(i18n.t("palette.footer.commands_prefix").into_owned()),
+            Badge::new(
+                i18n.t("palette.footer.commands_prefix").into_owned(),
+                components,
+            )
+            .tone(Tone::Neutral)
+            .size(ControlSize::Xs),
         );
 
-    // Elevated frosted glass card (responsive up to 560px)
-    let card = div()
+    // Elevated frosted modal card (top-anchored, responsive up to 560px)
+    let exiting = view
+        .active_overlay
+        .is_none_or(|id| id.as_str() != OVERLAY_ID);
+
+    let mut card = div()
         .id("command-palette-card")
         .w(px(card_w))
-        .rounded(px(12.0))
+        .rounded(px(components.radius_lg))
         .overflow_hidden()
-        .bg(glass.z5_modal)
+        .when(!components.acrylic_blur, |d| d.bg(components.modal_bg))
         .border_1()
-        .border_color(glass.subtle_border)
-        .shadow(glass.z4_shadow())
+        .border_color(components.border_overlay)
+        .shadow(components.modal_shadow(&policy))
         .relative()
         .flex()
-        .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_mouse_down(MouseButton::Right, |_, _, cx| {
-            cx.stop_propagation();
-        })
+        .flex_col();
+
+    if !exiting {
+        card = card
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            });
+    }
+
+    let card = card
         .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(14.0))
-                .right(px(14.0))
-                .h(px(1.0))
-                .bg(glass.specular_top),
+            AcrylicBackdrop::new(
+                AcrylicSurfaceKind::FloatingModal,
+                components.modal_bg,
+                components,
+            )
+            .radius(components.radius_lg),
         )
+        .when(!components.acrylic_blur, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(14.0))
+                    .right(px(14.0))
+                    .h(px(1.0))
+                    .bg(components.specular_rim),
+            )
+        })
         .child(input_row)
         .child(results)
         .child(footer);
 
-    // Full-window scrim (click outside dismisses)
-    div()
+    // Zero-reflow top-anchored drop (`dy: -10px -> 0`) + independent scrim opacity fade.
+    let (scrim_layer, card_el): (AnyElement, AnyElement) =
+        if policy.should_animate_overlay() && !policy.modal_duration.is_zero() {
+            let scrim_anim = policy.build_animation(policy.modal_duration, policy.panel_easing);
+            let scrim = div()
+                .absolute()
+                .inset_0()
+                .bg(components.scrim)
+                .with_animation("command-palette-scrim-enter", scrim_anim, |el, t| {
+                    el.opacity(t.clamp(0.0, 1.0))
+                })
+                .into_any_element();
+
+            let travel_y = if policy.page_slide_motion { -10.0 } else { 0.0 };
+            let card_anim = policy.build_animation(policy.modal_duration, policy.modal_easing);
+            let animated_card = PrepaintMotionElement::new(card, point(px(0.0), px(0.0)), false)
+                .with_animation("command-palette-card-enter", card_anim, move |el, t| {
+                    let inv = 1.0 - t;
+                    el.with_offset(point(px(0.0), px(travel_y * inv)))
+                        .map_element(|inner| inner.opacity(t.clamp(0.0, 1.0)))
+                })
+                .into_any_element();
+            (scrim, animated_card)
+        } else {
+            (
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(components.scrim)
+                    .into_any_element(),
+                card.into_any_element(),
+            )
+        };
+
+    // Full-window scrim container (top-anchored so result count changes never shift input;
+    // click-through while host `PresenceSlot` runs its exit animation).
+    let mut scrim = div()
         .id("command-palette-scrim")
         .absolute()
         .inset_0()
-        .occlude()
-        .bg(glass.z5_scrim)
         .pt(px(top_pad))
         .flex()
         .justify_center()
-        .items_start()
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
-            dismiss_sink(
-                HostAction::plugin_message(PLUGIN_ID, PaletteMsg::Close),
-                window,
-                cx,
-            );
-        })
-        .on_mouse_down(MouseButton::Right, move |_ev, window, cx| {
-            dismiss_right_sink(
-                HostAction::plugin_message(PLUGIN_ID, PaletteMsg::Close),
-                window,
-                cx,
-            );
-        })
-        .child(
-            view.motion
-                .wrap_modal_enter("command-palette-card-enter", view.reduce_motion, card),
-        )
-        .into_any_element()
+        .items_start();
+
+    if !exiting {
+        scrim = scrim
+            .occlude()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
+                dismiss_sink(
+                    HostAction::plugin_message(PLUGIN_ID, PaletteMsg::Close),
+                    window,
+                    cx,
+                );
+            })
+            .on_mouse_down(MouseButton::Right, move |_ev, window, cx| {
+                dismiss_right_sink(
+                    HostAction::plugin_message(PLUGIN_ID, PaletteMsg::Close),
+                    window,
+                    cx,
+                );
+            });
+    }
+
+    scrim.child(scrim_layer).child(card_el).into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+fn render_empty_state(empty_hint: String, theme: &ResolvedTheme, policy: MotionPolicy) -> Div {
+    div().w_full().flex_shrink_0().child(
+        EmptyState::new(empty_hint, &theme.components)
+            .icon(IconName::Search)
+            .motion(policy),
+    )
+}
+
+fn render_section_header(label: String, is_first: bool, theme: &ResolvedTheme) -> Div {
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(14.0))
+        .pt(if is_first { px(4.0) } else { px(10.0) })
+        .pb(px(3.0))
+        .child(SectionHeader::new(label, &theme.components))
+}
+
 fn render_palette_item(
     idx: usize,
     item: &PaletteItem,
     is_selected: bool,
-    title_max_w: f32,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
+    policy: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let hover_bg = glass.control_hover_bg;
-    let bg = if is_selected {
-        glass.accent_tint
-    } else {
-        rgba(0x00000000).into()
-    };
-
     match item {
         PaletteItem::QuickConnect(entry) => {
-            render_quick_connect_row(idx, entry, title_max_w, bg, hover_bg, theme, glass, sink)
+            render_quick_connect_row(idx, entry, is_selected, i18n, theme, policy, sink)
+                .into_any_element()
         }
         PaletteItem::Command(spec) => {
-            let act = sink.clone();
-            let cmd_id = spec.id.clone();
-            let icon_color = if is_selected {
-                theme.accent
-            } else {
-                theme.text_muted
-            };
-            let leading = if let Some(path) = &spec.icon_path {
-                render_icon_path(path.clone(), ICON_TOOLBAR, icon_color)
-            } else {
-                render_icon(IconName::Command, ICON_TOOLBAR, icon_color)
-            };
-
-            let title_text = localized_command_title(spec, Some(i18n)).into_owned();
-            let desc_text = localized_command_description(spec, Some(i18n)).into_owned();
-            let cat_text = localized_command_category(spec, Some(i18n)).into_owned();
-
-            let mut row = div()
-                .id(("cp-item", idx))
-                .h(px(38.0))
-                .mx(px(8.0))
-                .px(px(10.0))
-                .rounded(px(7.0))
-                .overflow_hidden()
-                .cursor_pointer()
-                .bg(bg)
-                .hover(move |s| s.bg(hover_bg))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .on_click(move |_ev, window, cx| {
-                    act(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            PaletteMsg::ExecuteCommand(cmd_id.clone()),
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(leading)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .max_w(px(title_max_w))
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(title_text),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(desc_text),
-                        ),
-                );
-
-            let badge = spec
-                .shortcut_hint()
-                .map(str::to_string)
-                .or_else(|| (!cat_text.is_empty()).then_some(cat_text));
-
-            if let Some(hint) = badge {
-                row = row.child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(5.0))
-                        .bg(glass.pill_bg)
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(hint),
-                );
-            }
-
-            row.into_any_element()
+            render_command_row(idx, spec, is_selected, i18n, theme, policy, sink).into_any_element()
         }
         PaletteItem::OpenLocalTab => {
-            let open_sink = sink.clone();
-            let split_sink = sink.clone();
-            let split_hover_bg = glass.control_active_bg;
-            let icon_color = if is_selected {
-                theme.accent
-            } else {
-                theme.text_muted
-            };
-
-            div()
-                .id(("cp-item", idx))
-                .h(px(38.0))
-                .mx(px(8.0))
-                .px(px(10.0))
-                .rounded(px(7.0))
-                .overflow_hidden()
-                .cursor_pointer()
-                .bg(bg)
-                .hover(move |s| s.bg(hover_bg))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .on_click(move |_ev, window, cx| {
-                    open_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            PaletteMsg::ExecuteLocalTab { split: false },
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(render_icon(IconName::Terminal, ICON_TOOLBAR, icon_color))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .max_w(px(title_max_w))
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(i18n.t("palette.local_tab.title").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(i18n.t("palette.local_tab.desc").into_owned()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(("cp-item-split", idx))
-                        .w(px(24.0))
-                        .h(px(24.0))
-                        .flex_shrink_0()
-                        .rounded(px(5.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(split_hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_ev, window, cx| {
-                            cx.stop_propagation();
-                            split_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    PaletteMsg::ExecuteLocalTab { split: true },
-                                ),
-                                window,
-                                cx,
-                            );
-                        })
-                        .child(render_icon(
-                            IconName::SplitHorizontal,
-                            ICON_SM,
-                            theme.text_muted,
-                        )),
-                )
-                .into_any_element()
+            render_local_tab_row(idx, is_selected, i18n, theme, policy, sink).into_any_element()
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn render_split_action_button(
+    idx: usize,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    policy: MotionPolicy,
+    on_split: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    // Stop mouse-down and click propagation so clicking the trailing split icon never triggers
+    // the parent `ListRow`'s open-in-tab click handler.
+    div()
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            IconButton::new(
+                ("cp-item-split", idx),
+                IconName::SplitHorizontal,
+                &theme.components,
+            )
+            .variant(ButtonVariant::Ghost)
+            .box_size(24.0)
+            .icon_size(ICON_SM)
+            .radius(5.0)
+            .tooltip_with_shortcut(i18n.t("palette.tooltip.open_in_split").into_owned(), "⇧↵")
+            .motion(policy)
+            .on_click(move |window, cx| {
+                cx.stop_propagation();
+                on_split(window, cx);
+            }),
+        )
+        .into_any_element()
+}
+
+fn render_command_row(
+    idx: usize,
+    spec: &CommandSpec,
+    is_selected: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    policy: MotionPolicy,
+    sink: &HostActionSink,
+) -> Div {
+    let act = sink.clone();
+    let cmd_id = spec.id.clone();
+    let icon_source = spec.icon_path.as_ref().map_or_else(
+        || IconSource::from(IconName::Command),
+        |p| IconSource::from(p.clone()),
+    );
+
+    let title_text = localized_command_title(spec, Some(i18n)).into_owned();
+    let desc_text = localized_command_description(spec, Some(i18n)).into_owned();
+    let cat_text = localized_command_category(spec, Some(i18n)).into_owned();
+
+    let badge = spec
+        .shortcut_hint()
+        .map(str::to_string)
+        .or_else(|| (!cat_text.is_empty()).then_some(cat_text));
+
+    let mut row = ListRow::new(("cp-item", idx), title_text, &theme.components)
+        .icon(icon_source)
+        .selected(is_selected)
+        .compact(true)
+        .motion(policy)
+        .on_click(move |window, cx| {
+            act(
+                HostAction::plugin_message(PLUGIN_ID, PaletteMsg::ExecuteCommand(cmd_id.clone())),
+                window,
+                cx,
+            );
+        });
+
+    if !desc_text.is_empty() {
+        row = row.subtitle(desc_text);
+    }
+
+    if let Some(hint) = badge {
+        row = row.trailing(
+            Badge::new(hint, &theme.components)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    div().w_full().flex_shrink_0().px(px(8.0)).child(row)
+}
+
+fn render_local_tab_row(
+    idx: usize,
+    is_selected: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    policy: MotionPolicy,
+    sink: &HostActionSink,
+) -> Div {
+    let open_sink = sink.clone();
+    let split_sink = sink.clone();
+
+    let split_btn = render_split_action_button(idx, i18n, theme, policy, move |window, cx| {
+        split_sink(
+            HostAction::plugin_message(PLUGIN_ID, PaletteMsg::ExecuteLocalTab { split: true }),
+            window,
+            cx,
+        );
+    });
+
+    let row = ListRow::new(
+        ("cp-item", idx),
+        i18n.t("palette.local_tab.title").into_owned(),
+        &theme.components,
+    )
+    .icon(IconName::Terminal)
+    .subtitle(i18n.t("palette.local_tab.desc").into_owned())
+    .selected(is_selected)
+    .compact(true)
+    .trailing(split_btn)
+    .motion(policy)
+    .on_click(move |window, cx| {
+        open_sink(
+            HostAction::plugin_message(PLUGIN_ID, PaletteMsg::ExecuteLocalTab { split: false }),
+            window,
+            cx,
+        );
+    });
+
+    div().w_full().flex_shrink_0().px(px(8.0)).child(row)
+}
+
 fn render_quick_connect_row(
     idx: usize,
     entry: &QuickConnectEntry,
-    title_max_w: f32,
-    bg: gpui::Hsla,
-    hover_bg: gpui::Hsla,
+    is_selected: bool,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
+    policy: MotionPolicy,
     sink: &HostActionSink,
-) -> AnyElement {
+) -> Div {
     let open_sink = sink.clone();
     let split_sink = sink.clone();
     let open_target = entry.target.clone();
     let split_target = entry.target.clone();
 
-    let icon_color = resolve_color_tag(entry.color_tag.as_deref(), theme).unwrap_or(theme.accent);
-    let leading = if entry.is_direct {
-        render_icon(IconName::Zap, ICON_TOOLBAR, theme.accent)
+    let icon_source = if entry.is_direct {
+        IconSource::from(IconName::Zap)
     } else if let Some(path) = &entry.icon_path {
-        render_icon_path(path.clone(), ICON_TOOLBAR, icon_color)
+        IconSource::from(path.clone())
     } else {
-        render_icon(IconName::Server, ICON_TOOLBAR, icon_color)
+        IconSource::from(IconName::Server)
     };
 
-    let split_hover_bg = glass.control_active_bg;
     let mut right = div()
         .flex()
         .flex_row()
@@ -692,121 +623,46 @@ fn render_quick_connect_row(
         .gap(px(6.0))
         .flex_shrink_0();
 
+    if entry.favorite {
+        right = right.child(Icon::new(IconName::Star, 12.0, theme.warning));
+    }
+
     if let Some(badge) = &entry.badge {
         right = right.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .bg(if entry.is_direct {
-                    glass.accent_tint
+            Badge::new(badge.clone(), &theme.components)
+                .tone(if entry.is_direct {
+                    Tone::Accent
                 } else {
-                    glass.pill_bg
+                    Tone::Neutral
                 })
-                .text_size(px(10.0))
-                .font_weight(if entry.is_direct {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if entry.is_direct {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                })
-                .child(badge.clone()),
+                .size(ControlSize::Xs),
         );
     }
 
-    right = right.child(
-        div()
-            .id(("cp-item-split", idx))
-            .w(px(24.0))
-            .h(px(24.0))
-            .flex_shrink_0()
-            .rounded(px(5.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(move |s| s.bg(split_hover_bg))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_ev, window, cx| {
-                cx.stop_propagation();
-                split_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        PaletteMsg::ExecuteSplit(split_target.clone()),
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .child(render_icon(
-                IconName::SplitHorizontal,
-                ICON_SM,
-                theme.text_muted,
-            )),
-    );
+    right = right.child(render_split_action_button(
+        idx,
+        i18n,
+        theme,
+        policy,
+        move |window, cx| {
+            split_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    PaletteMsg::ExecuteSplit(split_target.clone()),
+                ),
+                window,
+                cx,
+            );
+        },
+    ));
 
-    let mut left = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .child(leading);
-
-    if entry.favorite {
-        left = left.child(render_icon(IconName::Star, ICON_SM, theme.warning));
-    }
-
-    let has_subtitle = !entry.subtitle.is_empty() && entry.subtitle != entry.title;
-    left = left.child(
-        div()
-            .when(has_subtitle, |d| d.flex_shrink_0().max_w(px(title_max_w)))
-            .when(!has_subtitle, |d| d.flex_1().min_w(px(0.0)))
-            .text_size(px(13.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
-            .whitespace_nowrap()
-            .truncate()
-            .child(entry.title.clone()),
-    );
-
-    if has_subtitle {
-        left = left.child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(11.5))
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .truncate()
-                .child(entry.subtitle.clone()),
-        );
-    }
-
-    div()
-        .id(("cp-item", idx))
-        .h(px(40.0))
-        .mx(px(8.0))
-        .px(px(10.0))
-        .rounded(px(7.0))
-        .overflow_hidden()
-        .cursor_pointer()
-        .bg(bg)
-        .hover(move |s| s.bg(hover_bg))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .on_click(move |_ev, window, cx| {
+    let mut row = ListRow::new(("cp-item", idx), entry.title.clone(), &theme.components)
+        .icon(icon_source)
+        .selected(is_selected)
+        .compact(true)
+        .trailing(right)
+        .motion(policy)
+        .on_click(move |window, cx| {
             open_sink(
                 HostAction::plugin_message(
                     PLUGIN_ID,
@@ -815,8 +671,84 @@ fn render_quick_connect_row(
                 window,
                 cx,
             );
-        })
-        .child(left)
-        .child(right)
-        .into_any_element()
+        });
+
+    if let Some(tag_color) = resolve_color_tag(entry.color_tag.as_deref(), theme) {
+        row = row.status_color(tag_color);
+    }
+
+    if !entry.subtitle.is_empty() && entry.subtitle != entry.title {
+        row = row.subtitle(entry.subtitle.clone());
+    }
+
+    div().w_full().flex_shrink_0().px(px(8.0)).child(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::SessionTarget;
+    use pawsh_plugin_api::PluginHost;
+    use std::rc::Rc;
+
+    #[test]
+    fn palette_results_children_disable_flex_shrink() {
+        let theme = ResolvedTheme::core_default();
+        let policy = MotionPolicy::instant();
+        let i18n = PluginHost::new().i18n().snapshot();
+        let sink: HostActionSink = Rc::new(|_, _, _| {});
+
+        assert_eq!(
+            render_empty_state("empty".to_string(), &theme, policy)
+                .style()
+                .flex_shrink,
+            Some(0.0)
+        );
+        assert_eq!(
+            render_section_header("Commands".to_string(), true, &theme)
+                .style()
+                .flex_shrink,
+            Some(0.0)
+        );
+        assert_eq!(
+            render_section_header("Commands".to_string(), false, &theme)
+                .style()
+                .flex_shrink,
+            Some(0.0)
+        );
+
+        let spec = CommandSpec::new("test.cmd", "pawsh.test", "Test");
+        assert_eq!(
+            render_command_row(0, &spec, false, &i18n, &theme, policy, &sink)
+                .style()
+                .flex_shrink,
+            Some(0.0)
+        );
+
+        assert_eq!(
+            render_local_tab_row(1, false, &i18n, &theme, policy, &sink)
+                .style()
+                .flex_shrink,
+            Some(0.0)
+        );
+
+        let entry = QuickConnectEntry {
+            id: "test-host".to_string(),
+            provider_id: "ssh".to_string(),
+            title: "prod-01".to_string(),
+            subtitle: "ops@10.0.0.1".to_string(),
+            badge: Some("Prod".to_string()),
+            icon_path: None,
+            color_tag: None,
+            favorite: false,
+            is_direct: false,
+            target: SessionTarget::local_default(),
+        };
+        assert_eq!(
+            render_quick_connect_row(2, &entry, false, &i18n, &theme, policy, &sink)
+                .style()
+                .flex_shrink,
+            Some(0.0)
+        );
+    }
 }

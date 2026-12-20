@@ -1,19 +1,33 @@
 //! Compact Z4 Quick Theme Switcher popover anchored above the bottom status bar.
 
-use crate::PLUGIN_ID;
 use crate::state::{ThemesMessage, ThemesSharedState};
-use crate::themes_tab::swatch_dot_border;
+use crate::{PLUGIN_ID, effective_motion};
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
+use pawsh_ui::components::{
+    Badge, Button, ButtonVariant, Divider, IconButton, ListRow, Popover, SectionHeader,
+};
 use pawsh_ui::{
-    HostActionSink, ICON_INLINE, ICON_SM, IconName, STATUSBAR_HEIGHT, WorkspaceRenderView,
-    overlay_shadow, quiet_icon_button, render_icon, rgb_to_hsla, section_divider,
+    ControlSize, HostActionSink, ICON_SM, IconName, PopoverEdge, ResolvedTheme, STATUSBAR_HEIGHT,
+    WorkspaceRenderView, render_icon, rgb_to_hsla,
 };
 use std::cell::Cell;
 use std::rc::Rc;
+
+fn active_check_slot(is_active: bool, theme: &ResolvedTheme) -> AnyElement {
+    if is_active {
+        render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
+    } else {
+        div()
+            .w(px(ICON_SM))
+            .h(px(ICON_SM))
+            .flex_shrink_0()
+            .into_any_element()
+    }
+}
 
 /// Renders the animated Z4 Quick Theme Switcher popover anchored above the bottom status bar.
 pub fn render_theme_popover(
@@ -32,6 +46,8 @@ pub fn render_theme_popover_with_scroll(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = effective_motion(view);
     let i18n = view.i18n.as_ref();
     let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
     let follow_system = shared.follow_system;
@@ -78,27 +94,58 @@ pub fn render_theme_popover_with_scroll(
         }
         let id = preset.id.clone();
         let sink_select = Rc::clone(sink);
-        let hover_bg = theme.control_hover_bg;
+
+        let mini_swatches = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .w(px(7.5))
+                    .h(px(7.5))
+                    .rounded_full()
+                    .bg(rgb_to_hsla(preset.colors.term_bg, 1.0))
+                    .border_1()
+                    .border_color(ct.border_subtle),
+            )
+            .child(
+                div()
+                    .w(px(7.5))
+                    .h(px(7.5))
+                    .rounded_full()
+                    .bg(rgb_to_hsla(preset.colors.accent, 1.0)),
+            )
+            .child(
+                div()
+                    .w(px(7.5))
+                    .h(px(7.5))
+                    .rounded_full()
+                    .bg(rgb_to_hsla(preset.colors.success, 1.0)),
+            );
+
+        let tone_label = if preset.is_light {
+            i18n.t("themes.tone.light").into_owned()
+        } else {
+            i18n.t("themes.tone.dark").into_owned()
+        };
+
+        let trailing = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .child(mini_swatches)
+            .child(Badge::new(tone_label, ct).size(ControlSize::Xs))
+            .child(active_check_slot(is_active, theme));
 
         list = list.child(
-            div()
-                .id(("popover-theme", idx))
-                .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .bg(if is_active {
-                    theme.accent_subtle_bg
-                } else {
-                    rgb_to_hsla(theme.palette.colors.surface, 0.0)
-                })
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .hover(move |s| if is_active { s } else { s.bg(hover_bg) })
-                .on_click(move |_, window, cx| {
+            ListRow::new(("popover-theme", idx), preset.name.clone(), ct)
+                .selected(is_active)
+                .compact(true)
+                .trailing(trailing)
+                .motion(motion)
+                .on_click(move |window, cx| {
                     sink_select(
                         HostAction::plugin_message(
                             PLUGIN_ID,
@@ -107,93 +154,7 @@ pub fn render_theme_popover_with_scroll(
                         window,
                         cx,
                     );
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .w(px(8.0))
-                                        .h(px(8.0))
-                                        .rounded_full()
-                                        .bg(rgb_to_hsla(preset.colors.term_bg, 1.0))
-                                        .border_1()
-                                        .border_color(theme.subtle_border),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(8.0))
-                                        .h(px(8.0))
-                                        .rounded_full()
-                                        .bg(rgb_to_hsla(preset.colors.accent, 1.0)),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(8.0))
-                                        .h(px(8.0))
-                                        .rounded_full()
-                                        .bg(rgb_to_hsla(preset.colors.success, 1.0)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(12.0))
-                                .font_weight(if is_active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if is_active {
-                                    theme.text
-                                } else {
-                                    theme.text_muted
-                                })
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(preset.name.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_size(px(10.0))
-                                .text_color(theme.text_muted)
-                                .child(if preset.is_light {
-                                    i18n.t("themes.tone.light").into_owned()
-                                } else {
-                                    i18n.t("themes.tone.dark").into_owned()
-                                }),
-                        )
-                        .child(if is_active {
-                            render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
-                        } else {
-                            div()
-                                .w(px(ICON_SM))
-                                .h(px(ICON_SM))
-                                .flex_shrink_0()
-                                .into_any_element()
-                        }),
-                ),
+                }),
         );
     }
 
@@ -208,289 +169,125 @@ pub fn render_theme_popover_with_scroll(
     let sink_open = Rc::clone(sink);
     let sink_follow = Rc::clone(sink);
     let sink_accent = Rc::clone(sink);
-    let footer_hover = theme.control_hover_bg;
-    let follow_hover = theme.control_hover_bg;
-    let accent_hover = theme.control_hover_bg;
 
-    let follow_row = div()
-        .id("theme-popover-follow-system")
+    let header = div()
         .w_full()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .overflow_hidden()
-        .bg(if follow_system {
-            theme.accent_subtle_bg
-        } else {
-            theme.control_bg
-        })
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
-        .cursor_pointer()
-        .hover(move |s| if follow_system { s } else { s.bg(follow_hover) })
-        .on_click(move |_, window, cx| {
-            sink_follow(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    ThemesMessage::SetFollowSystem(!follow_system),
-                ),
-                window,
-                cx,
-            );
-        })
+        .gap(px(6.0))
         .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(render_icon(
-                    IconName::Sparkles,
-                    ICON_SM,
-                    if follow_system {
-                        theme.accent
-                    } else {
-                        theme.text_muted
-                    },
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if follow_system {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(i18n.t("themes.popover.follow_system").into_owned()),
-                ),
+            div().flex_1().min_w(px(0.0)).child(
+                SectionHeader::new(i18n.t("themes.popover.title").into_owned(), ct)
+                    .icon(IconName::Palette),
+            ),
         )
-        .child(if follow_system {
-            render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
-        } else {
-            div()
-                .w(px(ICON_SM))
-                .h(px(ICON_SM))
-                .flex_shrink_0()
-                .into_any_element()
-        });
+        .child(
+            IconButton::new("theme-popover-close", IconName::Close, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(i18n.t("themes.tooltip.close").into_owned())
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    sink_close(HostAction::ClosePopover, window, cx);
+                }),
+        );
 
-    let accent_leading = if let Some(rgb) = detected_accent {
-        div()
-            .w(px(10.0))
-            .h(px(10.0))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(rgb_to_hsla(rgb, 1.0))
-            .border_1()
-            .border_color(swatch_dot_border(rgb, theme))
-            .into_any_element()
-    } else {
-        render_icon(
-            IconName::Palette,
-            ICON_SM,
-            if use_system_accent {
-                theme.accent
-            } else {
-                theme.text_muted
-            },
-        )
-        .into_any_element()
-    };
+    let follow_row = ListRow::new(
+        "theme-popover-follow-system",
+        i18n.t("themes.popover.follow_system").into_owned(),
+        ct,
+    )
+    .icon(IconName::Sparkles)
+    .selected(follow_system)
+    .compact(true)
+    .trailing(active_check_slot(follow_system, theme))
+    .motion(motion)
+    .on_click(move |window, cx| {
+        sink_follow(
+            HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SetFollowSystem(!follow_system)),
+            window,
+            cx,
+        );
+    });
 
     let mut accent_right = div().flex_shrink_0().flex().items_center().gap(px(5.0));
     if let Some(rgb) = detected_accent {
-        accent_right = accent_right.child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(px(10.0))
-                .text_color(theme.text_muted)
-                .child(rgb.to_hex()),
-        );
+        accent_right = accent_right.child(Badge::new(rgb.to_hex(), ct).size(ControlSize::Xs));
     }
-    accent_right = accent_right.child(if use_system_accent {
-        render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
-    } else {
-        div()
-            .w(px(ICON_SM))
-            .h(px(ICON_SM))
-            .flex_shrink_0()
-            .into_any_element()
+    accent_right = accent_right.child(active_check_slot(use_system_accent, theme));
+
+    let mut system_accent_row = ListRow::new(
+        "theme-popover-system-accent",
+        i18n.t("themes.popover.system_accent").into_owned(),
+        ct,
+    )
+    .selected(use_system_accent)
+    .compact(true)
+    .trailing(accent_right)
+    .motion(motion)
+    .on_click(move |window, cx| {
+        sink_accent(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                ThemesMessage::SetUseSystemAccent(!use_system_accent),
+            ),
+            window,
+            cx,
+        );
     });
 
-    let system_accent_row = div()
-        .id("theme-popover-system-accent")
-        .w_full()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .overflow_hidden()
-        .bg(if use_system_accent {
-            theme.accent_subtle_bg
-        } else {
-            theme.control_bg
-        })
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .cursor_pointer()
-        .hover(move |s| {
-            if use_system_accent {
-                s
-            } else {
-                s.bg(accent_hover)
-            }
-        })
-        .on_click(move |_, window, cx| {
-            sink_accent(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    ThemesMessage::SetUseSystemAccent(!use_system_accent),
-                ),
-                window,
-                cx,
-            );
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(accent_leading)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if use_system_accent {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        })
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(i18n.t("themes.popover.system_accent").into_owned()),
-                ),
-        )
-        .child(accent_right);
+    system_accent_row = if let Some(rgb) = detected_accent {
+        system_accent_row.status_color(rgb_to_hsla(rgb, 1.0))
+    } else {
+        system_accent_row.icon(IconName::Palette)
+    };
 
-    let card = div()
-        .id("quick-theme-popover")
-        .w(px(card_w))
-        .p(px(10.0))
-        .rounded(px(10.0))
-        .overflow_hidden()
-        .bg(theme.popover_bg)
-        .border_1()
-        .border_color(theme.subtle_border)
-        .shadow(overlay_shadow(theme))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(render_icon(IconName::Palette, ICON_SM, theme.text_muted))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(i18n.t("themes.popover.title").into_owned()),
-                        ),
-                )
-                .child(quiet_icon_button(
-                    "theme-popover-close",
-                    IconName::Close,
-                    ICON_SM,
-                    22.0,
-                    false,
-                    theme,
-                    move |window, cx| {
-                        sink_close(HostAction::ClosePopover, window, cx);
-                    },
-                )),
-        )
+    let customize_btn = Button::new(
+        "theme-popover-open-settings",
+        i18n.t("themes.popover.customize_colors").into_owned(),
+        ct,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Sm)
+    .icon(IconName::Sliders)
+    .full_width()
+    .motion(motion)
+    .on_click(move |window, cx| {
+        sink_open(
+            HostAction::plugin_message(PLUGIN_ID, ThemesMessage::OpenColorsTab),
+            window,
+            cx,
+        );
+    });
+
+    let popover = Popover::new("theme-popover-card", ct)
+        .edge(PopoverEdge::Bottom)
+        .width(card_w)
+        .padding(10.0)
+        .motion(motion)
+        .child(header)
         .child(follow_row)
         .child(system_accent_row)
         .child(list)
-        .child(section_divider(theme))
-        .child(
-            div()
-                .id("theme-popover-open-settings")
-                .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.accent)
-                .cursor_pointer()
-                .hover(move |s| s.bg(footer_hover))
-                .on_click(move |_, window, cx| {
-                    sink_open(
-                        HostAction::plugin_message(PLUGIN_ID, ThemesMessage::OpenColorsTab),
-                        window,
-                        cx,
-                    );
-                })
-                .child(render_icon(IconName::Sliders, ICON_INLINE, theme.accent))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(i18n.t("themes.popover.customize_colors").into_owned()),
-                ),
-        );
+        .child(Divider::horizontal(ct))
+        .child(customize_btn);
 
-    let animated =
-        view.motion
-            .wrap_popover_enter("theme-popover-card-anim", view.reduce_motion, card);
+    let exiting = view
+        .active_popover
+        .is_none_or(|id| id.as_str() != crate::OVERLAY_THEME_POPOVER);
 
-    div()
+    let mut container = div()
         .absolute()
         .right(px(right_offset))
-        .bottom(px(STATUSBAR_HEIGHT + 6.0))
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(animated)
-        .into_any_element()
+        .bottom(px(STATUSBAR_HEIGHT + 6.0));
+    if !exiting {
+        container = container
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+    }
+    container.child(popover).into_any_element()
 }

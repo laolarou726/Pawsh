@@ -47,7 +47,10 @@ use pawsh_plugin_api::{
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
     SettingsTabDescriptor, StatusAlign,
 };
-use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::components::StatusDot;
+use pawsh_ui::{
+    GlassTokens, HostActionSink, IconName, MotionPolicy, UiPlugin, WorkspaceRenderView,
+};
 use std::any::Any;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -87,6 +90,16 @@ pub const TAB_COLORS: &str = "colors";
 /// Convenience helper resolving `<config_root>/themes`.
 pub fn default_themes_dir(config_root: &Path) -> PathBuf {
     config_root.join("themes")
+}
+
+/// Resolves the effective [`MotionPolicy`] for a render frame, honoring `view.reduce_motion`.
+#[inline]
+pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
+    if view.reduce_motion {
+        MotionPolicy::instant()
+    } else {
+        *view.motion
+    }
 }
 
 fn plugin_capabilities() -> PluginCapabilities {
@@ -579,14 +592,7 @@ impl UiPlugin for ThemesUiPlugin {
                         cx,
                     );
                 })
-                .child(
-                    div()
-                        .w(px(6.5))
-                        .h(px(6.5))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(theme.accent),
-                )
+                .child(StatusDot::new(theme.accent).size(6.5))
                 .child(
                     div()
                         .max_w(px(140.0))
@@ -1565,5 +1571,158 @@ mod tests {
             .accent,
             original_accent
         );
+    }
+
+    struct ThemesRenderHarness {
+        shared: ThemesSharedState,
+        ui: ThemesUiState,
+        theme: Arc<pawsh_ui::ResolvedTheme>,
+        motion: MotionPolicy,
+        reduce_motion: bool,
+        i18n: Arc<pawsh_core::I18nSnapshot>,
+        terminal_settings: pawsh_config::TerminalSettings,
+        commands: pawsh_plugin_api::CommandRegistry,
+        services: pawsh_plugin_api::ServiceRegistry,
+        window_id: pawsh_core::WindowId,
+        tab_id: pawsh_core::TabId,
+        scroll: ScrollHandle,
+        scroll_pending: Cell<bool>,
+    }
+
+    impl gpui::Render for ThemesRenderHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+            let view = WorkspaceRenderView {
+                window_id: self.window_id,
+                theme: &self.theme,
+                motion: &self.motion,
+                i18n: &self.i18n,
+                system_tone: ThemeTone::Dark,
+                system_accent: Some(RgbColor::from_u32(0x0078D4)),
+                terminal_settings: &self.terminal_settings,
+                tabs: &[],
+                active_tab: self.tab_id,
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: gpui::size(px(1024.0), px(720.0)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: true,
+                active_settings_tab: Some(TAB_THEMES),
+                reduce_motion: self.reduce_motion,
+                commands: &self.commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &self.services,
+            };
+
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(themes_tab::render_themes_tab(
+                    &self.ui,
+                    &self.shared,
+                    &view,
+                    &sink,
+                ))
+                .child(colors_tab::render_colors_tab(
+                    &self.ui,
+                    &self.shared,
+                    &view,
+                    &sink,
+                ))
+                .child(popover::render_theme_popover_with_scroll(
+                    &self.shared,
+                    Some((&self.scroll, &self.scroll_pending)),
+                    &view,
+                    &sink,
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn migrated_themes_popover_and_tabs_render_cleanly_across_motion_policies(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = TempDir::new().unwrap();
+        let mut shared = ThemesSharedState::new(dir.path().join("themes"));
+        shared.activate_with(None, Some(dir.path()));
+        shared.follow_system = true;
+        shared.use_system_accent = true;
+
+        let mut host = PluginHost::new();
+        let (domain, _) = create_plugin(dir.path().join("themes"));
+        host.register(domain).unwrap();
+        let i18n = host.i18n().snapshot();
+
+        for (policy, reduce_motion) in [
+            (MotionPolicy::ultra(), false),
+            (MotionPolicy::low_end(), false),
+            (MotionPolicy::instant(), false),
+            (MotionPolicy::ultra(), true),
+        ] {
+            let shared_clone = shared.clone();
+            let i18n_clone = Arc::clone(&i18n);
+            let mut ui_state = ThemesUiState::default();
+            ui_state.set_toast("Saved theme", false);
+
+            let window = cx.open_window(gpui::size(px(1024.0), px(720.0)), move |_, _| {
+                ThemesRenderHarness {
+                    shared: shared_clone,
+                    ui: ui_state,
+                    theme: pawsh_ui::ResolvedTheme::core_default(),
+                    motion: policy,
+                    reduce_motion,
+                    i18n: i18n_clone,
+                    terminal_settings: pawsh_config::TerminalSettings::default(),
+                    commands: pawsh_plugin_api::CommandRegistry::new(),
+                    services: pawsh_plugin_api::ServiceRegistry::new(),
+                    window_id: pawsh_core::WindowId::new(),
+                    tab_id: pawsh_core::TabId::new(),
+                    scroll: ScrollHandle::new(),
+                    scroll_pending: Cell::new(true),
+                }
+            });
+            cx.run_until_parked();
+
+            // Exercise filter change (Custom empty state), HSL mode, focused/invalid hex, error banner.
+            window
+                .update(cx, |v, _, cx| {
+                    v.ui.theme_filter = ThemeFilter::Custom;
+                    v.ui.slider_mode = ColorSliderMode::Hsl;
+                    v.ui.hex_focused = true;
+                    v.ui.hex_invalid = true;
+                    v.ui.hex_input = "#ZZ".to_string();
+                    v.ui.set_toast("Invalid color", true);
+                    v.shared.follow_system = false;
+                    v.shared.use_system_accent = false;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+
+            if !policy.enabled || reduce_motion {
+                let raf = window
+                    .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                assert_eq!(
+                    raf, 0,
+                    "Off/reduce_motion must schedule zero animation frames in pawsh-plugin-themes"
+                );
+            }
+        }
     }
 }

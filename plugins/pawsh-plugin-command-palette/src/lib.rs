@@ -142,9 +142,11 @@ impl CommandPaletteUiPlugin {
         self.scroll_pending.set(true);
     }
 
+    /// Marks the palette closed without clearing `query` or `selected` immediately so
+    /// host-driven exit animations keep painting the last rendered query/results snapshot
+    /// instead of blanking mid-exit. Query and selection are cleared on the next
+    /// [`Self::reset_open`].
     fn reset_closed(&mut self) {
-        self.query.clear();
-        self.selected = 0;
         self.input_focused = false;
         self.scroll_pending.set(false);
     }
@@ -388,8 +390,10 @@ impl UiPlugin for CommandPaletteUiPlugin {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
-        let was_active = self.input_focused || !self.query.is_empty();
+        let was_active = self.input_focused;
         self.reset_closed();
+        self.query.clear();
+        self.selected = 0;
         if was_active {
             vec![HostAction::CloseOverlay]
         } else {
@@ -682,13 +686,14 @@ mod tests {
 
         // Paste cleans trailing newline and populates query
         assert!(ui.process_paste("ubuntu@10.0.1.42\n", None).is_none());
+        ui.dispatch_toggle(None);
         let pasted = ui
             .process_paste("ubuntu@10.0.1.42\n", Some(&active))
             .expect("paste consumed when open");
         assert!(matches!(pasted.as_slice(), [HostAction::NotifyPluginUi]));
         assert_eq!(ui.query(), "ubuntu@10.0.1.42");
 
-        // Enter dispatches OpenTab with parsed SessionTarget
+        // Enter dispatches OpenTab with parsed SessionTarget and retains snapshot until reopen
         let connect = ui
             .process_key_down(&ks("enter", None), Some(&active), &cmds, &providers)
             .expect("enter connects");
@@ -697,7 +702,13 @@ mod tests {
             [HostAction::CloseOverlay, HostAction::OpenTab(target)]
                 if target.transport_id == "ssh" && target.label == "ubuntu@10.0.1.42"
         ));
+        assert_eq!(ui.query(), "ubuntu@10.0.1.42");
+        assert!(!ui.is_input_focused());
+
+        // Reopening clears the retained snapshot before the next paste
+        ui.dispatch_toggle(None);
         assert_eq!(ui.query(), "");
+        assert!(ui.is_input_focused());
 
         // Shift+Enter dispatches SplitActive with target
         ui.process_paste("admin@prod.internal", Some(&active));
@@ -772,6 +783,68 @@ mod tests {
         assert!(matches!(esc.as_slice(), [HostAction::CloseOverlay]));
         assert_eq!(ui.query(), "");
         assert!(!ui.is_input_focused());
+    }
+
+    #[test]
+    fn reset_closed_retains_query_and_results_until_reset_open() {
+        let mut ui = CommandPaletteUiPlugin::new();
+        let mut cmds = CommandRegistry::new();
+        cmds.register(CommandSpec::new(
+            "split.right",
+            "pawsh.split_panes",
+            "Split Right",
+        ));
+        cmds.register(CommandSpec::new(
+            "split.down",
+            "pawsh.split_panes",
+            "Split Down",
+        ));
+        let active = OverlayId::new(OVERLAY_ID);
+
+        // Open and type a filter query, then move selection to item 1
+        let open_actions = ui.dispatch_toggle(None);
+        assert!(matches!(
+            open_actions.as_slice(),
+            [HostAction::OpenOverlay(id)] if id.as_str() == OVERLAY_ID
+        ));
+        assert!(ui.is_input_focused());
+
+        ui.process_paste("split", Some(&active));
+        assert_eq!(ui.query(), "split");
+        let items_before_close = build_palette_items_i18n(ui.query(), &cmds, &[], None);
+        assert_eq!(items_before_close.len(), 2);
+
+        ui.process_key_down(&ks("down", None), Some(&active), &cmds, &[]);
+        assert_eq!(ui.selected(), 1);
+
+        // Closing via Escape unfocuses input and stops key interception when overlay closes,
+        // while retaining the last query, selection, and results for exit animations.
+        let esc = ui
+            .process_key_down(&ks("escape", None), Some(&active), &cmds, &[])
+            .expect("esc closes");
+        assert!(matches!(esc.as_slice(), [HostAction::CloseOverlay]));
+        assert!(!ui.is_input_focused());
+        assert_eq!(ui.query(), "split");
+        assert_eq!(ui.selected(), 1);
+        assert_eq!(
+            build_palette_items_i18n(ui.query(), &cmds, &[], None).len(),
+            2
+        );
+        assert!(
+            ui.process_key_down(&ks("a", Some("a")), None, &cmds, &[])
+                .is_none(),
+            "must not intercept keys once overlay is closed"
+        );
+
+        // Re-opening calls reset_open(), clearing query and selection cleanly
+        let reopen = ui.dispatch_toggle(None);
+        assert!(matches!(
+            reopen.as_slice(),
+            [HostAction::OpenOverlay(id)] if id.as_str() == OVERLAY_ID
+        ));
+        assert_eq!(ui.query(), "");
+        assert_eq!(ui.selected(), 0);
+        assert!(ui.is_input_focused());
     }
 
     #[test]

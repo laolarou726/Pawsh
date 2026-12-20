@@ -10,6 +10,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("section.backdrop", "BACKDROP"),
         ("section.window_opacity", "WINDOW OPACITY"),
         ("section.chrome_opacity", "CHROME OPACITY"),
+        ("section.blur_radius", "IN-APP BLUR RADIUS"),
         ("section.terminal_padding", "TERMINAL PADDING"),
         ("mode.acrylic", "Acrylic"),
         ("mode.transparent", "Transparent"),
@@ -37,6 +38,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("popover.open_settings", "Appearance Settings…"),
         ("badge.glass", "Glass {pct}%"),
         ("badge.opaque", "Opaque"),
+        ("tooltip.close", "Close"),
+        ("tooltip.reset_default", "Reset to theme default"),
+        ("tooltip.decrease", "Decrease"),
+        ("tooltip.increase", "Increase"),
     ],
 );
 
@@ -48,6 +53,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("section.backdrop", "背景材质"),
         ("section.window_opacity", "窗口不透明度"),
         ("section.chrome_opacity", "界面不透明度"),
+        ("section.blur_radius", "应用内模糊半径"),
         ("section.terminal_padding", "终端内边距"),
         ("mode.acrylic", "亚克力"),
         ("mode.transparent", "透明玻璃"),
@@ -75,6 +81,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("popover.open_settings", "外观与特效设置…"),
         ("badge.glass", "玻璃 {pct}%"),
         ("badge.opaque", "纯色"),
+        ("tooltip.close", "关闭"),
+        ("tooltip.reset_default", "恢复主题默认值"),
+        ("tooltip.decrease", "减小"),
+        ("tooltip.increase", "增大"),
     ],
 );
 

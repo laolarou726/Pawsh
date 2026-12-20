@@ -2,19 +2,20 @@
 //! category filters (`All`, `Dark`, `Light`, `Custom`), and duplicate/reset/TOML/JSON
 //! clipboard export & import actions.
 
-use crate::PLUGIN_ID;
 use crate::registry::ThemeRegistry;
 use crate::state::{ThemeFilter, ThemesMessage, ThemesSharedState, ThemesUiState};
-use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
-};
+use crate::{PLUGIN_ID, effective_motion};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{I18nSnapshot, RgbColor, ThemePalette, ThemeTone, relative_luminance};
 use pawsh_plugin_api::HostAction;
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Card, Divider, EmptyState, SectionHeader,
+    SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, StatusDot, SwatchPill,
+    ToggleRow,
+};
 use pawsh_ui::{
-    HostActionSink, ICON_INLINE, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
-    icon_action_button, quiet_chip, quiet_icon_button, render_icon, rgb_to_hsla, section_divider,
-    section_header, toggle_row,
+    ControlSize, HostActionSink, IconName, MotionPolicy, ResolvedTheme, Tone, WorkspaceRenderView,
+    rgb_to_hsla,
 };
 use std::rc::Rc;
 
@@ -53,8 +54,10 @@ pub(crate) fn render_system_accent_card(
     detected_accent: Option<RgbColor>,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let ct = &theme.components;
     let status_row = if let Some(rgb) = detected_accent {
         div()
             .w_full()
@@ -94,17 +97,9 @@ pub(crate) fn render_system_accent_card(
                     ),
             )
             .child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(5.0))
-                    .bg(theme.pill_bg)
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .child(rgb.to_hex()),
+                Badge::new(rgb.to_hex(), ct)
+                    .size(ControlSize::Sm)
+                    .tone(if enabled { Tone::Accent } else { Tone::Neutral }),
             )
     } else {
         div()
@@ -114,14 +109,7 @@ pub(crate) fn render_system_accent_card(
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(
-                div()
-                    .w(px(8.0))
-                    .h(px(8.0))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(rgb_to_hsla(theme.palette.colors.text_muted, 0.45)),
-            )
+            .child(StatusDot::from_tone(Tone::Neutral, ct).size(8.0))
             .child(
                 div()
                     .flex_1()
@@ -134,30 +122,32 @@ pub(crate) fn render_system_accent_card(
             )
     };
 
-    div()
-        .w_full()
-        .overflow_hidden()
-        .p(px(6.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .border_1()
-        .border_color(if enabled {
-            rgb_to_hsla(theme.palette.colors.accent, 0.45)
-        } else {
-            theme.subtle_border
-        })
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(toggle_row(
-            format!("{id_prefix}-toggle"),
-            i18n.t("themes.system_accent.title").into_owned(),
-            i18n.t("themes.system_accent.desc").into_owned(),
-            enabled,
-            theme,
-            dispatch_msg(sink, ThemesMessage::SetUseSystemAccent(!enabled)),
-        ))
-        .child(status_row)
+    Card::new(ct)
+        .tone(if enabled { Tone::Accent } else { Tone::Neutral })
+        .padding(6.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    ToggleRow::new(
+                        format!("{id_prefix}-toggle"),
+                        i18n.t("themes.system_accent.title").into_owned(),
+                        enabled,
+                        ct,
+                    )
+                    .subtitle(i18n.t("themes.system_accent.desc").into_owned())
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        ThemesMessage::SetUseSystemAccent(!enabled),
+                    )),
+                )
+                .child(status_row),
+        )
         .into_any_element()
 }
 
@@ -165,44 +155,25 @@ pub(crate) fn render_system_accent_card(
 pub fn render_toast_banner(
     toast: Option<&(String, bool)>,
     theme: &ResolvedTheme,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> Option<AnyElement> {
     let (message, is_error) = toast?;
-    let (bg, fg) = if *is_error {
-        (rgb_to_hsla(theme.palette.colors.danger, 0.14), theme.danger)
+    let (tone, icon) = if *is_error {
+        (Tone::Danger, IconName::ShieldAlert)
     } else {
-        (rgb_to_hsla(theme.palette.colors.accent, 0.14), theme.accent)
+        (Tone::Accent, IconName::Sparkles)
     };
+
     Some(
-        div()
-            .w_full()
-            .px(px(9.0))
-            .py(px(6.0))
-            .rounded(px(7.0))
-            .overflow_hidden()
-            .bg(bg)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .child(message.clone()),
-            )
-            .child(quiet_icon_button(
-                "themes-toast-dismiss",
+        Banner::new("themes-toast-banner", message.clone(), &theme.components)
+            .tone(tone)
+            .icon(icon)
+            .dismiss(
                 IconName::Close,
-                ICON_SM,
-                20.0,
-                false,
-                theme,
                 dispatch_msg(sink, ThemesMessage::ClearToast),
-            ))
+            )
+            .motion(motion)
             .into_any_element(),
     )
 }
@@ -215,6 +186,8 @@ pub fn render_themes_tab(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = effective_motion(view);
     let i18n = view.i18n.as_ref();
     let registry = &shared.registry;
     let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
@@ -225,61 +198,51 @@ pub fn render_themes_tab(
         .filter(|t| ui.theme_filter.matches(t))
         .collect();
 
-    // Follow System Appearance section (Feature 2)
-    let follow_system_section = render_follow_system_section(shared, &all_themes, view, sink);
+    // Follow System Appearance section
+    let follow_system_section =
+        render_follow_system_section(shared, &all_themes, view, motion, sink);
 
-    // Quiet category filter pills
-    let mut filter_row = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(5.0));
-    for filter in ThemeFilter::ALL {
-        let count = all_themes.iter().filter(|t| filter.matches(t)).count();
-        let label = if filter == ThemeFilter::All {
-            let count_s = count.to_string();
-            i18n.t_args("themes.filter.all", &[("count", &count_s)])
-        } else {
-            i18n.t(filter.i18n_key()).into_owned()
-        };
-        filter_row = filter_row.child(quiet_chip(
-            format!("theme-filter-{}", filter.label()),
-            label,
-            ui.theme_filter == filter,
-            false,
-            theme,
-            dispatch_msg(sink, ThemesMessage::SetThemeFilter(filter)),
-        ));
-    }
+    // Animated segmented category filter bar (`All`, `Dark`, `Light`, `Custom`)
+    let mut active_filter_idx = 0usize;
+    let filter_items: Vec<SegmentedItem> = ThemeFilter::ALL
+        .iter()
+        .enumerate()
+        .map(|(idx, &filter)| {
+            if ui.theme_filter == filter {
+                active_filter_idx = idx;
+            }
+            let count = all_themes.iter().filter(|t| filter.matches(t)).count();
+            let label = if filter == ThemeFilter::All {
+                let count_s = count.to_string();
+                i18n.t_args("themes.filter.all", &[("count", &count_s)])
+            } else {
+                i18n.t(filter.i18n_key()).into_owned()
+            };
+            SegmentedItem::new(label)
+                .on_select(dispatch_msg(sink, ThemesMessage::SetThemeFilter(filter)))
+        })
+        .collect();
 
-    // 2-column quiet theme selector grid
+    let filter_control = SegmentedControl::new(
+        "theme-filter-segmented",
+        filter_items,
+        active_filter_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(motion);
+
+    // 2-column theme selector grid (SelectableCard with check badge + 7-swatch bar)
     let mut grid = div().w_full().flex().flex_col().gap(px(8.0));
     if filtered.is_empty() {
         grid = grid.child(
-            div()
-                .w_full()
-                .py(px(28.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .bg(theme.control_bg)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(i18n.t("themes.empty.custom.title").into_owned()),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(i18n.t("themes.empty.custom.desc").into_owned()),
-                ),
+            Card::new(ct).padding(4.0).motion(motion).child(
+                EmptyState::new(i18n.t("themes.empty.custom.title").into_owned(), ct)
+                    .description(i18n.t("themes.empty.custom.desc").into_owned())
+                    .icon(IconName::Palette)
+                    .motion(motion),
+            ),
         );
     } else {
         for (row_idx, pair) in filtered.chunks(2).enumerate() {
@@ -288,17 +251,17 @@ pub fn render_themes_tab(
                 let card_idx = row_idx * 2 + col_idx;
                 let is_active = preset.id == active_theme_id;
                 row = row.child(render_theme_card(
-                    card_idx, preset, is_active, i18n, theme, sink,
+                    card_idx, preset, is_active, i18n, theme, motion, sink,
                 ));
             }
             if pair.len() == 1 {
-                row = row.child(div().flex_1());
+                row = row.child(div().flex_1().min_w(px(0.0)));
             }
             grid = grid.child(row);
         }
     }
 
-    // Inline management actions: Duplicate, Reset, Copy TOML, Copy JSON, Paste (TOML/JSON)
+    // Inline management actions: Duplicate, Reset/Delete, Copy TOML, Copy JSON, Paste (TOML/JSON)
     let active_id_dup = active_theme_id.to_string();
     let active_id_reset = active_theme_id.to_string();
     let is_custom_active = !ThemeRegistry::is_builtin_id(active_theme_id);
@@ -312,6 +275,11 @@ pub fn render_themes_tab(
     } else {
         IconName::RotateCcw
     };
+    let reset_variant = if is_custom_active {
+        ButtonVariant::DangerOutline
+    } else {
+        ButtonVariant::Secondary
+    };
 
     let actions_row = div()
         .w_full()
@@ -319,67 +287,88 @@ pub fn render_themes_tab(
         .flex_wrap()
         .items_center()
         .gap(px(6.0))
-        .child(icon_action_button(
-            "theme-btn-duplicate",
-            IconName::Copy,
-            i18n.t("themes.btn.duplicate").into_owned(),
-            true,
-            theme,
-            dispatch_msg(sink, ThemesMessage::DuplicateTheme(active_id_dup)),
-        ))
-        .child(icon_action_button(
-            "theme-btn-reset",
-            reset_icon,
-            reset_label,
-            false,
-            theme,
-            dispatch_msg(sink, ThemesMessage::ResetTheme(active_id_reset)),
-        ))
-        .child(icon_action_button(
-            "theme-btn-export-toml",
-            IconName::Copy,
-            i18n.t("themes.btn.copy_toml").into_owned(),
-            false,
-            theme,
-            dispatch_msg(sink, ThemesMessage::ExportActiveThemeToml),
-        ))
-        .child(icon_action_button(
-            "theme-btn-export-json",
-            IconName::Copy,
-            i18n.t("themes.btn.copy_json").into_owned(),
-            false,
-            theme,
-            dispatch_msg(sink, ThemesMessage::ExportActiveThemeJson),
-        ))
-        .child(icon_action_button(
-            "theme-btn-import",
-            IconName::Download,
-            i18n.t("themes.btn.paste").into_owned(),
-            false,
-            theme,
-            dispatch_msg(sink, ThemesMessage::ImportThemeFromClipboard),
-        ));
+        .child(
+            Button::new(
+                "theme-btn-duplicate",
+                i18n.t("themes.btn.duplicate").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Sm)
+            .icon(IconName::Copy)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                ThemesMessage::DuplicateTheme(active_id_dup),
+            )),
+        )
+        .child(
+            Button::new("theme-btn-reset", reset_label, ct)
+                .variant(reset_variant)
+                .size(ControlSize::Sm)
+                .icon(reset_icon)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    ThemesMessage::ResetTheme(active_id_reset),
+                )),
+        )
+        .child(
+            Button::new(
+                "theme-btn-export-toml",
+                i18n.t("themes.btn.copy_toml").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Copy)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, ThemesMessage::ExportActiveThemeToml)),
+        )
+        .child(
+            Button::new(
+                "theme-btn-export-json",
+                i18n.t("themes.btn.copy_json").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Copy)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, ThemesMessage::ExportActiveThemeJson)),
+        )
+        .child(
+            Button::new(
+                "theme-btn-import",
+                i18n.t("themes.btn.paste").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Download)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, ThemesMessage::ImportThemeFromClipboard)),
+        );
 
     let mut root = div().w_full().flex().flex_col().gap(px(12.0));
-    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), theme, sink) {
+    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), theme, motion, sink) {
         root = root.child(banner);
     }
 
     root.child(follow_system_section)
-        .child(section_divider(theme))
-        .child(filter_row)
+        .child(Divider::horizontal(ct))
+        .child(filter_control)
         .child(grid)
-        .child(section_divider(theme))
+        .child(Divider::horizontal(ct))
         .child(
             div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(section_header(
+                .child(SectionHeader::new(
                     i18n.t("themes.section.active_theme").into_owned(),
-                    None,
-                    theme,
+                    ct,
                 ))
                 .child(actions_row),
         )
@@ -390,44 +379,45 @@ fn render_follow_system_section(
     shared: &ThemesSharedState,
     all_themes: &[&ThemePalette],
     view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
     let i18n = view.i18n.as_ref();
     let tone_label = match view.system_tone {
         ThemeTone::Light => i18n.t("themes.tone.light"),
         ThemeTone::Dark => i18n.t("themes.tone.dark"),
     };
-    let status_hint = if shared.follow_system {
-        Some(
-            i18n.t_args(
-                "themes.follow_system.active_hint",
-                &[("tone", tone_label.as_ref())],
-            )
-            .into(),
-        )
-    } else {
-        None
-    };
+
+    let mut header = SectionHeader::new(i18n.t("themes.follow_system.section").into_owned(), ct);
+    if shared.follow_system {
+        header = header.trailing(i18n.t_args(
+            "themes.follow_system.active_hint",
+            &[("tone", tone_label.as_ref())],
+        ));
+    }
 
     let mut section = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(section_header(
-            i18n.t("themes.follow_system.section").into_owned(),
-            status_hint,
-            theme,
-        ))
-        .child(toggle_row(
-            "theme-toggle-follow-system",
-            i18n.t("themes.follow_system.title").into_owned(),
-            i18n.t("themes.follow_system.desc").into_owned(),
-            shared.follow_system,
-            theme,
-            dispatch_msg(sink, ThemesMessage::SetFollowSystem(!shared.follow_system)),
-        ));
+        .child(header)
+        .child(
+            ToggleRow::new(
+                "theme-toggle-follow-system",
+                i18n.t("themes.follow_system.title").into_owned(),
+                shared.follow_system,
+                ct,
+            )
+            .subtitle(i18n.t("themes.follow_system.desc").into_owned())
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                ThemesMessage::SetFollowSystem(!shared.follow_system),
+            )),
+        );
 
     if shared.follow_system {
         let light_themes: Vec<&ThemePalette> =
@@ -435,7 +425,7 @@ fn render_follow_system_section(
         let dark_themes: Vec<&ThemePalette> =
             all_themes.iter().copied().filter(|t| !t.is_light).collect();
 
-        let mut light_chips = div()
+        let mut light_swatches = div()
             .w_full()
             .flex()
             .flex_wrap()
@@ -443,17 +433,24 @@ fn render_follow_system_section(
             .gap(px(5.0));
         for (idx, preset) in light_themes.iter().enumerate() {
             let is_selected = preset.id == shared.light_theme_id;
-            light_chips = light_chips.child(quiet_chip(
-                format!("follow-light-{idx}"),
-                preset.name.clone(),
-                is_selected,
-                false,
-                theme,
-                dispatch_msg(sink, ThemesMessage::SetLightTheme(preset.id.clone())),
-            ));
+            light_swatches = light_swatches.child(
+                SwatchPill::new(
+                    format!("follow-light-{idx}"),
+                    rgb_to_hsla(preset.colors.accent, 1.0),
+                    is_selected,
+                    ct,
+                )
+                .label(preset.name.clone())
+                .check_icon(IconName::Check)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    ThemesMessage::SetLightTheme(preset.id.clone()),
+                )),
+            );
         }
 
-        let mut dark_chips = div()
+        let mut dark_swatches = div()
             .w_full()
             .flex()
             .flex_wrap()
@@ -461,58 +458,56 @@ fn render_follow_system_section(
             .gap(px(5.0));
         for (idx, preset) in dark_themes.iter().enumerate() {
             let is_selected = preset.id == shared.dark_theme_id;
-            dark_chips = dark_chips.child(quiet_chip(
-                format!("follow-dark-{idx}"),
-                preset.name.clone(),
-                is_selected,
-                false,
-                theme,
-                dispatch_msg(sink, ThemesMessage::SetDarkTheme(preset.id.clone())),
-            ));
+            dark_swatches = dark_swatches.child(
+                SwatchPill::new(
+                    format!("follow-dark-{idx}"),
+                    rgb_to_hsla(preset.colors.accent, 1.0),
+                    is_selected,
+                    ct,
+                )
+                .label(preset.name.clone())
+                .check_icon(IconName::Check)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    ThemesMessage::SetDarkTheme(preset.id.clone()),
+                )),
+            );
         }
 
         section = section.child(
-            div()
-                .w_full()
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .overflow_hidden()
-                .bg(theme.control_bg)
-                .border_1()
-                .border_color(theme.subtle_border)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
-                                .child(i18n.t("themes.follow_system.light_theme").into_owned()),
-                        )
-                        .child(light_chips),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
-                                .child(i18n.t("themes.follow_system.dark_theme").into_owned()),
-                        )
-                        .child(dark_chips),
-                ),
+            Card::new(ct).padding(10.0).motion(motion).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(SectionHeader::new(
+                                i18n.t("themes.follow_system.light_theme").into_owned(),
+                                ct,
+                            ))
+                            .child(light_swatches),
+                    )
+                    .child(Divider::horizontal(ct))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(SectionHeader::new(
+                                i18n.t("themes.follow_system.dark_theme").into_owned(),
+                                ct,
+                            ))
+                            .child(dark_swatches),
+                    ),
+            ),
         );
     }
 
@@ -523,36 +518,27 @@ fn render_follow_system_section(
         detected_accent,
         i18n,
         theme,
+        motion,
         sink,
     ));
 
     section.into_any_element()
 }
 
-/// Renders a minimal theme card with 7-swatch strip and zero-alloc tuple `ElementId`.
+/// Renders a theme card with animated [`SelectableCard`], check badge, and 7-swatch strip.
 fn render_theme_card(
     card_idx: usize,
     preset: &ThemePalette,
     is_active: bool,
     i18n: &I18nSnapshot,
     app_theme: &ResolvedTheme,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let ct = &app_theme.components;
     let sink_click = Rc::clone(sink);
     let preset_id = preset.id.clone();
     let c = &preset.colors;
-
-    let card_bg = if is_active {
-        app_theme.control_active_bg
-    } else {
-        app_theme.control_bg
-    };
-    let hover_bg = app_theme.control_hover_bg;
-    let card_border = if is_active {
-        rgb_to_hsla(app_theme.palette.colors.accent, 0.72)
-    } else {
-        app_theme.subtle_border
-    };
 
     let swatches = [
         c.term_bg,
@@ -569,7 +555,7 @@ fn render_theme_card(
         .rounded(px(5.0))
         .overflow_hidden()
         .border_1()
-        .border_color(app_theme.subtle_border)
+        .border_color(ct.border_subtle)
         .flex();
     for sw in swatches {
         swatch_bar = swatch_bar.child(div().flex_1().h_full().bg(rgb_to_hsla(sw, 1.0)));
@@ -585,76 +571,60 @@ fn render_theme_card(
     };
 
     div()
-        .id(("theme-card", card_idx))
         .flex_1()
         .min_w(px(0.0))
-        .overflow_hidden()
-        .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(card_bg)
-        .border_1()
-        .border_color(card_border)
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .cursor_pointer()
-        .hover(move |s| if is_active { s } else { s.bg(hover_bg) })
-        .on_click(move |_, window, cx| {
-            sink_click(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    ThemesMessage::SelectTheme(preset_id.clone()),
-                ),
-                window,
-                cx,
-            );
-        })
         .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
+            SelectableCard::new(("theme-card", card_idx), is_active, ct)
+                .padding(10.0)
+                .check_icon(IconName::Check)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    sink_click(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            ThemesMessage::SelectTheme(preset_id.clone()),
+                        ),
+                        window,
+                        cx,
+                    );
+                })
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
+                        .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(1.0))
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(12.5))
-                                .font_weight(if is_active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(app_theme.text)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(preset.name.clone()),
+                                .w_full()
+                                .pr(px(22.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.5))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(if is_active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(app_theme.text)
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(preset.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(app_theme.text_muted)
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(meta_caption),
+                                ),
                         )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(app_theme.text_muted)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(meta_caption),
-                        ),
-                )
-                .child(if is_active {
-                    render_icon(IconName::Check, ICON_INLINE, app_theme.accent).into_any_element()
-                } else {
-                    div()
-                        .w(px(ICON_INLINE))
-                        .h(px(ICON_INLINE))
-                        .flex_shrink_0()
-                        .into_any_element()
-                }),
+                        .child(swatch_bar),
+                ),
         )
-        .child(swatch_bar)
         .into_any_element()
 }
