@@ -2,11 +2,12 @@ use crate::logging::LogConfig;
 use crate::plugins::PluginsConfig;
 use crate::terminal::TerminalSettings;
 use crate::ui::UiSettings;
+use crate::update::UpdateSettings;
 use serde::{Deserialize, Serialize};
 
 /// Top-level persisted Pawsh configuration (`config.toml`).
 ///
-/// Core owns `[terminal]`, `[ui]`, `[logging]`, and `[plugins]`; all non-core feature
+/// Core owns `[terminal]`, `[ui]`, `[logging]`, `[update]`, and `[plugins]`; all non-core feature
 /// settings (SSH hosts, active theme, acrylic backdrop, status bar visibility, etc.)
 /// live inside `[plugins.settings.*]`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -17,6 +18,8 @@ pub struct AppConfig {
     pub ui: UiSettings,
     #[serde(default)]
     pub logging: LogConfig,
+    #[serde(default)]
+    pub update: UpdateSettings,
     pub plugins: PluginsConfig,
 }
 
@@ -27,6 +30,7 @@ impl AppConfig {
             terminal: self.terminal.clamped(),
             ui: self.ui.clone(),
             logging: self.logging.clamped(),
+            update: self.update.clamped(),
             plugins: self.plugins.clone(),
         }
     }

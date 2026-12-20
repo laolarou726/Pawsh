@@ -245,6 +245,13 @@ impl IconName {
     }
 }
 
+impl From<IconName> for pawsh_components::IconSource {
+    #[inline]
+    fn from(name: IconName) -> Self {
+        Self::new(name.asset_path())
+    }
+}
+
 /// Renders an embedded vector SVG icon sized to `size_px × size_px` and tinted with `color`.
 #[inline]
 pub fn render_icon(name: IconName, size_px: f32, color: Hsla) -> Svg {
@@ -277,5 +284,9 @@ mod tests {
         }
         assert_eq!(seen.len(), 39);
         assert_eq!(IconName::Pawsh.asset_path(), "icons/pawsh.svg");
+        assert_eq!(
+            pawsh_components::IconSource::from(IconName::Check).as_str(),
+            "icons/check.svg"
+        );
     }
 }

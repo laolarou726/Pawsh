@@ -17,7 +17,7 @@ fn default_max_rotated_files() -> u32 {
 }
 
 fn default_stderr_enabled() -> bool {
-    cfg!(debug_assertions)
+    false
 }
 
 /// Persisted configuration for Pawsh's non-blocking rotating file logger.
@@ -35,7 +35,8 @@ pub struct LogConfig {
     /// Maximum number of rotated + active log files retained (`1..=30`, default `7`).
     #[serde(default = "default_max_rotated_files")]
     pub max_rotated_files: u32,
-    /// Whether to mirror formatted logs to stderr (default `true` in debug builds, `false` in release).
+    /// Whether to mirror formatted logs to stderr (defaults to `false`; release builds write
+    /// exclusively to rotating log files unless `PAWSH_LOG_STDERR=1` is set).
     #[serde(default = "default_stderr_enabled")]
     pub stderr_enabled: bool,
     /// Optional custom log directory; `None` resolves to `<config_root>/logs`.
@@ -110,6 +111,13 @@ impl LogConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_log_config_enables_file_logging_and_disables_stderr() {
+        let cfg = LogConfig::default();
+        assert!(cfg.enabled);
+        assert!(!cfg.stderr_enabled);
+    }
 
     #[test]
     fn log_config_clamps_bounds_and_builds_rotation_config() {

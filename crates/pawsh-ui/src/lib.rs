@@ -1,6 +1,8 @@
-//! Shared GPUI 0.3 UI foundation & extension registry for Pawsh (Layer 2).
+//! Shared GPUI 0.3 UI foundation & extension registry for Pawsh (Layer 2c).
 //!
-//! Depends ONLY on `pawsh-core`, `pawsh-config`, `pawsh-plugin-api`, and `gpui`.
+//! Re-exports the standalone [`pawsh_motion`] (`motion`) and [`pawsh_components`] (`components`)
+//! libraries alongside Pawsh's theme runtime, embedded icon catalog, window chrome, and
+//! active-only UI plugin extension registry.
 //! Has zero compile-time coupling to `pawsh-ssh` or any plugin crate.
 
 pub mod assets;
@@ -12,6 +14,8 @@ pub mod theme_runtime;
 pub mod widgets;
 pub mod window_chrome;
 
+pub use pawsh_components as components;
+
 pub use assets::PawshAssets;
 pub use extension::{
     ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, HostActionSink,
@@ -22,7 +26,15 @@ pub use icons::{
     ICON_EMPTY, ICON_INLINE, ICON_SECTION, ICON_SM, ICON_TOOLBAR, ICON_TOOLBAR_LG, IconName,
     render_icon, render_icon_path,
 };
-pub use motion::{AnimatedPresence, MotionPolicy};
+pub use motion::{
+    AnimatedPresence, MotionExt, MotionPolicy, MotionPreset, MotionSettings,
+    PageTransitionController, PopoverEdge, PresenceController, PresencePhase, PresenceSlot,
+    SpringPreset, TransitionDirection, TransitionPreset,
+};
+pub use pawsh_components::{
+    AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, ComponentTheme, ControlSize, Elevation,
+    IconSource, Tone, WindowBackdropBlurMap, acrylic_noise_image, build_blurred_backdrop_image,
+};
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, detect_system_accent, parse_gnome_accent_name,
     parse_kde_globals_accent, parse_macos_accent_id, parse_windows_abgr_accent,

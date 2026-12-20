@@ -17,6 +17,10 @@ pub struct UiSettings {
     /// file existence and `--oobe` / `--skip-oobe` CLI switches.
     #[serde(default)]
     pub oobe_completed: bool,
+    /// Optional Core-level reduced-motion override (`Some(true)` forces reduced motion even
+    /// without plugins, `Some(false)` explicitly opts out, `None` defers to OS / `pawsh.motion`).
+    #[serde(default)]
+    pub reduce_motion: Option<bool>,
 }
 
 impl UiSettings {
@@ -50,19 +54,42 @@ mod tests {
         let def = UiSettings::default();
         assert!(def.locale.is_none());
         assert!(!def.oobe_completed);
+        assert!(def.reduce_motion.is_none());
         assert!(def.is_first_run());
 
         let zh = UiSettings {
             locale: Some(Locale::ZhCn),
             oobe_completed: true,
+            reduce_motion: Some(true),
         };
         let toml_str = toml::to_string(&zh).unwrap();
         assert!(toml_str.contains("zh-CN"));
         assert!(toml_str.contains("oobe_completed = true"));
+        assert!(toml_str.contains("reduce_motion = true"));
         let parsed: UiSettings = toml::from_str(&toml_str).unwrap();
         assert_eq!(parsed, zh);
         assert_eq!(parsed.resolved_locale(), Locale::ZhCn);
         assert!(!parsed.is_first_run());
+        assert_eq!(parsed.reduce_motion, Some(true));
+    }
+
+    #[test]
+    fn reduce_motion_defaults_none_for_legacy_toml_and_roundtrips() {
+        let legacy: AppConfig = toml::from_str(
+            r#"
+[ui]
+locale = "en"
+oobe_completed = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.ui.reduce_motion, None);
+
+        let mut cfg = legacy;
+        cfg.ui.reduce_motion = Some(false);
+        let encoded = toml::to_string(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.ui.reduce_motion, Some(false));
     }
 
     #[test]

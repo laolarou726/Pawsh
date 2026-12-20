@@ -367,6 +367,12 @@ pub trait UiPlugin: 'static {
         None
     }
 
+    /// OS reduced-motion-aware motion policy provider hook.
+    /// Defaults to [`Self::provide_motion_policy`].
+    fn provide_motion_policy_for(&self, _os_reduce_motion: bool) -> Option<MotionPolicy> {
+        self.provide_motion_policy()
+    }
+
     // --- Wave 2 Extended Visual & Render-Pipeline Contribution Points ---
 
     /// Top or bottom workspace accessory bar (requires `PluginCapabilities::TERMINAL_BAR_UI`;
@@ -1056,9 +1062,19 @@ impl UiExtensionRegistry {
 
     /// Resolves active [`MotionPolicy`] (returns [`MotionPolicy::instant()`] when `pawsh.motion` is disabled).
     pub fn resolve_motion_policy(&self) -> MotionPolicy {
+        self.resolve_motion_policy_for(false)
+    }
+
+    /// Resolves active [`MotionPolicy`] accounting for OS `os_reduce_motion` preference
+    /// (returns [`MotionPolicy::instant()`] when `pawsh.motion` is disabled).
+    pub fn resolve_motion_policy_for(&self, os_reduce_motion: bool) -> MotionPolicy {
         self.active_motion
             .iter()
-            .find_map(|&idx| self.slots[idx].plugin.provide_motion_policy())
+            .find_map(|&idx| {
+                self.slots[idx]
+                    .plugin
+                    .provide_motion_policy_for(os_reduce_motion)
+            })
             .unwrap_or_else(MotionPolicy::instant)
     }
 
@@ -1404,5 +1420,42 @@ mod tests {
         let dark_resolved = reg.resolve_appearance_for(ThemeTone::Dark, Some(accent));
         assert!(!dark_resolved.palette.is_light);
         assert_eq!(dark_resolved.palette.colors.accent, accent);
+    }
+
+    #[test]
+    fn resolve_motion_policy_for_propagates_os_reduce_motion() {
+        struct MotionAwarePlugin;
+
+        impl UiPlugin for MotionAwarePlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from("test.motion")
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::MOTION_EFFECTS
+            }
+
+            fn provide_motion_policy_for(&self, os_reduce_motion: bool) -> Option<MotionPolicy> {
+                if os_reduce_motion {
+                    Some(MotionPolicy::instant())
+                } else {
+                    Some(MotionPolicy::balanced())
+                }
+            }
+        }
+
+        let mut reg = UiExtensionRegistry::new();
+        assert!(!reg.resolve_motion_policy_for(false).enabled);
+
+        reg.register(Box::new(MotionAwarePlugin));
+        activate_slot_for_test(&mut reg, "test.motion");
+
+        let normal = reg.resolve_motion_policy_for(false);
+        assert!(normal.enabled);
+        assert!(normal.allows_springs());
+
+        let reduced = reg.resolve_motion_policy_for(true);
+        assert!(!reduced.enabled);
+        assert!(reduced.effective_reduced_motion());
     }
 }

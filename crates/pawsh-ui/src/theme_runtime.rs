@@ -110,6 +110,9 @@ pub struct ResolvedTheme {
     pub accent_subtle_bg: Hsla,
     pub elevation_shadow_alpha: f32,
 
+    /// Precomputed decoupled design token sheet consumed by [`pawsh_components`].
+    pub components: pawsh_components::ComponentTheme,
+
     // Pre-resolved 16-color and full 256-color xterm lookup tables (O(1) hot-path indexing)
     pub ansi: [Hsla; 16],
     pub ansi_rgb: [RgbColor; 16],
@@ -239,6 +242,59 @@ impl ResolvedTheme {
         let hairline_border = rgb_to_hsla(c.border, hairline_alpha);
         let theme_gen = NEXT_THEME_GEN.fetch_add(1, Ordering::Relaxed);
 
+        let window_bg = rgb_to_hsla(c.bg, eff_window_opacity);
+        let surface = rgb_to_hsla(c.surface, z2_alpha);
+        let elevated = rgb_to_hsla(c.elevated, z3_alpha);
+        let text = rgb_to_hsla(c.text, 1.0);
+        let text_muted = rgb_to_hsla(c.text_muted, 1.0);
+        let accent = rgb_to_hsla(c.accent, 1.0);
+        let success = rgb_to_hsla(c.success, 1.0);
+        let warning = rgb_to_hsla(c.warning, 1.0);
+        let danger = rgb_to_hsla(c.danger, 1.0);
+        let popover_bg = rgb_to_hsla(c.surface, z4_alpha);
+        let modal_bg = rgb_to_hsla(c.surface, z5_alpha);
+        let overlay_border = rgb_to_hsla(c.border, if is_light { 0.78 } else { 0.72 });
+        let specular_rim = rgb_to_hsla(RgbColor::WHITE, specular_alpha);
+        let focus_ring = rgb_to_hsla(c.accent, focus_ring_alpha);
+
+        let components = pawsh_components::ComponentTheme {
+            is_light,
+            bg: window_bg,
+            surface,
+            elevated,
+            modal_bg,
+            popover_bg,
+            scrim: modal_scrim,
+            text,
+            text_muted,
+            accent,
+            accent_fg,
+            accent_subtle: accent_subtle_bg,
+            success,
+            warning,
+            danger,
+            border_subtle: subtle_border,
+            border_divider: divider_hairline,
+            border_overlay: overlay_border,
+            specular_rim,
+            focus_ring,
+            control_bg,
+            control_hover: control_hover_bg,
+            control_active: control_active_bg,
+            pill_bg,
+            shadow_alpha: elevation_shadow_alpha,
+            radius_xs: 4.0,
+            radius_sm: 6.0,
+            radius_md: 8.0,
+            radius_lg: 12.0,
+            acrylic_blur: surface_style.backdrop_mode == BackdropMode::Acrylic,
+            blur_radius: if surface_style.backdrop_mode == BackdropMode::Acrylic {
+                surface_style.blur_radius
+            } else {
+                0.0
+            },
+        };
+
         Self {
             theme_gen,
             palette: palette.clone(),
@@ -246,18 +302,18 @@ impl ResolvedTheme {
             eff_window_opacity,
             eff_chrome_opacity,
 
-            window_bg: rgb_to_hsla(c.bg, eff_window_opacity),
+            window_bg,
             chrome_bg,
-            surface: rgb_to_hsla(c.surface, z2_alpha),
-            elevated: rgb_to_hsla(c.elevated, z3_alpha),
+            surface,
+            elevated,
             border: hairline_border,
-            text: rgb_to_hsla(c.text, 1.0),
-            text_muted: rgb_to_hsla(c.text_muted, 1.0),
-            accent: rgb_to_hsla(c.accent, 1.0),
+            text,
+            text_muted,
+            accent,
             accent_fg,
-            success: rgb_to_hsla(c.success, 1.0),
-            warning: rgb_to_hsla(c.warning, 1.0),
-            danger: rgb_to_hsla(c.danger, 1.0),
+            success,
+            warning,
+            danger,
             term_bg: rgb_to_hsla(c.term_bg, eff_window_opacity),
             term_fg: rgb_to_hsla(c.term_fg, 1.0),
             cursor: rgb_to_hsla(c.cursor, 1.0),
@@ -275,15 +331,15 @@ impl ResolvedTheme {
             tab_hover_bg: control_hover_bg,
             pane_header_bg: rgb_to_hsla(c.surface, z2_alpha),
             status_bar_bg: chrome_bg,
-            popover_bg: rgb_to_hsla(c.surface, z4_alpha),
-            modal_bg: rgb_to_hsla(c.surface, z5_alpha),
+            popover_bg,
+            modal_bg,
             modal_scrim,
 
             hairline_border,
             elevated_border: rgb_to_hsla(c.border, if is_light { 0.65 } else { 0.55 }),
-            overlay_border: rgb_to_hsla(c.border, if is_light { 0.78 } else { 0.72 }),
-            specular_rim: rgb_to_hsla(RgbColor::WHITE, specular_alpha),
-            focus_ring: rgb_to_hsla(c.accent, focus_ring_alpha),
+            overlay_border,
+            specular_rim,
+            focus_ring,
             focus_glow: focus_glow_color,
             unfocused_pane_veil,
             scrollbar_thumb: rgb_to_hsla(c.text_muted, if is_light { 0.38 } else { 0.30 }),
@@ -298,6 +354,7 @@ impl ResolvedTheme {
             pill_bg,
             accent_subtle_bg,
             elevation_shadow_alpha,
+            components,
 
             ansi,
             ansi_rgb,
@@ -595,6 +652,10 @@ mod tests {
         );
         assert!(b.theme_gen > a.theme_gen);
         assert_eq!(a.eff_window_opacity, 1.0);
+        assert!(!a.components.acrylic_blur);
+        assert_eq!(a.components.blur_radius, 0.0);
+        assert!(b.components.acrylic_blur);
+        assert!(b.components.blur_radius > 0.0);
         assert_eq!(a.ansi256[1], a.ansi[1]);
         assert_eq!(
             a.resolve_packed_color(PackedColor::indexed(1), true, true, true),
@@ -711,5 +772,8 @@ mod tests {
             ThemePalette::core_light_default().with_accent(RgbColor::from_u32(0x0078D4));
         let resolved_blue = ResolvedTheme::resolve(&blue_palette, &SurfaceStyle::core_opaque());
         assert_eq!(resolved_blue.accent_fg, rgb_to_hsla(RgbColor::WHITE, 1.0));
+        assert_eq!(resolved_blue.components.accent, resolved_blue.accent);
+        assert_eq!(resolved_blue.components.accent_fg, resolved_blue.accent_fg);
+        assert!(resolved_blue.components.is_light);
     }
 }
