@@ -1,23 +1,23 @@
-//! Real-time in-app frosted acrylic backdrop blur, micro-noise grain, and luminosity sheen.
+//! Real-time in-app frosted acrylic backdrop blur and luminosity sheen.
 //!
 //! GPUI 0.3's `WindowBackgroundAppearance::Blurred` blurs content *behind* the OS window via the
 //! platform compositor, while offering no in-scene `backdrop-filter: blur()`. [`AcrylicBackdrop`]
 //! fills that gap for in-app floating modals, popovers, menus, tooltips, toasts, and docked
 //! panels:
 //!
-//! - Floating surfaces sample a downsampled Gaussian-blurred snapshot of the live workspace
-//!   stored per-window in [`WindowBackdropBlurMap`], clipped to the surface's rounded corners via
-//!   GPUI's SDF `paint_image` path, then layer a frosted tint gradient, subtle tileable
-//!   monochrome grain, and specular top rim.
+//! - Floating surfaces sample a downsampled, edge-padded Gaussian-blurred snapshot of the live
+//!   workspace stored per-window in [`WindowBackdropBlurMap`], clipped to the surface's rounded
+//!   corners via GPUI's SDF `paint_image` path, then layer a frosted tint gradient, clean top
+//!   luminosity sheen, and specular top rim.
 //! - Docked panels and flat cards skip the opaque workspace snapshot so OS DWM Acrylic /
-//!   macOS Vibrancy continues shining through cleanly, while still receiving frosted luminosity
-//!   sheen and subtle micro-noise depth.
+//!   macOS Vibrancy continues shining through cleanly, while still receiving a subtle
+//!   height-constrained top luminosity sheen.
 
 use crate::tokens::ComponentTheme;
 use gpui::{
     App, Bounds, Corners, Edges, Element, ElementId, Global, GlobalElementId, Hsla,
     InspectorElementId, LayoutId, Pixels, Position, RenderImage, Style, Window, fill,
-    linear_color_stop, linear_gradient, px, size, transparent_black,
+    linear_color_stop, linear_gradient, px, size,
 };
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
@@ -81,21 +81,38 @@ pub enum AcrylicSurfaceKind {
     CardSurface,
 }
 
-/// Builds a straight-alpha BGRA8 [`RenderImage`] by running a 3-pass separable sliding-window
-/// box blur (approximating a smooth Gaussian blur) over packed RGB8 input pixels.
-///
-/// Uses straight alpha `235` (~`0.92`) so sharp content underneath floating acrylic surfaces is
-/// cleanly diffused while GPUI's inherited `element_opacity` still fades enter/exit animations.
-///
-/// Returns `None` if dimensions are smaller than `2×2` or `rgb_pixels.len() != width * height * 3`.
-#[must_use]
-pub fn build_blurred_backdrop_image(
+/// Computes 3 mixed-width separable box-blur radii whose combined variance closely matches a
+/// Gaussian kernel with standard deviation `sigma` (Peter Kovesi's decomposition).
+fn box_blur_radii_for_sigma(sigma: f32) -> [usize; 3] {
+    let s = sigma.clamp(0.5, 24.0);
+    let w_ideal = ((12.0 * s * s / 3.0) + 1.0).sqrt();
+    let mut wl = w_ideal.floor() as usize;
+    if wl.is_multiple_of(2) {
+        wl = wl.saturating_sub(1);
+    }
+    wl = wl.max(1);
+    let wu = wl + 2;
+    let wl_f = wl as f32;
+    let m_ideal = (12.0 * s * s - 3.0 * wl_f * wl_f - 12.0 * wl_f - 9.0) / (-4.0 * wl_f - 4.0);
+    let r_lo = (wl - 1) / 2;
+    let r_hi = (wu - 1) / 2;
+    // Guarantee at least one non-zero pass when blur is requested.
+    let max_m = if r_lo == 0 { 2.0 } else { 3.0 };
+    let m = m_ideal.round().clamp(0.0, max_m) as usize;
+    [
+        if 0 < m { r_lo } else { r_hi },
+        if 1 < m { r_lo } else { r_hi },
+        if 2 < m { r_lo } else { r_hi },
+    ]
+}
+
+fn blur_rgb_buffer(
     width: u32,
     height: u32,
     rgb_pixels: &[u8],
     blur_radius_px: f32,
     downscale_factor: f32,
-) -> Option<Arc<RenderImage>> {
+) -> Option<Vec<f32>> {
     if width < 2 || height < 2 {
         return None;
     }
@@ -117,13 +134,38 @@ pub fn build_blurred_backdrop_image(
         } else {
             1.0
         };
-        let radius = ((blur_radius_px / scale) * 0.55).round().clamp(1.0, 24.0) as usize;
+        let sigma = (blur_radius_px / scale) * 0.65;
         let mut scratch = vec![0.0f32; expected_len];
-        for _ in 0..3 {
-            box_blur_horizontal(&src, &mut scratch, w, h, radius);
-            box_blur_vertical(&scratch, &mut src, w, h, radius);
+        for radius in box_blur_radii_for_sigma(sigma) {
+            if radius > 0 {
+                box_blur_horizontal(&src, &mut scratch, w, h, radius);
+                box_blur_vertical(&scratch, &mut src, w, h, radius);
+            }
         }
     }
+
+    Some(src)
+}
+
+/// Builds a straight-alpha BGRA8 [`RenderImage`] by running a 3-pass mixed-width separable
+/// sliding-window box blur (approximating a smooth Gaussian blur) over packed RGB8 input pixels.
+///
+/// Uses opaque alpha (`255`) so sharp underlying text never leaks through floating acrylic
+/// surfaces, while GPUI's inherited `element_opacity` still fades enter/exit animations and
+/// SDF rounded corners clip cleanly.
+///
+/// Returns `None` if dimensions are smaller than `2×2` or `rgb_pixels.len() != width * height * 3`.
+#[must_use]
+pub fn build_blurred_backdrop_image(
+    width: u32,
+    height: u32,
+    rgb_pixels: &[u8],
+    blur_radius_px: f32,
+    downscale_factor: f32,
+) -> Option<Arc<RenderImage>> {
+    let src = blur_rgb_buffer(width, height, rgb_pixels, blur_radius_px, downscale_factor)?;
+    let w = width as usize;
+    let h = height as usize;
 
     // GPUI RenderImage requires straight (non-premultiplied) BGRA8 byte order!
     let mut bgra = Vec::with_capacity(w * h * 4);
@@ -134,10 +176,50 @@ pub fn build_blurred_backdrop_image(
         bgra.push(b);
         bgra.push(g);
         bgra.push(r);
-        bgra.push(235);
+        bgra.push(255);
     }
 
     let rgba_buf = RgbaImage::from_raw(width, height, bgra)?;
+    Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+}
+
+/// Builds a `(width + 2) × (height + 2)` edge-replicated straight-BGRA8 [`RenderImage`] from
+/// [`build_blurred_backdrop_image`]-equivalent Gaussian blur output.
+///
+/// The 1-texel clamped border prevents bilinear atlas bleeding from neighboring sprites when
+/// packed into GPUI's shared polychrome texture atlas with `padding = 0`.
+#[must_use]
+pub fn build_blurred_backdrop_image_padded(
+    width: u32,
+    height: u32,
+    rgb_pixels: &[u8],
+    blur_radius_px: f32,
+    downscale_factor: f32,
+) -> Option<Arc<RenderImage>> {
+    let src = blur_rgb_buffer(width, height, rgb_pixels, blur_radius_px, downscale_factor)?;
+    let w = width as usize;
+    let h = height as usize;
+    let padded_w = width.checked_add(2)?;
+    let padded_h = height.checked_add(2)?;
+
+    let mut bgra = Vec::with_capacity((padded_w as usize).checked_mul(padded_h as usize)?.checked_mul(4)?);
+    for py in 0..padded_h {
+        let sy = (py as usize).saturating_sub(1).min(h - 1);
+        let row_base = sy * w * 3;
+        for px_i in 0..padded_w {
+            let sx = (px_i as usize).saturating_sub(1).min(w - 1);
+            let idx = row_base + sx * 3;
+            let r = src[idx].round().clamp(0.0, 255.0) as u8;
+            let g = src[idx + 1].round().clamp(0.0, 255.0) as u8;
+            let b = src[idx + 2].round().clamp(0.0, 255.0) as u8;
+            bgra.push(b);
+            bgra.push(g);
+            bgra.push(r);
+            bgra.push(255);
+        }
+    }
+
+    let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
     Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
 }
 
@@ -240,21 +322,8 @@ pub fn acrylic_noise_image() -> Arc<RenderImage> {
     Arc::clone(NOISE.get_or_init(|| build_noise_image(9)))
 }
 
-fn acrylic_noise_image_for(is_light: bool, docked: bool) -> Arc<RenderImage> {
-    static DARK_FLOATING: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    static LIGHT_FLOATING: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    static DARK_DOCKED: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    static LIGHT_DOCKED: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    match (is_light, docked) {
-        (false, false) => Arc::clone(DARK_FLOATING.get_or_init(|| build_noise_image(9))),
-        (true, false) => Arc::clone(LIGHT_FLOATING.get_or_init(|| build_noise_image(6))),
-        (false, true) => Arc::clone(DARK_DOCKED.get_or_init(|| build_noise_image(6))),
-        (true, true) => Arc::clone(LIGHT_DOCKED.get_or_init(|| build_noise_image(5))),
-    }
-}
-
 /// Non-interactive GPUI element painting frosted acrylic blur, luminosity tint gradient,
-/// subtle micro-noise grain, and top specular rim inside its parent's bounds.
+/// and top specular sheen/rim inside its parent's bounds.
 ///
 /// Early-returns with zero draw calls when `theme.acrylic_blur` is `false`.
 pub struct AcrylicBackdrop {
@@ -346,13 +415,6 @@ impl Element for AcrylicBackdrop {
         }
 
         let radii = self.corner_radii;
-        let noise_img_bounds = Bounds::new(
-            bounds.origin,
-            size(
-                px(NOISE_TEXTURE_SIZE as f32).max(bounds.size.width),
-                px(NOISE_TEXTURE_SIZE as f32).max(bounds.size.height),
-            ),
-        );
 
         match self.kind {
             AcrylicSurfaceKind::FloatingModal | AcrylicSurfaceKind::FloatingPopover => {
@@ -372,16 +434,17 @@ impl Element for AcrylicBackdrop {
 
                 // 2) Vertical frosted luminosity tint gradient scaling smoothly with chrome opacity.
                 let base_a = self.base_color.a.clamp(0.40, 1.0);
+                let chrome_a = self.theme.surface.a.clamp(0.40, 1.0);
                 let (top_a, bot_a) = if has_blur_image {
                     if is_modal {
                         (
-                            (base_a * 0.76).clamp(0.56, 0.90),
-                            (base_a * 0.84).clamp(0.64, 0.94),
+                            (chrome_a * 0.80).clamp(0.54, 0.88),
+                            (chrome_a * 0.88).clamp(0.62, 0.93),
                         )
                     } else {
                         (
-                            (base_a * 0.64).clamp(0.42, 0.84),
-                            (base_a * 0.74).clamp(0.50, 0.90),
+                            (chrome_a * 0.70).clamp(0.44, 0.82),
+                            (chrome_a * 0.80).clamp(0.52, 0.88),
                         )
                     }
                 } else {
@@ -409,18 +472,14 @@ impl Element for AcrylicBackdrop {
                     .corner_radii(radii),
                 );
 
-                // 3) Subtle frosted acrylic micro-noise grain (alpha baked into cached texture).
-                let noise = acrylic_noise_image_for(self.theme.is_light, false);
-                let _ = window.paint_image(bounds, noise_img_bounds, radii, noise, 0, false);
-
-                // 4) Soft top inner luminosity sheen.
+                // 3) Soft top inner luminosity sheen (fade white -> same RGB alpha 0 to avoid grey mud).
                 let sheen_h = px(28.0).min(bounds.size.height);
                 if sheen_h > px(1.0) {
                     let sheen_top = Hsla {
                         h: 0.0,
                         s: 0.0,
                         l: 1.0,
-                        a: if self.theme.is_light { 0.22 } else { 0.04 },
+                        a: if self.theme.is_light { 0.20 } else { 0.04 },
                     };
                     let sheen_bounds = Bounds::new(bounds.origin, size(bounds.size.width, sheen_h));
                     let sheen_radii = Corners {
@@ -435,14 +494,14 @@ impl Element for AcrylicBackdrop {
                             linear_gradient(
                                 180.0,
                                 linear_color_stop(sheen_top, 0.0),
-                                linear_color_stop(transparent_black(), 1.0),
+                                linear_color_stop(sheen_top.alpha(0.0), 1.0),
                             ),
                         )
                         .corner_radii(sheen_radii),
                     );
                 }
 
-                // 5) Crisp 1px top specular rim.
+                // 4) Crisp 1px top specular rim.
                 if bounds.size.width > px(8.0) && bounds.size.height > px(4.0) {
                     let rim_inset = radii.top_left.min(bounds.size.width * 0.25);
                     let rim_bounds = Bounds::new(
@@ -460,27 +519,42 @@ impl Element for AcrylicBackdrop {
             }
             AcrylicSurfaceKind::DockedPanel | AcrylicSurfaceKind::CardSurface => {
                 // Keep OS DWM Acrylic / macOS Vibrancy visible through docked panels & cards;
-                // add only subtle luminosity sheen + micro-noise grain.
-                let sheen_top = Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 1.0,
-                    a: if self.theme.is_light { 0.22 } else { 0.035 },
-                };
-                window.paint_quad(
-                    fill(
-                        bounds,
-                        linear_gradient(
-                            180.0,
-                            linear_color_stop(sheen_top, 0.0),
-                            linear_color_stop(transparent_black(), 0.35),
-                        ),
-                    )
-                    .corner_radii(radii),
-                );
-
-                let noise = acrylic_noise_image_for(self.theme.is_light, true);
-                let _ = window.paint_image(bounds, noise_img_bounds, radii, noise, 0, false);
+                // add only a height-constrained top luminosity sheen so the remaining surface
+                // avoids full-height zero-alpha gradient dithering and stretched noise artifacts.
+                let is_card = self.kind == AcrylicSurfaceKind::CardSurface;
+                let max_h = if is_card { px(20.0) } else { px(24.0) };
+                let sheen_h = max_h.min(bounds.size.height);
+                if sheen_h > px(1.0) {
+                    let sheen_top = Hsla {
+                        h: 0.0,
+                        s: 0.0,
+                        l: 1.0,
+                        a: match (self.theme.is_light, is_card) {
+                            (true, false) => 0.16,
+                            (true, true) => 0.12,
+                            (false, false) => 0.03,
+                            (false, true) => 0.025,
+                        },
+                    };
+                    let sheen_bounds = Bounds::new(bounds.origin, size(bounds.size.width, sheen_h));
+                    let sheen_radii = Corners {
+                        top_left: radii.top_left,
+                        top_right: radii.top_right,
+                        bottom_right: px(0.0),
+                        bottom_left: px(0.0),
+                    };
+                    window.paint_quad(
+                        fill(
+                            sheen_bounds,
+                            linear_gradient(
+                                180.0,
+                                linear_color_stop(sheen_top, 0.0),
+                                linear_color_stop(sheen_top.alpha(0.0), 1.0),
+                            ),
+                        )
+                        .corner_radii(sheen_radii),
+                    );
+                }
             }
         }
     }
@@ -496,13 +570,13 @@ mod tests {
         assert!(build_blurred_backdrop_image(4, 1, &[0; 12], 12.0, 4.0).is_none());
         assert!(build_blurred_backdrop_image(4, 4, &[0; 10], 12.0, 4.0).is_none());
 
-        // Solid pure red (255, 0, 0) must encode as straight BGRA [0, 0, 255, 235].
+        // Solid pure red (255, 0, 0) must encode as straight BGRA [0, 0, 255, 255].
         let solid_red = [255u8, 0, 0].repeat(4 * 4);
         let img = build_blurred_backdrop_image(4, 4, &solid_red, 0.0, 1.0).unwrap();
         assert_eq!(img.size(0), size(4.into(), 4.into()));
         let bytes = img.as_bytes(0).unwrap();
         for pixel in bytes.as_chunks::<4>().0 {
-            assert_eq!(pixel, &[0, 0, 255, 235]);
+            assert_eq!(pixel, &[0, 0, 255, 255]);
         }
 
         // Step edge (left black, right white) must smooth across the boundary when blurred.
@@ -524,7 +598,67 @@ mod tests {
             edge_right > 55 && edge_right < 245,
             "edge_right={edge_right}"
         );
-        assert_eq!(out[(7) * 4 + 3], 235);
+        assert_eq!(out[(7) * 4 + 3], 255);
+    }
+
+    #[test]
+    fn box_blur_radii_are_nonzero_and_monotonic() {
+        let mut prev_var = 0usize;
+        for step in 1..=48 {
+            let sigma = step as f32 * 0.5;
+            let radii = box_blur_radii_for_sigma(sigma);
+            assert!(
+                radii.iter().any(|&r| r > 0),
+                "sigma={sigma} produced zero radii: {radii:?}"
+            );
+            let var_sum: usize = radii.iter().map(|&r| r * (r + 1)).sum();
+            assert!(
+                var_sum >= prev_var,
+                "non-monotonic variance at sigma={sigma}: {var_sum} < {prev_var} ({radii:?})"
+            );
+            prev_var = var_sum;
+        }
+    }
+
+    #[test]
+    fn build_blurred_backdrop_image_padded_replicates_edges_without_drift() {
+        let w = 8u32;
+        let h = 6u32;
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgb.push((x * 32) as u8);
+                rgb.push((y * 42) as u8);
+                rgb.push(((x + y) * 18) as u8);
+            }
+        }
+
+        let unpadded = build_blurred_backdrop_image(w, h, &rgb, 16.0, 4.0).unwrap();
+        let padded = build_blurred_backdrop_image_padded(w, h, &rgb, 16.0, 4.0).unwrap();
+        let pw = (w + 2) as usize;
+        let ph = (h + 2) as usize;
+        assert_eq!(padded.size(0), size((pw as i32).into(), (ph as i32).into()));
+
+        let u_bytes = unpadded.as_bytes(0).unwrap();
+        let p_bytes = padded.as_bytes(0).unwrap();
+
+        let get_px = |buf: &[u8], stride: usize, x: usize, y: usize| -> [u8; 4] {
+            let i = (y * stride + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+
+        for y in 0..ph {
+            for x in 0..pw {
+                let sx = x.saturating_sub(1).min(w as usize - 1);
+                let sy = y.saturating_sub(1).min(h as usize - 1);
+                assert_eq!(
+                    get_px(p_bytes, pw, x, y),
+                    get_px(u_bytes, w as usize, sx, sy),
+                    "mismatch at padded ({x}, {y}) -> src ({sx}, {sy})"
+                );
+                assert_eq!(get_px(p_bytes, pw, x, y)[3], 255);
+            }
+        }
     }
 
     #[test]

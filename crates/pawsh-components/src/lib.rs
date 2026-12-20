@@ -20,7 +20,7 @@ pub mod tokens;
 
 pub use acrylic::{
     AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, WindowBackdropBlurMap,
-    acrylic_noise_image, build_blurred_backdrop_image,
+    acrylic_noise_image, build_blurred_backdrop_image, build_blurred_backdrop_image_padded,
 };
 pub use button::{Button, ButtonVariant, Chip, IconButton, SplitButton};
 pub use icon::{Icon, IconSource, render_svg_icon};

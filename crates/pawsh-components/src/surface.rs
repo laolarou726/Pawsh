@@ -119,6 +119,8 @@ impl RenderOnce for Card {
 
         div()
             .w_full()
+            .flex()
+            .flex_col()
             .p(px(self.padding))
             .rounded(px(self.radius))
             .when(self.theme.acrylic_blur, |d| d.relative().overflow_hidden())
@@ -255,6 +257,8 @@ impl RenderOnce for SelectableCard {
                     .id("selectable-card-body")
                     .relative()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .p(px(padding))
                     .rounded(px(radius))
                     .bg(bg)
@@ -305,7 +309,12 @@ impl RenderOnce for SelectableCard {
                         });
                 }
 
-                div().w_full().child(card)
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(card)
             },
         )
         .channel(MotionChannel::Control)
@@ -1142,5 +1151,174 @@ impl RenderOnce for ProgressBar {
             },
         )
         .channel(MotionChannel::Control)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, Bounds, Context, Pixels, Render, TestAppContext, canvas, size};
+    use std::cell::RefCell;
+
+    #[derive(Clone, Default)]
+    struct CardProbe {
+        card: Bounds<Pixels>,
+        title: Bounds<Pixels>,
+        pill: Bounds<Pixels>,
+    }
+
+    struct EqualHeightCardsView {
+        probes: Rc<RefCell<[CardProbe; 3]>>,
+    }
+
+    impl Render for EqualHeightCardsView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = ComponentTheme::dark_default();
+            let policy = MotionPolicy::instant();
+            let desc_heights = [36.0_f32, 18.0_f32, 36.0_f32];
+
+            let mut row = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(14.0));
+
+            for (idx, desc_h) in desc_heights.into_iter().enumerate() {
+                let p_card = Rc::clone(&self.probes);
+                let p_title = Rc::clone(&self.probes);
+                let p_pill = Rc::clone(&self.probes);
+
+                let card_inner = div()
+                    .w_full()
+                    .flex_grow_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(div().h(px(40.0)).w(px(40.0)))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_grow_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .h(px(20.0))
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| {
+                                                p_title.borrow_mut()[idx].title = bounds;
+                                            },
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            )
+                            .child(div().w_full().h(px(desc_h))),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(24.0))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        p_pill.borrow_mut()[idx].pill = bounds;
+                                    },
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+
+                let card = SelectableCard::new(("eq-card", idx), idx == 2, &theme)
+                    .padding(16.0)
+                    .radius(12.0)
+                    .motion(policy)
+                    .child(card_inner);
+
+                let slot = div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(card)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                p_card.borrow_mut()[idx].card = bounds;
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                row = row.child(slot);
+            }
+
+            div().w_full().p(px(20.0)).child(row)
+        }
+    }
+
+    #[gpui::test]
+    fn selectable_cards_stretch_to_equal_heights_and_align_inner_anchors(cx: &mut TestAppContext) {
+        let probes = Rc::new(RefCell::new([
+            CardProbe::default(),
+            CardProbe::default(),
+            CardProbe::default(),
+        ]));
+        let probes_ref = Rc::clone(&probes);
+
+        let window = cx.open_window(size(px(800.0), px(400.0)), move |_, _| {
+            EqualHeightCardsView { probes: probes_ref }
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let captured = probes.borrow();
+        let h0 = f32::from(captured[0].card.size.height);
+        let h1 = f32::from(captured[1].card.size.height);
+        let h2 = f32::from(captured[2].card.size.height);
+        assert!(h0 > 120.0, "expected realistic card height, got {h0}");
+        assert!(
+            (h0 - h1).abs() < 0.5 && (h1 - h2).abs() < 0.5,
+            "card heights must match: {h0}, {h1}, {h2}"
+        );
+
+        for i in 1..3 {
+            assert!(
+                (f32::from(captured[0].card.origin.y) - f32::from(captured[i].card.origin.y))
+                    .abs()
+                    < 0.5,
+                "card top Y must match"
+            );
+            assert!(
+                (f32::from(captured[0].card.bottom()) - f32::from(captured[i].card.bottom())).abs()
+                    < 0.5,
+                "card bottom Y must match"
+            );
+            assert!(
+                (f32::from(captured[0].title.origin.y) - f32::from(captured[i].title.origin.y))
+                    .abs()
+                    < 0.5,
+                "title Y must match across cards"
+            );
+            assert!(
+                (f32::from(captured[0].pill.origin.y) - f32::from(captured[i].pill.origin.y)).abs()
+                    < 0.5,
+                "bottom pill Y must match across cards"
+            );
+        }
     }
 }
