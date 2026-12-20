@@ -49,6 +49,20 @@ if ($Machine -ne $ExpectedMachine) {
 }
 Write-Host ("Verified PE machine header: 0x{0:X4} ({1})" -f $Machine, $Arch)
 
+# Verify PE32+ Optional Header magic and Windows GUI subsystem (no console window on launch)
+if ($PeOffset + 94 -gt $Bytes.Length) {
+    throw "Corrupt PE optional header in: $BinPath"
+}
+$OptMagic = [System.BitConverter]::ToUInt16($Bytes, $PeOffset + 24)
+if ($OptMagic -ne [uint16]0x020B) {
+    throw ("Unexpected PE optional header magic for {0}: expected 0x020B (PE32+), got 0x{1:X4}" -f $BinPath, $OptMagic)
+}
+$Subsystem = [System.BitConverter]::ToUInt16($Bytes, $PeOffset + 24 + 68)
+if ($Subsystem -ne [uint16]2) {
+    throw ("PE subsystem mismatch for {0}: expected 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI), got {1}" -f $BinPath, $Subsystem)
+}
+Write-Host ("Verified PE subsystem: {0} (IMAGE_SUBSYSTEM_WINDOWS_GUI)" -f $Subsystem)
+
 # Resolve absolute output directory
 $ResolvedOutDir = if ([System.IO.Path]::IsPathRooted($OutDir)) {
     $OutDir
