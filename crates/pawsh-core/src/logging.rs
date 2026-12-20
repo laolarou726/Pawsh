@@ -1,0 +1,768 @@
+//! High-performance, non-blocking rotating file logging infrastructure for Pawsh Core & plugins.
+//!
+//! Producer threads (GPUI UI thread, VTE workers, SSH/PTY pumps) NEVER perform disk I/O:
+//! - [`NonBlockingLogSink`] borrows a recycled `Vec<u8>` buffer from a small bounded pool,
+//!   lets `tracing_subscriber::fmt` format into it, and hands it off via `try_send` over a
+//!   bounded `sync_channel(4096)`.
+//! - If the channel is saturated under extreme burst load, records are dropped immediately
+//!   (incrementing [`LogStats::records_dropped`]) rather than stalling UI or terminal I/O.
+//! - A dedicated `"pawsh-log"` background thread drains batches into a `64 KiB` [`BufWriter`],
+//!   performs daily (`YYYY-MM-DD`) and size-based (`max_file_bytes`) rotation
+//!   (`pawsh.YYYY-MM-DD[.N].log`), prunes old files beyond `max_files`, and recycles buffers.
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tracing_subscriber::fmt::MakeWriter;
+
+/// Bounded producer-to-writer channel capacity.
+pub const DEFAULT_LOG_CHANNEL_CAPACITY: usize = 4096;
+/// Background writer buffered I/O chunk size (`64 KiB`).
+pub const LOG_WRITER_BUF_CAPACITY: usize = 64 * 1024;
+/// Maximum recycled `Vec<u8>` buffers held in the pool.
+const BUFFER_POOL_MAX_ITEMS: usize = 256;
+/// Maximum retained capacity per recycled buffer (`8 KiB`) to bound memory after outlier lines.
+const BUFFER_POOL_MAX_CAP: usize = 8 * 1024;
+/// Initial per-record formatting buffer size (`256 B`).
+const BUFFER_INIT_CAP: usize = 256;
+
+/// Application log verbosity level (persisted in `config.toml` and hot-reloadable).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
+}
+
+impl LogLevel {
+    pub const ALL: [Self; 5] = [
+        Self::Error,
+        Self::Warn,
+        Self::Info,
+        Self::Debug,
+        Self::Trace,
+    ];
+
+    /// Canonical `tracing_subscriber::EnvFilter` directive string.
+    #[inline]
+    pub const fn as_filter_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+
+    /// Maps to [`tracing::Level`].
+    #[inline]
+    pub const fn to_tracing_level(self) -> tracing::Level {
+        match self {
+            Self::Error => tracing::Level::ERROR,
+            Self::Warn => tracing::Level::WARN,
+            Self::Info => tracing::Level::INFO,
+            Self::Debug => tracing::Level::DEBUG,
+            Self::Trace => tracing::Level::TRACE,
+        }
+    }
+
+    /// Parses a case-insensitive log level label.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "error" | "err" => Some(Self::Error),
+            "warn" | "warning" => Some(Self::Warn),
+            "info" => Some(Self::Info),
+            "debug" => Some(Self::Debug),
+            "trace" => Some(Self::Trace),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for LogLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_filter_str())
+    }
+}
+
+/// Configuration for [`NonBlockingLogSink`] file output, rotation, and retention.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogRotationConfig {
+    /// Directory where log files are written (created automatically if absent).
+    pub dir: PathBuf,
+    /// Filename prefix (`"pawsh"` -> `pawsh.YYYY-MM-DD.log`).
+    pub file_prefix: String,
+    /// Maximum size of a single log file in bytes before rolling to `.N.log`.
+    pub max_file_bytes: u64,
+    /// Maximum total rotated + active log files retained for `file_prefix`.
+    pub max_files: usize,
+    /// Bounded channel capacity between producer threads and the background writer.
+    pub channel_capacity: usize,
+}
+
+impl Default for LogRotationConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::from("logs"),
+            file_prefix: "pawsh".to_string(),
+            max_file_bytes: 10 * 1024 * 1024,
+            max_files: 7,
+            channel_capacity: DEFAULT_LOG_CHANNEL_CAPACITY,
+        }
+    }
+}
+
+/// Atomic lock-free telemetry counters for [`NonBlockingLogSink`].
+#[derive(Debug, Default)]
+pub struct LogStats {
+    pub records_written: AtomicU64,
+    pub bytes_written: AtomicU64,
+    pub records_dropped: AtomicU64,
+    pub rotations: AtomicU64,
+}
+
+/// Plain-data snapshot of [`LogStats`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogStatsSnapshot {
+    pub records_written: u64,
+    pub bytes_written: u64,
+    pub records_dropped: u64,
+    pub rotations: u64,
+}
+
+impl LogStats {
+    #[inline]
+    pub fn snapshot(&self) -> LogStatsSnapshot {
+        LogStatsSnapshot {
+            records_written: self.records_written.load(Ordering::Relaxed),
+            bytes_written: self.bytes_written.load(Ordering::Relaxed),
+            records_dropped: self.records_dropped.load(Ordering::Relaxed),
+            rotations: self.rotations.load(Ordering::Relaxed),
+        }
+    }
+}
+
+enum LogCommand {
+    Write(Vec<u8>),
+    Flush(SyncSender<()>),
+    Shutdown,
+}
+
+#[derive(Default)]
+struct BufferPool {
+    buffers: Mutex<Vec<Vec<u8>>>,
+}
+
+impl BufferPool {
+    #[inline]
+    fn checkout(&self) -> Vec<u8> {
+        let mut guard = self.buffers.lock();
+        if let Some(mut buf) = guard.pop() {
+            buf.clear();
+            buf
+        } else {
+            Vec::with_capacity(BUFFER_INIT_CAP)
+        }
+    }
+
+    #[inline]
+    fn recycle(&self, mut buf: Vec<u8>) {
+        if buf.capacity() > BUFFER_POOL_MAX_CAP {
+            return;
+        }
+        buf.clear();
+        let mut guard = self.buffers.lock();
+        if guard.len() < BUFFER_POOL_MAX_ITEMS {
+            guard.push(buf);
+        }
+    }
+}
+
+/// Non-blocking, cloneable log sink compatible with [`tracing_subscriber::fmt::MakeWriter`].
+#[derive(Clone)]
+pub struct NonBlockingLogSink {
+    tx: SyncSender<LogCommand>,
+    pool: Arc<BufferPool>,
+    stats: Arc<LogStats>,
+}
+
+impl fmt::Debug for NonBlockingLogSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NonBlockingLogSink")
+            .field("stats", &self.stats.snapshot())
+            .finish_non_exhaustive()
+    }
+}
+
+/// RAII lifetime guard for the background `"pawsh-log"` writer thread.
+///
+/// Dropping `LogGuard` drains all queued log records, flushes the `BufWriter`, and joins the
+/// background thread cleanly so no final shutdown logs are truncated.
+pub struct LogGuard {
+    tx: SyncSender<LogCommand>,
+    stats: Arc<LogStats>,
+    dir: PathBuf,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for LogGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LogGuard")
+            .field("dir", &self.dir)
+            .field("stats", &self.stats.snapshot())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LogGuard {
+    /// Directory receiving rotating log files.
+    pub fn log_dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Returns shared atomic logging counters.
+    pub fn stats(&self) -> &Arc<LogStats> {
+        &self.stats
+    }
+
+    /// Synchronously flushes all currently queued records to disk.
+    pub fn flush(&self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.send(LogCommand::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(5));
+        }
+    }
+}
+
+impl Drop for LogGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(LogCommand::Shutdown);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl NonBlockingLogSink {
+    /// Spawns the dedicated `"pawsh-log"` background writer thread and returns `(sink, guard)`.
+    pub fn new(config: LogRotationConfig) -> io::Result<(Self, LogGuard)> {
+        fs::create_dir_all(&config.dir)?;
+
+        let cap = config.channel_capacity.max(16);
+        let (tx, rx) = mpsc::sync_channel(cap);
+        let pool = Arc::new(BufferPool::default());
+        let stats = Arc::new(LogStats::default());
+        let log_dir = config.dir.clone();
+
+        let worker_pool = Arc::clone(&pool);
+        let worker_stats = Arc::clone(&stats);
+        let worker_cfg = config;
+
+        let handle = thread::Builder::new()
+            .name("pawsh-log".to_string())
+            .spawn(move || {
+                run_log_writer_thread(&worker_cfg, &rx, &worker_pool, &worker_stats);
+            })?;
+
+        let sink = Self {
+            tx: tx.clone(),
+            pool,
+            stats: Arc::clone(&stats),
+        };
+        let guard = LogGuard {
+            tx,
+            stats,
+            dir: log_dir,
+            worker: Some(handle),
+        };
+        Ok((sink, guard))
+    }
+
+    /// Returns shared atomic logging counters.
+    #[inline]
+    pub fn stats(&self) -> &Arc<LogStats> {
+        &self.stats
+    }
+
+    /// Enqueues a single raw byte slice non-blockingly (`try_send`).
+    ///
+    /// Returns `true` if accepted, `false` if dropped due to backpressure or shutdown.
+    #[inline]
+    pub fn try_enqueue_bytes(&self, bytes: &[u8]) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
+        let mut buf = self.pool.checkout();
+        buf.extend_from_slice(bytes);
+        self.enqueue_buf(buf)
+    }
+
+    #[inline]
+    fn enqueue_buf(&self, buf: Vec<u8>) -> bool {
+        if buf.is_empty() {
+            self.pool.recycle(buf);
+            return true;
+        }
+        match self.tx.try_send(LogCommand::Write(buf)) {
+            Ok(()) => true,
+            Err(TrySendError::Full(LogCommand::Write(returned)) |
+TrySendError::Disconnected(LogCommand::Write(returned))) => {
+                self.stats.records_dropped.fetch_add(1, Ordering::Relaxed);
+                self.pool.recycle(returned);
+                false
+            }
+            Err(_) => {
+                self.stats.records_dropped.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+}
+
+impl Write for NonBlockingLogSink {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let _ = self.try_enqueue_bytes(buf);
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Per-event writer created by [`MakeWriter`] that accumulates formatted bytes into one
+/// pooled buffer and hands it off atomically on drop (zero producer blocking).
+pub struct NonBlockingLogWriter {
+    sink: NonBlockingLogSink,
+    buf: Option<Vec<u8>>,
+}
+
+impl Write for NonBlockingLogWriter {
+    #[inline]
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if let Some(buf) = &mut self.buf {
+            buf.extend_from_slice(data);
+        }
+        Ok(data.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for NonBlockingLogWriter {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(buf) = self.buf.take() {
+            let _ = self.sink.enqueue_buf(buf);
+        }
+    }
+}
+
+impl<'a> MakeWriter<'a> for NonBlockingLogSink {
+    type Writer = NonBlockingLogWriter;
+
+    #[inline]
+    fn make_writer(&'a self) -> Self::Writer {
+        let buf = self.pool.checkout();
+        NonBlockingLogWriter {
+            sink: self.clone(),
+            buf: Some(buf),
+        }
+    }
+}
+
+/// Lightweight structured logger helper passed to plugins via `PluginActivateContext::logger()`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginLogger {
+    plugin_id: Cow<'static, str>,
+}
+
+impl PluginLogger {
+    pub fn new(plugin_id: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+        }
+    }
+
+    #[inline]
+    pub fn plugin_id(&self) -> &str {
+        self.plugin_id.as_ref()
+    }
+
+    #[inline]
+    pub fn error(&self, message: &str) {
+        tracing::error!(plugin = %self.plugin_id, "{message}");
+    }
+
+    #[inline]
+    pub fn warn(&self, message: &str) {
+        tracing::warn!(plugin = %self.plugin_id, "{message}");
+    }
+
+    #[inline]
+    pub fn info(&self, message: &str) {
+        tracing::info!(plugin = %self.plugin_id, "{message}");
+    }
+
+    #[inline]
+    pub fn debug(&self, message: &str) {
+        tracing::debug!(plugin = %self.plugin_id, "{message}");
+    }
+
+    #[inline]
+    pub fn trace(&self, message: &str) {
+        tracing::trace!(plugin = %self.plugin_id, "{message}");
+    }
+}
+
+/// Ergonomic structured logging macros wrapping `tracing::*` with standardized `pawsh` fields.
+#[macro_export]
+macro_rules! pawsh_log_error {
+    ($($arg:tt)+) => {
+        $crate::__tracing::error!($($arg)+)
+    };
+}
+
+#[macro_export]
+macro_rules! pawsh_log_warn {
+    ($($arg:tt)+) => {
+        $crate::__tracing::warn!($($arg)+)
+    };
+}
+
+#[macro_export]
+macro_rules! pawsh_log_info {
+    ($($arg:tt)+) => {
+        $crate::__tracing::info!($($arg)+)
+    };
+}
+
+#[macro_export]
+macro_rules! pawsh_log_debug {
+    ($($arg:tt)+) => {
+        $crate::__tracing::debug!($($arg)+)
+    };
+}
+
+#[macro_export]
+macro_rules! pawsh_log_trace {
+    ($($arg:tt)+) => {
+        $crate::__tracing::trace!($($arg)+)
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Background Rotating File Writer Thread
+// ---------------------------------------------------------------------------
+
+struct ActiveLogFile {
+    date_tag: String,
+    path: PathBuf,
+    writer: BufWriter<File>,
+    written_bytes: u64,
+}
+
+fn run_log_writer_thread(
+    config: &LogRotationConfig,
+    rx: &Receiver<LogCommand>,
+    pool: &BufferPool,
+    stats: &LogStats,
+) {
+    let max_bytes = config.max_file_bytes.max(1024);
+    let max_files = config.max_files.max(1);
+    let mut active: Option<ActiveLogFile> = open_today_file(config).ok();
+
+    let flush_active = |active: &mut Option<ActiveLogFile>| {
+        if let Some(file) = active.as_mut() {
+            let _ = file.writer.flush();
+        }
+    };
+
+    let write_record = |active: &mut Option<ActiveLogFile>, bytes: &[u8]| {
+        let today = utc_date_tag(SystemTime::now());
+        let needs_daily_roll = active.as_ref().is_some_and(|f| f.date_tag != today);
+        let needs_size_roll = active
+            .as_ref()
+            .is_some_and(|f| f.written_bytes > 0 && f.written_bytes + bytes.len() as u64 > max_bytes);
+
+        if needs_daily_roll || needs_size_roll {
+            if let Some(mut old) = active.take() {
+                let _ = old.writer.flush();
+                drop(old.writer);
+                if needs_size_roll && !needs_daily_roll {
+                    let _ = rotate_size_file(&config.dir, &config.file_prefix, &old.date_tag, &old.path);
+                }
+                stats.rotations.fetch_add(1, Ordering::Relaxed);
+            }
+            prune_old_log_files(&config.dir, &config.file_prefix, max_files);
+        }
+
+        if active.is_none() {
+            *active = open_today_file(config).ok();
+            prune_old_log_files(&config.dir, &config.file_prefix, max_files);
+        }
+
+        if let Some(file) = active.as_mut()
+            && file.writer.write_all(bytes).is_ok()
+        {
+            file.written_bytes = file.written_bytes.saturating_add(bytes.len() as u64);
+            stats.records_written.fetch_add(1, Ordering::Relaxed);
+            stats
+                .bytes_written
+                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        }
+    };
+
+    loop {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(LogCommand::Write(buf)) => {
+                write_record(&mut active, &buf);
+                pool.recycle(buf);
+
+                // Drain immediately available burst records before flushing once.
+                let mut shutdown = false;
+                let mut flush_acks: Vec<SyncSender<()>> = Vec::new();
+                for _ in 0..256 {
+                    match rx.try_recv() {
+                        Ok(LogCommand::Write(more)) => {
+                            write_record(&mut active, &more);
+                            pool.recycle(more);
+                        }
+                        Ok(LogCommand::Flush(ack)) => {
+                            flush_acks.push(ack);
+                        }
+                        Ok(LogCommand::Shutdown) | Err(TryRecvError::Disconnected) => {
+                            shutdown = true;
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => break,
+                    }
+                }
+                flush_active(&mut active);
+                for ack in flush_acks {
+                    let _ = ack.try_send(());
+                }
+                if shutdown {
+                    break;
+                }
+            }
+            Ok(LogCommand::Flush(ack)) => {
+                flush_active(&mut active);
+                let _ = ack.try_send(());
+            }
+            Ok(LogCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                flush_active(&mut active);
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                flush_active(&mut active);
+            }
+        }
+    }
+}
+
+fn open_today_file(config: &LogRotationConfig) -> io::Result<ActiveLogFile> {
+    fs::create_dir_all(&config.dir)?;
+    let date_tag = utc_date_tag(SystemTime::now());
+    let path = config
+        .dir
+        .join(format!("{}.{}.log", config.file_prefix, date_tag));
+    let file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let written_bytes = file.metadata().map_or(0, |m| m.len());
+    Ok(ActiveLogFile {
+        date_tag,
+        path,
+        writer: BufWriter::with_capacity(LOG_WRITER_BUF_CAPACITY, file),
+        written_bytes,
+    })
+}
+
+fn rotate_size_file(dir: &Path, prefix: &str, date_tag: &str, active_path: &Path) -> io::Result<()> {
+    if !active_path.exists() {
+        return Ok(());
+    }
+    let mut seq = 1u32;
+    loop {
+        let candidate = dir.join(format!("{prefix}.{date_tag}.{seq}.log"));
+        if !candidate.exists() {
+            return fs::rename(active_path, candidate);
+        }
+        seq = seq.saturating_add(1);
+        if seq > 10_000 {
+            return fs::remove_file(active_path);
+        }
+    }
+}
+
+fn prune_old_log_files(dir: &Path, prefix: &str, max_files: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let head = format!("{prefix}.");
+    let mut matched: Vec<(SystemTime, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with(&head)
+            && Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+        {
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            matched.push((modified, name.to_string(), path));
+        }
+    }
+    if matched.len() <= max_files {
+        return;
+    }
+    // Sort oldest first so we remove surplus older files while preserving newest `max_files`.
+    matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let remove_count = matched.len().saturating_sub(max_files);
+    for (_, _, path) in matched.into_iter().take(remove_count) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Converts a [`SystemTime`] into a UTC `"YYYY-MM-DD"` date tag using Howard Hinnant's
+/// civil-from-days algorithm (zero external date/time crate dependencies).
+pub fn utc_date_tag(now: SystemTime) -> String {
+    let secs = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = (secs / 86_400) as i64;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[inline]
+fn civil_from_days(days_since_unix_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_unix_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = y + i64::from(m <= 2);
+    (year, m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn utc_date_tag_handles_known_epochs() {
+        assert_eq!(utc_date_tag(UNIX_EPOCH), "1970-01-01");
+        // 2026-01-01T00:00:00Z = 1767225600
+        let ts = UNIX_EPOCH + Duration::from_hours(490896);
+        assert_eq!(utc_date_tag(ts), "2026-01-01");
+    }
+
+    #[test]
+    fn nonblocking_sink_writes_rotates_prunes_and_flushes() {
+        let dir = TempDir::new().unwrap();
+        let cfg = LogRotationConfig {
+            dir: dir.path().to_path_buf(),
+            file_prefix: "pawsh-test".to_string(),
+            max_file_bytes: 1024,
+            max_files: 3,
+            channel_capacity: 256,
+        };
+        let (sink, guard) = NonBlockingLogSink::new(cfg).unwrap();
+
+        let line = "INFO pawsh_core: rotating log test record payload 0123456789abcdef\n";
+        for _ in 0..80 {
+            assert!(sink.try_enqueue_bytes(line.as_bytes()));
+        }
+        guard.flush();
+
+        let snap = guard.stats().snapshot();
+        assert_eq!(snap.records_written, 80);
+        assert_eq!(snap.records_dropped, 0);
+        assert!(snap.rotations >= 2, "expected multiple rotations, got {snap:?}");
+
+        let files: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| {
+                n.starts_with("pawsh-test.")
+                    && Path::new(n)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+            })
+            .collect();
+        assert!(
+            files.len() <= 3,
+            "retention cap should keep <= 3 files, found {files:?}"
+        );
+        assert_ne!(files, [] as [String; 0]);
+
+        drop(guard);
+    }
+
+    #[test]
+    fn make_writer_integrates_with_tracing_and_counts_drops_when_saturated() {
+        let dir = TempDir::new().unwrap();
+        let cfg = LogRotationConfig {
+            dir: dir.path().to_path_buf(),
+            file_prefix: "pawsh-mw".to_string(),
+            max_file_bytes: 1024 * 1024,
+            max_files: 3,
+            channel_capacity: 64,
+        };
+        let (sink, guard) = NonBlockingLogSink::new(cfg).unwrap();
+
+        {
+            let mut w = sink.make_writer();
+            w.write_all(b"hello via make_writer\n").unwrap();
+        }
+        guard.flush();
+        assert_eq!(guard.stats().snapshot().records_written, 1);
+
+        // Saturate a disconnected channel to verify non-blocking drop accounting deterministically.
+        drop(guard);
+        assert!(!sink.try_enqueue_bytes(b"after shutdown\n"));
+        assert_eq!(sink.stats().snapshot().records_dropped, 1);
+    }
+
+    #[test]
+    fn log_level_parsing_and_plugin_logger_helpers() {
+        assert_eq!(LogLevel::parse("WARN"), Some(LogLevel::Warn));
+        assert_eq!(LogLevel::parse("debug"), Some(LogLevel::Debug));
+        assert_eq!(LogLevel::parse("unknown"), None);
+
+        let logger = PluginLogger::new("pawsh.demo");
+        assert_eq!(logger.plugin_id(), "pawsh.demo");
+        logger.debug("structured debug test");
+        pawsh_log_debug!(plugin = "pawsh.core", "macro test");
+    }
+}

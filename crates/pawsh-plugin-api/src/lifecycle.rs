@@ -2,8 +2,10 @@ use crate::commands::CommandSpec;
 use crate::events::{CliFlagSpec, HostAction, HostEvent};
 use crate::hooks::HookFlags;
 use crate::manifest::{PluginCapabilities, PluginManifest};
+use crate::services::ServiceRegistry;
 use crate::transport::{QuickConnectProvider, TransportProvider};
-use pawsh_core::PluginId;
+use pawsh_core::{PluginId, PluginLogger, TranslationBundle};
+use std::any::{Any, TypeId};
 use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
@@ -35,12 +37,14 @@ pub enum PluginError {
 
 pub type PluginResult<T> = Result<T, PluginError>;
 
-/// Context passed once during [`PawshPlugin::init`] for static metadata (CLI flags, SVG assets).
+/// Context passed once during [`PawshPlugin::init`] for static metadata (CLI flags, SVG assets,
+/// and static i18n translation bundles).
 pub struct PluginInitContext<'a> {
     pub plugin_id: PluginId,
     capabilities: PluginCapabilities,
     pub(crate) cli_flags: &'a mut Vec<CliFlagSpec>,
     pub(crate) svg_assets: &'a mut Vec<(&'static str, &'static [u8])>,
+    pub(crate) translations: &'a mut Vec<TranslationBundle>,
 }
 
 impl<'a> PluginInitContext<'a> {
@@ -49,12 +53,14 @@ impl<'a> PluginInitContext<'a> {
         capabilities: PluginCapabilities,
         cli_flags: &'a mut Vec<CliFlagSpec>,
         svg_assets: &'a mut Vec<(&'static str, &'static [u8])>,
+        translations: &'a mut Vec<TranslationBundle>,
     ) -> Self {
         Self {
             plugin_id,
             capabilities,
             cli_flags,
             svg_assets,
+            translations,
         }
     }
 
@@ -84,6 +90,19 @@ impl<'a> PluginInitContext<'a> {
     pub fn register_svg_asset(&mut self, asset_path: &'static str, svg_bytes: &'static [u8]) {
         self.svg_assets.push((asset_path, svg_bytes));
     }
+
+    /// Registers one or more static i18n [`TranslationBundle`]s owned by this plugin.
+    ///
+    /// Registered bundles are automatically removed when the plugin deactivates and restored
+    /// if the plugin is re-activated later.
+    pub fn register_translations(&mut self, bundles: &'static [TranslationBundle]) {
+        self.translations.extend_from_slice(bundles);
+    }
+
+    /// Returns a lightweight structured logger tagged with this plugin's ID.
+    pub fn logger(&self) -> PluginLogger {
+        PluginLogger::new(self.plugin_id.as_str().to_string())
+    }
 }
 
 /// Context passed during [`PawshPlugin::activate`] for capability-checked extension registration.
@@ -94,10 +113,13 @@ pub struct PluginActivateContext<'a> {
     capabilities: PluginCapabilities,
     config: Option<&'a toml::Value>,
     config_root: &'a Path,
+    services: &'a ServiceRegistry,
     pub(crate) transports: Vec<Arc<dyn TransportProvider>>,
     pub(crate) quick_connect: Vec<Arc<dyn QuickConnectProvider>>,
     pub(crate) commands: Vec<CommandSpec>,
     pub(crate) hooks: HookFlags,
+    pub(crate) registered_services: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
+    pub(crate) translations: Vec<TranslationBundle>,
 }
 
 impl<'a> PluginActivateContext<'a> {
@@ -106,16 +128,20 @@ impl<'a> PluginActivateContext<'a> {
         capabilities: PluginCapabilities,
         config: Option<&'a toml::Value>,
         config_root: &'a Path,
+        services: &'a ServiceRegistry,
     ) -> Self {
         Self {
             plugin_id,
             capabilities,
             config,
             config_root,
+            services,
             transports: Vec::new(),
             quick_connect: Vec::new(),
             commands: Vec::new(),
             hooks: HookFlags::empty(),
+            registered_services: Vec::new(),
+            translations: Vec::new(),
         }
     }
 
@@ -127,6 +153,40 @@ impl<'a> PluginActivateContext<'a> {
     /// Returns Pawsh's root configuration directory (e.g. `~/Library/Application Support/pawsh`).
     pub fn config_root(&self) -> &'a Path {
         self.config_root
+    }
+
+    /// Returns the shared cross-plugin [`ServiceRegistry`] for resolving Core or peer services.
+    pub fn services(&self) -> &'a ServiceRegistry {
+        self.services
+    }
+
+    /// Returns a lightweight structured logger tagged with this plugin's ID.
+    pub fn logger(&self) -> PluginLogger {
+        PluginLogger::new(self.plugin_id.as_str().to_string())
+    }
+
+    /// Publishes a typed `Arc<T>` runtime service (requires `PluginCapabilities::SERVICES`).
+    ///
+    /// Automatically purged from [`ServiceRegistry`] when this plugin deactivates.
+    pub fn register_service<T: Send + Sync + 'static>(
+        &mut self,
+        service: Arc<T>,
+    ) -> PluginResult<()> {
+        if !self.capabilities.contains(PluginCapabilities::SERVICES) {
+            return Err(PluginError::CapabilityDenied {
+                plugin_id: self.plugin_id.clone(),
+                capability: "SERVICES",
+            });
+        }
+        let any_arc: Arc<dyn Any + Send + Sync> = service;
+        self.registered_services
+            .push((TypeId::of::<T>(), any_arc));
+        Ok(())
+    }
+
+    /// Registers static i18n [`TranslationBundle`]s during activation (auto-purged on deactivate).
+    pub fn register_translations(&mut self, bundles: &'static [TranslationBundle]) {
+        self.translations.extend_from_slice(bundles);
     }
 
     /// Registers a [`TransportProvider`] (requires `PluginCapabilities::TRANSPORT`).

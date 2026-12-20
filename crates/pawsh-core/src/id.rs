@@ -65,6 +65,34 @@ impl fmt::Display for PaneId {
     }
 }
 
+/// Unique identifier for an open Pawsh top-level application window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WindowId(pub Uuid);
+
+impl WindowId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    #[inline]
+    pub fn as_u64(self) -> u64 {
+        uuid_to_u64(self.0)
+    }
+}
+
+impl Default for WindowId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for WindowId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Unique identifier for a workspace tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]

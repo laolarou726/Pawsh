@@ -51,6 +51,13 @@ bitflags! {
         const CLI_FLAGS        = 1 << 15;
         const NETWORK_IO       = 1 << 16;
         const FILESYSTEM_READ  = 1 << 17;
+        const TERMINAL_BAR_UI  = 1 << 18;
+        const PANE_OVERLAY_UI  = 1 << 19;
+        const WORKSPACE_VIEW   = 1 << 20;
+        const ROW_HIGHLIGHTER  = 1 << 21;
+        const ENV_ISOLATION    = 1 << 22;
+        const FILE_DROP        = 1 << 23;
+        const SERVICES         = 1 << 24;
     }
 }
 
@@ -76,6 +83,13 @@ impl PluginCapabilities {
             (PluginCapabilities::CLI_FLAGS, "CLI"),
             (PluginCapabilities::NETWORK_IO, "Network"),
             (PluginCapabilities::FILESYSTEM_READ, "Filesystem"),
+            (PluginCapabilities::TERMINAL_BAR_UI, "Terminal Bar"),
+            (PluginCapabilities::PANE_OVERLAY_UI, "Pane Overlay"),
+            (PluginCapabilities::WORKSPACE_VIEW, "Workspace View"),
+            (PluginCapabilities::ROW_HIGHLIGHTER, "Highlighter"),
+            (PluginCapabilities::ENV_ISOLATION, "Env Isolation"),
+            (PluginCapabilities::FILE_DROP, "File Drop"),
+            (PluginCapabilities::SERVICES, "Services"),
         ];
         TABLE
             .iter()

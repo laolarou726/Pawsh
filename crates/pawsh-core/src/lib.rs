@@ -1,12 +1,21 @@
 //! Shared zero-UI, zero-SSH domain types, compact damage-tracked terminal snapshots,
-//! core palette/surface descriptors, layout trees, and bounded async session transport traits.
+//! core palette/surface descriptors, layout trees, unified i18n, non-blocking rotating
+//! logging, custom row highlighting, environment isolation descriptors, and bounded async
+//! session transport traits.
 //!
 //! Layer 0 of the Pawsh workspace DAG: every other crate may depend on `pawsh-core`,
 //! and `pawsh-core` has zero compile-time coupling to GPUI, SSH, or any plugin crate.
 
+#[doc(hidden)]
+pub use tracing as __tracing;
+
 pub mod color;
+pub mod environment;
+pub mod highlight;
+pub mod i18n;
 pub mod id;
 pub mod layout;
+pub mod logging;
 pub mod palette;
 pub mod session;
 pub mod terminal;
@@ -17,19 +26,36 @@ pub use color::{
     format_hex_color, hsl_to_rgb, meets_wcag_aa, meets_wcag_aaa, parse_hex_color,
     relative_luminance, resolve_xterm_256, rgb_to_hsl, wcag_contrast_level,
 };
-pub use id::{PaneId, PluginId, SessionId, TabId};
+pub use environment::EnvironmentVisualStyle;
+pub use highlight::{HighlightSpan, HighlightStyle, RowHighlighter};
+pub use i18n::{
+    CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, I18nError, I18nRegistry, I18nSnapshot,
+    Locale, TranslationBundle, current_locale, global_i18n, global_i18n_arc, interpolate_template,
+    set_global_locale, t, t_args, t_static,
+};
+pub use id::{PaneId, PluginId, SessionId, TabId, WindowId};
 pub use layout::{LayoutNode, SplitDirection};
+pub use logging::{
+    DEFAULT_LOG_CHANNEL_CAPACITY, LOG_WRITER_BUF_CAPACITY, LogGuard, LogLevel, LogRotationConfig,
+    LogStats, LogStatsSnapshot, NonBlockingLogSink, NonBlockingLogWriter, PluginLogger,
+    utc_date_tag,
+};
 pub use palette::{
-    AnsiPalette, BackdropMode, SurfaceStyle, ThemeColorGroup, ThemeColorSlot, ThemeColors,
-    ThemePalette, ThemeTone, is_valid_theme_id, slugify_theme_id,
+    AnsiPalette, BackdropMode, DARK_ACCENT_LUMINANCE_FLOOR, LIGHT_ACCENT_LUMINANCE_CEILING,
+    SurfaceStyle, ThemeColorGroup, ThemeColorSlot, ThemeColors, ThemePalette, ThemeTone,
+    adapt_accent_for_tone, is_valid_theme_id, slugify_theme_id,
 };
 pub use session::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, LOCAL_TRANSPORT_ID, LocalShellConfig,
-    SessionControlEvent, SessionTarget, TransportControl, TransportPluginEvent, TransportStreams,
+    CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
+    DEFAULT_OUTPUT_CHANNEL_CAPACITY, LOCAL_TRANSPORT_ID, LocalShellConfig, NoticeLevel,
+    SessionControlEvent, SessionNotice, SessionTarget, TransportControl, TransportPluginEvent,
+    TransportStreams,
 };
 pub use terminal::{
-    CellExtra, CellFlags, CompactCell, CursorShape, CursorState, KeyCode, Modifiers, MouseButton,
-    MouseEventKind, PackedColor, RowFlags, SelectionPoint, TerminalCell, TerminalInputEvent,
-    TerminalModeFlags, TerminalRow, TerminalSelection, TerminalSize, TerminalSnapshot,
+    CellExtra, CellFlags, CommandBlock, CommandBlockId, CommandBlockState, CommandBlockVisualSpan,
+    CompactCell, CursorBlinkStyle, CursorShape, CursorState, KeyCode, Modifiers, MouseButton,
+    MouseEventKind, Osc133Marker, PackedColor, RowFlags, SelectionPoint, TerminalCell,
+    TerminalInputEvent, TerminalModeFlags, TerminalRow, TerminalSelection, TerminalSize,
+    TerminalSnapshot, empty_visible_blocks,
 };
 pub use transport::{SessionTransport, TransportError};

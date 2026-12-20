@@ -1,5 +1,5 @@
-use pawsh_core::CursorShape;
-use serde::{Deserialize, Serialize};
+use pawsh_core::{CursorBlinkStyle, CursorShape};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Cursor rendering style configured in [`TerminalSettings`].
 pub type CursorStyle = CursorShape;
@@ -7,23 +7,100 @@ pub type CursorStyle = CursorShape;
 /// Core terminal typography, cursor, scrollback, and emulation preferences.
 ///
 /// Always active in Core even when every plugin is disabled.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TerminalSettings {
     /// Primary font family (index `0` of [`Self::font_chain`]).
     pub font_family: String,
     /// Ordered secondary fallback fonts checked after [`Self::font_family`].
-    #[serde(default = "default_font_fallbacks")]
     pub font_fallbacks: Vec<String>,
     pub font_size: f32,
     pub line_height: f32,
     pub cursor_style: CursorStyle,
+    /// Legacy boolean blink toggle kept automatically synchronized with [`Self::cursor_blink_style`].
     pub cursor_blink: bool,
+    /// Configurable cursor animation curve (`solid`, `step_blink`, `smooth_fade`, `pulse`).
+    pub cursor_blink_style: CursorBlinkStyle,
+    /// Cursor blink half-period in milliseconds (`200..=1500`, default `530`).
+    pub cursor_blink_rate_ms: u32,
     pub scrollback_lines: usize,
     pub default_shell: Option<String>,
+    pub default_profile: Option<String>,
     pub copy_on_select: bool,
     pub visual_bell: bool,
     pub bold_as_bright: bool,
+}
+
+impl<'de> Deserialize<'de> for TerminalSettings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct RawTerminalSettings {
+            font_family: String,
+            #[serde(default = "default_font_fallbacks")]
+            font_fallbacks: Vec<String>,
+            font_size: f32,
+            line_height: f32,
+            cursor_style: CursorStyle,
+            cursor_blink: Option<bool>,
+            cursor_blink_style: Option<CursorBlinkStyle>,
+            cursor_blink_rate_ms: u32,
+            scrollback_lines: usize,
+            default_shell: Option<String>,
+            default_profile: Option<String>,
+            copy_on_select: bool,
+            visual_bell: bool,
+            bold_as_bright: bool,
+        }
+
+        impl Default for RawTerminalSettings {
+            fn default() -> Self {
+                let d = TerminalSettings::default();
+                Self {
+                    font_family: d.font_family,
+                    font_fallbacks: d.font_fallbacks,
+                    font_size: d.font_size,
+                    line_height: d.line_height,
+                    cursor_style: d.cursor_style,
+                    cursor_blink: None,
+                    cursor_blink_style: None,
+                    cursor_blink_rate_ms: d.cursor_blink_rate_ms,
+                    scrollback_lines: d.scrollback_lines,
+                    default_shell: d.default_shell,
+                    default_profile: d.default_profile,
+                    copy_on_select: d.copy_on_select,
+                    visual_bell: d.visual_bell,
+                    bold_as_bright: d.bold_as_bright,
+                }
+            }
+        }
+
+        let raw = RawTerminalSettings::deserialize(deserializer)?;
+        let (cursor_blink, cursor_blink_style) = match (raw.cursor_blink, raw.cursor_blink_style) {
+            (_, Some(style)) => (style.is_blinking(), style),
+            (Some(false), None) => (false, CursorBlinkStyle::Solid),
+            (Some(true) | None, None) => (true, CursorBlinkStyle::StepBlink),
+        };
+
+        Ok(Self {
+            font_family: raw.font_family,
+            font_fallbacks: raw.font_fallbacks,
+            font_size: raw.font_size,
+            line_height: raw.line_height,
+            cursor_style: raw.cursor_style,
+            cursor_blink,
+            cursor_blink_style,
+            cursor_blink_rate_ms: raw.cursor_blink_rate_ms.clamp(
+                TerminalSettings::MIN_CURSOR_BLINK_RATE_MS,
+                TerminalSettings::MAX_CURSOR_BLINK_RATE_MS,
+            ),
+            scrollback_lines: raw.scrollback_lines,
+            default_shell: raw.default_shell,
+            default_profile: raw.default_profile,
+            copy_on_select: raw.copy_on_select,
+            visual_bell: raw.visual_bell,
+            bold_as_bright: raw.bold_as_bright,
+        })
+    }
 }
 
 impl Default for TerminalSettings {
@@ -35,8 +112,11 @@ impl Default for TerminalSettings {
             line_height: Self::DEFAULT_LINE_HEIGHT,
             cursor_style: CursorStyle::Block,
             cursor_blink: true,
+            cursor_blink_style: CursorBlinkStyle::StepBlink,
+            cursor_blink_rate_ms: Self::DEFAULT_CURSOR_BLINK_RATE_MS,
             scrollback_lines: Self::DEFAULT_SCROLLBACK_LINES,
             default_shell: None,
+            default_profile: None,
             copy_on_select: false,
             visual_bell: true,
             bold_as_bright: true,
@@ -52,6 +132,10 @@ impl TerminalSettings {
     pub const MIN_LINE_HEIGHT: f32 = 1.00;
     pub const MAX_LINE_HEIGHT: f32 = 1.80;
     pub const DEFAULT_LINE_HEIGHT: f32 = 1.28;
+
+    pub const MIN_CURSOR_BLINK_RATE_MS: u32 = CursorBlinkStyle::MIN_PERIOD_MS;
+    pub const MAX_CURSOR_BLINK_RATE_MS: u32 = CursorBlinkStyle::MAX_PERIOD_MS;
+    pub const DEFAULT_CURSOR_BLINK_RATE_MS: u32 = CursorBlinkStyle::DEFAULT_PERIOD_MS;
 
     pub const MIN_SCROLLBACK_LINES: usize = 500;
     pub const MAX_SCROLLBACK_LINES: usize = 250_000;
@@ -194,6 +278,22 @@ impl TerminalSettings {
         self.font_fallbacks = default_font_fallbacks();
     }
 
+    /// Updates `cursor_blink` and keeps `cursor_blink_style` synchronized.
+    pub fn set_cursor_blink(&mut self, enabled: bool) {
+        self.cursor_blink = enabled;
+        if !enabled {
+            self.cursor_blink_style = CursorBlinkStyle::Solid;
+        } else if self.cursor_blink_style == CursorBlinkStyle::Solid {
+            self.cursor_blink_style = CursorBlinkStyle::StepBlink;
+        }
+    }
+
+    /// Updates `cursor_blink_style` and keeps legacy `cursor_blink` synchronized.
+    pub fn set_cursor_blink_style(&mut self, style: CursorBlinkStyle) {
+        self.cursor_blink_style = style;
+        self.cursor_blink = style.is_blinking();
+    }
+
     pub fn clamped(&self) -> Self {
         let chain = self.font_chain();
         let mut chain_iter = chain.into_iter();
@@ -205,6 +305,19 @@ impl TerminalSettings {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        let default_profile = self
+            .default_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let (cursor_blink, cursor_blink_style) =
+            if !self.cursor_blink || self.cursor_blink_style == CursorBlinkStyle::Solid {
+                (false, CursorBlinkStyle::Solid)
+            } else {
+                (true, self.cursor_blink_style)
+            };
 
         Self {
             font_family,
@@ -222,11 +335,16 @@ impl TerminalSettings {
                 Self::MAX_LINE_HEIGHT,
             ),
             cursor_style: self.cursor_style,
-            cursor_blink: self.cursor_blink,
+            cursor_blink,
+            cursor_blink_style,
+            cursor_blink_rate_ms: self
+                .cursor_blink_rate_ms
+                .clamp(Self::MIN_CURSOR_BLINK_RATE_MS, Self::MAX_CURSOR_BLINK_RATE_MS),
             scrollback_lines: self
                 .scrollback_lines
                 .clamp(Self::MIN_SCROLLBACK_LINES, Self::MAX_SCROLLBACK_LINES),
             default_shell,
+            default_profile,
             copy_on_select: self.copy_on_select,
             visual_bell: self.visual_bell,
             bold_as_bright: self.bold_as_bright,
@@ -331,5 +449,66 @@ mod tests {
         assert!(settings.remove_font_at(0));
         assert!(settings.remove_font_at(0));
         assert!(!settings.remove_font_at(0)); // protects last remaining font
+    }
+
+    #[test]
+    fn cursor_blink_style_serde_preserves_legacy_configs_and_clamps_rate() {
+        // Legacy config with only `cursor_blink = false` maps cleanly to Solid
+        let legacy_off: TerminalSettings = toml::from_str("cursor_blink = false\n").unwrap();
+        assert!(!legacy_off.cursor_blink);
+        assert_eq!(legacy_off.cursor_blink_style, CursorBlinkStyle::Solid);
+        assert_eq!(legacy_off.cursor_blink_rate_ms, 530);
+
+        // Explicit new `cursor_blink_style = "smooth_fade"` syncs `cursor_blink = true`
+        let fade: TerminalSettings = toml::from_str(
+            r#"
+cursor_blink = false
+cursor_blink_style = "smooth_fade"
+cursor_blink_rate_ms = 50
+"#,
+        )
+        .unwrap();
+        assert!(fade.cursor_blink);
+        assert_eq!(fade.cursor_blink_style, CursorBlinkStyle::SmoothFade);
+        assert_eq!(fade.cursor_blink_rate_ms, TerminalSettings::MIN_CURSOR_BLINK_RATE_MS);
+
+        // Explicit Solid syncs `cursor_blink = false`
+        let solid: TerminalSettings = toml::from_str(
+            r#"
+cursor_blink = true
+cursor_blink_style = "solid"
+cursor_blink_rate_ms = 9999
+"#,
+        )
+        .unwrap();
+        assert!(!solid.cursor_blink);
+        assert_eq!(solid.cursor_blink_style, CursorBlinkStyle::Solid);
+        assert_eq!(solid.cursor_blink_rate_ms, TerminalSettings::MAX_CURSOR_BLINK_RATE_MS);
+    }
+
+    #[test]
+    fn default_profile_roundtrips_and_defaults_none_for_legacy_configs() {
+        let legacy: TerminalSettings = toml::from_str("font_size = 14.0\n").unwrap();
+        assert_eq!(legacy.default_profile, None);
+
+        let settings = TerminalSettings {
+            default_profile: Some("  {61c54bbd-c2c6-5271-96e7-009a87ff44bf}  ".to_string()),
+            ..Default::default()
+        };
+        let clamped = settings.clamped();
+        assert_eq!(
+            clamped.default_profile.as_deref(),
+            Some("{61c54bbd-c2c6-5271-96e7-009a87ff44bf}")
+        );
+
+        let serialized = toml::to_string(&clamped).unwrap();
+        let reloaded: TerminalSettings = toml::from_str(&serialized).unwrap();
+        assert_eq!(reloaded.default_profile, clamped.default_profile);
+
+        let blank = TerminalSettings {
+            default_profile: Some("   ".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(blank.clamped().default_profile, None);
     }
 }

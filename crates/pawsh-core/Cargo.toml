@@ -7,11 +7,27 @@ authors.workspace = true
 description = "Zero-UI, zero-SSH shared domain types, compact damage-tracked terminal snapshot model, palette/surface primitives, layout tree, and bounded async session transport traits for Pawsh"
 
 [dependencies]
+arc-swap.workspace = true
 async-trait.workspace = true
 bitflags.workspace = true
 bytes.workspace = true
+parking_lot.workspace = true
+rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+tempfile = "3"
+
+[[bench]]
+name = "core_perf_bench"
+harness = false
+
+[lints]
+workspace = true

@@ -134,7 +134,7 @@ impl ConfigStore {
     }
 
     /// Exposes atomic file writes for plugin stores (e.g. `themes/*.toml`).
-    pub fn atomic_write_file(&self, target: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
+    pub fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
         atomic_write(target, bytes)
     }
 }
@@ -285,7 +285,7 @@ scrollback_lines = 10
                 .plugins
                 .raw_settings("pawsh.ssh")
                 .and_then(|v| v.get("sidebar_open"))
-                .and_then(|v| v.as_bool()),
+                .and_then(toml::Value::as_bool),
             Some(false)
         );
     }
@@ -307,7 +307,7 @@ font_size = 13.5
 
         let mut loaded = store.load_config().unwrap();
         assert_eq!(loaded.terminal.font_family, "SF Mono");
-        assert!(!loaded.terminal.font_fallbacks.is_empty());
+        assert_ne!(loaded.terminal.font_fallbacks, [] as [String; 0]);
 
         loaded.terminal.set_font_chain(vec![
             "Symbols Nerd Font Mono".to_string(),

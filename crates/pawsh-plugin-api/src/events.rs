@@ -1,11 +1,13 @@
 use crate::commands::CommandId;
 use pawsh_core::{
-    ConnectionState, PaneId, PluginId, SessionId, SessionTarget, SplitDirection, TabId,
-    TerminalSize, TransportControl, TransportPluginEvent,
+    CommandBlockId, ConnectionState, Locale, LogLevel, Osc133Marker, PaneId, PluginId, RgbColor,
+    SessionId, SessionTarget, SplitDirection, TabId, TerminalSize, ThemeTone, TransportControl,
+    TransportPluginEvent,
 };
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::fmt;
+use std::path::PathBuf;
 
 /// Stable identifier for a plugin-contributed modal or popover overlay.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -53,6 +55,15 @@ pub enum TitlebarSlot {
 pub enum StatusAlign {
     Left,
     Right,
+}
+
+/// Dock position for workspace accessory bars above or below the terminal viewport
+/// (e.g. `pawsh.telemetry`, `pawsh.broadcast`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalBarDock {
+    Top,
+    Bottom,
 }
 
 /// Descriptor for a plugin-contributed tab inside Core's Preferences drawer.
@@ -108,6 +119,41 @@ pub enum HostEvent {
     PluginDisabled(PluginId),
     AppearanceChanged,
     TerminalConfigChanged,
+    LocaleChanged(Locale),
+    SystemAppearanceChanged {
+        tone: ThemeTone,
+    },
+    SystemAccentChanged {
+        accent: Option<RgbColor>,
+    },
+    CwdChanged {
+        session_id: SessionId,
+        cwd: String,
+    },
+    CommandBlockUpdated {
+        session_id: SessionId,
+        block_id: CommandBlockId,
+        marker: Osc133Marker,
+    },
+    ExternalFilesHover {
+        pane_id: PaneId,
+        session_id: SessionId,
+        hovering: bool,
+        count: usize,
+    },
+    ExternalFilesDropped {
+        pane_id: PaneId,
+        session_id: SessionId,
+        paths: Vec<PathBuf>,
+    },
+    SystemWake,
+    NetworkChanged {
+        online: bool,
+    },
+    TerminalInputActivity {
+        session_id: SessionId,
+        pane_id: PaneId,
+    },
     CliFlag {
         flag: String,
         value: Option<String>,
@@ -177,9 +223,59 @@ pub enum HostAction {
         plugin_id: PluginId,
         config: toml::Value,
     },
+    SetLocale(Locale),
+    SetLogLevel(LogLevel),
+    OpenLogsDirectory,
     NotifyAppearanceChanged,
     RefreshWindowSurface,
+    RefreshHighlighter,
+    RefreshEnvironment,
     NotifyPluginUi,
+
+    // --- Direct Session Input, Broadcast & Command Blocks ---
+    SendSessionInput {
+        session_id: SessionId,
+        bytes: Vec<u8>,
+    },
+    SendBroadcastInput {
+        session_ids: Vec<SessionId>,
+        bytes: Vec<u8>,
+    },
+    ToggleCommandBlock {
+        session_id: SessionId,
+        block_id: CommandBlockId,
+    },
+    CopyCommandBlock {
+        session_id: SessionId,
+        block_id: CommandBlockId,
+        copy_output: bool,
+    },
+    ExternalFilesDropped {
+        pane_id: PaneId,
+        session_id: SessionId,
+        paths: Vec<PathBuf>,
+    },
+
+    // --- Multi-Window & Plugin Workspace Views (Tunnels / SFTP) ---
+    OpenNewWindow,
+    OpenPluginTab {
+        plugin_id: PluginId,
+        view_id: String,
+        title: String,
+        icon_path: Option<String>,
+        bound_session: Option<SessionId>,
+    },
+    OpenPluginWindow {
+        plugin_id: PluginId,
+        view_id: String,
+        title: String,
+        bound_session: Option<SessionId>,
+        width: f32,
+        height: f32,
+    },
+    ClosePluginTab {
+        tab_id: TabId,
+    },
 
     // --- Utilities & Window Controls ---
     ResetFontZoom,
@@ -265,9 +361,86 @@ impl fmt::Debug for HostAction {
                 .debug_struct("SavePluginConfig")
                 .field("plugin_id", plugin_id)
                 .finish(),
+            Self::SetLocale(loc) => f.debug_tuple("SetLocale").field(loc).finish(),
+            Self::SetLogLevel(lvl) => f.debug_tuple("SetLogLevel").field(lvl).finish(),
+            Self::OpenLogsDirectory => f.write_str("OpenLogsDirectory"),
             Self::NotifyAppearanceChanged => f.write_str("NotifyAppearanceChanged"),
             Self::RefreshWindowSurface => f.write_str("RefreshWindowSurface"),
+            Self::RefreshHighlighter => f.write_str("RefreshHighlighter"),
+            Self::RefreshEnvironment => f.write_str("RefreshEnvironment"),
             Self::NotifyPluginUi => f.write_str("NotifyPluginUi"),
+            Self::SendSessionInput { session_id, bytes } => f
+                .debug_struct("SendSessionInput")
+                .field("session_id", session_id)
+                .field("bytes_len", &bytes.len())
+                .finish(),
+            Self::SendBroadcastInput { session_ids, bytes } => f
+                .debug_struct("SendBroadcastInput")
+                .field("targets", &session_ids.len())
+                .field("bytes_len", &bytes.len())
+                .finish(),
+            Self::ToggleCommandBlock {
+                session_id,
+                block_id,
+            } => f
+                .debug_struct("ToggleCommandBlock")
+                .field("session_id", session_id)
+                .field("block_id", block_id)
+                .finish(),
+            Self::CopyCommandBlock {
+                session_id,
+                block_id,
+                copy_output,
+            } => f
+                .debug_struct("CopyCommandBlock")
+                .field("session_id", session_id)
+                .field("block_id", block_id)
+                .field("copy_output", copy_output)
+                .finish(),
+            Self::ExternalFilesDropped {
+                pane_id,
+                session_id,
+                paths,
+            } => f
+                .debug_struct("ExternalFilesDropped")
+                .field("pane_id", pane_id)
+                .field("session_id", session_id)
+                .field("paths_len", &paths.len())
+                .finish(),
+            Self::OpenNewWindow => f.write_str("OpenNewWindow"),
+            Self::OpenPluginTab {
+                plugin_id,
+                view_id,
+                title,
+                bound_session,
+                ..
+            } => f
+                .debug_struct("OpenPluginTab")
+                .field("plugin_id", plugin_id)
+                .field("view_id", view_id)
+                .field("title", title)
+                .field("bound_session", bound_session)
+                .finish(),
+            Self::OpenPluginWindow {
+                plugin_id,
+                view_id,
+                title,
+                bound_session,
+                width,
+                height,
+            } => f
+                .debug_struct("OpenPluginWindow")
+                .field("plugin_id", plugin_id)
+                .field("view_id", view_id)
+                .field("title", title)
+                .field("bound_session", bound_session)
+                .field("width", width)
+                .field("height", height)
+                .finish(),
+            Self::ClosePluginTab { tab_id } => f
+                .debug_struct("ClosePluginTab")
+                .field("tab_id", tab_id)
+                .finish(),
             Self::ResetFontZoom => f.write_str("ResetFontZoom"),
             Self::InvokeCommand(id) => f.debug_tuple("InvokeCommand").field(id).finish(),
             Self::WriteClipboard(_) => f.write_str("WriteClipboard(..)"),

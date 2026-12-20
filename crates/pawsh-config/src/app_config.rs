@@ -1,15 +1,22 @@
+use crate::logging::LogConfig;
 use crate::plugins::PluginsConfig;
 use crate::terminal::TerminalSettings;
+use crate::ui::UiSettings;
 use serde::{Deserialize, Serialize};
 
 /// Top-level persisted Pawsh configuration (`config.toml`).
 ///
-/// Core owns ONLY `[terminal]` and `[plugins]`; all non-core feature settings (SSH hosts,
-/// active theme, acrylic backdrop, status bar visibility) live inside `[plugins.settings.*]`.
+/// Core owns `[terminal]`, `[ui]`, `[logging]`, and `[plugins]`; all non-core feature
+/// settings (SSH hosts, active theme, acrylic backdrop, status bar visibility, etc.)
+/// live inside `[plugins.settings.*]`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub terminal: TerminalSettings,
+    #[serde(default)]
+    pub ui: UiSettings,
+    #[serde(default)]
+    pub logging: LogConfig,
     pub plugins: PluginsConfig,
 }
 
@@ -18,6 +25,8 @@ impl AppConfig {
     pub fn clamped(&self) -> Self {
         Self {
             terminal: self.terminal.clamped(),
+            ui: self.ui.clone(),
+            logging: self.logging.clamped(),
             plugins: self.plugins.clone(),
         }
     }
@@ -177,14 +186,14 @@ active_theme = "dracula"
             cfg.plugins
                 .raw_settings("pawsh.status_bar")
                 .and_then(|v| v.get("visible"))
-                .and_then(|v| v.as_bool()),
+                .and_then(toml::Value::as_bool),
             Some(false)
         );
         assert_eq!(
             cfg.plugins
                 .raw_settings("pawsh.ssh")
                 .and_then(|v| v.get("sidebar_open"))
-                .and_then(|v| v.as_bool()),
+                .and_then(toml::Value::as_bool),
             Some(false)
         );
         assert_eq!(

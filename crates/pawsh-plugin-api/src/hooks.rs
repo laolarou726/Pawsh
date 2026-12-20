@@ -15,9 +15,16 @@ bitflags! {
         const ON_TRANSPORT_INTERACTION = 1 << 6;
         const ON_ACTIVE_TAB_CHANGED    = 1 << 7;
         const ON_ACTIVE_PANE_CHANGED   = 1 << 8;
-        const ON_APPEARANCE_CHANGED    = 1 << 9;
-        const ON_TERMINAL_CONFIG       = 1 << 10;
-        const ON_OUTPUT_BURST          = 1 << 11;
+        const ON_APPEARANCE_CHANGED        = 1 << 9;
+        const ON_TERMINAL_CONFIG           = 1 << 10;
+        const ON_OUTPUT_BURST              = 1 << 11;
+        const ON_LOCALE_CHANGED            = 1 << 12;
+        const ON_SYSTEM_APPEARANCE_CHANGED = 1 << 13;
+        const ON_COMMAND_BLOCK             = 1 << 14;
+        const ON_FILE_DROP                 = 1 << 15;
+        const ON_SYSTEM_POWER_NET          = 1 << 16;
+        const ON_INTELLISENSE              = 1 << 17;
+        const ON_CWD_CHANGED               = 1 << 18;
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::id::SessionId;
+use crate::terminal::{CommandBlockId, Osc133Marker};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -13,6 +14,15 @@ pub const LOCAL_TRANSPORT_ID: &str = "local";
 
 /// Default bounded output channel capacity (`64` chunks × up to `64 KiB` ≈ `4 MiB` max in flight).
 pub const DEFAULT_OUTPUT_CHANNEL_CAPACITY: usize = 64;
+
+/// Standard [`TransportControl::kind`] broadcast to transports when the OS wakes from sleep/hibernation.
+pub const CONTROL_SYSTEM_WAKE: &str = "core.system_wake";
+
+/// Standard [`TransportControl::kind`] broadcast to transports when OS network connectivity changes.
+pub const CONTROL_NETWORK_CHANGED: &str = "core.network_changed";
+
+/// Standard [`TransportControl::kind`] requesting a transport perform an in-place silent reconnect.
+pub const CONTROL_SILENT_RECONNECT: &str = "core.silent_reconnect";
 
 /// Configuration for spawning a local PTY shell session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +57,9 @@ pub struct SessionTarget {
     /// Optional semantic/hex color tag hint.
     #[serde(default)]
     pub color_tag: Option<String>,
+    /// Optional environment isolation tag (e.g. `"prod"`, `"staging"`, `"dev"`, `"sandbox"`).
+    #[serde(default)]
+    pub env_tag: Option<String>,
     /// Scheme-specific structured configuration payload decoded by the owning transport provider.
     #[serde(default)]
     pub payload: serde_json::Value,
@@ -54,7 +67,7 @@ pub struct SessionTarget {
 
 impl SessionTarget {
     /// Constructs a local shell [`SessionTarget`] from [`LocalShellConfig`].
-    pub fn local(cfg: LocalShellConfig) -> Self {
+    pub fn local(cfg: &LocalShellConfig) -> Self {
         let label = cfg
             .program
             .as_deref()
@@ -63,20 +76,21 @@ impl SessionTarget {
             .filter(|s| !s.is_empty())
             .unwrap_or("Local Shell")
             .to_string();
-        let payload = serde_json::to_value(&cfg).unwrap_or(serde_json::Value::Null);
+        let payload = serde_json::to_value(cfg).unwrap_or(serde_json::Value::Null);
         Self {
             transport_id: LOCAL_TRANSPORT_ID.to_string(),
             label,
             subtitle: Some("Local Shell".to_string()),
             icon_path: Some("icons/terminal.svg".to_string()),
             color_tag: None,
+            env_tag: None,
             payload,
         }
     }
 
     /// Constructs a default local shell [`SessionTarget`].
     pub fn local_default() -> Self {
-        Self::local(LocalShellConfig::default())
+        Self::local(&LocalShellConfig::default())
     }
 
     /// Constructs a plugin-defined [`SessionTarget`] with a typed serializable payload.
@@ -91,8 +105,16 @@ impl SessionTarget {
             subtitle: None,
             icon_path: None,
             color_tag: None,
+            env_tag: None,
             payload: serde_json::to_value(payload)?,
         })
+    }
+
+    /// Attaches an environment isolation tag (e.g. `"prod"`, `"staging"`, `"dev"`).
+    pub fn with_env_tag(mut self, tag: impl Into<String>) -> Self {
+        let trimmed = tag.into().trim().to_string();
+        self.env_tag = (!trimmed.is_empty()).then_some(trimmed);
+        self
     }
 
     #[inline]
@@ -209,6 +231,52 @@ impl fmt::Debug for TransportPluginEvent {
     }
 }
 
+/// Semantic severity level for non-blocking session notices (e.g. silent reconnect hints).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    #[default]
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// Subtle, non-blocking notification emitted by a transport or worker (e.g. seamless reconnect).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionNotice {
+    pub level: NoticeLevel,
+    pub message: String,
+    /// Suggested auto-dismiss duration in milliseconds (`0` = sticky until next state change).
+    pub transient_ms: u32,
+}
+
+impl SessionNotice {
+    pub fn info(message: impl Into<String>, transient_ms: u32) -> Self {
+        Self {
+            level: NoticeLevel::Info,
+            message: message.into(),
+            transient_ms,
+        }
+    }
+
+    pub fn success(message: impl Into<String>, transient_ms: u32) -> Self {
+        Self {
+            level: NoticeLevel::Success,
+            message: message.into(),
+            transient_ms,
+        }
+    }
+
+    pub fn warning(message: impl Into<String>, transient_ms: u32) -> Self {
+        Self {
+            level: NoticeLevel::Warning,
+            message: message.into(),
+            transient_ms,
+        }
+    }
+}
+
 /// Low-frequency control events separated from the high-bandwidth PTY/SSH output stream
 /// so interactive prompts, state changes, and exit signals are never delayed behind output floods.
 #[derive(Clone, Debug)]
@@ -217,8 +285,17 @@ pub enum SessionControlEvent {
     StateChanged(ConnectionState),
     /// Window/tab title update from the transport.
     TitleChanged(String),
+    /// Working directory update reported via OSC 7.
+    CwdChanged(String),
+    /// Semantic command block transition reported via OSC 133 A/B/C/D.
+    CommandBlockChanged {
+        block_id: CommandBlockId,
+        marker: Osc133Marker,
+    },
     /// Terminal bell notification (BEL / 0x07).
     Bell,
+    /// Subtle non-blocking UI notice (e.g. silent reconnect status).
+    Notice(SessionNotice),
     /// Plugin-defined transport interaction or notification.
     PluginEvent(TransportPluginEvent),
     /// Remote or local process terminated cleanly with an optional exit status.
@@ -249,7 +326,7 @@ mod tests {
             working_dir: Some(PathBuf::from("/tmp")),
             env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
         };
-        let target = SessionTarget::local(cfg.clone());
+        let target = SessionTarget::local(&cfg);
         assert!(target.is_local());
         assert_eq!(target.display_label(), "zsh");
         assert_eq!(target.as_local_config(), Some(cfg));

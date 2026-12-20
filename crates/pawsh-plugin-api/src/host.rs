@@ -6,9 +6,10 @@ use crate::lifecycle::{
     PluginResult,
 };
 use crate::manifest::{PluginDescriptor, PluginManifest, PluginState};
+use crate::services::ServiceRegistry;
 use crate::transport::{QuickConnectProvider, TransportProvider};
 use pawsh_config::PluginsConfig;
-use pawsh_core::PluginId;
+use pawsh_core::{I18nRegistry, Locale, PluginId, TranslationBundle};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -20,12 +21,14 @@ struct PluginSlot {
     state: PluginState,
     fault_reason: Option<String>,
     hooks: HookFlags,
+    init_translations: Vec<TranslationBundle>,
 }
 
 /// Fault-isolated, capability-enforcing host managing all domain plugins and active registries.
 ///
 /// Guarantees **zero runtime overhead** for disabled plugins: deactivating a plugin purges 100%
-/// of its transports, quick-connect providers, commands, keybindings, and hook bits.
+/// of its transports, quick-connect providers, commands, keybindings, services, translations,
+/// and hook bits.
 pub struct PluginHost {
     slots: Vec<PluginSlot>,
     index_by_id: HashMap<PluginId, usize>,
@@ -36,6 +39,8 @@ pub struct PluginHost {
     hook_mask: ActiveHookMask,
     cli_flags: Vec<CliFlagSpec>,
     svg_assets: Vec<(&'static str, &'static [u8])>,
+    i18n: Arc<I18nRegistry>,
+    services: Arc<ServiceRegistry>,
 }
 
 impl Default for PluginHost {
@@ -45,7 +50,19 @@ impl Default for PluginHost {
 }
 
 impl PluginHost {
+    /// Creates a new isolated `PluginHost` with its own [`I18nRegistry`] (populated with Core
+    /// bundles) and [`ServiceRegistry`].
     pub fn new() -> Self {
+        Self::with_i18n(Arc::new(I18nRegistry::with_core_bundles(Locale::En)))
+    }
+
+    /// Creates a `PluginHost` sharing the process-wide [`pawsh_core::global_i18n`] registry.
+    pub fn with_global_i18n() -> Self {
+        Self::with_i18n(pawsh_core::global_i18n_arc())
+    }
+
+    /// Creates a `PluginHost` sharing an existing [`I18nRegistry`] (e.g. `pawsh_core::global_i18n_arc()`).
+    pub fn with_i18n(i18n: Arc<I18nRegistry>) -> Self {
         Self {
             slots: Vec::new(),
             index_by_id: HashMap::new(),
@@ -56,6 +73,8 @@ impl PluginHost {
             hook_mask: ActiveHookMask::new(),
             cli_flags: Vec::new(),
             svg_assets: Vec::new(),
+            i18n,
+            services: Arc::new(ServiceRegistry::new()),
         }
     }
 
@@ -67,21 +86,30 @@ impl PluginHost {
             return Err(PluginError::AlreadyRegistered(id));
         }
 
+        let mut init_translations = Vec::new();
         let mut init_ctx = PluginInitContext::new(
             id.clone(),
             manifest.capabilities,
             &mut self.cli_flags,
             &mut self.svg_assets,
+            &mut init_translations,
         );
         let init_outcome = catch_unwind(AssertUnwindSafe(|| plugin.init(&mut init_ctx)));
 
         let (state, fault_reason) = match init_outcome {
-            Ok(Ok(())) => (PluginState::Inactive, None),
+            Ok(Ok(())) => {
+                if !init_translations.is_empty() {
+                    self.i18n.register_bundles(&id, &init_translations);
+                }
+                (PluginState::Inactive, None)
+            }
             Ok(Err(err)) => {
+                init_translations.clear();
                 tracing::error!(plugin = %id, %err, "plugin init failed");
                 (PluginState::Faulted, Some(err.to_string()))
             }
             Err(_) => {
+                init_translations.clear();
                 tracing::error!(plugin = %id, "plugin panicked during init");
                 (
                     PluginState::Faulted,
@@ -98,6 +126,7 @@ impl PluginHost {
             state,
             fault_reason,
             hooks: HookFlags::empty(),
+            init_translations,
         });
         Ok(id)
     }
@@ -136,7 +165,13 @@ impl PluginHost {
 
         let capabilities = self.slots[idx].manifest.capabilities;
         let raw_cfg = config.raw_settings(id.as_str());
-        let mut act_ctx = PluginActivateContext::new(id.clone(), capabilities, raw_cfg, config_root);
+        let mut act_ctx = PluginActivateContext::new(
+            id.clone(),
+            capabilities,
+            raw_cfg,
+            config_root,
+            &self.services,
+        );
 
         let result = catch_unwind(AssertUnwindSafe(|| {
             self.slots[idx].plugin.activate(&mut act_ctx)
@@ -153,6 +188,20 @@ impl PluginHost {
                 }
                 for cmd in act_ctx.commands {
                     self.commands.register(cmd);
+                }
+                for (type_id, service) in act_ctx.registered_services {
+                    self.services.register_raw(type_id, id.clone(), service);
+                }
+                if !self.slots[idx].init_translations.is_empty() || !act_ctx.translations.is_empty()
+                {
+                    self.i18n.unregister_owner(id);
+                    if !self.slots[idx].init_translations.is_empty() {
+                        self.i18n
+                            .register_bundles(id, &self.slots[idx].init_translations);
+                    }
+                    if !act_ctx.translations.is_empty() {
+                        self.i18n.register_bundles(id, &act_ctx.translations);
+                    }
                 }
                 self.slots[idx].hooks = act_ctx.hooks;
                 self.slots[idx].state = PluginState::Active;
@@ -349,10 +398,22 @@ impl PluginHost {
         &self.svg_assets
     }
 
+    /// Returns the shared lock-free [`I18nRegistry`] backing Core and all registered plugins.
+    pub fn i18n(&self) -> &Arc<I18nRegistry> {
+        &self.i18n
+    }
+
+    /// Returns the shared cross-plugin [`ServiceRegistry`] managed by this host.
+    pub fn services(&self) -> &Arc<ServiceRegistry> {
+        &self.services
+    }
+
     fn purge_plugin_contributions(&mut self, id: &PluginId) {
         self.transports.retain(|_, (owner, _)| owner != id);
         self.quick_connect.retain(|(owner, _)| owner != id);
         self.commands.unregister_plugin(id);
+        self.services.unregister_owner(id);
+        self.i18n.unregister_owner(id);
         self.rebuild_caches();
     }
 
@@ -425,6 +486,19 @@ fn event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
         HostEvent::ActivePaneChanged(_) => Some(HookFlags::ON_ACTIVE_PANE_CHANGED),
         HostEvent::AppearanceChanged => Some(HookFlags::ON_APPEARANCE_CHANGED),
         HostEvent::TerminalConfigChanged => Some(HookFlags::ON_TERMINAL_CONFIG),
+        HostEvent::LocaleChanged(_) => Some(HookFlags::ON_LOCALE_CHANGED),
+        HostEvent::SystemAppearanceChanged { .. } | HostEvent::SystemAccentChanged { .. } => {
+            Some(HookFlags::ON_SYSTEM_APPEARANCE_CHANGED)
+        }
+        HostEvent::CwdChanged { .. } => Some(HookFlags::ON_CWD_CHANGED),
+        HostEvent::CommandBlockUpdated { .. } => Some(HookFlags::ON_COMMAND_BLOCK),
+        HostEvent::ExternalFilesHover { .. } | HostEvent::ExternalFilesDropped { .. } => {
+            Some(HookFlags::ON_FILE_DROP)
+        }
+        HostEvent::SystemWake | HostEvent::NetworkChanged { .. } => {
+            Some(HookFlags::ON_SYSTEM_POWER_NET)
+        }
+        HostEvent::TerminalInputActivity { .. } => Some(HookFlags::ON_INTELLISENSE),
         HostEvent::PluginEnabled(_) | HostEvent::PluginDisabled(_) | HostEvent::CliFlag { .. } => {
             None
         }
@@ -460,9 +534,7 @@ mod tests {
         }
 
         fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
-            if self.panic_on_activate {
-                panic!("boom");
-            }
+            assert!(!self.panic_on_activate, "boom");
             ctx.register_command(
                 CommandSpec::new("demo.ping", self.id, "Ping")
                     .with_keybinding(KeybindingSpec::new("cmd-p", "ctrl-shift-p")),
@@ -529,5 +601,206 @@ mod tests {
         ));
         assert_eq!(host.state_of(&panic_id), Some(PluginState::Faulted));
         assert!(host.hook_mask().is_empty());
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct SampleService(u32);
+
+    const SERVICE_BUNDLES: &[TranslationBundle] = &[
+        TranslationBundle::new("sample", Locale::En, &[("title", "Sample Panel")]),
+        TranslationBundle::new("sample", Locale::ZhCn, &[("title", "示例面板")]),
+    ];
+
+    struct ServiceAndI18nPlugin {
+        id: &'static str,
+        caps: PluginCapabilities,
+        seen_events: Arc<parking_lot::Mutex<Vec<String>>>,
+    }
+
+    impl PawshPlugin for ServiceAndI18nPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: PluginId::from(self.id),
+                name: "Service & i18n",
+                version: "0.1.0",
+                description: "Tests services, translations, logger, and new hooks",
+                author: "Pawsh",
+                category: PluginCategory::Utility,
+                capabilities: self.caps,
+                optional_dependencies: &[],
+                enabled_by_default: true,
+            }
+        }
+
+        fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+            ctx.register_translations(SERVICE_BUNDLES);
+            assert_eq!(ctx.logger().plugin_id(), self.id);
+            Ok(())
+        }
+
+        fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+            assert_eq!(ctx.logger().plugin_id(), self.id);
+            ctx.register_service(Arc::new(SampleService(42)))?;
+            assert!(ctx.services().get::<String>().is_some());
+            if self.caps.contains(PluginCapabilities::SESSION_HOOKS) {
+                ctx.subscribe_hooks(
+                    HookFlags::ON_LOCALE_CHANGED
+                        | HookFlags::ON_SYSTEM_POWER_NET
+                        | HookFlags::ON_CWD_CHANGED,
+                )?;
+            }
+            Ok(())
+        }
+
+        fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+            match event {
+                HostEvent::LocaleChanged(loc) => {
+                    self.seen_events.lock().push(format!("locale:{loc}"));
+                }
+                HostEvent::SystemWake => {
+                    self.seen_events.lock().push("wake".to_string());
+                }
+                HostEvent::CwdChanged { cwd, .. } => {
+                    self.seen_events.lock().push(format!("cwd:{cwd}"));
+                }
+                _ => {}
+            }
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn services_and_translations_auto_purge_on_deactivate_and_restore_on_reactivate() {
+        let mut host = PluginHost::new();
+        host.services().register_core(Arc::new("core".to_string()));
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let id = host
+            .register(Box::new(ServiceAndI18nPlugin {
+                id: "test.service_i18n",
+                caps: PluginCapabilities::SERVICES | PluginCapabilities::SESSION_HOOKS,
+                seen_events: Arc::clone(&seen),
+            }))
+            .unwrap();
+
+        // init_translations registered right after init
+        assert_eq!(host.i18n().t("sample.title"), "Sample Panel");
+
+        let cfg = PluginsConfig::default();
+        host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp"))
+            .unwrap();
+        assert_eq!(host.services().get::<SampleService>().unwrap().0, 42);
+        host.i18n().set_locale(Locale::ZhCn);
+        assert_eq!(host.i18n().t("sample.title"), "示例面板");
+
+        // Dispatch subscribed & unsubscribed new HostEvents
+        host.dispatch_host_event(&HostEvent::LocaleChanged(Locale::ZhCn));
+        host.dispatch_host_event(&HostEvent::SystemWake);
+        host.dispatch_host_event(&HostEvent::CwdChanged {
+            session_id: pawsh_core::SessionId::new(),
+            cwd: "/srv/prod".to_string(),
+        });
+        host.dispatch_host_event(&HostEvent::SystemAppearanceChanged {
+            tone: pawsh_core::ThemeTone::Light,
+        });
+        assert_eq!(
+            *seen.lock(),
+            vec![
+                "locale:zh-CN".to_string(),
+                "wake".to_string(),
+                "cwd:/srv/prod".to_string()
+            ]
+        );
+
+        // Deactivate purges plugin service & plugin translations while preserving Core
+        host.deactivate_plugin(&id).unwrap();
+        assert!(host.services().get::<SampleService>().is_none());
+        assert_eq!(host.services().get::<String>().unwrap().as_str(), "core");
+        assert_eq!(host.i18n().t("sample.title"), "sample.title");
+        assert_eq!(host.i18n().t("core.action.close"), "关闭");
+
+        // Re-activate cleanly restores both init_translations and service
+        host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp"))
+            .unwrap();
+        assert_eq!(host.services().get::<SampleService>().unwrap().0, 42);
+        assert_eq!(host.i18n().t("sample.title"), "示例面板");
+    }
+
+    #[test]
+    fn registering_service_without_capability_is_denied() {
+        let mut host = PluginHost::new();
+        host.services().register_core(Arc::new("core".to_string()));
+        let id = host
+            .register(Box::new(ServiceAndI18nPlugin {
+                id: "test.no_svc_cap",
+                caps: PluginCapabilities::empty(),
+                seen_events: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            }))
+            .unwrap();
+
+        let cfg = PluginsConfig::default();
+        assert!(matches!(
+            host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp")),
+            Err(PluginError::CapabilityDenied {
+                capability: "SERVICES",
+                ..
+            })
+        ));
+        assert!(host.services().get::<SampleService>().is_none());
+    }
+
+    #[test]
+    fn system_accent_changed_routes_through_system_appearance_hook_flag() {
+        struct AppearanceWatcher {
+            seen: Arc<parking_lot::Mutex<Vec<Option<pawsh_core::RgbColor>>>>,
+        }
+
+        impl PawshPlugin for AppearanceWatcher {
+            fn manifest(&self) -> PluginManifest {
+                PluginManifest {
+                    id: PluginId::from("test.appearance_watcher"),
+                    name: "Appearance Watcher",
+                    version: "0.1.0",
+                    description: "Verifies SystemAccentChanged hook dispatch",
+                    author: "Pawsh",
+                    category: PluginCategory::Appearance,
+                    capabilities: PluginCapabilities::SESSION_HOOKS,
+                    optional_dependencies: &[],
+                    enabled_by_default: true,
+                }
+            }
+
+            fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+                ctx.subscribe_hooks(HookFlags::ON_SYSTEM_APPEARANCE_CHANGED)?;
+                Ok(())
+            }
+
+            fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+                if let HostEvent::SystemAccentChanged { accent } = event {
+                    self.seen.lock().push(*accent);
+                }
+                Vec::new()
+            }
+        }
+
+        let mut host = PluginHost::new();
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let id = host
+            .register(Box::new(AppearanceWatcher {
+                seen: Arc::clone(&seen),
+            }))
+            .unwrap();
+        let cfg = PluginsConfig::default();
+        host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp"))
+            .unwrap();
+
+        let blue = pawsh_core::RgbColor::from_u32(0x0078D4);
+        host.dispatch_host_event(&HostEvent::SystemAccentChanged { accent: Some(blue) });
+        host.dispatch_host_event(&HostEvent::SystemAccentChanged { accent: None });
+        assert_eq!(*seen.lock(), vec![Some(blue), None]);
+
+        host.deactivate_plugin(&id).unwrap();
+        host.dispatch_host_event(&HostEvent::SystemAccentChanged { accent: Some(blue) });
+        assert_eq!(seen.lock().len(), 2);
     }
 }

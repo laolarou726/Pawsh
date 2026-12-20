@@ -172,6 +172,10 @@ impl CommandRegistry {
         self.commands.retain(|c| &c.owner != plugin_id);
     }
 
+    pub fn unregister_prefix(&mut self, prefix: &str) {
+        self.commands.retain(|c| !c.id.as_str().starts_with(prefix));
+    }
+
     pub fn get(&self, id: &CommandId) -> Option<&CommandSpec> {
         self.commands.iter().find(|c| &c.id == id)
     }

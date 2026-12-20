@@ -132,6 +132,7 @@ impl LayoutNode {
     /// - `None` if `target` was not found in the tree (tree unchanged),
     /// - `Some(None)` if `target` was the only pane (root leaf removed),
     /// - `Some(Some(new_root))` with the updated tree after removal.
+    #[allow(clippy::option_option)] // Tri-state: not found / root removed / updated tree
     pub fn remove_pane(self, target: PaneId) -> Option<Option<Self>> {
         match self {
             Self::Leaf { pane_id, .. } => {
@@ -254,7 +255,7 @@ mod tests {
         assert!(tree.set_ratio_at_path(&[], 0.99));
         match tree {
             LayoutNode::Split { ratio, .. } => assert_eq!(ratio, LayoutNode::MAX_RATIO),
-            _ => panic!("expected split"),
+            LayoutNode::Leaf { .. } => panic!("expected split"),
         }
     }
 }

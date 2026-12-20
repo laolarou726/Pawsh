@@ -309,7 +309,7 @@ pub fn rgb_to_hsl(color: RgbColor) -> (f32, f32, f32) {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let delta = max - min;
-    let l = (max + min) * 0.5;
+    let l = f32::midpoint(max, min);
 
     if delta <= f32::EPSILON {
         return (0.0, 0.0, l);
@@ -338,6 +338,25 @@ pub fn rgb_to_hsl(color: RgbColor) -> (f32, f32, f32) {
 
 /// Converts `(hue_deg, saturation: 0.0..=1.0, lightness: 0.0..=1.0)` into [`RgbColor`].
 pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> RgbColor {
+    fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            return p + (q - p) * 6.0 * t;
+        }
+        if t < 0.5 {
+            return q;
+        }
+        if t < 2.0 / 3.0 {
+            return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+        }
+        p
+    }
+
     let h = if h.is_finite() {
         h.rem_euclid(360.0) / 360.0
     } else {
@@ -365,25 +384,6 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> RgbColor {
         l + s - l * s
     };
     let p = 2.0 * l - q;
-
-    fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
-        if t < 0.0 {
-            t += 1.0;
-        }
-        if t > 1.0 {
-            t -= 1.0;
-        }
-        if t < 1.0 / 6.0 {
-            return p + (q - p) * 6.0 * t;
-        }
-        if t < 0.5 {
-            return q;
-        }
-        if t < 2.0 / 3.0 {
-            return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
-        }
-        p
-    }
 
     let r = (hue_to_rgb(p, q, h + 1.0 / 3.0) * 255.0).round() as u8;
     let g = (hue_to_rgb(p, q, h) * 255.0).round() as u8;

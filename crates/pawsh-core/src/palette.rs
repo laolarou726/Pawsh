@@ -5,7 +5,7 @@
 //! and opaque surface style (`SurfaceStyle::core_opaque`). Curated theme catalogs and OS acrylic
 //! vibrancy controls live exclusively in their respective plugins.
 
-use crate::color::{RgbColor, contrast_ratio};
+use crate::color::{RgbColor, contrast_ratio, hsl_to_rgb, rgb_to_hsl};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Visual tone classification of a palette.
@@ -661,6 +661,55 @@ impl ThemePalette {
         }
     }
 
+    /// Clean, neutral light opaque core palette used when following a Light OS appearance
+    /// without `pawsh.themes` enabled.
+    pub fn core_light_default() -> Self {
+        Self {
+            id: "pawsh-core-light".to_string(),
+            name: "Core Light".to_string(),
+            is_light: true,
+            builtin: true,
+            default_window_opacity: 1.0,
+            default_chrome_opacity: 1.0,
+            colors: ThemeColors {
+                bg: RgbColor::from_u32(0xF6F7FA),
+                surface: RgbColor::from_u32(0xECEFF5),
+                elevated: RgbColor::from_u32(0xFFFFFF),
+                border: RgbColor::from_u32(0xCFD6E3),
+                text: RgbColor::from_u32(0x1B202B),
+                text_muted: RgbColor::from_u32(0x5A6475),
+                accent: RgbColor::from_u32(0x2563EB),
+                success: RgbColor::from_u32(0x059669),
+                warning: RgbColor::from_u32(0xD97706),
+                danger: RgbColor::from_u32(0xDC2626),
+                term_bg: RgbColor::from_u32(0xFAFBFD),
+                term_fg: RgbColor::from_u32(0x1B202B),
+                cursor: RgbColor::from_u32(0x1B202B),
+                cursor_text: RgbColor::from_u32(0xFAFBFD),
+                selection_bg: RgbColor::from_u32(0xBFDBFE),
+                selection_fg: RgbColor::from_u32(0x0F172A),
+            },
+            ansi: AnsiPalette {
+                black: RgbColor::from_u32(0x1E222A),
+                red: RgbColor::from_u32(0xC93842),
+                green: RgbColor::from_u32(0x2B7A3E),
+                yellow: RgbColor::from_u32(0x9A6700),
+                blue: RgbColor::from_u32(0x1D5EC2),
+                magenta: RgbColor::from_u32(0x8A3AB9),
+                cyan: RgbColor::from_u32(0x0E7490),
+                white: RgbColor::from_u32(0xD0D7DE),
+                bright_black: RgbColor::from_u32(0x57606A),
+                bright_red: RgbColor::from_u32(0xDF4B55),
+                bright_green: RgbColor::from_u32(0x36944D),
+                bright_yellow: RgbColor::from_u32(0xB57C0A),
+                bright_blue: RgbColor::from_u32(0x2B74E4),
+                bright_magenta: RgbColor::from_u32(0xA450D4),
+                bright_cyan: RgbColor::from_u32(0x148FB0),
+                bright_white: RgbColor::from_u32(0xFFFFFF),
+            },
+        }
+    }
+
     #[inline]
     pub const fn tone(&self) -> ThemeTone {
         ThemeTone::from_is_light(self.is_light)
@@ -715,6 +764,16 @@ impl ThemePalette {
         let mut next = self.clone();
         next.set_color(slot, color);
         next
+    }
+
+    /// Returns this palette with its UI `accent` token replaced by `accent`, gently adapted
+    /// for legibility against `self.tone()` via [`adapt_accent_for_tone`].
+    ///
+    /// Callers requiring an unadapted raw slot override can use [`Self::with_color_override`]
+    /// with [`ThemeColorSlot::Accent`].
+    pub fn with_accent(mut self, accent: RgbColor) -> Self {
+        self.colors.accent = adapt_accent_for_tone(accent, self.tone());
+        self
     }
 
     pub fn clamped(&self) -> Self {
@@ -785,6 +844,62 @@ impl ThemePalette {
             && (self.default_chrome_opacity - other.default_chrome_opacity).abs() < 1e-5
             && self.colors == other.colors
             && self.ansi == other.ansi
+    }
+}
+
+/// Minimum WCAG 2.1 relative luminance enforced for OS system accent colors on dark themes.
+pub const DARK_ACCENT_LUMINANCE_FLOOR: f32 = 0.16;
+
+/// Maximum WCAG 2.1 relative luminance enforced for OS system accent colors on light themes.
+pub const LIGHT_ACCENT_LUMINANCE_CEILING: f32 = 0.42;
+
+/// Gently adapts an OS system accent color for legibility against `tone` while preserving
+/// its hue and vibrancy.
+///
+/// - On [`ThemeTone::Dark`], extreme dark accents below [`DARK_ACCENT_LUMINANCE_FLOOR`] are
+///   lifted in HSL lightness until their WCAG relative luminance reaches at least `0.16`.
+/// - On [`ThemeTone::Light`], ultra-bright/pastel accents above [`LIGHT_ACCENT_LUMINANCE_CEILING`]
+///   are deepened in HSL lightness until their WCAG relative luminance is at most `0.42`.
+/// - Well-balanced mid-tone accents already within bounds are returned untouched.
+pub fn adapt_accent_for_tone(accent: RgbColor, tone: ThemeTone) -> RgbColor {
+    let lum = accent.relative_luminance();
+    match tone {
+        ThemeTone::Dark => {
+            if lum >= DARK_ACCENT_LUMINANCE_FLOOR {
+                return accent;
+            }
+            let (h, s, l) = rgb_to_hsl(accent);
+            let mut lo = l.clamp(0.0, 1.0);
+            let mut hi = 1.0_f32;
+            for _ in 0..20 {
+                let mid = f32::midpoint(lo, hi);
+                let candidate = hsl_to_rgb(h, s, mid);
+                if candidate.relative_luminance() < DARK_ACCENT_LUMINANCE_FLOOR {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            hsl_to_rgb(h, s, hi)
+        }
+        ThemeTone::Light => {
+            if lum <= LIGHT_ACCENT_LUMINANCE_CEILING {
+                return accent;
+            }
+            let (h, s, l) = rgb_to_hsl(accent);
+            let mut lo = 0.0_f32;
+            let mut hi = l.clamp(0.0, 1.0);
+            for _ in 0..20 {
+                let mid = f32::midpoint(lo, hi);
+                let candidate = hsl_to_rgb(h, s, mid);
+                if candidate.relative_luminance() > LIGHT_ACCENT_LUMINANCE_CEILING {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            hsl_to_rgb(h, s, lo)
+        }
     }
 }
 
@@ -865,6 +980,12 @@ mod tests {
         assert!(!p.is_light);
         assert!(p.terminal_contrast_ratio() >= 7.0);
         assert!(p.ui_contrast_ratio() >= 7.0);
+
+        let light = ThemePalette::core_light_default();
+        assert!(light.validate().is_ok());
+        assert!(light.is_light);
+        assert!(light.terminal_contrast_ratio() >= 7.0);
+        assert!(light.ui_contrast_ratio() >= 7.0);
     }
 
     #[test]
@@ -883,5 +1004,129 @@ mod tests {
         };
         assert_eq!(glass.effective_window_opacity(), 0.65);
         assert_eq!(glass.effective_chrome_opacity(), 0.72);
+    }
+
+    #[test]
+    fn adapt_accent_for_tone_leaves_balanced_accents_untouched() {
+        let balanced = [
+            RgbColor::from_u32(0x0078D4), // Windows default blue
+            RgbColor::from_u32(0x007AFF), // macOS Blue
+            RgbColor::from_u32(0xFF3B30), // macOS Red
+            RgbColor::from_u32(0xAF52DE), // macOS Purple
+            RgbColor::from_u32(0xFF2D55), // macOS Pink
+            RgbColor::from_u32(0x8E8E93), // macOS Graphite
+            RgbColor::from_u32(0x3584E4), // GNOME Blue
+        ];
+        for color in balanced {
+            assert_eq!(
+                adapt_accent_for_tone(color, ThemeTone::Dark),
+                color,
+                "balanced accent {color} should remain untouched on Dark"
+            );
+            assert_eq!(
+                adapt_accent_for_tone(color, ThemeTone::Light),
+                color,
+                "balanced accent {color} should remain untouched on Light"
+            );
+        }
+    }
+
+    #[test]
+    fn adapt_accent_for_tone_lifts_extreme_dark_accents_on_dark_themes() {
+        let dark_samples = [
+            RgbColor::BLACK,
+            RgbColor::from_u32(0x001F54),
+            RgbColor::from_u32(0x000080),
+            RgbColor::from_u32(0x0000FF),
+            RgbColor::from_u32(0x3B0764),
+            RgbColor::from_u32(0x1E1B4B),
+        ];
+        for color in dark_samples {
+            let adapted = adapt_accent_for_tone(color, ThemeTone::Dark);
+            let lum = adapted.relative_luminance();
+            assert!(lum.is_finite(), "luminance must be finite for {color}");
+            assert!(
+                lum >= DARK_ACCENT_LUMINANCE_FLOOR,
+                "expected {color} -> {adapted} luminance {lum:.4} >= {DARK_ACCENT_LUMINANCE_FLOOR}"
+            );
+            // Extreme dark accents remain untouched on Light themes (already high contrast)
+            assert_eq!(adapt_accent_for_tone(color, ThemeTone::Light), color);
+        }
+
+        // Hue is preserved when lifting a saturated dark blue
+        let navy = RgbColor::from_u32(0x0A2463);
+        let lifted = adapt_accent_for_tone(navy, ThemeTone::Dark);
+        let (orig_h, orig_s, _) = rgb_to_hsl(navy);
+        let (new_h, new_s, _) = rgb_to_hsl(lifted);
+        assert!((orig_h - new_h).abs() < 3.0, "hue drifted: {orig_h} -> {new_h}");
+        assert!((orig_s - new_s).abs() < 0.05, "saturation drifted: {orig_s} -> {new_s}");
+    }
+
+    #[test]
+    fn adapt_accent_for_tone_darkens_bright_and_pastel_accents_on_light_themes() {
+        let bright_samples = [
+            RgbColor::WHITE,
+            RgbColor::from_u32(0xFFCC00), // macOS Yellow
+            RgbColor::from_u32(0xFFFF00),
+            RgbColor::from_u32(0xA5F3FC), // Pastel Cyan
+            RgbColor::from_u32(0xFEF08A), // Pastel Yellow
+            RgbColor::from_u32(0xFCE7F3), // Pastel Pink
+        ];
+        for color in bright_samples {
+            let adapted = adapt_accent_for_tone(color, ThemeTone::Light);
+            let lum = adapted.relative_luminance();
+            assert!(lum.is_finite(), "luminance must be finite for {color}");
+            assert!(
+                lum <= LIGHT_ACCENT_LUMINANCE_CEILING,
+                "expected {color} -> {adapted} luminance {lum:.4} <= {LIGHT_ACCENT_LUMINANCE_CEILING}"
+            );
+            // Bright accents remain untouched on Dark themes
+            assert_eq!(adapt_accent_for_tone(color, ThemeTone::Dark), color);
+        }
+
+        // Hue is preserved when darkening bright yellow
+        let yellow = RgbColor::from_u32(0xFFCC00);
+        let darkened = adapt_accent_for_tone(yellow, ThemeTone::Light);
+        let (orig_h, _, _) = rgb_to_hsl(yellow);
+        let (new_h, _, _) = rgb_to_hsl(darkened);
+        assert!((orig_h - new_h).abs() < 3.0, "hue drifted: {orig_h} -> {new_h}");
+    }
+
+    #[test]
+    fn theme_palette_with_accent_adapts_by_palette_tone_and_preserves_other_slots() {
+        let dark_base = ThemePalette::core_default();
+        let dark_updated = dark_base.clone().with_accent(RgbColor::from_u32(0x001133));
+        assert!(dark_updated.colors.accent.relative_luminance() >= DARK_ACCENT_LUMINANCE_FLOOR);
+        assert_eq!(dark_updated.colors.bg, dark_base.colors.bg);
+        assert_eq!(dark_updated.colors.term_bg, dark_base.colors.term_bg);
+
+        let light_base = ThemePalette::core_light_default();
+        let light_updated = light_base.clone().with_accent(RgbColor::from_u32(0xFFFF88));
+        assert!(light_updated.colors.accent.relative_luminance() <= LIGHT_ACCENT_LUMINANCE_CEILING);
+        assert_eq!(light_updated.colors.bg, light_base.colors.bg);
+
+        let mid = RgbColor::from_u32(0x007AFF);
+        assert_eq!(dark_base.with_accent(mid).colors.accent, mid);
+        assert_eq!(light_base.with_accent(mid).colors.accent, mid);
+    }
+
+    #[test]
+    fn adapt_accent_for_tone_sweep_satisfies_bounds_with_zero_nan_or_overflow() {
+        for r in (0..=255).step_by(17) {
+            for g in (0..=255).step_by(17) {
+                for b in (0..=255).step_by(17) {
+                    let c = RgbColor::new(r as u8, g as u8, b as u8);
+                    let on_dark = adapt_accent_for_tone(c, ThemeTone::Dark);
+                    let dark_lum = on_dark.relative_luminance();
+                    assert!(dark_lum.is_finite());
+                    assert!(dark_lum >= DARK_ACCENT_LUMINANCE_FLOOR);
+
+                    let on_light = adapt_accent_for_tone(c, ThemeTone::Light);
+                    let light_lum = on_light.relative_luminance();
+                    assert!(light_lum.is_finite());
+                    assert!(light_lum <= LIGHT_ACCENT_LUMINANCE_CEILING);
+                }
+            }
+        }
     }
 }

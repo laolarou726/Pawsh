@@ -1,7 +1,9 @@
 use crate::color::{ColorSpec, RgbColor};
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 /// Terminal grid dimensions in character cells and optional cell pixel geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,7 +119,7 @@ impl PackedColor {
     #[inline]
     pub const fn to_spec(self) -> ColorSpec {
         match self.tag() {
-            Self::TAG_DEFAULT_FG => ColorSpec::DefaultFg,
+            // TAG_DEFAULT_FG and any unrecognized tag fall through to `_`.
             Self::TAG_DEFAULT_BG => ColorSpec::DefaultBg,
             Self::TAG_INDEXED => ColorSpec::Indexed((self.0 & 0xFF) as u8),
             Self::TAG_RGB => ColorSpec::Rgb(RgbColor::from_u32(self.0 & 0x00FF_FFFF)),
@@ -185,7 +187,7 @@ pub struct CompactCell {
     pub extra_idx: u16,
 }
 
-const _: () = assert!(std::mem::size_of::<CompactCell>() == 16);
+const _: () = assert!(size_of::<CompactCell>() == 16);
 
 impl CompactCell {
     pub const NO_EXTRA: u16 = u16::MAX;
@@ -209,10 +211,10 @@ impl CompactCell {
     /// Unpacks this compact cell together with an optional sparse [`CellExtra`] entry
     /// into an ergonomic owned [`TerminalCell`].
     pub fn unpack(self, extras: Option<&[CellExtra]>) -> TerminalCell {
-        let extra = if self.extra_idx != Self::NO_EXTRA {
-            extras.and_then(|slice| slice.get(self.extra_idx as usize))
-        } else {
+        let extra = if self.extra_idx == Self::NO_EXTRA {
             None
+        } else {
+            extras.and_then(|slice| slice.get(self.extra_idx as usize))
         };
         TerminalCell {
             ch: self.ch,
@@ -342,6 +344,185 @@ pub enum CursorShape {
     Hidden,
 }
 
+/// Configurable cursor blink animation curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorBlinkStyle {
+    /// Always visible (`opacity = 1.0`) with zero timer wakeups (`0` idle CPU).
+    Solid,
+    /// Classic square-wave binary on/off blink (`1.0` / `0.0`).
+    #[default]
+    StepBlink,
+    /// Smooth 30fps cosine fade (`1.0 -> 0.0 -> 1.0`, holds solid briefly at peak).
+    SmoothFade,
+    /// Gentle 30fps sine breathing pulse (`0.20..=1.0`, never fully disappears).
+    Pulse,
+}
+
+impl CursorBlinkStyle {
+    pub const ALL: [Self; 4] = [Self::Solid, Self::StepBlink, Self::SmoothFade, Self::Pulse];
+
+    /// Minimum supported cursor blink half-period in milliseconds.
+    pub const MIN_PERIOD_MS: u32 = 200;
+    /// Maximum supported cursor blink half-period in milliseconds.
+    pub const MAX_PERIOD_MS: u32 = 1500;
+    /// Default cursor blink half-period in milliseconds (`530ms`).
+    pub const DEFAULT_PERIOD_MS: u32 = 530;
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Solid",
+            Self::StepBlink => "Blink",
+            Self::SmoothFade => "Fade",
+            Self::Pulse => "Pulse",
+        }
+    }
+
+    #[inline]
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Solid => "core.cursor.blink.solid",
+            Self::StepBlink => "core.cursor.blink.step_blink",
+            Self::SmoothFade => "core.cursor.blink.smooth_fade",
+            Self::Pulse => "core.cursor.blink.pulse",
+        }
+    }
+
+    /// Returns `false` only for [`Self::Solid`].
+    #[inline]
+    pub const fn is_blinking(self) -> bool {
+        !matches!(self, Self::Solid)
+    }
+
+    /// Returns the optimal GPUI repaint timer interval for this blink style (`None` for [`Self::Solid`]).
+    #[inline]
+    pub const fn tick_interval(self, period_ms: u32) -> Option<Duration> {
+        let clamped = if period_ms < Self::MIN_PERIOD_MS {
+            Self::MIN_PERIOD_MS
+        } else if period_ms > Self::MAX_PERIOD_MS {
+            Self::MAX_PERIOD_MS
+        } else {
+            period_ms
+        };
+        match self {
+            Self::Solid => None,
+            Self::StepBlink => Some(Duration::from_millis(clamped as u64)),
+            Self::SmoothFade | Self::Pulse => Some(Duration::from_millis(33)),
+        }
+    }
+
+    /// Evaluates cursor opacity in `0.0..=1.0` at `phase_secs` elapsed since the last keypress.
+    ///
+    /// Always locks solid (`1.0`) when `reduce_motion` is active or `self == Self::Solid`.
+    #[inline]
+    pub fn opacity_at(self, phase_secs: f32, period_ms: u32, reduce_motion: bool) -> f32 {
+        if reduce_motion || matches!(self, Self::Solid) {
+            return 1.0;
+        }
+        let half_period = (period_ms.clamp(Self::MIN_PERIOD_MS, Self::MAX_PERIOD_MS) as f32) / 1000.0;
+        let t = phase_secs.max(0.0);
+        match self {
+            Self::Solid => 1.0,
+            Self::StepBlink => {
+                let slot = (t / half_period).floor() as u64;
+                if slot.is_multiple_of(2) { 1.0 } else { 0.0 }
+            }
+            Self::SmoothFade => {
+                let full_period = half_period * 2.0;
+                let cycle_pos = (t % full_period) / full_period;
+                if cycle_pos < 0.20 {
+                    1.0
+                } else {
+                    let u = (cycle_pos - 0.20) / 0.80;
+                    f32::midpoint(1.0, (u * std::f32::consts::TAU).cos())
+                }
+            }
+            Self::Pulse => {
+                let wave = f32::midpoint(1.0, (t * std::f32::consts::PI / half_period).cos());
+                (0.20 + 0.80 * wave).clamp(0.20, 1.0)
+            }
+        }
+    }
+}
+
+/// Stable identifier for a semantic shell command block (OSC 133).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CommandBlockId(pub u64);
+
+impl fmt::Display for CommandBlockId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Parsed OSC 133 FinalTerm / Shell Integration semantic prompt marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Osc133Marker {
+    /// `OSC 133 ; A ST` — Prompt start.
+    PromptStart,
+    /// `OSC 133 ; B ST` — Command input start (end of prompt).
+    CommandStart,
+    /// `OSC 133 ; C ST` — Command execution / output start.
+    CommandExecuted,
+    /// `OSC 133 ; D [; exit_code] ST` — Command finished with optional exit code.
+    CommandFinished { exit_code: Option<i32> },
+}
+
+/// Lifecycle state of an OSC 133 [`CommandBlock`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum CommandBlockState {
+    #[default]
+    Prompting,
+    Running,
+    Finished { exit_code: Option<i32> },
+}
+
+/// Full semantic command block metadata tracked by `pawsh-term` via OSC 133 A/B/C/D.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandBlock {
+    pub id: CommandBlockId,
+    pub prompt_start_abs_line: u64,
+    pub command_start_abs_line: u64,
+    pub command_start_col: u16,
+    pub output_start_abs_line: Option<u64>,
+    pub end_abs_line: Option<u64>,
+    pub command_text: String,
+    pub cwd: Option<String>,
+    pub state: CommandBlockState,
+    pub started_at_unix_ms: u64,
+    pub finished_at_unix_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub collapsed: bool,
+}
+
+/// Lightweight viewport-projected command block descriptor embedded in [`TerminalSnapshot`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandBlockVisualSpan {
+    pub id: CommandBlockId,
+    /// Top visible viewport row index occupied by this block.
+    pub start_row: u16,
+    /// Bottom inclusive visible viewport row index occupied by this block.
+    pub end_row: u16,
+    pub state: CommandBlockState,
+    pub duration_ms: Option<u64>,
+    pub started_at_unix_ms: u64,
+    pub collapsed: bool,
+    /// Number of hidden output rows when `collapsed == true`.
+    pub hidden_lines: u32,
+    pub command_preview: Arc<str>,
+}
+
+/// Returns a shared static empty `Arc<[CommandBlockVisualSpan]>` (0 allocations on snapshots with no blocks).
+#[inline]
+pub fn empty_visible_blocks() -> Arc<[CommandBlockVisualSpan]> {
+    static EMPTY: OnceLock<Arc<[CommandBlockVisualSpan]>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from(Vec::<CommandBlockVisualSpan>::new())))
+}
+
 /// Current visible cursor state within the terminal viewport.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CursorState {
@@ -416,9 +597,20 @@ pub struct TerminalSnapshot {
     pub generation: u64,
     /// Bitmask of damaged viewport rows `0..64` since the previous snapshot (`u64::MAX` for full/tall grids).
     pub damaged_rows_hint: u64,
+    /// Monotonic absolute line coordinate corresponding to `rows[0]`.
+    pub abs_top_line: u64,
+    /// Latest working directory reported via OSC 7, if available.
+    pub cwd: Option<Arc<str>>,
+    /// Viewport-projected OSC 133 command blocks (shared empty `Arc` when none exist -> 0 allocs).
+    pub visible_blocks: Arc<[CommandBlockVisualSpan]>,
 }
 
 impl TerminalSnapshot {
+    /// Creates an empty blank snapshot of default dimensions (`80×24`).
+    pub fn empty() -> Self {
+        Self::blank(TerminalSize::default())
+    }
+
     /// Creates an empty blank snapshot of the given dimensions sharing one blank row template.
     pub fn blank(size: TerminalSize) -> Self {
         let blank_row = Arc::new(TerminalRow::blank(size.cols as usize, 0));
@@ -441,6 +633,9 @@ impl TerminalSnapshot {
             title: None,
             generation: 0,
             damaged_rows_hint: u64::MAX,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: empty_visible_blocks(),
         }
     }
 
@@ -548,7 +743,7 @@ mod tests {
 
     #[test]
     fn compact_cell_is_16_bytes_and_packed_color_roundtrips() {
-        assert_eq!(std::mem::size_of::<CompactCell>(), 16);
+        assert_eq!(size_of::<CompactCell>(), 16);
 
         let specs = [
             ColorSpec::DefaultFg,
@@ -572,5 +767,50 @@ mod tests {
         assert_eq!(snap.cell_at(79, 23).map(|c| c.ch), Some(' '));
         assert!(snap.cell_at(80, 0).is_none());
         assert!(Arc::ptr_eq(&snap.rows[0], &snap.rows[1]));
+        assert!(snap.visible_blocks.is_empty());
+        assert_eq!(snap.abs_top_line, 0);
+        assert!(snap.cwd.is_none());
+    }
+
+    #[test]
+    fn cursor_blink_style_curves_and_intervals_are_exact() {
+        assert_eq!(CursorBlinkStyle::Solid.tick_interval(530), None);
+        assert!(!CursorBlinkStyle::Solid.is_blinking());
+        assert_eq!(CursorBlinkStyle::Solid.opacity_at(0.60, 530, false), 1.0);
+
+        assert_eq!(
+            CursorBlinkStyle::StepBlink.tick_interval(530),
+            Some(Duration::from_millis(530))
+        );
+        assert_eq!(CursorBlinkStyle::StepBlink.opacity_at(0.0, 530, false), 1.0);
+        assert_eq!(CursorBlinkStyle::StepBlink.opacity_at(0.60, 530, false), 0.0);
+        assert_eq!(CursorBlinkStyle::StepBlink.opacity_at(1.10, 530, false), 1.0);
+        assert_eq!(CursorBlinkStyle::StepBlink.opacity_at(0.60, 530, true), 1.0);
+
+        assert_eq!(
+            CursorBlinkStyle::SmoothFade.tick_interval(530),
+            Some(Duration::from_millis(33))
+        );
+        assert_eq!(CursorBlinkStyle::SmoothFade.opacity_at(0.0, 500, false), 1.0);
+        assert_eq!(CursorBlinkStyle::SmoothFade.opacity_at(0.15, 500, false), 1.0);
+        assert!(CursorBlinkStyle::SmoothFade.opacity_at(0.60, 500, false) < 0.01);
+
+        assert_eq!(
+            CursorBlinkStyle::Pulse.tick_interval(530),
+            Some(Duration::from_millis(33))
+        );
+        assert!((CursorBlinkStyle::Pulse.opacity_at(0.0, 530, false) - 1.0).abs() < 1e-4);
+        let trough = CursorBlinkStyle::Pulse.opacity_at(0.53, 530, false);
+        assert!((0.19..=0.22).contains(&trough), "unexpected pulse trough {trough}");
+        assert_eq!(CursorBlinkStyle::Pulse.opacity_at(0.53, 530, true), 1.0);
+
+        assert_eq!(
+            CursorBlinkStyle::StepBlink.tick_interval(10),
+            Some(Duration::from_millis(CursorBlinkStyle::MIN_PERIOD_MS as u64))
+        );
+        assert_eq!(
+            CursorBlinkStyle::StepBlink.tick_interval(9999),
+            Some(Duration::from_millis(CursorBlinkStyle::MAX_PERIOD_MS as u64))
+        );
     }
 }
