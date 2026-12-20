@@ -1,0 +1,698 @@
+//! Visual Environment Isolation plugin (`pawsh.env_isolation`) for Pawsh.
+//!
+//! Resolves [`EnvironmentVisualStyle`] (window top-bar tint, highlighted border, subtle terminal
+//! watermark, tab accent, and command-broadcast confirmation guard) from explicit
+//! `SessionTarget.env_tag` or customizable hostname/label glob rules, and renders per-pane
+//! borders & corner badges so Prod vs Staging vs Dev panes stay unmistakable.
+
+pub mod i18n;
+pub mod overlay;
+pub mod rules;
+
+mod settings_tab;
+
+pub use rules::{
+    COLOR_SWATCHES, EditField, EnvColorSwatch, EnvIsolationConfig, EnvIsolationMessage,
+    EnvIsolationState, EnvironmentRule, RuleEditorState, extract_target_candidates, match_pattern,
+    parse_csv_list,
+};
+
+use gpui::{AnyElement, App, Keystroke, Window};
+use parking_lot::RwLock;
+use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionTarget};
+use pawsh_plugin_api::{
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
+    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
+    PluginResult, SettingsTabDescriptor,
+};
+use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
+use std::any::Any;
+use std::path::Path;
+use std::sync::Arc;
+
+pub const PLUGIN_ID: &str = "pawsh.env_isolation";
+pub const TAB_ENV_ISOLATION: &str = "env_isolation";
+pub const CMD_TOGGLE_ISOLATION: &str = "env_isolation.toggle";
+pub const CMD_TOGGLE_WATERMARK: &str = "env_isolation.toggle_watermark";
+pub const CMD_OPEN_SETTINGS: &str = "env_isolation.open_settings";
+
+const CAPABILITIES: PluginCapabilities = PluginCapabilities::ENV_ISOLATION
+    .union(PluginCapabilities::PANE_OVERLAY_UI)
+    .union(PluginCapabilities::SETTINGS_UI)
+    .union(PluginCapabilities::COMMANDS)
+    .union(PluginCapabilities::SESSION_HOOKS)
+    .union(PluginCapabilities::CONFIG_STORAGE);
+
+/// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
+/// `pawsh.env_isolation`.
+pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
+    let shared = Arc::new(RwLock::new(EnvIsolationState::default()));
+    (
+        Box::new(EnvIsolationPlugin {
+            shared: Arc::clone(&shared),
+        }),
+        Box::new(EnvIsolationUiPlugin { shared }),
+    )
+}
+
+/// Zero-UI lifecycle plugin registering `en`/`zh-CN` translations, commands, and locale hooks.
+pub struct EnvIsolationPlugin {
+    shared: Arc<RwLock<EnvIsolationState>>,
+}
+
+impl PawshPlugin for EnvIsolationPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: PluginId::from(PLUGIN_ID),
+            name: "Visual Environment Isolation",
+            version: env!("CARGO_PKG_VERSION"),
+            description: "Custom window top-bar colors, highlighted borders, subtle watermarks, and per-pane badges for Prod, Staging, Dev, and custom environments.",
+            author: "Pawsh",
+            category: PluginCategory::Appearance,
+            capabilities: CAPABILITIES,
+            optional_dependencies: &[],
+            enabled_by_default: true,
+        }
+    }
+
+    fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(i18n::BUNDLES);
+        Ok(())
+    }
+
+    fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        self.shared.write().activate_with(ctx.raw_config());
+        ctx.subscribe_hooks(HookFlags::ON_LOCALE_CHANGED)?;
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_TOGGLE_ISOLATION,
+                PLUGIN_ID,
+                "Toggle Visual Environment Isolation",
+            )
+            .with_description(
+                "Enable or disable environment top-bar tinting, borders, and watermarks",
+            )
+            .with_category("Appearance")
+            .with_icon(IconName::ShieldAlert.asset_path()),
+        )?;
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_TOGGLE_WATERMARK,
+                PLUGIN_ID,
+                "Toggle Environment Watermark",
+            )
+            .with_description("Show or hide subtle terminal environment watermarks")
+            .with_category("Appearance")
+            .with_icon(IconName::ShieldAlert.asset_path()),
+        )?;
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_OPEN_SETTINGS,
+                PLUGIN_ID,
+                "Open Environment Isolation Settings",
+            )
+            .with_description(
+                "Configure Prod/Staging/Dev visual isolation presets and custom host rules",
+            )
+            .with_category("Appearance")
+            .with_icon(IconName::ShieldAlert.asset_path()),
+        )?;
+        Ok(())
+    }
+
+    fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
+        self.shared.write().deactivate();
+        Ok(())
+    }
+
+    fn on_config_changed(&mut self, config: &toml::Value) {
+        self.shared.write().config = EnvIsolationConfig::from_toml(Some(config));
+    }
+
+    fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+        if matches!(event, HostEvent::LocaleChanged(_)) {
+            return vec![HostAction::NotifyPluginUi];
+        }
+        Vec::new()
+    }
+}
+
+/// GPUI 0.3 UI companion plugin for `pawsh.env_isolation`.
+pub struct EnvIsolationUiPlugin {
+    shared: Arc<RwLock<EnvIsolationState>>,
+}
+
+impl EnvIsolationUiPlugin {
+    fn save_and_refresh(config: &EnvIsolationConfig) -> Vec<HostAction> {
+        vec![
+            HostAction::SavePluginConfig {
+                plugin_id: PluginId::from(PLUGIN_ID),
+                config: config.to_toml(),
+            },
+            HostAction::RefreshEnvironment,
+            HostAction::NotifyPluginUi,
+        ]
+    }
+
+    /// Pure message handler callable from GPUI `handle_message` and headless unit tests.
+    pub fn process_message(&self, msg: EnvIsolationMessage) -> Vec<HostAction> {
+        let mut guard = self.shared.write();
+        match msg {
+            EnvIsolationMessage::SetEnabled(v) => guard.config.enabled = v,
+            EnvIsolationMessage::SetTitlebarTint(v) => guard.config.enable_titlebar_tint = v,
+            EnvIsolationMessage::SetBorderHighlight(v) => {
+                guard.config.enable_border_highlight = v;
+            }
+            EnvIsolationMessage::SetWatermark(v) => guard.config.enable_watermark = v,
+            EnvIsolationMessage::SetWatermarkScale(scale) => {
+                guard.config.watermark_opacity_scale = scale.clamp(
+                    EnvIsolationConfig::MIN_WATERMARK_SCALE,
+                    EnvIsolationConfig::MAX_WATERMARK_SCALE,
+                );
+            }
+            EnvIsolationMessage::SetTabAccent(v) => guard.config.enable_tab_accent = v,
+            EnvIsolationMessage::SetPaneBadge(v) => guard.config.enable_pane_badge = v,
+            EnvIsolationMessage::ToggleRuleEnabled(rule_id) => {
+                if let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
+                    rule.enabled = !rule.enabled;
+                }
+            }
+            EnvIsolationMessage::ToggleRuleBroadcastGuard(rule_id) => {
+                if let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
+                    rule.style.require_broadcast_confirm = !rule.style.require_broadcast_confirm;
+                }
+            }
+            EnvIsolationMessage::ApplyRuleSwatch { rule_id, swatch_id } => {
+                if let Some(swatch) = COLOR_SWATCHES.iter().find(|s| s.id == swatch_id)
+                    && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == rule_id)
+                {
+                    rule.apply_swatch(*swatch);
+                }
+            }
+            EnvIsolationMessage::StartEditRule(rule_id) => {
+                if let Some(rule) = guard.config.rules.iter().find(|r| r.id == rule_id) {
+                    guard.editor = Some(RuleEditorState::from_rule(rule));
+                }
+                return vec![HostAction::NotifyPluginUi];
+            }
+            EnvIsolationMessage::FocusEditField(field) => {
+                if let Some(ed) = guard.editor.as_mut() {
+                    ed.focused_field = field;
+                }
+                return vec![HostAction::NotifyPluginUi];
+            }
+            EnvIsolationMessage::FinishEditRule => {
+                if let Some(ed) = guard.editor.take()
+                    && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
+                {
+                    ed.apply_to_rule(rule);
+                }
+            }
+            EnvIsolationMessage::AddCustomRule => {
+                let seq = guard.next_custom_seq();
+                let rule = EnvironmentRule::custom(seq);
+                let editor = RuleEditorState::from_rule(&rule);
+                guard.config.rules.push(rule);
+                guard.editor = Some(editor);
+            }
+            EnvIsolationMessage::DeleteRule(rule_id) => {
+                guard
+                    .config
+                    .rules
+                    .retain(|r| r.builtin || r.id != rule_id);
+                if guard
+                    .editor
+                    .as_ref()
+                    .is_some_and(|ed| ed.rule_id == rule_id)
+                {
+                    guard.editor = None;
+                }
+            }
+            EnvIsolationMessage::ResetPresets => {
+                guard.config = EnvIsolationConfig::default();
+                guard.editor = None;
+            }
+        }
+        guard.config = guard.config.clamped();
+        Self::save_and_refresh(&guard.config)
+    }
+
+    /// Pure command handler callable without a live GPUI window.
+    pub fn dispatch_command(&self, command_id: &CommandId) -> Vec<HostAction> {
+        match command_id.as_str() {
+            CMD_TOGGLE_ISOLATION => {
+                let next = !self.shared.read().config.enabled;
+                self.process_message(EnvIsolationMessage::SetEnabled(next))
+            }
+            CMD_TOGGLE_WATERMARK => {
+                let next = !self.shared.read().config.enable_watermark;
+                self.process_message(EnvIsolationMessage::SetWatermark(next))
+            }
+            CMD_OPEN_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_ENV_ISOLATION.to_string())],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Pure keyboard handler for inline rule editing in the Environment Isolation settings tab.
+    pub fn process_key_down(
+        &self,
+        keystroke: &Keystroke,
+        settings_open: bool,
+        active_settings_tab: Option<&str>,
+    ) -> Option<Vec<HostAction>> {
+        if !settings_open || active_settings_tab != Some(TAB_ENV_ISOLATION) {
+            return None;
+        }
+        let mut guard = self.shared.write();
+        guard.editor.as_ref()?;
+
+        let key = keystroke.key.as_str();
+        let mods = &keystroke.modifiers;
+
+        if key == "escape" || key == "enter" {
+            if let Some(ed) = guard.editor.take()
+                && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
+            {
+                ed.apply_to_rule(rule);
+            }
+            guard.config = guard.config.clamped();
+            return Some(Self::save_and_refresh(&guard.config));
+        }
+
+        if key == "tab" {
+            if let Some(ed) = guard.editor.as_mut() {
+                ed.focused_field = match (ed.focused_field, mods.shift) {
+                    (EditField::Name, false) | (EditField::TagAliases, true) => {
+                        EditField::BadgeLabel
+                    }
+                    (EditField::BadgeLabel, false) | (EditField::HostPatterns, true) => {
+                        EditField::TagAliases
+                    }
+                    (EditField::TagAliases, false) | (EditField::Name, true) => {
+                        EditField::HostPatterns
+                    }
+                    (EditField::HostPatterns, false) | (EditField::BadgeLabel, true) => {
+                        EditField::Name
+                    }
+                };
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        if key == "backspace" {
+            if let Some(ed) = guard.editor.as_mut() {
+                let buf = ed.active_buf_mut();
+                if mods.platform || mods.control {
+                    buf.clear();
+                } else {
+                    buf.pop();
+                }
+            }
+            // Live-apply edits so preview updates immediately
+            let snapshot = guard.editor.clone();
+            if let Some(ed) = snapshot
+                && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
+            {
+                ed.apply_to_rule(rule);
+            }
+            return Some(Self::save_and_refresh(&guard.config));
+        }
+
+        if mods.platform || mods.control {
+            return None;
+        }
+
+        let text_to_insert: Option<&str> = if let Some(ch) = keystroke.key_char.as_deref() {
+            if !ch.is_empty() && !ch.chars().all(char::is_control) {
+                Some(ch)
+            } else {
+                None
+            }
+        } else if key == "space" {
+            Some(" ")
+        } else if key.chars().count() == 1 && !mods.alt {
+            Some(key)
+        } else {
+            None
+        };
+
+        if let Some(text) = text_to_insert {
+            if let Some(ed) = guard.editor.as_mut() {
+                ed.active_buf_mut().push_str(text);
+            }
+            let snapshot = guard.editor.clone();
+            if let Some(ed) = snapshot
+                && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
+            {
+                ed.apply_to_rule(rule);
+            }
+            return Some(Self::save_and_refresh(&guard.config));
+        }
+
+        None
+    }
+
+    /// Pure paste handler for inline rule editing.
+    pub fn process_paste(
+        &self,
+        text: &str,
+        settings_open: bool,
+        active_settings_tab: Option<&str>,
+    ) -> Option<Vec<HostAction>> {
+        if !settings_open || active_settings_tab != Some(TAB_ENV_ISOLATION) {
+            return None;
+        }
+        let mut guard = self.shared.write();
+        let cleaned = text.replace(['\r', '\n'], " ");
+        let ed = guard.editor.as_mut()?;
+        ed.active_buf_mut().push_str(&cleaned);
+        let snapshot = ed.clone();
+        if let Some(rule) = guard
+            .config
+            .rules
+            .iter_mut()
+            .find(|r| r.id == snapshot.rule_id)
+        {
+            snapshot.apply_to_rule(rule);
+        }
+        Some(Self::save_and_refresh(&guard.config))
+    }
+}
+
+impl UiPlugin for EnvIsolationUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        CAPABILITIES
+    }
+
+    fn priority(&self) -> i32 {
+        35
+    }
+
+    fn on_activate(
+        &mut self,
+        config: Option<&toml::Value>,
+        _config_root: &Path,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        let mut guard = self.shared.write();
+        if !guard.active {
+            guard.activate_with(config);
+        }
+        vec![HostAction::RefreshEnvironment]
+    }
+
+    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.shared.write().deactivate();
+        vec![HostAction::RefreshEnvironment, HostAction::NotifyPluginUi]
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        if matches!(event, HostEvent::LocaleChanged(_)) {
+            return vec![HostAction::NotifyPluginUi];
+        }
+        Vec::new()
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        _view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        self.dispatch_command(command_id)
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        let Ok(action) = msg.downcast::<EnvIsolationMessage>() else {
+            return Vec::new();
+        };
+        self.process_message(*action)
+    }
+
+    fn handle_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        if view.active_overlay.is_some() || view.active_popover.is_some() {
+            return None;
+        }
+        self.process_key_down(keystroke, view.settings_open, view.active_settings_tab)
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if view.active_overlay.is_some() || view.active_popover.is_some() {
+            return None;
+        }
+        self.process_paste(text, view.settings_open, view.active_settings_tab)
+    }
+
+    fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+        vec![SettingsTabDescriptor {
+            id: TAB_ENV_ISOLATION.to_string(),
+            owner: PluginId::from(PLUGIN_ID),
+            label: pawsh_core::t("env_isolation.tab.title").into_owned(),
+            icon_path: Some(IconName::ShieldAlert.asset_path().to_string()),
+            priority: 45,
+        }]
+    }
+
+    fn render_settings_tab(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_ENV_ISOLATION {
+            return None;
+        }
+        let snapshot = self.shared.read().clone();
+        Some(settings_tab::render_settings_tab(&snapshot, view, sink))
+    }
+
+    fn resolve_environment_style(&self, target: &SessionTarget) -> Option<EnvironmentVisualStyle> {
+        let guard = self.shared.read();
+        if !guard.active {
+            return None;
+        }
+        guard.config.resolve_target(target)
+    }
+
+    fn render_pane_overlay(
+        &self,
+        ctx: &PaneOverlayContext<'_>,
+        view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        let guard = self.shared.read();
+        if !guard.active {
+            return Vec::new();
+        }
+        overlay::render_env_pane_overlay(&guard.config, ctx, view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Modifiers;
+    use pawsh_core::{LocalShellConfig, Locale};
+    use pawsh_plugin_api::PluginHost;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    fn ssh_target(label: &str, host: &str, env_tag: Option<&str>) -> SessionTarget {
+        let mut target = SessionTarget::custom(
+            "ssh",
+            label,
+            &serde_json::json!({ "host": host, "port": 22, "user": "ops" }),
+        )
+        .expect("serialize ssh payload");
+        target.subtitle = Some(format!("ops@{host}"));
+        if let Some(tag) = env_tag {
+            target = target.with_env_tag(tag);
+        }
+        target
+    }
+
+    #[test]
+    fn i18n_en_and_zh_cn_bundles_have_exact_key_parity() {
+        let en_keys: HashSet<&str> = i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let zh_keys: HashSet<&str> = i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
+        assert_eq!(en_keys.len(), i18n::BUNDLE_EN.entries.len());
+        assert_eq!(zh_keys.len(), i18n::BUNDLE_ZH_CN.entries.len());
+        assert_eq!(en_keys, zh_keys);
+        for (_, v) in i18n::BUNDLE_EN.entries.iter().chain(i18n::BUNDLE_ZH_CN.entries) {
+            assert_ne!(v.trim(), "");
+        }
+        let cmd_en: HashSet<&str> = i18n::CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        let cmd_zh: HashSet<&str> = i18n::CMD_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
+        assert_eq!(cmd_en, cmd_zh);
+    }
+
+    #[test]
+    fn glob_and_token_matcher_handles_hostnames_and_wildcards() {
+        assert!(match_pattern("*.prod.*", "db-01.prod.internal"));
+        assert!(match_pattern("prod-*", "PROD-API-2"));
+        assert!(match_pattern("*-stg", "payments-stg"));
+        assert!(match_pattern("qa-?", "qa-1"));
+        assert!(!match_pattern("qa-?", "qa-12"));
+        assert!(match_pattern("staging", "eu-staging-web"));
+        assert!(!match_pattern("prod", "reproduce-bug"));
+    }
+
+    #[test]
+    fn resolves_explicit_env_tag_before_host_patterns_and_respects_layer_toggles() {
+        let mut cfg = EnvIsolationConfig::default();
+
+        // Explicit env_tag wins even if hostname looks like dev
+        let override_prod = ssh_target("dev-jumpbox", "dev-1.internal", Some("production"));
+        let style = cfg.resolve_target(&override_prod).expect("resolved prod");
+        assert_eq!(style.id, "prod");
+        assert_eq!(style.label, "PRODUCTION");
+        assert!(style.require_broadcast_confirm);
+        assert!(style.titlebar_tint.is_some());
+        assert!(style.border_color.is_some());
+        assert_eq!(style.watermark_text.as_deref(), Some("PRODUCTION"));
+
+        // Hostname pattern in config_json matches even when label is generic
+        let by_host = ssh_target("Primary DB", "pg-01.prod.us-east.corp", None);
+        assert_eq!(cfg.resolve_target(&by_host).unwrap().id, "prod");
+
+        // Staging / Dev / Testing / Sandbox presets resolve cleanly
+        assert_eq!(
+            cfg.resolve_target(&ssh_target("api", "api.staging.corp", None))
+                .unwrap()
+                .id,
+            "staging"
+        );
+        assert_eq!(
+            cfg.resolve_target(&ssh_target("dev-box", "10.0.0.5", None))
+                .unwrap()
+                .id,
+            "dev"
+        );
+        assert_eq!(
+            cfg.resolve_target(&ssh_target("qa-runner", "10.0.0.6", None))
+                .unwrap()
+                .id,
+            "testing"
+        );
+        assert_eq!(
+            cfg.resolve_target(&ssh_target("lab-01", "10.0.0.7", None))
+                .unwrap()
+                .id,
+            "sandbox"
+        );
+
+        // Unmatched plain local shell returns None
+        let local = SessionTarget::local(&LocalShellConfig::default());
+        assert!(cfg.resolve_target(&local).is_none());
+
+        // Disabling individual visual layers masks only those fields
+        cfg.enable_titlebar_tint = false;
+        cfg.enable_watermark = false;
+        let masked = cfg.resolve_target(&by_host).unwrap();
+        assert!(masked.titlebar_tint.is_none());
+        assert!(masked.watermark_text.is_none());
+        assert!(masked.border_color.is_some());
+        assert!(masked.tab_accent.is_some());
+
+        // Master disable returns None for everything
+        cfg.enabled = false;
+        assert!(cfg.resolve_target(&override_prod).is_none());
+    }
+
+    #[test]
+    fn config_roundtrips_toml_and_custom_rule_crud_emits_refresh() {
+        let shared = Arc::new(RwLock::new(EnvIsolationState::default()));
+        let ui = EnvIsolationUiPlugin {
+            shared: Arc::clone(&shared),
+        };
+        shared.write().activate_with(None);
+
+        // Add custom rule
+        let actions = ui.process_message(EnvIsolationMessage::AddCustomRule);
+        assert!(actions.iter().any(|a| matches!(a, HostAction::RefreshEnvironment)));
+        assert_eq!(shared.read().config.rules.len(), 6);
+        let custom_id = shared.read().config.rules[5].id.clone();
+
+        // Edit patterns via inline editor paste + Enter
+        ui.process_message(EnvIsolationMessage::FocusEditField(EditField::HostPatterns));
+        let ks_clear = Keystroke {
+            modifiers: Modifiers::control(),
+            key: "backspace".to_string(),
+            key_char: None,
+        };
+        ui.process_key_down(&ks_clear, true, Some(TAB_ENV_ISOLATION));
+        ui.process_paste("*.canary.*, canary-*", true, Some(TAB_ENV_ISOLATION));
+        ui.process_message(EnvIsolationMessage::FinishEditRule);
+
+        let canary = ssh_target("Canary Edge", "edge-1.canary.corp", None);
+        let resolved = ui
+            .resolve_environment_style(&canary)
+            .expect("custom canary rule matched");
+        assert_eq!(resolved.id, custom_id);
+
+        // Round-trip config via TOML
+        let saved = shared.read().config.to_toml();
+        let reloaded = EnvIsolationConfig::from_toml(Some(&saved));
+        assert_eq!(reloaded.rules.len(), 6);
+        assert_eq!(reloaded.resolve_target(&canary).unwrap().id, custom_id);
+
+        // Delete custom rule works; built-in rules cannot be deleted
+        ui.process_message(EnvIsolationMessage::DeleteRule(custom_id));
+        ui.process_message(EnvIsolationMessage::DeleteRule("prod".to_string()));
+        assert_eq!(shared.read().config.rules.len(), 5);
+        assert!(shared.read().config.rules.iter().any(|r| r.id == "prod"));
+    }
+
+    #[test]
+    fn lifecycle_registers_translations_hooks_commands_and_purges_on_deactivate() {
+        let (domain, ui) = create_plugin();
+        let mut host = PluginHost::new();
+        let id = host.register(domain).unwrap();
+
+        host.activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &PathBuf::from("/tmp"));
+        assert!(host.is_active(&id));
+        assert!(host.hook_mask().is_active(HookFlags::ON_LOCALE_CHANGED));
+        assert!(host.commands().get(&CommandId::from(CMD_TOGGLE_ISOLATION)).is_some());
+
+        assert_eq!(
+            host.i18n().t("env_isolation.tab.title"),
+            "Environment Isolation"
+        );
+        host.i18n().set_locale(Locale::ZhCn);
+        assert_eq!(host.i18n().t("env_isolation.tab.title"), "环境视觉隔离");
+
+        let prod = ssh_target("Prod", "prod-web-1", None);
+        assert_eq!(ui.resolve_environment_style(&prod).unwrap().id, "prod");
+
+        host.deactivate_plugin(&id).unwrap();
+        assert!(ui.resolve_environment_style(&prod).is_none());
+        assert!(host.hook_mask().is_empty());
+        assert_eq!(host.commands().all(), []);
+    }
+}

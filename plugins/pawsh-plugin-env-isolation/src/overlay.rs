@@ -1,0 +1,156 @@
+//! Subtle non-interactive per-pane environment border & corner badge overlay so split panes
+//! connected to different environments (e.g. Prod next to Dev) are immediately distinguishable.
+
+use crate::rules::EnvIsolationConfig;
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use pawsh_ui::{
+    ICON_SM, IconName, PaneOverlayContext, WorkspaceRenderView, render_icon, rgb_to_hsla,
+};
+
+/// Renders per-pane environment isolation borders and corner environment badge via
+/// `UiPlugin::render_pane_overlay`.
+///
+/// Strictly non-interactive (zero click handlers) so terminal mouse selection & focus pass through.
+pub fn render_env_pane_overlay(
+    config: &EnvIsolationConfig,
+    ctx: &PaneOverlayContext<'_>,
+    view: &WorkspaceRenderView<'_>,
+) -> Vec<AnyElement> {
+    if !config.enabled {
+        return Vec::new();
+    }
+
+    let style = match ctx.active_env_style {
+        Some(s) => s.clone(),
+        None => match config.resolve_target(ctx.target) {
+            Some(s) => s,
+            None => return Vec::new(),
+        },
+    };
+
+    let theme = view.theme.as_ref();
+    let mut elements = Vec::with_capacity(5);
+
+    // 1. Highlighted per-pane perimeter border strips ONLY in multi-pane layouts
+    // (single-pane and zoomed tabs already receive the window-level perimeter border from Core,
+    // so skipping per-pane strips avoids a double border and keeps the scrollbar/gutter clear).
+    let active_tab_pane_count = view
+        .tabs
+        .iter()
+        .find(|t| t.id == view.active_tab)
+        .map_or(1, |t| t.pane_count);
+    let show_pane_border = active_tab_pane_count > 1 && view.zoomed_pane.is_none();
+
+    if config.enable_border_highlight
+        && show_pane_border
+        && let Some(border_rgb) = style.border_color
+        && style.border_width_px > 0.0
+    {
+        let width_px = style.border_width_px.clamp(1.0, 2.5);
+        let alpha = if ctx.is_focused { 0.85 } else { 0.42 };
+        let color = rgb_to_hsla(border_rgb, alpha);
+
+        elements.push(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(width_px))
+                .bg(color)
+                .into_any_element(),
+        );
+        elements.push(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(width_px))
+                .bg(color)
+                .into_any_element(),
+        );
+        elements.push(
+            div()
+                .absolute()
+                .top(px(width_px))
+                .bottom(px(width_px))
+                .left_0()
+                .w(px(width_px))
+                .bg(color)
+                .into_any_element(),
+        );
+        elements.push(
+            div()
+                .absolute()
+                .top(px(width_px))
+                .bottom(px(width_px))
+                .right_0()
+                .w(px(width_px))
+                .bg(color)
+                .into_any_element(),
+        );
+    }
+
+    // 2. Subtle non-interactive bottom-right corner environment badge pill
+    // (inset right(18px) clear of the terminal scrollbar; SCP toasts sit above at bottom(36px)
+    // and Core session notices sit at top(12px)).
+    if config.enable_pane_badge && !style.label.trim().is_empty() {
+        let accent_rgb = style
+            .border_color
+            .or(style.tab_accent)
+            .or(style.titlebar_tint)
+            .unwrap_or(theme.palette.colors.accent);
+        let badge_fg = if theme.palette.is_light {
+            rgb_to_hsla(accent_rgb.lerp(theme.palette.colors.text, 0.35), 1.0)
+        } else {
+            rgb_to_hsla(accent_rgb, 0.95)
+        };
+        let badge_bg = rgb_to_hsla(
+            accent_rgb,
+            if theme.palette.is_light { 0.16 } else { 0.18 },
+        );
+        let badge_border = rgb_to_hsla(accent_rgb, if ctx.is_focused { 0.52 } else { 0.32 });
+
+        let mut badge = div()
+            .absolute()
+            .bottom(px(8.0))
+            .right(px(18.0))
+            .max_w(px(160.0))
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(5.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .bg(badge_bg)
+            .border_1()
+            .border_color(badge_border)
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .text_size(px(10.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(badge_fg);
+
+        if style.require_broadcast_confirm {
+            badge = badge.child(render_icon(IconName::ShieldAlert, ICON_SM - 3.0, badge_fg).flex_shrink_0());
+        } else {
+            badge = badge.child(
+                div()
+                    .w(px(5.0))
+                    .h(px(5.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(badge_fg),
+            );
+        }
+
+        elements.push(
+            badge
+                .child(div().min_w(px(0.0)).whitespace_nowrap().truncate().child(style.label))
+                .into_any_element(),
+        );
+    }
+
+    elements
+}

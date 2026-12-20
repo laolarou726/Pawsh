@@ -1,0 +1,29 @@
+[package]
+name = "pawsh-plugin-intellisense"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "VSCode-like cursor-anchored command, flag, history, and path IntelliSense plugin for Pawsh"
+
+[dependencies]
+dirs.workspace = true
+gpui.workspace = true
+parking_lot.workspace = true
+pawsh-config.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "intellisense_bench"
+harness = false
+
+[lints]
+workspace = true
