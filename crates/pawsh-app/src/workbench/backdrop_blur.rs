@@ -2,29 +2,43 @@
 //!
 //! Because GPUI 0.3 has no in-scene `backdrop-filter: blur()` shader, floating modals, popovers,
 //! menus, toasts, and tooltips sample a per-window blurred snapshot registered in
-//! [`pawsh_ui::WindowBackdropBlurMap`]. This module rasterizes a compact `1/6`-scale RGB
-//! representation of the active terminal panes and window chrome, runs a fast 3-pass separable
-//! box blur via [`pawsh_ui::build_blurred_backdrop_image`], caches it by a structural/content
+//! [`pawsh_ui::WindowBackdropBlurMap`]. This module rasterizes a compact `1/4`-scale RGB
+//! representation of the active terminal panes and window chrome, runs a 3-pass mixed-width
+//! separable Gaussian box blur with a 1-texel clamped border via
+//! [`pawsh_ui::build_blurred_backdrop_image_padded`], caches it by a structural/content
 //! fingerprint hash, and drops superseded GPU atlas images with `window.drop_image(...)`.
 
 use crate::terminal_pane::TerminalPaneView;
 use crate::workbench::state::{WorkspaceTab, layout_leaves};
-use gpui::{App, Bounds, Entity, RenderImage, Window, point, px, size};
+use gpui::{App, Bounds, Entity, Pixels, RenderImage, Window, point, px, size};
 use pawsh_core::{BackdropMode, CellFlags, PackedColor, PaneId, RgbColor, resolve_xterm_256};
 use pawsh_ui::{
     BackdropBlurLayer, ResolvedTheme, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT, WindowBackdropBlurMap,
-    build_blurred_backdrop_image,
+    build_blurred_backdrop_image_padded,
 };
 use rustc_hash::FxHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-const DOWNSCALE_FACTOR: f32 = 6.0;
+const DOWNSCALE_FACTOR: f32 = 4.0;
 const MIN_BUF_W: u32 = 64;
-const MAX_BUF_W: u32 = 320;
+const MAX_BUF_W: u32 = 420;
 const MIN_BUF_H: u32 = 48;
-const MAX_BUF_H: u32 = 220;
+const MAX_BUF_H: u32 = 280;
+
+/// Computes the viewport-space bounds corresponding to a `(buf_w + 2) × (buf_h + 2)` edge-padded
+/// backdrop texture so the logical viewport `(0, 0, vp_w, vp_h)` aligns exactly with interior
+/// texels `[1..=buf_w, 1..=buf_h]`.
+#[inline]
+fn padded_viewport_bounds(vp_w: f32, vp_h: f32, buf_w: u32, buf_h: u32) -> Bounds<Pixels> {
+    let tex_w = vp_w / buf_w as f32;
+    let tex_h = vp_h / buf_h as f32;
+    Bounds::new(
+        point(px(-tex_w), px(-tex_h)),
+        size(px(vp_w + 2.0 * tex_w), px(vp_h + 2.0 * tex_h)),
+    )
+}
 
 /// Per-window cache preventing redundant blur recomputation on unrelated workbench redraws.
 #[derive(Default)]
@@ -126,6 +140,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             (bh.round() as u32).hash(&mut hasher);
             let snap = pane.snapshot();
             snap.generation.hash(&mut hasher);
+            snap.display_offset.hash(&mut hasher);
             snap.cursor.col.hash(&mut hasher);
             snap.cursor.row.hash(&mut hasher);
             snap.cursor.visible.hash(&mut hasher);
@@ -191,6 +206,12 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         let term_fg = c.term_fg;
         let ansi_rgb = &theme.ansi_rgb;
 
+        let mut saw_valid_pane_bounds = false;
+        let mut min_px0 = bw;
+        let mut max_px1 = 0usize;
+        let mut min_py0 = bh;
+        let mut max_py1 = 0usize;
+
         for &(pane_id, _) in &leaves {
             let Some(pane_entity) = pane_views.get(&pane_id) else {
                 continue;
@@ -201,7 +222,8 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             let mut pb = pane.bounds();
             let pb_w: f32 = pb.size.width.into();
             let pb_h: f32 = pb.size.height.into();
-            if pb_w <= 1.0 || pb_h <= 1.0 {
+            let has_valid_bounds = pb_w > 1.0 && pb_h > 1.0;
+            if !has_valid_bounds {
                 // First frame before prepaint: approximate the workspace content rectangle.
                 pb = Bounds::new(
                     point(px(0.0), px(TITLEBAR_HEIGHT)),
@@ -228,6 +250,13 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             let py0 = ((origin_y * sy).floor() as i32).clamp(0, bh as i32) as usize;
             let px1 = (((origin_x + pw) * sx).ceil() as i32).clamp(0, bw as i32) as usize;
             let py1 = (((origin_y + ph) * sy).ceil() as i32).clamp(0, bh as i32) as usize;
+            if has_valid_bounds {
+                saw_valid_pane_bounds = true;
+                min_px0 = min_px0.min(px0);
+                max_px1 = max_px1.max(px1);
+                min_py0 = min_py0.min(py0);
+                max_py1 = max_py1.max(py1);
+            }
             fill_rect(&mut rgb, bw, bh, px0, py0, px1, py1, term_bg);
 
             let cell_w = metrics.cell_width.max(1.0);
@@ -305,11 +334,69 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 }
             }
         }
+
+        // Paint docked chrome regions around the terminal pane bounds so floating modals/popovers
+        // pick up realistic blurred sidebars, drawers, and accessory bars.
+        if saw_valid_pane_bounds && min_px0 < max_px1 && min_py0 < max_py1 {
+            let divider_rgb = c.border.lerp(chrome_rgb, 0.5);
+            if has_left_sidebar && min_px0 > 0 {
+                fill_rect(&mut rgb, bw, bh, 0, tb_y1, min_px0, sb_y0, chrome_rgb);
+                let accent_band_h = ((sb_y0.saturating_sub(tb_y1)) / 6).max(1);
+                let sidebar_wash = c.surface.lerp(c.accent, 0.10);
+                fill_rect(
+                    &mut rgb,
+                    bw,
+                    bh,
+                    0,
+                    tb_y1,
+                    min_px0,
+                    (tb_y1 + accent_band_h).min(sb_y0),
+                    sidebar_wash,
+                );
+                fill_rect(
+                    &mut rgb,
+                    bw,
+                    bh,
+                    min_px0 - 1,
+                    tb_y1,
+                    min_px0,
+                    sb_y0,
+                    divider_rgb,
+                );
+            }
+            if has_right_drawer && max_px1 < bw {
+                fill_rect(&mut rgb, bw, bh, max_px1, tb_y1, bw, sb_y0, chrome_rgb);
+                fill_rect(
+                    &mut rgb,
+                    bw,
+                    bh,
+                    max_px1,
+                    tb_y1,
+                    (max_px1 + 1).min(bw),
+                    sb_y0,
+                    divider_rgb,
+                );
+            }
+            if min_py0 > tb_y1 {
+                fill_rect(
+                    &mut rgb, bw, bh, min_px0, tb_y1, max_px1, min_py0, chrome_rgb,
+                );
+            }
+            if max_py1 < sb_y0 {
+                fill_rect(
+                    &mut rgb, bw, bh, min_px0, max_py1, max_px1, sb_y0, chrome_rgb,
+                );
+            }
+        }
     }
 
-    let Some(img) =
-        build_blurred_backdrop_image(buf_w, buf_h, &rgb, style.blur_radius, DOWNSCALE_FACTOR)
-    else {
+    let Some(img) = build_blurred_backdrop_image_padded(
+        buf_w,
+        buf_h,
+        &rgb,
+        style.blur_radius,
+        DOWNSCALE_FACTOR,
+    ) else {
         return;
     };
 
@@ -319,7 +406,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     let window_id = window.window_handle().window_id();
     let layer = BackdropBlurLayer {
         image: Some(Arc::clone(&img)),
-        viewport_bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(vp_w), px(vp_h))),
+        viewport_bounds: padded_viewport_bounds(vp_w, vp_h, buf_w, buf_h),
         blur_radius: style.blur_radius,
     };
     let replaced = cx
@@ -381,5 +468,44 @@ fn fill_rect(
             rgb[idx + 1] = color.g;
             rgb[idx + 2] = color.b;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padded_viewport_bounds_maps_viewport_strictly_inside_padded_texels() {
+        let vp_w = 1280.0f32;
+        let vp_h = 800.0f32;
+        let buf_w = 320u32;
+        let buf_h = 200u32;
+        let tex_w = vp_w / buf_w as f32;
+        let tex_h = vp_h / buf_h as f32;
+
+        let img_bounds = padded_viewport_bounds(vp_w, vp_h, buf_w, buf_h);
+        let vp_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(vp_w), px(vp_h)));
+        assert_eq!(vp_bounds.intersect(&img_bounds), vp_bounds);
+
+        let img_x: f32 = img_bounds.origin.x.into();
+        let img_y: f32 = img_bounds.origin.y.into();
+        let img_w: f32 = img_bounds.size.width.into();
+        let img_h: f32 = img_bounds.size.height.into();
+        let padded_w = (buf_w + 2) as f32;
+        let padded_h = (buf_h + 2) as f32;
+
+        // Corner mapping: viewport (0, 0) -> (1, 1); viewport (vp_w, vp_h) -> (buf_w + 1, buf_h + 1).
+        let u0 = ((0.0 - img_x) / img_w) * padded_w;
+        let v0 = ((0.0 - img_y) / img_h) * padded_h;
+        let u1 = ((vp_w - img_x) / img_w) * padded_w;
+        let v1 = ((vp_h - img_y) / img_h) * padded_h;
+
+        assert!((img_x + tex_w).abs() < 1e-4);
+        assert!((img_y + tex_h).abs() < 1e-4);
+        assert!((u0 - 1.0).abs() < 1e-4, "u0={u0}");
+        assert!((v0 - 1.0).abs() < 1e-4, "v0={v0}");
+        assert!((u1 - (buf_w as f32 + 1.0)).abs() < 1e-3, "u1={u1}");
+        assert!((v1 - (buf_h as f32 + 1.0)).abs() < 1e-3, "v1={v1}");
     }
 }

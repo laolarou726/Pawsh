@@ -17,7 +17,9 @@ use gpui::{
 };
 use pawsh_components::{ButtonVariant, IconButton, IconSource, NavGroupHeader, NavRailItem};
 use pawsh_config::{LogConfig, UiSettings, UpdateSettings};
-use pawsh_motion::{MotionTokens, PageTransitionController, PrepaintMotionElement, PresencePhase};
+use pawsh_motion::{
+    MotionTokens, PageTransitionController, PrepaintMotionElement, PresencePhase, SmoothScrollExt,
+};
 use pawsh_plugin_api::{HostAction, PluginState, SettingsTabDescriptor};
 use pawsh_term::LocalProfileCatalog;
 use pawsh_ui::icons::{ICON_TOOLBAR, IconName};
@@ -375,13 +377,7 @@ pub fn render_core_settings_modal(
     let plugins_label = i18n.t("core.tab.plugins");
     let about_label = i18n.t("core.tab.about");
     let plugin_badge = (!view.plugin_descriptors.is_empty()).then(|| count_str.clone());
-    let about_badge: Option<String> = match &update_snapshot.status {
-        UpdateStatus::Available(rel) if !update_settings.is_version_skipped(&rel.version) => {
-            Some(format!("v{}", rel.version))
-        }
-        UpdateStatus::ReadyToInstall(prep) => Some(format!("v{}", prep.release.version)),
-        _ => None,
-    };
+    let about_badge = resolve_about_nav_badge(update_snapshot, update_settings);
     let nav_footer = div()
         .w_full()
         .flex_shrink_0()
@@ -424,7 +420,7 @@ pub fn render_core_settings_modal(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(nav_scroll)
+        .child(nav_scroll.smooth_scroll())
         .child(nav_footer);
 
     let render_tab_body = |slug: &str| -> AnyElement {
@@ -488,6 +484,7 @@ pub fn render_core_settings_modal(
                     .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
                     .child(render_tab_body(slug)),
             )
+            .smooth_scroll()
     };
 
     let incoming_scroll = build_scroll_pane(
@@ -671,6 +668,22 @@ pub fn render_core_settings_drawer(
     )
 }
 
+fn resolve_about_nav_badge(
+    update_snapshot: &UpdateSnapshot,
+    update_settings: &UpdateSettings,
+) -> Option<String> {
+    if !update_snapshot.is_auto_updater_enabled() {
+        return None;
+    }
+    match &update_snapshot.status {
+        UpdateStatus::Available(rel) if !update_settings.is_version_skipped(&rel.version) => {
+            Some(format!("v{}", rel.version))
+        }
+        UpdateStatus::ReadyToInstall(prep) => Some(format!("v{}", prep.release.version)),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_nav_item(
     tab_id: &str,
@@ -777,6 +790,111 @@ mod tests {
         assert_eq!(
             resolve_active_settings_tab("missing_plugin_tab", &ui_ext),
             TAB_TERMINAL
+        );
+    }
+
+    #[test]
+    fn about_nav_badge_hidden_for_linux_apt_and_other_linux_installs() {
+        use crate::updater::{
+            DEFAULT_GITHUB_REPO, InstallKind, PreparedUpdate, ReleaseAsset, ReleaseInfo,
+            RuntimePlatform,
+        };
+        use std::path::PathBuf;
+
+        let settings = UpdateSettings::default();
+        let make_release = |ver: &str| ReleaseInfo {
+            version: ver.to_string(),
+            tag: format!("v{ver}"),
+            prerelease: false,
+            published_at: "2026-12-20T10:00:00Z".to_string(),
+            release_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases/tag/v{ver}"),
+            checksums_url: None,
+            notes: None,
+            assets: Vec::new(),
+        };
+        let make_snap = |platform, install_kind, status| UpdateSnapshot {
+            current_version: "0.2.0".to_string(),
+            platform,
+            install_kind,
+            repo: DEFAULT_GITHUB_REPO.to_string(),
+            releases_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases"),
+            status,
+            banner_dismissed_version: None,
+        };
+
+        let linux = RuntimePlatform {
+            os: "linux",
+            arch: "x86_64",
+            target: "x86_64-unknown-linux-gnu",
+        };
+        for kind in [
+            InstallKind::LinuxSystemPackage { prefer_rpm: false },
+            InstallKind::LinuxSystemPackage { prefer_rpm: true },
+            InstallKind::LinuxAppImage,
+            InstallKind::LinuxTarball,
+            InstallKind::Development,
+        ] {
+            let avail = make_snap(
+                linux,
+                kind,
+                UpdateStatus::Available(Box::new(make_release("0.3.0"))),
+            );
+            assert_eq!(resolve_about_nav_badge(&avail, &settings), None);
+
+            let ready = make_snap(
+                linux,
+                kind,
+                UpdateStatus::ReadyToInstall(Box::new(PreparedUpdate {
+                    release: make_release("0.3.0"),
+                    asset: ReleaseAsset {
+                        os: "linux".into(),
+                        arch: "x86_64".into(),
+                        target: "x86_64-unknown-linux-gnu".into(),
+                        format: "deb".into(),
+                        filename: "Pawsh-0.3.0-linux-x86_64.deb".into(),
+                        primary: false,
+                        size: 100,
+                        sha256: None,
+                        url: "https://github.com/laolarou726/Pawsh/releases/download/v0.3.0/f"
+                            .into(),
+                    },
+                    downloaded_path: PathBuf::from("/tmp/f.deb"),
+                    install_kind: kind,
+                    sha256_verified: true,
+                    manual_notice: None,
+                })),
+            );
+            assert_eq!(resolve_about_nav_badge(&ready, &settings), None);
+        }
+
+        let win = RuntimePlatform {
+            os: "windows",
+            arch: "x86_64",
+            target: "x86_64-pc-windows-msvc",
+        };
+        let win_avail = make_snap(
+            win,
+            InstallKind::WindowsInstaller,
+            UpdateStatus::Available(Box::new(make_release("0.3.0"))),
+        );
+        assert_eq!(
+            resolve_about_nav_badge(&win_avail, &settings).as_deref(),
+            Some("v0.3.0")
+        );
+
+        let mac = RuntimePlatform {
+            os: "macos",
+            arch: "arm64",
+            target: "aarch64-apple-darwin",
+        };
+        let mac_avail = make_snap(
+            mac,
+            InstallKind::MacOsAppBundle,
+            UpdateStatus::Available(Box::new(make_release("0.3.0"))),
+        );
+        assert_eq!(
+            resolve_about_nav_badge(&mac_avail, &settings).as_deref(),
+            Some("v0.3.0")
         );
     }
 }

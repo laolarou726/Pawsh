@@ -9,7 +9,7 @@ use crate::oobe::state::{
     OobePresetBundle, OobeResult, OobeState, OobeStep, OobeThemeOption, dependency_label_key,
     oobe_exit_duration, oobe_motion_preset_hint_key, oobe_motion_preset_label_key,
 };
-use crate::terminal_pane::font_plan::{build_effective_font_plan, font_from_plan};
+use crate::terminal_pane::font_plan::{font_from_plan, resolve_window_font_plan};
 use crate::workspace_hub::AppSharedContext;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, FocusHandle, Focusable, Font,
@@ -31,9 +31,9 @@ use pawsh_ui::components::{
 use pawsh_ui::icons::{ICON_INLINE, ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName, render_icon};
 use pawsh_ui::motion::{
     EasingCurve, MotionChannel, MotionExt, MotionPolicy, MotionPreset, MotionTokens,
-    PageTransitionController, PrepaintMotionElement, PresenceController, SpringPreset,
-    TransitionDirection, TransitionPreset, detect_os_reduce_motion, lerp_f32, lerp_hsla,
-    with_motion_value,
+    PageTransitionController, PrepaintMotionElement, PresenceController, SmoothScrollExt,
+    SpringPreset, TransitionDirection, TransitionPreset, detect_os_reduce_motion, lerp_f32,
+    lerp_hsla, with_motion_value,
 };
 #[cfg(not(test))]
 use pawsh_ui::spawn_system_accent_watcher;
@@ -1127,12 +1127,13 @@ impl OobeWindowView {
         ctx: StepRenderCtx,
         preview_colors: MiniTerminalColors,
         i18n: &I18nSnapshot,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match step {
             OobeStep::Language => self.render_step_language(ctx, i18n, cx),
             OobeStep::ThemeAndColors => {
-                self.render_step_theme_and_colors(ctx, preview_colors, i18n, cx)
+                self.render_step_theme_and_colors(ctx, preview_colors, i18n, window, cx)
             }
             OobeStep::Plugins => self.render_step_plugins(ctx, i18n, cx),
             OobeStep::Ready => self.render_step_ready(ctx, i18n, cx),
@@ -1240,21 +1241,20 @@ impl OobeWindowView {
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .pr(px(22.0))
                 .child(emblem);
 
             if selected {
                 top_row = top_row.child(
                     Badge::new(active_badge_text.clone(), ct)
                         .tone(Tone::Accent)
-                        .solid(true),
+                        .solid(true)
+                        .icon(IconName::Check),
                 );
             }
 
             let mut card = SelectableCard::new(format!("oobe-lang-card-{slug}"), selected, ct)
                 .padding(16.0)
                 .radius(12.0)
-                .check_icon(IconName::Check)
                 .motion(policy);
 
             if ctx.interactive {
@@ -1266,16 +1266,16 @@ impl OobeWindowView {
 
             let card_inner = div()
                 .w_full()
-                .h_full()
+                .flex_grow_1()
                 .flex()
                 .flex_col()
-                .justify_between()
                 .gap(px(14.0))
                 .child(top_row)
                 .child(
                     div()
                         .w_full()
                         .min_w_0()
+                        .flex_grow_1()
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
@@ -1319,6 +1319,8 @@ impl OobeWindowView {
                 .flex_1()
                 .min_w_0()
                 .flex()
+                .flex_row()
+                .items_stretch()
                 .child(card.child(card_inner));
 
             cards_row = cards_row.child(self.wrap_stagger(
@@ -1417,6 +1419,7 @@ impl OobeWindowView {
         ctx: StepRenderCtx,
         preview_colors: MiniTerminalColors,
         i18n: &I18nSnapshot,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.as_ref();
@@ -1601,7 +1604,7 @@ impl OobeWindowView {
         let customization = self.render_color_customization_strip(ctx.interactive, i18n, cx);
 
         // 5. Live Mini Terminal Preview Box (with smooth Hsla color blending)
-        let terminal_preview = self.render_live_terminal_preview(preview_colors, i18n, cx);
+        let terminal_preview = self.render_live_terminal_preview(preview_colors, i18n, window, cx);
 
         let mut header_block = div()
             .w_full()
@@ -1777,10 +1780,14 @@ impl OobeWindowView {
         div()
             .flex_1()
             .min_w_0()
+            .flex()
+            .flex_row()
+            .items_stretch()
             .child(
                 card.child(
                     div()
                         .w_full()
+                        .flex_grow_1()
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
@@ -2116,6 +2123,7 @@ impl OobeWindowView {
         &self,
         colors: MiniTerminalColors,
         i18n: &I18nSnapshot,
+        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let preview_palette = self.state.preview_palette();
@@ -2132,6 +2140,7 @@ impl OobeWindowView {
             cursor_opacity,
             i18n,
             &self.theme,
+            window,
         )
     }
 
@@ -2414,10 +2423,14 @@ impl OobeWindowView {
         div()
             .flex_1()
             .min_w_0()
+            .flex()
+            .flex_row()
+            .items_stretch()
             .child(
                 card.child(
                     div()
                         .w_full()
+                        .flex_grow_1()
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -2456,6 +2469,7 @@ impl OobeWindowView {
                             div()
                                 .w_full()
                                 .min_w_0()
+                                .flex_grow_1()
                                 .overflow_hidden()
                                 .text_size(px(11.0))
                                 .text_color(theme.text_muted)
@@ -2583,7 +2597,13 @@ impl OobeWindowView {
         };
 
         // Top 2-column summary cards (Language | Theme & Colors)
-        let lang_card = div().flex_1().min_w_0().child(
+        let lang_card = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .child(
             Card::new(ct)
                 .padding(14.0)
                 .radius(12.0)
@@ -2644,7 +2664,13 @@ impl OobeWindowView {
                 ),
         );
 
-        let theme_card = div().flex_1().min_w_0().child(
+        let theme_card = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .child(
             Card::new(ct)
                 .padding(14.0)
                 .radius(12.0)
@@ -3146,7 +3172,8 @@ impl Render for OobeWindowView {
                 allow_stagger: false,
                 epoch,
             };
-            let out_content = self.render_step_body(out_step, out_ctx, preview_colors, &i18n, cx);
+            let out_content =
+                self.render_step_body(out_step, out_ctx, preview_colors, &i18n, window, cx);
             let out_layer = div()
                 .id(("oobe-step-outgoing", out_step.index()))
                 .absolute()
@@ -3176,7 +3203,7 @@ impl Render for OobeWindowView {
             epoch,
         };
         let step_content =
-            self.render_step_body(self.state.step, in_ctx, preview_colors, &i18n, cx);
+            self.render_step_body(self.state.step, in_ctx, preview_colors, &i18n, window, cx);
         let scroll_key = (epoch << 3) | (self.state.step.index() as u64);
         let scroll_body = div()
             .id(ElementId::from(("oobe-step-scroll", scroll_key)))
@@ -3192,7 +3219,8 @@ impl Render for OobeWindowView {
                     .px(px(28.0))
                     .py(px(20.0))
                     .child(step_content),
-            );
+            )
+            .smooth_scroll();
 
         step_stage = step_stage.child(PrepaintMotionElement::new(
             scroll_body,
@@ -3222,6 +3250,10 @@ impl Render for OobeWindowView {
             .overflow_hidden()
             .bg(self.theme.window_bg)
             .text_color(self.theme.text)
+            .when_some(
+                pawsh_ui::resolve_ui_font(window.text_system()),
+                Styled::font,
+            )
             .on_key_down(cx.listener(Self::on_key_down))
             .child(titlebar)
             .child(PrepaintMotionElement::new(
@@ -3267,20 +3299,9 @@ fn labeled_customization_row(
         .into_any_element()
 }
 
-fn preview_mono_font() -> Font {
+fn preview_mono_font(window: &Window) -> Font {
     let chain = default_font_fallbacks();
-    let plan = build_effective_font_plan(
-        &chain,
-        &[
-            "JetBrains Mono",
-            "Cascadia Code",
-            "Menlo",
-            "Consolas",
-            "Monospace",
-        ],
-        |name| Some(name.to_string()),
-        |name| !name.to_ascii_lowercase().contains("symbols nerd font"),
-    );
+    let plan = resolve_window_font_plan(&chain, window.text_system());
     font_from_plan(&plan, false, false)
 }
 
@@ -3291,9 +3312,10 @@ fn render_mini_terminal_box(
     cursor_opacity: f32,
     i18n: &I18nSnapshot,
     ui_theme: &ResolvedTheme,
+    window: &Window,
 ) -> AnyElement {
     let a = &palette.ansi;
-    let mono = preview_mono_font();
+    let mono = preview_mono_font(window);
 
     let blink_key = match blink_style {
         CursorBlinkStyle::Solid => "oobe.theme.blink.solid",

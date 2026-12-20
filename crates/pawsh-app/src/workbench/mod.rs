@@ -36,9 +36,9 @@ use actions::{
     sync_keybindings, sync_local_profile_commands,
 };
 use gpui::{
-    AnimationExt, AnyElement, AppContext, Bounds, Context, ElementId, Entity, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px, size,
+    AnimationExt, AnyElement, AppContext, Bounds, Context, ElementId, ElementInputHandler, Entity,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div, point, px, size,
 };
 use pawsh_components::{Toast, Tone, TooltipView};
 use pawsh_config::{AppConfig, ConfigStore};
@@ -82,6 +82,44 @@ struct NoticeToastItem {
     seq: u64,
     message: String,
     level: NoticeLevel,
+}
+
+fn resolve_titlebar_update_badge(
+    update_snap: &crate::updater::UpdateSnapshot,
+    update_settings: &pawsh_config::UpdateSettings,
+) -> Option<titlebar::TitlebarUpdateBadge> {
+    if !update_snap.is_auto_updater_enabled() {
+        return None;
+    }
+    match &update_snap.status {
+        UpdateStatus::Available(rel) if !update_settings.is_version_skipped(&rel.version) => {
+            Some(titlebar::TitlebarUpdateBadge {
+                label: format!("v{}", rel.version),
+                ready_to_install: false,
+                downloading: false,
+            })
+        }
+        UpdateStatus::Downloading {
+            downloaded_bytes,
+            total_bytes,
+            ..
+        } => {
+            let pct = total_bytes.filter(|&t| t > 0).map_or(0, |t| {
+                ((*downloaded_bytes as f64 / t as f64) * 100.0).round() as u32
+            });
+            Some(titlebar::TitlebarUpdateBadge {
+                label: format!("{pct}%"),
+                ready_to_install: false,
+                downloading: true,
+            })
+        }
+        UpdateStatus::ReadyToInstall(prep) => Some(titlebar::TitlebarUpdateBadge {
+            label: format!("v{}", prep.release.version),
+            ready_to_install: true,
+            downloading: false,
+        }),
+        _ => None,
+    }
 }
 
 /// Resolves the runtime [`MotionPolicy`] from active UI plugins, live OS reduced-motion state,
@@ -128,6 +166,8 @@ pub struct PawshWorkbench {
     notice_seq: u64,
     initial_reveal_duration: Option<Duration>,
     pub focus_handle: FocusHandle,
+    pub ime_marked_text: String,
+    pub ime_marked_selected_utf16: std::ops::Range<usize>,
     pub workspace_hub: Arc<WorkspaceHubState>,
     pub log_runtime: Arc<LogRuntime>,
     pub updater: Arc<UpdateManager>,
@@ -146,7 +186,7 @@ pub struct PawshWorkbench {
     _power_monitor_guard: PowerMonitorGuard,
     _system_accent_task: Task<()>,
     _system_accent_watcher: Option<SystemAccentWatcher>,
-    _update_watch_task: Task<()>,
+    _update_watch_task: Option<Task<()>>,
 }
 
 impl Drop for PawshWorkbench {
@@ -502,38 +542,40 @@ impl PawshWorkbench {
             }
         });
 
-        let mut update_rev_rx = updater.subscribe();
-        let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        sessions.runtime().handle().spawn(async move {
-            while update_rev_rx.changed().await.is_ok() {
-                if upd_tx.send(()).is_err() {
-                    break;
+        let update_watch_task = updater.is_enabled().then(|| {
+            let mut update_rev_rx = updater.subscribe();
+            let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            sessions.runtime().handle().spawn(async move {
+                while update_rev_rx.changed().await.is_ok() {
+                    if upd_tx.send(()).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
-        let update_window_handle = window.window_handle();
-        let update_watch_task = cx.spawn(async move |this, cx| {
-            loop {
-                let next = std::future::poll_fn(|wcx| upd_rx.poll_recv(wcx)).await;
-                if next.is_none() {
-                    break;
+            });
+            let update_window_handle = window.window_handle();
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let next = std::future::poll_fn(|wcx| upd_rx.poll_recv(wcx)).await;
+                    if next.is_none() {
+                        break;
+                    }
+                    while upd_rx.try_recv().is_ok() {}
+                    let still_alive = update_window_handle
+                        .update(cx, |_, _window, cx| {
+                            let _ = this.update(cx, |wb, cx| {
+                                if let Some(ts) = wb.updater.take_pending_last_checked() {
+                                    wb.state.config.update.last_checked_epoch_secs = Some(ts);
+                                    wb.schedule_debounced_save(cx);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .is_ok();
+                    if !still_alive {
+                        break;
+                    }
                 }
-                while upd_rx.try_recv().is_ok() {}
-                let still_alive = update_window_handle
-                    .update(cx, |_, _window, cx| {
-                        let _ = this.update(cx, |wb, cx| {
-                            if let Some(ts) = wb.updater.take_pending_last_checked() {
-                                wb.state.config.update.last_checked_epoch_secs = Some(ts);
-                                wb.schedule_debounced_save(cx);
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .is_ok();
-                if !still_alive {
-                    break;
-                }
-            }
+            })
         });
 
         let mut wb = Self {
@@ -555,6 +597,8 @@ impl PawshWorkbench {
             notice_seq: 0,
             initial_reveal_duration,
             focus_handle,
+            ime_marked_text: String::new(),
+            ime_marked_selected_utf16: 0..0,
             workspace_hub,
             log_runtime,
             updater,
@@ -644,8 +688,11 @@ impl PawshWorkbench {
     pub fn make_action_sink(cx: &Context<Self>) -> HostActionSink {
         let weak = cx.weak_entity();
         host_action_sink(move |action, window, cx| {
-            let _ = weak.update(cx, |wb, cx| {
-                wb.dispatch_host_action(action, window, cx);
+            let weak = weak.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |wb, cx| {
+                    wb.dispatch_host_action(action, window, cx);
+                });
             });
         })
     }
@@ -653,8 +700,11 @@ impl PawshWorkbench {
     fn make_terminal_settings_callback(cx: &Context<Self>) -> CoreTerminalCallback {
         let weak = cx.weak_entity();
         Rc::new(move |action, window, cx| {
-            let _ = weak.update(cx, |wb, cx| {
-                wb.handle_core_terminal_action(action, window, cx);
+            let weak = weak.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |wb, cx| {
+                    wb.handle_core_terminal_action(action, window, cx);
+                });
             });
         })
     }
@@ -662,8 +712,78 @@ impl PawshWorkbench {
     fn make_update_settings_callback(cx: &Context<Self>) -> CoreUpdateCallback {
         let weak = cx.weak_entity();
         Rc::new(move |action, window, cx| {
-            let _ = weak.update(cx, |wb, cx| {
-                wb.handle_core_update_action(action, window, cx);
+            let weak = weak.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |wb, cx| {
+                    wb.handle_core_update_action(action, window, cx);
+                });
+            });
+        })
+    }
+
+    fn make_size_changed_callback(cx: &Context<Self>) -> crate::terminal_pane::ResizeNotifyCallback {
+        let weak_wb = cx.weak_entity();
+        Rc::new(
+            move |sid: SessionId, new_size: TerminalSize, cx: &mut gpui::App| {
+                let weak_wb = weak_wb.clone();
+                cx.defer(move |cx| {
+                    let _ = weak_wb.update(cx, |wb, cx| {
+                        if let Some(meta) = wb.state.sessions.get_mut(&sid)
+                            && meta.size != new_size
+                        {
+                            meta.size = new_size;
+                            if wb.ui_extensions.has_bottom_bar() {
+                                cx.notify();
+                            }
+                        }
+                    });
+                });
+            },
+        )
+    }
+
+    fn make_file_hover_callback(cx: &Context<Self>) -> FileHoverCallback {
+        let hover_wb = cx.weak_entity();
+        Rc::new(
+            move |pid: PaneId,
+                  sid: SessionId,
+                  hovering: bool,
+                  count: usize,
+                  window: &mut Window,
+                  cx: &mut gpui::App| {
+                let hover_wb = hover_wb.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = hover_wb.update(cx, |wb, cx| {
+                        let mut follow = VecDeque::new();
+                        wb.broadcast_host_event(
+                            &HostEvent::ExternalFilesHover {
+                                pane_id: pid,
+                                session_id: sid,
+                                hovering,
+                                count,
+                            },
+                            &mut follow,
+                            window,
+                            cx,
+                        );
+                        if !follow.is_empty() {
+                            wb.dispatch_host_actions(follow.into(), window, cx);
+                        }
+                        cx.notify();
+                    });
+                });
+            },
+        )
+    }
+
+    fn make_overlay_sync_callback(cx: &Context<Self>) -> OverlaySyncCallback {
+        let overlay_wb = cx.weak_entity();
+        Rc::new(move |cx: &mut gpui::App| {
+            let overlay_wb = overlay_wb.clone();
+            cx.defer(move |cx| {
+                let _ = overlay_wb.update(cx, |_wb, cx| {
+                    cx.notify();
+                });
             });
         })
     }
@@ -1449,21 +1569,7 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         let sink = Self::make_action_sink(cx);
-        let weak_wb = cx.weak_entity();
-        let on_size_changed = Some(Rc::new(
-            move |sid: SessionId, new_size: TerminalSize, cx: &mut gpui::App| {
-                let _ = weak_wb.update(cx, |wb, cx| {
-                    if let Some(meta) = wb.state.sessions.get_mut(&sid)
-                        && meta.size != new_size
-                    {
-                        meta.size = new_size;
-                        if wb.ui_extensions.has_bottom_bar() {
-                            cx.notify();
-                        }
-                    }
-                });
-            },
-        ) as crate::terminal_pane::ResizeNotifyCallback);
+        let on_size_changed = Some(Self::make_size_changed_callback(cx));
 
         let theme = Arc::clone(&self.theme);
         let terminal_settings = self.state.config.terminal.clone();
@@ -1473,44 +1579,11 @@ impl PawshWorkbench {
         let env_style = self.resolve_env_style_for_target(target);
         let is_local = target.is_local();
 
-        let hover_wb = cx.weak_entity();
-        let on_file_hover: Option<FileHoverCallback> = (!is_local).then(|| {
-            Rc::new(
-                move |pid: PaneId,
-                      sid: SessionId,
-                      hovering: bool,
-                      count: usize,
-                      window: &mut Window,
-                      cx: &mut gpui::App| {
-                    let _ = hover_wb.update(cx, |wb, cx| {
-                        let mut follow = VecDeque::new();
-                        wb.broadcast_host_event(
-                            &HostEvent::ExternalFilesHover {
-                                pane_id: pid,
-                                session_id: sid,
-                                hovering,
-                                count,
-                            },
-                            &mut follow,
-                            window,
-                            cx,
-                        );
-                        if !follow.is_empty() {
-                            wb.dispatch_host_actions(follow.into(), window, cx);
-                        }
-                        cx.notify();
-                    });
-                },
-            ) as FileHoverCallback
-        });
+        let on_file_hover: Option<FileHoverCallback> =
+            (!is_local).then(|| Self::make_file_hover_callback(cx));
 
-        let overlay_wb = cx.weak_entity();
         let on_overlay_sync: Option<OverlaySyncCallback> =
-            Some(Rc::new(move |cx: &mut gpui::App| {
-                let _ = overlay_wb.update(cx, |_wb, cx| {
-                    cx.notify();
-                });
-            }));
+            Some(Self::make_overlay_sync_callback(cx));
 
         let pane_entity = cx.new(|cx| {
             let mut pane = TerminalPaneView::new(
@@ -2199,37 +2272,8 @@ impl Render for PawshWorkbench {
             .active_popover
             .as_ref()
             .is_some_and(|p| p.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES);
-        let titlebar_update_badge = match &update_snap.status {
-            UpdateStatus::Available(rel)
-                if !self.state.config.update.is_version_skipped(&rel.version) =>
-            {
-                Some(titlebar::TitlebarUpdateBadge {
-                    label: format!("v{}", rel.version),
-                    ready_to_install: false,
-                    downloading: false,
-                })
-            }
-            UpdateStatus::Downloading {
-                downloaded_bytes,
-                total_bytes,
-                ..
-            } => {
-                let pct = total_bytes.filter(|&t| t > 0).map_or(0, |t| {
-                    ((*downloaded_bytes as f64 / t as f64) * 100.0).round() as u32
-                });
-                Some(titlebar::TitlebarUpdateBadge {
-                    label: format!("{pct}%"),
-                    ready_to_install: false,
-                    downloading: true,
-                })
-            }
-            UpdateStatus::ReadyToInstall(prep) => Some(titlebar::TitlebarUpdateBadge {
-                label: format!("v{}", prep.release.version),
-                ready_to_install: true,
-                downloading: false,
-            }),
-            _ => None,
-        };
+        let titlebar_update_badge =
+            resolve_titlebar_update_badge(&update_snap, &self.state.config.update);
         let titlebar = titlebar::render_core_titlebar(
             &view,
             &self.ui_extensions,
@@ -2280,6 +2324,7 @@ impl Render for PawshWorkbench {
                 let bounds = pane_ref.bounds();
                 let cursor_rect = pane_ref.cursor_rect();
                 let metrics = pane_ref.cell_metrics();
+                let scroll_offset_y = pane_ref.scroll_offset_y();
                 let is_file_drag_over = pane_ref.is_file_drag_over();
 
                 let overlays = if let Some(meta) = sessions_meta.get(&session_id) {
@@ -2295,6 +2340,7 @@ impl Render for PawshWorkbench {
                         cell_width: metrics.cell_width,
                         line_height: metrics.line_height,
                         padding,
+                        scroll_offset_y,
                         visible_blocks: &snap.visible_blocks,
                         is_focused: focused,
                         is_file_drag_over,
@@ -2740,6 +2786,10 @@ impl Render for PawshWorkbench {
             .overflow_hidden()
             .when(opaque_mode, |d| d.bg(self.theme.window_bg))
             .text_color(self.theme.text)
+            .when_some(
+                pawsh_ui::resolve_ui_font(window.text_system()),
+                Styled::font,
+            )
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::act_quit))
             .on_action(cx.listener(Self::act_new_local_tab))
@@ -2896,6 +2946,40 @@ impl Render for PawshWorkbench {
         if let Some(modal) = overlay_el {
             root = root.child(modal);
         }
+
+        if !self.ime_marked_text.is_empty() {
+            let anchor = (!self.state.settings_open && self.state.active_overlay.is_none())
+                .then(|| {
+                    self.state
+                        .active_pane_and_session()
+                        .and_then(|(pane_id, _)| self.pane_views.get(&pane_id))
+                        .map(|pane| pane.read(cx).cursor_rect())
+                })
+                .flatten()
+                .filter(|r| r.size.height > px(0.0));
+            root = root.child(input::render_ime_preedit_overlay(
+                &self.ime_marked_text,
+                anchor,
+                window.viewport_size(),
+                &self.theme,
+            ));
+        }
+
+        let ime_entity = cx.entity();
+        let ime_focus = self.focus_handle.clone();
+        let ime_bridge = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, cx| {
+                window.handle_input(
+                    &ime_focus,
+                    ElementInputHandler::new(bounds, ime_entity),
+                    cx,
+                );
+            },
+        )
+        .absolute()
+        .inset_0();
+        root = root.child(ime_bridge);
 
         let assembled = root.children(render_client_resize_handles(window));
         if let Some(reveal_dur) = self.initial_reveal_duration {
@@ -3262,5 +3346,244 @@ mod motion_policy_tests {
             .update(cx, |_, window, cx| window.simulate_next_frame(cx))
             .unwrap();
         assert_eq!(off_frames, 0, "Off policy must schedule 0 animation frames");
+    }
+
+    impl PawshWorkbench {
+        pub(super) fn new_split_for_test(
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> (Self, PaneId, SessionId, PaneId, SessionId) {
+            let config_store =
+                ConfigStore::at_dir(std::env::temp_dir().join("pawsh-workbench-reentrancy-test"));
+            let mut config = AppConfig::default();
+            config.logging.enabled = false;
+            config.update.auto_check = false;
+
+            let (sessions, _control_rx) =
+                SessionManager::new().expect("failed to initialize test Tokio runtime");
+            let log_dir = config.logging.effective_log_dir(config_store.root_dir());
+            let log_runtime = LogRuntime::noop(log_dir, false);
+            let updater = UpdateManager::new(
+                Arc::clone(sessions.runtime()),
+                config_store.root_dir(),
+                &config.update,
+                true,
+            );
+            let (_power_rx, power_guard) = spawn_power_monitor(sessions.runtime().handle());
+            let workspace_hub = Arc::new(WorkspaceHubState::new());
+            let plugin_host = PluginHost::with_global_i18n();
+            let ui_extensions = UiExtensionRegistry::new();
+
+            let motion = MotionPolicy::instant();
+            cx.set_global(motion);
+            cx.set_reduce_motion(true);
+            let theme = ResolvedTheme::core_default();
+            let focus_handle = cx.focus_handle();
+            let (mut state, pane_1, session_1) =
+                CoreState::new(config_store, config.clone(), false, None);
+
+            let pane_2 = PaneId::new();
+            let session_2 = SessionId::new();
+            let initial_size = TerminalSize::default();
+            let target = state.default_local_target();
+            let meta_2 = CoreSessionMeta::new(session_2, target, initial_size);
+            state.sessions.insert(session_2, meta_2);
+            let split_ok =
+                state.tabs[0]
+                    .layout
+                    .split_pane(pane_1, SplitDirection::Horizontal, pane_2, session_2);
+            assert!(split_ok, "expected initial layout split to succeed");
+            state.tabs[0].focused_pane = pane_2;
+
+            let settings_motion = PresenceController::for_overlay(false, &motion);
+            let initial_tab_slug =
+                resolve_active_settings_tab(&state.active_settings_tab, &ui_extensions).to_string();
+            let settings_page_transition = PageTransitionController::new(initial_tab_slug);
+            let popover_slot = PresenceSlot::new(&motion);
+            let overlay_slot = PresenceSlot::new(&motion);
+            let notice_slot = PresenceSlot::new(&motion);
+
+            let appearance_sub = cx.observe_window_appearance(window, |_, _, _| {});
+            let activation_sub = cx.observe_window_activation(window, |_, _, _| {});
+            let control_pump_task = cx.spawn(async move |_, _| {});
+            let power_monitor_task = cx.spawn(async move |_, _| {});
+            let system_accent_task = cx.spawn(async move |_, _| {});
+
+            let mut wb = Self {
+                state,
+                sessions,
+                plugin_host,
+                ui_extensions,
+                pane_views: HashMap::new(),
+                theme: Arc::clone(&theme),
+                motion,
+                os_reduce_motion: true,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                settings_motion,
+                settings_page_transition,
+                popover_slot,
+                overlay_slot,
+                notice_slot,
+                notice_seq: 0,
+                initial_reveal_duration: None,
+                focus_handle,
+                ime_marked_text: String::new(),
+                ime_marked_selected_utf16: 0..0,
+                workspace_hub,
+                log_runtime,
+                updater,
+                active_highlighter: None,
+                backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
+                last_seen_locale_rev: 0,
+                last_seen_appearance_rev: 0,
+                save_debounce_task: None,
+                notice_dismiss_task: None,
+                profile_refresh_task: None,
+                _appearance_sub: appearance_sub,
+                _activation_sub: activation_sub,
+                _global_sub: None,
+                _control_pump_task: control_pump_task,
+                _power_monitor_task: power_monitor_task,
+                _power_monitor_guard: power_guard,
+                _system_accent_task: system_accent_task,
+                _system_accent_watcher: None,
+                _update_watch_task: None,
+            };
+
+            for (pid, sid, focused) in [(pane_1, session_1, false), (pane_2, session_2, true)] {
+                let sink = Self::make_action_sink(cx);
+                let on_size_changed = Some(Self::make_size_changed_callback(cx));
+                let on_file_hover = Some(Self::make_file_hover_callback(cx));
+                let on_overlay_sync = Some(Self::make_overlay_sync_callback(cx));
+                let pane_theme = Arc::clone(&theme);
+                let term_settings = config.terminal.clone();
+                let pane_entity = cx.new(|cx| {
+                    let mut pane = TerminalPaneView::new(
+                        pid,
+                        sid,
+                        initial_size,
+                        pane_theme,
+                        term_settings,
+                        false,
+                        motion,
+                        focused,
+                        true,
+                        sink,
+                        on_size_changed,
+                        cx,
+                    );
+                    pane.set_is_local(false);
+                    pane.set_on_file_hover(on_file_hover);
+                    pane.set_on_overlay_sync(on_overlay_sync);
+                    pane
+                });
+                wb.pane_views.insert(pid, pane_entity);
+            }
+
+            (wb, pane_1, session_1, pane_2, session_2)
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_split_pane_from_leased_terminal_pane_does_not_double_lease(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut ids = None;
+        let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
+            ids = Some((p1, s1, p2, s2));
+            wb
+        });
+        let (pane_1_id, _session_1, pane_2_id, _session_2) = ids.expect("split pane IDs");
+        cx.run_until_parked();
+
+        let (pane_1, pane_2) = win
+            .update(cx, |wb, _window, cx| {
+                wb.set_active_popover(Some(OverlayId::new("test.popover")), cx);
+                (
+                    wb.pane_views[&pane_1_id].clone(),
+                    wb.pane_views[&pane_2_id].clone(),
+                )
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        win.update(cx, |_, _, cx| {
+            assert!(!pane_1.read(cx).is_focused_for_test());
+            assert!(pane_2.read(cx).is_focused_for_test());
+            assert!(pane_1.read(cx).is_scroll_suppressed_for_test());
+            assert!(pane_2.read(cx).is_scroll_suppressed_for_test());
+        })
+        .unwrap();
+
+        // Click pane_1 while pane_1 is mutably leased (mirrors TerminalPaneView::on_mouse_down).
+        win.update(cx, |_, window, cx| {
+            pane_1.update(cx, |pane, cx| pane.simulate_left_click_for_test(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        win.update(cx, |wb, _window, cx| {
+            assert_eq!(
+                wb.state.active_pane_and_session().map(|(pid, _)| pid),
+                Some(pane_1_id)
+            );
+            assert!(wb.state.active_popover.is_none());
+            assert!(pane_1.read(cx).is_focused_for_test());
+            assert!(!pane_2.read(cx).is_focused_for_test());
+            assert!(!pane_1.read(cx).is_scroll_suppressed_for_test());
+            assert!(!pane_2.read(cx).is_scroll_suppressed_for_test());
+        })
+        .unwrap();
+
+        // Click pane_2 while pane_2 is mutably leased and verify focus switches cleanly back.
+        win.update(cx, |_, window, cx| {
+            pane_2.update(cx, |pane, cx| pane.simulate_left_click_for_test(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        win.update(cx, |wb, _window, cx| {
+            assert_eq!(
+                wb.state.active_pane_and_session().map(|(pid, _)| pid),
+                Some(pane_2_id)
+            );
+            assert!(!pane_1.read(cx).is_focused_for_test());
+            assert!(pane_2.read(cx).is_focused_for_test());
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn pane_callbacks_defer_without_double_leasing_workbench(cx: &mut gpui::TestAppContext) {
+        let mut ids = None;
+        let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+            let (wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
+            ids = Some((p1, s1, p2, s2));
+            wb
+        });
+        let (pane_1_id, session_1, _pane_2_id, _session_2) = ids.expect("split pane IDs");
+        cx.run_until_parked();
+
+        let resized = TerminalSize {
+            cols: 120,
+            rows: 40,
+            ..TerminalSize::default()
+        };
+        // Invoke on_size_changed, on_file_hover, and on_overlay_sync while PawshWorkbench is leased.
+        win.update(cx, |wb, window, cx| {
+            let pane_1 = wb.pane_views[&pane_1_id].clone();
+            pane_1.update(cx, |pane, cx| {
+                pane.fire_callbacks_for_test(resized, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        win.update(cx, |wb, _window, _cx| {
+            assert_eq!(wb.state.sessions[&session_1].size, resized);
+        })
+        .unwrap();
     }
 }

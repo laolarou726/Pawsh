@@ -8,12 +8,18 @@
 
 use crate::workbench::PawshWorkbench;
 use crate::workbench::actions::PasteClipboard;
+use crate::workbench::input::{
+    fallback_ime_bounds, render_ime_preedit_overlay, should_delegate_key_down_to_input_handler,
+    slice_utf16_range,
+};
 use crate::workspace_hub::AppSharedContext;
 use gpui::{
-    AnyElement, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, WindowControlArea, div, px, rgba,
+    AnyElement, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
+    Render, StatefulInteractiveElement, Styled, Subscription, UTF16Selection, WeakEntity, Window,
+    WindowControlArea, canvas, div, px, rgba,
 };
+use std::ops::Range;
 use pawsh_core::{BackdropMode, PluginId, SessionId, global_i18n};
 use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset};
 use pawsh_plugin_api::HostAction;
@@ -41,6 +47,8 @@ pub struct PluginWindowView {
     bound_session: Option<SessionId>,
     last_backdrop: Option<BackdropMode>,
     focus_handle: FocusHandle,
+    ime_marked_text: String,
+    ime_marked_selected_utf16: Range<usize>,
     _global_sub: Subscription,
     _owner_sub: Option<Subscription>,
 }
@@ -73,6 +81,8 @@ impl PluginWindowView {
             bound_session,
             last_backdrop: None,
             focus_handle,
+            ime_marked_text: String::new(),
+            ime_marked_selected_utf16: 0..0,
             _global_sub: global_sub,
             _owner_sub: owner_sub,
         }
@@ -99,18 +109,152 @@ impl PluginWindowView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if should_delegate_key_down_to_input_handler(event) {
+            return;
+        }
         let ks = event.keystroke.clone();
+        if !self.ime_marked_text.is_empty() && ks.key == "escape" {
+            self.ime_marked_text.clear();
+            self.ime_marked_selected_utf16 = 0..0;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let owner = self.owner.clone();
         let plugin_id = self.plugin_id.clone();
+        let mut was_handled = false;
         let _ = owner.update(cx, |wb, cx| {
             let handled = wb.with_render_view(window, cx, |ui_ext, view, window, cx| {
                 ui_ext.handle_key_down_for_plugin(&plugin_id, &ks, view, window, cx)
+            });
+            if let Some(actions) = handled {
+                was_handled = true;
+                wb.dispatch_host_actions(actions, window, cx);
+            }
+        });
+        if was_handled {
+            cx.stop_propagation();
+        }
+        cx.notify();
+    }
+}
+
+impl EntityInputHandler for PluginWindowView {
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        true
+    }
+
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let (clamped, sliced) = slice_utf16_range(&self.ime_marked_text, range_utf16);
+        *adjusted_range = Some(clamped);
+        Some(sliced)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let range = if self.ime_marked_text.is_empty() {
+            0..0
+        } else {
+            self.ime_marked_selected_utf16.clone()
+        };
+        Some(UTF16Selection {
+            range,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        (!self.ime_marked_text.is_empty()).then(|| 0..self.ime_marked_text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ime_marked_text.is_empty() {
+            self.ime_marked_text.clear();
+            self.ime_marked_selected_utf16 = 0..0;
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range_utf16: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had_marked = !self.ime_marked_text.is_empty();
+        self.ime_marked_text.clear();
+        self.ime_marked_selected_utf16 = 0..0;
+        if text.is_empty() {
+            if had_marked {
+                cx.notify();
+            }
+            return;
+        }
+        let owner = self.owner.clone();
+        let plugin_id = self.plugin_id.clone();
+        let _ = owner.update(cx, |wb, cx| {
+            let handled = wb.with_render_view(window, cx, |ui_ext, view, _window, _cx| {
+                ui_ext.handle_text_input_for_plugin(&plugin_id, text, view)
             });
             if let Some(actions) = handled {
                 wb.dispatch_host_actions(actions, window, cx);
             }
         });
         cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ime_marked_text.clear();
+        self.ime_marked_text.push_str(new_text);
+        let len_u16 = self.ime_marked_text.encode_utf16().count();
+        self.ime_marked_selected_utf16 = new_selected_range_utf16.map_or(len_u16..len_u16, |r| {
+            let start = r.start.min(len_u16);
+            let end = r.end.min(len_u16).max(start);
+            start..end
+        });
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(fallback_ime_bounds(element_bounds))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.ime_marked_text.encode_utf16().count())
     }
 }
 
@@ -129,26 +273,30 @@ impl Render for PluginWindowView {
         let this_weak = cx.weak_entity();
 
         let sink = host_action_sink(move |action, window, cx| {
-            match action {
-                HostAction::WindowMinimize => {
-                    window.minimize_window();
-                    return;
+            let owner_weak = owner_weak.clone();
+            let this_weak = this_weak.clone();
+            window.defer(cx, move |window, cx| {
+                match action {
+                    HostAction::WindowMinimize => {
+                        window.minimize_window();
+                        return;
+                    }
+                    HostAction::WindowMaximize => {
+                        window.zoom_window();
+                        return;
+                    }
+                    HostAction::WindowClose => {
+                        window.remove_window();
+                        return;
+                    }
+                    other => {
+                        let _ = owner_weak.update(cx, |wb, cx| {
+                            wb.dispatch_host_action(other, window, cx);
+                        });
+                    }
                 }
-                HostAction::WindowMaximize => {
-                    window.zoom_window();
-                    return;
-                }
-                HostAction::WindowClose => {
-                    window.remove_window();
-                    return;
-                }
-                other => {
-                    let _ = owner_weak.update(cx, |wb, cx| {
-                        wb.dispatch_host_action(other, window, cx);
-                    });
-                }
-            }
-            let _ = this_weak.update(cx, |_, cx| cx.notify());
+                let _ = this_weak.update(cx, |_, cx| cx.notify());
+            });
         });
 
         let (theme, content): (std::sync::Arc<ResolvedTheme>, Option<AnyElement>) =
@@ -198,6 +346,29 @@ impl Render for PluginWindowView {
             TransitionPreset::Fade,
         );
 
+        let ime_entity = cx.entity();
+        let ime_focus = self.focus_handle.clone();
+        let ime_bridge = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, cx| {
+                window.handle_input(
+                    &ime_focus,
+                    ElementInputHandler::new(bounds, ime_entity),
+                    cx,
+                );
+            },
+        )
+        .absolute()
+        .inset_0();
+        let preedit_overlay = (!self.ime_marked_text.is_empty()).then(|| {
+            render_ime_preedit_overlay(
+                &self.ime_marked_text,
+                None,
+                window.viewport_size(),
+                &theme,
+            )
+        });
+
         div()
             .id("pawsh-plugin-window-root")
             .track_focus(&self.focus_handle)
@@ -208,6 +379,10 @@ impl Render for PluginWindowView {
             .overflow_hidden()
             .when(mode == BackdropMode::Opaque, |d| d.bg(theme.window_bg))
             .text_color(theme.text)
+            .when_some(
+                pawsh_ui::resolve_ui_font(window.text_system()),
+                Styled::font,
+            )
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::act_paste))
             .child(titlebar)
@@ -220,6 +395,8 @@ impl Render for PluginWindowView {
                     .overflow_hidden()
                     .child(revealed_body),
             )
+            .when_some(preedit_overlay, ParentElement::child)
+            .child(ime_bridge)
             .children(render_client_resize_handles(window))
     }
 }

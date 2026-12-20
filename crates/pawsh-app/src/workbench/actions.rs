@@ -123,12 +123,14 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_description("Launch the guided language, theme, color, and plugin setup wizard")
             .with_category("Preferences")
             .with_icon(IconName::Sparkles.asset_path()),
-        CommandSpec::new("core.check_updates", owner.clone(), "Check for Updates…")
-            .with_description("Check GitHub Releases for a newer version of Pawsh")
-            .with_category("Preferences")
-            .with_icon(IconName::RefreshCw.asset_path()),
         CommandSpec::new("core.open_about", owner.clone(), "About Pawsh")
-            .with_description("View Pawsh version, build details, license, and update settings")
+            .with_description(
+                if crate::updater::is_current_platform_auto_updater_supported() {
+                    "View Pawsh version, build details, license, and update settings"
+                } else {
+                    "View Pawsh version, build details, and license"
+                },
+            )
             .with_category("Preferences")
             .with_icon(IconName::Pawsh.asset_path()),
         CommandSpec::new("core.clear_scrollback", owner.clone(), "Clear Scrollback")
@@ -146,7 +148,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_category("View")
             .with_icon(IconName::Type.asset_path())
             .with_shortcut_hints("⌘-", "Ctrl+-"),
-        CommandSpec::new("core.font_zoom_reset", owner, "Reset Font Zoom")
+        CommandSpec::new("core.font_zoom_reset", owner.clone(), "Reset Font Zoom")
             .with_description("Restore baseline terminal font size")
             .with_category("View")
             .with_icon(IconName::RotateCcw.asset_path())
@@ -155,6 +157,15 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
 
     for spec in specs {
         registry.register(spec);
+    }
+
+    if crate::updater::is_current_platform_auto_updater_supported() {
+        registry.register(
+            CommandSpec::new("core.check_updates", owner, "Check for Updates…")
+                .with_description("Check GitHub Releases for a newer version of Pawsh")
+                .with_category("Preferences")
+                .with_icon(IconName::RefreshCw.asset_path()),
+        );
     }
 }
 
@@ -863,7 +874,9 @@ impl PawshWorkbench {
                 return;
             }
             "core.check_updates" => {
-                self.updater.check_now(true);
+                if self.updater.is_enabled() {
+                    self.updater.check_now(true);
+                }
                 queue.push_back(HostAction::OpenSettingsTab(TAB_ABOUT.to_string()));
                 return;
             }
@@ -1047,6 +1060,14 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.updater.is_enabled()
+            && !matches!(
+                action,
+                CoreUpdateAction::OpenReleaseUrl(_) | CoreUpdateAction::CopyCommand(_)
+            )
+        {
+            return;
+        }
         let mut persist = false;
         match action {
             CoreUpdateAction::CheckNow => {
@@ -1372,5 +1393,35 @@ impl PawshWorkbench {
             window,
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_core_commands_gates_check_updates_on_platform() {
+        let mut registry = CommandRegistry::new();
+        register_core_commands(&mut registry);
+
+        let has_check_updates = registry
+            .all()
+            .iter()
+            .any(|c| c.id.as_str() == "core.check_updates");
+        #[cfg(target_os = "linux")]
+        assert!(!has_check_updates);
+        #[cfg(not(target_os = "linux"))]
+        assert!(has_check_updates);
+
+        let about = registry
+            .all()
+            .iter()
+            .find(|c| c.id.as_str() == "core.open_about")
+            .expect("core.open_about command registered");
+        #[cfg(target_os = "linux")]
+        assert!(!about.description.to_ascii_lowercase().contains("update"));
+        #[cfg(not(target_os = "linux"))]
+        assert!(about.description.to_ascii_lowercase().contains("update"));
     }
 }

@@ -11,7 +11,8 @@ use pawsh_components::{
 };
 use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SplitDirection};
 use pawsh_motion::{
-    MotionChannel, MotionTokens, PopoverEdge, PresencePhase, SpringPreset, with_motion_value,
+    MotionChannel, MotionTokens, PopoverEdge, PresencePhase, SmoothScrollExt, SpringPreset,
+    with_motion_value,
 };
 use pawsh_plugin_api::{CommandId, HostAction, OverlayId, TitlebarSlot};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
@@ -142,7 +143,7 @@ pub fn render_core_titlebar(
         tab_strip = tab_strip.child(render_tab_pill(tab, view, &glass, ui_extensions, sink));
     }
 
-    bar = bar.child(tab_strip);
+    bar = bar.child(tab_strip.smooth_scroll());
 
     // 3b. Pinned `+ ▾` New Local Tab & Profile Switcher button immediately after the tab strip
     // so it stays reachable even when 10+ tabs overflow horizontally.
@@ -381,7 +382,8 @@ pub fn render_local_profiles_popover(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(2.0));
+        .gap(px(2.0))
+        .smooth_scroll();
 
     if catalog.profiles.is_empty() {
         list = list.child(
