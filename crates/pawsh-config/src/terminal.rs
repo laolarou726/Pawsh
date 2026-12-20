@@ -392,7 +392,13 @@ pub fn default_font_fallbacks() -> Vec<String> {
     let defaults: &[&str] = &[
         "Symbols Nerd Font Mono",
         "DejaVu Sans Mono",
+        "Sarasa Mono SC",
+        "Source Han Sans SC",
+        "WenQuanYi Micro Hei Mono",
+        "WenQuanYi Micro Hei",
         "Noto Sans Mono CJK SC",
+        "Noto Sans CJK SC",
+        "Droid Sans Fallback",
         "Noto Color Emoji",
     ];
     defaults.iter().map(|s| (*s).to_string()).collect()

@@ -11,6 +11,7 @@ pub mod icons;
 pub mod motion;
 pub mod system_accent;
 pub mod theme_runtime;
+pub mod ui_font;
 pub mod widgets;
 pub mod window_chrome;
 
@@ -29,11 +30,13 @@ pub use icons::{
 pub use motion::{
     AnimatedPresence, MotionExt, MotionPolicy, MotionPreset, MotionSettings,
     PageTransitionController, PopoverEdge, PresenceController, PresencePhase, PresenceSlot,
-    SpringPreset, TransitionDirection, TransitionPreset,
+    SmoothScrollAxis, SmoothScrollElement, SmoothScrollExt, SpringPreset, TransitionDirection,
+    TransitionPreset,
 };
 pub use pawsh_components::{
     AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, ComponentTheme, ControlSize, Elevation,
     IconSource, Tone, WindowBackdropBlurMap, acrylic_noise_image, build_blurred_backdrop_image,
+    build_blurred_backdrop_image_padded,
 };
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, detect_system_accent, parse_gnome_accent_name,
@@ -43,6 +46,10 @@ pub use system_accent::{
 pub use theme_runtime::{
     GlassTokens, ResolvedTheme, accent_foreground_rgb, resolve_color_tag, rgb_to_gpui, rgb_to_hsla,
     status_dot_color, status_label, status_label_i18n,
+};
+pub use ui_font::{
+    CjkRegion, linux_variable_only_families, parse_cjk_region_from_locale_str,
+    parse_fc_list_variable_only_families, resolve_ui_font, select_linux_ui_font_plan,
 };
 pub use widgets::{
     SliderPickHandler, WhenExt, continuous_fill_slider, continuous_gradient_slider,

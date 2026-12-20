@@ -109,6 +109,8 @@ pub struct PaneOverlayContext<'a> {
     pub cell_width: f32,
     pub line_height: f32,
     pub padding: f32,
+    /// Sub-pixel vertical smooth-scroll offset in logical pixels (`0.0..line_height`).
+    pub scroll_offset_y: f32,
     pub visible_blocks: &'a [CommandBlockVisualSpan],
     pub is_focused: bool,
     pub is_file_drag_over: bool,
@@ -242,6 +244,17 @@ pub trait UiPlugin: 'static {
         _view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
         None
+    }
+
+    /// Handle committed text input (keyboard typing and IME commits) when a plugin text input is focused.
+    /// Defaults to [`Self::handle_paste`]; plugins whose paste behavior trims spaces or imports
+    /// non-text payloads should override this.
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        self.handle_paste(text, view)
     }
 
     // --- 9 Visual Contribution Points ---
@@ -690,6 +703,35 @@ impl UiExtensionRegistry {
             return None;
         }
         self.slots[idx].plugin.handle_paste(text, view)
+    }
+
+    pub fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if self.active_all.is_empty() {
+            return None;
+        }
+        for &idx in &self.active_all {
+            if let Some(actions) = self.slots[idx].plugin.handle_text_input(text, view) {
+                return Some(actions);
+            }
+        }
+        None
+    }
+
+    pub fn handle_text_input_for_plugin(
+        &mut self,
+        plugin_id: &PluginId,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        let &idx = self.index_by_id.get(plugin_id)?;
+        if !self.slots[idx].active {
+            return None;
+        }
+        self.slots[idx].plugin.handle_text_input(text, view)
     }
 
     pub fn render_titlebar_slot(
