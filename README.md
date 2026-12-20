@@ -174,7 +174,7 @@ Measured via Criterion (`--baseline before`), gated `TrackingAlloc`, and release
 
 ## Workspace Architecture
 
-Strict 5-layer acyclic Cargo workspace (`v0.2.0`, Rust edition `2024`):
+Strict 5-layer acyclic Cargo workspace (`v0.3.0`, Rust edition `2024`):
 
 | Layer | Crates | Role |
 | :--- | :--- | :--- |
