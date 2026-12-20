@@ -32,6 +32,7 @@ use pawsh_ui::window_chrome::{
 };
 use pawsh_ui::{SystemAccentWatcher, detect_system_accent, spawn_system_accent_watcher};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Default width of the dedicated OOBE setup window (logical pixels).
 pub const OOBE_WINDOW_WIDTH: f32 = 880.0;
@@ -104,6 +105,8 @@ pub struct OobeWindowView {
     theme: Arc<ResolvedTheme>,
     on_finish: Option<OobeFinishCallback>,
     focus_handle: FocusHandle,
+    cursor_phase_start: Instant,
+    preview_blink_task: Option<Task<()>>,
     _appearance_sub: Subscription,
     _system_accent_task: Task<()>,
     _system_accent_watcher: Option<SystemAccentWatcher>,
@@ -174,15 +177,19 @@ impl OobeWindowView {
             }
         });
 
-        Self {
+        let mut view = Self {
             state,
             theme,
             on_finish: Some(on_finish),
             focus_handle,
+            cursor_phase_start: Instant::now(),
+            preview_blink_task: None,
             _appearance_sub: appearance_sub,
             _system_accent_task: system_accent_task,
             _system_accent_watcher: system_accent_watcher,
-        }
+        };
+        view.sync_preview_blink_timer(cx);
+        view
     }
 
     /// Returns a read-only reference to the current wizard state.
@@ -248,7 +255,51 @@ impl OobeWindowView {
 
     fn set_cursor_blink_style(&mut self, style: CursorBlinkStyle, cx: &mut Context<Self>) {
         self.state.cursor_blink_style = style;
+        self.cursor_phase_start = Instant::now();
+        self.sync_preview_blink_timer(cx);
         cx.notify();
+    }
+
+    /// Drives the live mini-terminal cursor preview animation while on Step 2.
+    ///
+    /// Schedules zero background timers on other steps, for [`CursorBlinkStyle::Solid`],
+    /// or when OS `reduce_motion` is enabled.
+    fn sync_preview_blink_timer(&mut self, cx: &mut Context<Self>) {
+        if self.state.step != OobeStep::ThemeAndColors || cx.reduce_motion() {
+            self.preview_blink_task = None;
+            return;
+        }
+        let Some(interval) = self
+            .state
+            .cursor_blink_style
+            .tick_interval(CursorBlinkStyle::DEFAULT_PERIOD_MS)
+        else {
+            self.preview_blink_task = None;
+            return;
+        };
+
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(interval).await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        if view.state.step != OobeStep::ThemeAndColors
+                            || !view.state.cursor_blink_style.is_blinking()
+                            || cx.reduce_motion()
+                        {
+                            view.preview_blink_task = None;
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+        self.preview_blink_task = Some(task);
     }
 
     fn apply_preset(&mut self, preset: OobePresetBundle, cx: &mut Context<Self>) {
@@ -271,12 +322,20 @@ impl OobeWindowView {
         if self.state.step.is_last() {
             self.finish(false, window, cx);
         } else if self.state.next_step() {
+            if self.state.step == OobeStep::ThemeAndColors {
+                self.cursor_phase_start = Instant::now();
+            }
+            self.sync_preview_blink_timer(cx);
             cx.notify();
         }
     }
 
     fn go_prev(&mut self, cx: &mut Context<Self>) {
         if self.state.prev_step() {
+            if self.state.step == OobeStep::ThemeAndColors {
+                self.cursor_phase_start = Instant::now();
+            }
+            self.sync_preview_blink_timer(cx);
             cx.notify();
         }
     }
@@ -284,6 +343,10 @@ impl OobeWindowView {
     fn go_to_step(&mut self, step: OobeStep, cx: &mut Context<Self>) {
         if self.state.step != step {
             self.state.go_to_step(step);
+            if self.state.step == OobeStep::ThemeAndColors {
+                self.cursor_phase_start = Instant::now();
+            }
+            self.sync_preview_blink_timer(cx);
             cx.notify();
         }
     }
@@ -1093,7 +1156,7 @@ impl OobeWindowView {
         let customization = self.render_color_customization_strip(i18n, cx);
 
         // 5. Live Mini Terminal Preview Box
-        let terminal_preview = self.render_live_terminal_preview(i18n);
+        let terminal_preview = self.render_live_terminal_preview(i18n, cx);
 
         let mut body = div()
             .w_full()
@@ -1618,9 +1681,20 @@ impl OobeWindowView {
             .into_any_element()
     }
 
-    fn render_live_terminal_preview(&self, i18n: &I18nSnapshot) -> AnyElement {
+    fn render_live_terminal_preview(&self, i18n: &I18nSnapshot, cx: &App) -> AnyElement {
         let preview_palette = self.state.preview_palette();
-        render_mini_terminal_box(&preview_palette, self.state.cursor_blink_style, i18n, &self.theme)
+        let cursor_opacity = self.state.cursor_blink_style.opacity_at(
+            self.cursor_phase_start.elapsed().as_secs_f32(),
+            CursorBlinkStyle::DEFAULT_PERIOD_MS,
+            cx.reduce_motion(),
+        );
+        render_mini_terminal_box(
+            &preview_palette,
+            self.state.cursor_blink_style,
+            cursor_opacity,
+            i18n,
+            &self.theme,
+        )
     }
 
     fn render_step_plugins(&self, i18n: &I18nSnapshot, cx: &mut Context<Self>) -> AnyElement {
@@ -2789,6 +2863,7 @@ fn preview_mono_font() -> Font {
 fn render_mini_terminal_box(
     palette: &ThemePalette,
     blink_style: CursorBlinkStyle,
+    cursor_opacity: f32,
     i18n: &I18nSnapshot,
     ui_theme: &ResolvedTheme,
 ) -> AnyElement {
@@ -2991,7 +3066,7 @@ fn render_mini_terminal_box(
                                 .h(px(14.0))
                                 .rounded(px(2.0))
                                 .flex_shrink_0()
-                                .bg(rgb_to_hsla(c.cursor, 1.0)),
+                                .bg(rgb_to_hsla(c.cursor, cursor_opacity)),
                         ),
                 ),
         )

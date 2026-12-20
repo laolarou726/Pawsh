@@ -96,7 +96,19 @@ impl Locale {
 
 #[cfg(target_os = "windows")]
 fn detect_windows_system_locale() -> Option<Locale> {
-    // Check common Windows locale env hints if present; avoid extra Win32 FFI deps in Layer 0.
+    const MUI_LANGUAGE_NAME: u32 = 0x8;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+        fn GetUserPreferredUILanguages(
+            dw_flags: u32,
+            pul_num_languages: *mut u32,
+            pwsz_languages_buffer: *mut u16,
+            pcch_languages_buffer: *mut u32,
+        ) -> i32;
+    }
+
+    // Honor explicit Windows locale env hints first (e.g. tests or launcher overrides).
     for var in ["LANGUAGE", "VSLANG"] {
         if let Ok(val) = std::env::var(var) {
             if val == "2052" || val.eq_ignore_ascii_case("zh-cn") {
@@ -105,6 +117,69 @@ fn detect_windows_system_locale() -> Option<Locale> {
             if let Some(loc) = Locale::parse(&val) {
                 return Some(loc);
             }
+        }
+    }
+
+    // SAFETY: `GetUserDefaultUILanguage` takes no pointers and always succeeds.
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    if let Some(loc) = parse_windows_lang_id(lang_id) {
+        return Some(loc);
+    }
+
+    // Fallback: inspect the ordered MUI preferred UI language multi-string list.
+    let mut num_langs: u32 = 0;
+    let mut buf_len: u32 = 0;
+    // SAFETY: Null buffer queries the required UTF-16 code-unit length into `buf_len`.
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &raw mut num_langs,
+            std::ptr::null_mut(),
+            &raw mut buf_len,
+        )
+    };
+    if ok != 0 && buf_len > 0 {
+        let mut buf = vec![0u16; buf_len as usize];
+        // SAFETY: `buf` has capacity `buf_len` UTF-16 code units as reported above.
+        let ok = unsafe {
+            GetUserPreferredUILanguages(
+                MUI_LANGUAGE_NAME,
+                &raw mut num_langs,
+                buf.as_mut_ptr(),
+                &raw mut buf_len,
+            )
+        };
+        if ok != 0 {
+            let valid_len = (buf_len as usize).min(buf.len());
+            if let Some(loc) = parse_windows_ui_languages(&buf[..valid_len]) {
+                return Some(loc);
+            }
+        }
+    }
+
+    None
+}
+
+/// Maps a Win32 `LANGID` primary language sub-field (`lang_id & 0x03FF`) to a supported [`Locale`].
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_lang_id(lang_id: u16) -> Option<Locale> {
+    match lang_id & 0x03FF {
+        0x04 => Some(Locale::ZhCn), // LANG_CHINESE (zh-CN, zh-SG, zh-TW, zh-HK, ...)
+        0x09 => Some(Locale::En),   // LANG_ENGLISH (en-US, en-GB, ...)
+        _ => None,
+    }
+}
+
+/// Parses a Win32 double-NUL-terminated UTF-16 `MUI_LANGUAGE_NAME` multi-string buffer.
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_ui_languages(multi_sz: &[u16]) -> Option<Locale> {
+    for slice in multi_sz.split(|&ch| ch == 0) {
+        if slice.is_empty() {
+            break;
+        }
+        let tag = String::from_utf16_lossy(slice);
+        if let Some(loc) = Locale::parse(&tag) {
+            return Some(loc);
         }
     }
     None
@@ -683,8 +758,20 @@ mod tests {
         assert_eq!(Locale::parse("zh-CN"), Some(Locale::ZhCn));
         assert_eq!(Locale::parse("zh_CN.UTF-8"), Some(Locale::ZhCn));
         assert_eq!(Locale::parse("zh-Hans"), Some(Locale::ZhCn));
+        assert_eq!(Locale::parse("zh-Hans-CN"), Some(Locale::ZhCn));
         assert_eq!(Locale::parse("fr-FR"), None);
         assert_eq!(Locale::parse(""), None);
+
+        assert_eq!(parse_windows_lang_id(0x0804), Some(Locale::ZhCn));
+        assert_eq!(parse_windows_lang_id(0x0409), Some(Locale::En));
+        assert_eq!(parse_windows_lang_id(0x0411), None);
+
+        let zh_multi: Vec<u16> = "zh-CN\0en-US\0\0".encode_utf16().collect();
+        assert_eq!(parse_windows_ui_languages(&zh_multi), Some(Locale::ZhCn));
+        let fallback_multi: Vec<u16> = "fr-FR\0zh-Hans-CN\0\0".encode_utf16().collect();
+        assert_eq!(parse_windows_ui_languages(&fallback_multi), Some(Locale::ZhCn));
+        let en_multi: Vec<u16> = "en-GB\0\0".encode_utf16().collect();
+        assert_eq!(parse_windows_ui_languages(&en_multi), Some(Locale::En));
 
         let en_json = serde_json::to_string(&Locale::En).unwrap();
         let zh_json = serde_json::to_string(&Locale::ZhCn).unwrap();

@@ -659,8 +659,9 @@ fn render_active_session_row(
         .items_center()
         .gap(px(2.0))
         .flex_shrink_0()
-        .hidden()
-        .group_hover(grp.clone(), Styled::flex);
+        .flex()
+        .invisible()
+        .group_hover(grp.clone(), Styled::visible);
 
     if is_ssh {
         row_actions = row_actions
@@ -975,8 +976,9 @@ fn render_profile_row(
         .items_center()
         .gap(px(2.0))
         .flex_shrink_0()
-        .hidden()
-        .group_hover(grp.clone(), Styled::flex)
+        .flex()
+        .invisible()
+        .group_hover(grp.clone(), Styled::visible)
         .child(
             div()
                 .id((split_ns, key))
