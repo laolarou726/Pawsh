@@ -10,6 +10,7 @@ use gpui::{
 };
 use pawsh_config::{UpdateChannel, UpdateSettings};
 use pawsh_core::I18nSnapshot;
+use pawsh_motion::SmoothScrollExt;
 use pawsh_ui::icons::{ICON_EMPTY, ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
 use pawsh_ui::widgets::{
@@ -51,19 +52,24 @@ pub fn render_about_tab(
     theme: &ResolvedTheme,
     on_action: &CoreUpdateCallback,
 ) -> AnyElement {
+    let updater_enabled = snapshot.is_auto_updater_enabled();
     let mut col = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(render_hero_card(snapshot, settings, i18n, theme, on_action))
-        .child(section_divider(theme))
-        .child(render_preferences_section(settings, i18n, theme, on_action));
+        .child(render_hero_card(snapshot, settings, i18n, theme, on_action));
 
-    if let Some(skipped) = &settings.skipped_version {
-        col = col.child(render_skipped_version_banner(
-            skipped, i18n, theme, on_action,
-        ));
+    if updater_enabled {
+        col = col
+            .child(section_divider(theme))
+            .child(render_preferences_section(settings, i18n, theme, on_action));
+
+        if let Some(skipped) = &settings.skipped_version {
+            col = col.child(render_skipped_version_banner(
+                skipped, i18n, theme, on_action,
+            ));
+        }
     }
 
     col.child(section_divider(theme))
@@ -133,7 +139,66 @@ fn render_hero_card(
                 ),
         );
 
-    // 2. Version pill + platform caption + Check for Updates button directly next to the version
+    // 2. Version pill + platform caption (+ Check for Updates button when auto-updater is enabled)
+    let version_info = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .bg(theme.accent_subtle_bg)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.accent)
+                .whitespace_nowrap()
+                .child(format!("v{}", snapshot.current_version)),
+        )
+        .child(
+            div()
+                .min_w(px(0.0))
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(format!(
+                    "{} · {} · {}",
+                    snapshot.platform.os, snapshot.platform.arch, install_label
+                )),
+        );
+
+    if !snapshot.is_auto_updater_enabled() {
+        return div()
+            .w_full()
+            .p(px(14.0))
+            .rounded(px(10.0))
+            .bg(theme.control_bg)
+            .border_1()
+            .border_color(theme.subtle_border)
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(identity_row)
+            .child(section_divider(theme))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(version_info),
+            )
+            .into_any_element();
+    }
+
     let version_action: AnyElement = match &snapshot.status {
         UpdateStatus::Idle | UpdateStatus::UpToDate { .. } => {
             let cb_check = on_action.clone();
@@ -251,40 +316,7 @@ fn render_hero_card(
         .justify_between()
         .flex_wrap()
         .gap(px(10.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(theme.accent_subtle_bg)
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.accent)
-                        .whitespace_nowrap()
-                        .child(format!("v{}", snapshot.current_version)),
-                )
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(format!(
-                            "{} · {} · {}",
-                            snapshot.platform.os, snapshot.platform.arch, install_label
-                        )),
-                ),
-        )
+        .child(version_info)
         .child(version_action);
 
     // 3. Inline update status panel directly below the version row
@@ -592,7 +624,8 @@ fn render_available_body(
                 .border_color(theme.subtle_border)
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child(notes.clone()),
+                .child(notes.clone())
+                .smooth_scroll(),
         );
     }
 
@@ -1175,17 +1208,14 @@ fn render_links_row(
         ));
     }
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(row)
-        .child(
+    let mut col = div().w_full().flex().flex_col().gap(px(8.0)).child(row);
+    if snapshot.is_auto_updater_enabled() {
+        col = col.child(
             div()
                 .text_size(px(10.5))
                 .text_color(theme.text_muted)
                 .child(i18n.t_args("core.updates.repo_label", &[("repo", &snapshot.repo)])),
-        )
-        .into_any_element()
+        );
+    }
+    col.into_any_element()
 }

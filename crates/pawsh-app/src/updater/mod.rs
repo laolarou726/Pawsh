@@ -12,7 +12,8 @@ pub use github::{
     UpdateError, is_newer_version, parse_semver,
 };
 pub use platform::{
-    ApplyOutcome, InstallKind, RuntimePlatform, format_bytes, format_epoch_utc, select_best_asset,
+    ApplyOutcome, InstallKind, RuntimePlatform, format_bytes, format_epoch_utc,
+    is_auto_updater_enabled, is_current_platform_auto_updater_supported, select_best_asset,
 };
 
 use github::{build_http_client, fetch_latest_release};
@@ -89,8 +90,17 @@ pub struct UpdateSnapshot {
 }
 
 impl UpdateSnapshot {
+    /// Returns `true` when the built-in auto-updater UI and actions are enabled for this build/install.
+    #[inline]
+    pub fn is_auto_updater_enabled(&self) -> bool {
+        is_auto_updater_enabled(self.platform, self.install_kind)
+    }
+
     /// Returns the newly available release if it has not been skipped by user settings.
     pub fn visible_available_release(&self, settings: &UpdateSettings) -> Option<&ReleaseInfo> {
+        if !self.is_auto_updater_enabled() {
+            return None;
+        }
         match &self.status {
             UpdateStatus::Available(release) if !settings.is_version_skipped(&release.version) => {
                 Some(release.as_ref())
@@ -192,7 +202,7 @@ impl UpdateManager {
             platform,
             install_kind,
             current_version,
-            no_auto_check,
+            no_auto_check: no_auto_check || !is_auto_updater_enabled(platform, install_kind),
             inner: RwLock::new(UpdateInner {
                 settings: settings.clamped(),
                 status: UpdateStatus::Idle,
@@ -209,8 +219,18 @@ impl UpdateManager {
         })
     }
 
+    /// Returns `true` when the built-in auto-updater is enabled for this platform/installation.
+    #[inline]
+    pub fn is_enabled(&self) -> bool {
+        is_auto_updater_enabled(self.platform, self.install_kind)
+    }
+
     /// Starts stale-artifact cleanup and the low-power background update check scheduler.
     pub fn start_background_scheduler(self: &Arc<Self>) {
+        if !self.is_enabled() {
+            return;
+        }
+
         let updates_dir = self.updates_dir.clone();
         self.runtime.spawn_blocking(move || {
             cleanup_stale_update_artifacts(&updates_dir);
@@ -277,6 +297,9 @@ impl UpdateManager {
 
     /// Synchronizes persisted update settings and wakes the background scheduler.
     pub fn update_settings(&self, next_settings: &UpdateSettings) {
+        if !self.is_enabled() {
+            return;
+        }
         let sanitized = next_settings.clamped();
         let should_notify = {
             let mut inner = self.inner.write();
@@ -297,6 +320,9 @@ impl UpdateManager {
 
     /// Dismisses the non-blocking top-right toast for `version` during this session.
     pub fn dismiss_banner_for(&self, version: &str) {
+        if !self.is_enabled() {
+            return;
+        }
         let mut inner = self.inner.write();
         inner.banner_dismissed_version = Some(version.to_string());
         self.bump_revision_locked(&mut inner);
@@ -312,6 +338,9 @@ impl UpdateManager {
     /// Silent background checks (`manual == false`) suppress transient network/rate-limit errors
     /// so offline users are never bothered.
     pub fn check_now(self: &Arc<Self>, manual: bool) {
+        if !self.is_enabled() {
+            return;
+        }
         let channel = {
             let mut inner = self.inner.write();
             if inner.in_flight_check || inner.in_flight_download || inner.in_flight_install {
@@ -398,6 +427,9 @@ impl UpdateManager {
 
     /// Downloads and SHA-256 verifies the best matching asset for the currently available release.
     pub fn start_download(self: &Arc<Self>) {
+        if !self.is_enabled() {
+            return;
+        }
         let release = {
             let mut inner = self.inner.write();
             if inner.in_flight_download || inner.in_flight_install {
@@ -509,6 +541,10 @@ impl UpdateManager {
         self: &Arc<Self>,
     ) -> oneshot::Receiver<Result<ApplyOutcome, String>> {
         let (tx, rx) = oneshot::channel();
+        if !self.is_enabled() {
+            let _ = tx.send(Err(UpdateError::Disabled.to_string()));
+            return rx;
+        }
         let prepared = {
             let mut inner = self.inner.write();
             if inner.in_flight_install {
@@ -755,6 +791,123 @@ mod tests {
         assert!(prepared.sha256_verified);
         assert_eq!(prepared.asset.filename, filename);
         assert_eq!(std::fs::read(&prepared.downloaded_path).unwrap(), payload);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_manager_is_disabled_and_noop_on_linux_apt_and_other_linux_installs() {
+        use std::sync::atomic::AtomicUsize;
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let (base, server) = rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://127.0.0.1:{}", addr.port());
+            let srv = tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                }
+            });
+            (base, srv)
+        });
+
+        let linux_platform = RuntimePlatform {
+            os: "linux",
+            arch: "x86_64",
+            target: "x86_64-unknown-linux-gnu",
+        };
+        let dir = std::env::temp_dir().join(format!("pawsh-upd-linux-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for kind in [
+            InstallKind::LinuxSystemPackage { prefer_rpm: false },
+            InstallKind::LinuxSystemPackage { prefer_rpm: true },
+            InstallKind::LinuxAppImage,
+            InstallKind::LinuxTarball,
+            InstallKind::Development,
+        ] {
+            let mgr = UpdateManager::with_endpoint(
+                Arc::clone(&rt),
+                &dir,
+                &UpdateSettings {
+                    auto_check: true,
+                    ..UpdateSettings::default()
+                },
+                UpdateEndpoint::for_local_server(&base),
+                linux_platform,
+                kind,
+                "0.1.0".to_string(),
+                false,
+            );
+            assert!(!mgr.is_enabled());
+            assert!(!mgr.snapshot().is_auto_updater_enabled());
+
+            mgr.start_background_scheduler();
+            mgr.check_now(true);
+            mgr.check_now(false);
+            mgr.start_download();
+            mgr.update_settings(&UpdateSettings::default());
+            mgr.dismiss_banner_for("0.2.0");
+
+            let install_res = rt.block_on(mgr.install_ready_update()).unwrap();
+            assert_eq!(install_res, Err(UpdateError::Disabled.to_string()));
+            assert_eq!(mgr.snapshot().status, UpdateStatus::Idle);
+            assert!(mgr.take_pending_last_checked().is_none());
+        }
+
+        rt.block_on(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        });
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        let synthetic_apt_snapshot = UpdateSnapshot {
+            current_version: "0.1.0".to_string(),
+            platform: linux_platform,
+            install_kind: InstallKind::LinuxSystemPackage { prefer_rpm: false },
+            repo: DEFAULT_GITHUB_REPO.to_string(),
+            releases_url: "https://github.com/laolarou726/Pawsh/releases".to_string(),
+            status: UpdateStatus::Available(Box::new(ReleaseInfo {
+                version: "0.2.0".to_string(),
+                tag: "v0.2.0".to_string(),
+                prerelease: false,
+                published_at: "2026-12-20T10:00:00Z".to_string(),
+                release_url: "https://github.com/laolarou726/Pawsh/releases/tag/v0.2.0".to_string(),
+                checksums_url: None,
+                notes: None,
+                assets: Vec::new(),
+            })),
+            banner_dismissed_version: None,
+        };
+        let settings = UpdateSettings::default();
+        assert!(
+            synthetic_apt_snapshot
+                .visible_available_release(&settings)
+                .is_none()
+        );
+        assert!(
+            synthetic_apt_snapshot
+                .should_show_toast(&settings)
+                .is_none()
+        );
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

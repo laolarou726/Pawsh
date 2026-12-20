@@ -730,9 +730,15 @@ pub const APP_CMD_EN: TranslationBundle = TranslationBundle::new(
             "Check GitHub Releases for a newer version of Pawsh",
         ),
         ("core.open_about.title", "About Pawsh"),
+        #[cfg(not(target_os = "linux"))]
         (
             "core.open_about.desc",
             "View Pawsh version, build details, license, and update settings",
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "core.open_about.desc",
+            "View Pawsh version, build details, and license",
         ),
         ("core.clear_scrollback.title", "Clear Scrollback"),
         (
@@ -799,9 +805,15 @@ pub const APP_CMD_ZH_CN: TranslationBundle = TranslationBundle::new(
             "从 GitHub Releases 检查 Pawsh 是否有新版本",
         ),
         ("core.open_about.title", "关于 Pawsh"),
+        #[cfg(not(target_os = "linux"))]
         (
             "core.open_about.desc",
             "查看 Pawsh 版本、构建详情、开源协议与更新设置",
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "core.open_about.desc",
+            "查看 Pawsh 版本、构建详情与开源协议",
         ),
         ("core.clear_scrollback.title", "清空回滚缓冲区"),
         (

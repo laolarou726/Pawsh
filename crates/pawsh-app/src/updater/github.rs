@@ -59,6 +59,8 @@ pub enum UpdateError {
     Io(String),
     #[error("failed to install update: {0}")]
     Install(String),
+    #[error("auto-updater is disabled on this platform")]
+    Disabled,
 }
 
 /// Configured GitHub Releases endpoint (supports optional mirror or localhost test servers).

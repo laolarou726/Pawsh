@@ -180,10 +180,16 @@ pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
            --open-settings           Open Preferences slide-over panel on launch\n  \
            --settings-tab <slug>     Open Preferences directly to a tab (terminal, plugins, about, ...)\n  \
            --oobe                    Open the First-Run Setup (OOBE) wizard on launch\n  \
-           --skip-oobe               Skip the First-Run Setup (OOBE) wizard on first launch\n  \
-           --no-update-check         Disable automatic background update checks for this session\n  \
-           -V, --version             Print version\n  \
-           -h, --help                Print help\n",
+           --skip-oobe               Skip the First-Run Setup (OOBE) wizard on first launch\n",
+    );
+    if crate::updater::is_current_platform_auto_updater_supported() {
+        out.push_str(
+            "  --no-update-check         Disable automatic background update checks for this session\n",
+        );
+    }
+    out.push_str(
+        "  -V, --version             Print version\n  \
+         -h, --help                Print help\n",
     );
 
     if !plugin_flag_specs.is_empty() {
@@ -270,7 +276,10 @@ mod tests {
         assert!(help.contains("--no-plugins"));
         assert!(help.contains("--oobe"));
         assert!(help.contains("--skip-oobe"));
+        #[cfg(not(target_os = "linux"))]
         assert!(help.contains("--no-update-check"));
+        #[cfg(target_os = "linux")]
+        assert!(!help.contains("--no-update-check"));
         assert!(help.contains("--version"));
         assert!(help.contains("--theme <value>"));
         assert!(help.contains("pawsh.themes"));

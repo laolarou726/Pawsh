@@ -92,6 +92,16 @@ impl RuntimePlatform {
             }
         }
     }
+
+    /// Returns `true` when this runtime platform supports the built-in GitHub Releases
+    /// auto-updater.
+    ///
+    /// Disabled on Linux where system package managers (especially APT / `.deb` and
+    /// DNF / `.rpm`) and distribution channels own software updates.
+    #[inline]
+    pub fn supports_auto_updater(self) -> bool {
+        !self.os.eq_ignore_ascii_case("linux")
+    }
 }
 
 /// Detected distribution format of the currently running Pawsh binary.
@@ -108,16 +118,21 @@ pub enum InstallKind {
 }
 
 impl InstallKind {
+    /// Returns `true` when the built-in auto-updater is enabled for this installation format.
+    #[inline]
+    pub const fn supports_auto_updater(self) -> bool {
+        !matches!(
+            self,
+            Self::LinuxAppImage | Self::LinuxTarball | Self::LinuxSystemPackage { .. }
+        )
+    }
+
     /// Returns `true` when Pawsh can apply an update and restart itself automatically.
     #[inline]
     pub const fn supports_in_place_restart(self) -> bool {
         matches!(
             self,
-            Self::WindowsInstaller
-                | Self::WindowsPortable
-                | Self::MacOsAppBundle
-                | Self::LinuxAppImage
-                | Self::LinuxTarball
+            Self::WindowsInstaller | Self::WindowsPortable | Self::MacOsAppBundle
         )
     }
 
@@ -136,6 +151,21 @@ impl InstallKind {
             Self::ManualOnly => "core.updates.install_kind.manual",
         }
     }
+}
+
+/// Returns `true` when the built-in auto-updater is enabled for `platform` and `install_kind`.
+///
+/// Disabled across all Linux builds and installations (APT / `.deb`, `.rpm`, AppImage,
+/// tarball, and Linux development builds).
+#[inline]
+pub fn is_auto_updater_enabled(platform: RuntimePlatform, install_kind: InstallKind) -> bool {
+    platform.supports_auto_updater() && install_kind.supports_auto_updater()
+}
+
+/// Returns `true` when the built-in auto-updater is enabled on the current compiled target OS.
+#[inline]
+pub const fn is_current_platform_auto_updater_supported() -> bool {
+    !cfg!(target_os = "linux")
 }
 
 /// Outcome returned after attempting to apply a downloaded, verified update.
@@ -183,14 +213,18 @@ pub fn detect_install_kind_from_parts(
         "linux" => {
             if appimage_env.is_some_and(|v| !v.trim().is_empty()) {
                 InstallKind::LinuxAppImage
-            } else if dir_writable {
-                InstallKind::LinuxTarball
-            } else {
+            } else if is_linux_system_bin_path(&normalized) || !dir_writable {
                 InstallKind::LinuxSystemPackage { prefer_rpm }
+            } else {
+                InstallKind::LinuxTarball
             }
         }
         _ => InstallKind::ManualOnly,
     }
+}
+
+fn is_linux_system_bin_path(normalized_path: &str) -> bool {
+    normalized_path.starts_with("/usr/bin/") || normalized_path.starts_with("/bin/")
 }
 
 fn is_cargo_target_binary_path(normalized_path: &str) -> bool {
@@ -605,65 +639,45 @@ pub fn extract_binary_from_tar_gz(tar_gz_path: &Path, dest_path: &Path) -> Resul
 
 /// Applies a verified [`PreparedUpdate`] using the appropriate OS-specific strategy.
 pub fn apply_prepared_update(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateError> {
+    if !is_auto_updater_enabled(RuntimePlatform::current(), prepared.install_kind) {
+        return Err(UpdateError::Disabled);
+    }
+
     if !prepared.downloaded_path.is_file() {
         return Err(UpdateError::Io(
             "downloaded update file is no longer available".into(),
         ));
     }
 
-    let format = prepared.asset.format.to_ascii_lowercase();
-    match (prepared.install_kind, format.as_str()) {
-        (InstallKind::Development | InstallKind::ManualOnly, _) => {
-            reveal_file_in_manager(&prepared.downloaded_path);
-            Ok(ApplyOutcome::ManualActionRequired {
-                message: format!(
-                    "Verified {} has been downloaded. Install it manually to complete the update.",
-                    prepared.asset.filename
-                ),
-                file_path: prepared.downloaded_path.clone(),
-                install_command: None,
-            })
-        }
-        (InstallKind::LinuxSystemPackage { prefer_rpm }, _) => {
-            let cmd = if prefer_rpm {
-                format!("sudo dnf install '{}'", prepared.downloaded_path.display())
-            } else {
-                format!("sudo apt install '{}'", prepared.downloaded_path.display())
-            };
-            reveal_file_in_manager(&prepared.downloaded_path);
-            Ok(ApplyOutcome::ManualActionRequired {
-                message: format!(
-                    "Verified system package {} is ready. Run the command below in your terminal to finish installing.",
-                    prepared.asset.filename
-                ),
-                file_path: prepared.downloaded_path.clone(),
-                install_command: Some(cmd),
-            })
-        }
-        #[cfg(target_os = "windows")]
-        (InstallKind::WindowsInstaller | InstallKind::WindowsPortable, "exe") => {
-            apply_windows_installer(prepared)
-        }
-        #[cfg(target_os = "windows")]
-        (InstallKind::WindowsPortable, "zip") => apply_windows_portable(prepared),
-        #[cfg(target_os = "macos")]
-        (InstallKind::MacOsAppBundle, "dmg") => apply_macos_dmg(prepared),
-        #[cfg(all(unix, not(target_os = "macos")))]
-        (InstallKind::LinuxAppImage, "appimage") => apply_linux_appimage(prepared),
-        #[cfg(all(unix, not(target_os = "macos")))]
-        (InstallKind::LinuxTarball, "tar.gz") => apply_linux_tarball(prepared),
-        _ => {
-            reveal_file_in_manager(&prepared.downloaded_path);
-            Ok(ApplyOutcome::ManualActionRequired {
-                message: format!(
-                    "Verified {} has been downloaded. Install it manually to complete the update.",
-                    prepared.asset.filename
-                ),
-                file_path: prepared.downloaded_path.clone(),
-                install_command: None,
-            })
+    #[cfg(target_os = "windows")]
+    {
+        let format = prepared.asset.format.to_ascii_lowercase();
+        match (prepared.install_kind, format.as_str()) {
+            (InstallKind::WindowsInstaller | InstallKind::WindowsPortable, "exe") => {
+                return apply_windows_installer(prepared);
+            }
+            (InstallKind::WindowsPortable, "zip") => {
+                return apply_windows_portable(prepared);
+            }
+            _ => {}
         }
     }
+    #[cfg(target_os = "macos")]
+    if prepared.install_kind == InstallKind::MacOsAppBundle
+        && prepared.asset.format.eq_ignore_ascii_case("dmg")
+    {
+        return apply_macos_dmg(prepared);
+    }
+
+    reveal_file_in_manager(&prepared.downloaded_path);
+    Ok(ApplyOutcome::ManualActionRequired {
+        message: format!(
+            "Verified {} has been downloaded. Install it manually to complete the update.",
+            prepared.asset.filename
+        ),
+        file_path: prepared.downloaded_path.clone(),
+        install_command: None,
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -902,113 +916,6 @@ rm -rf "$staging_dir"
         .arg(staging_dir)
         .spawn()
         .map_err(|err| UpdateError::Install(format!("failed to launch update helper: {err}")))?;
-
-    Ok(ApplyOutcome::RestartRequired)
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn apply_linux_appimage(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateError> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let Some(target_raw) = std::env::var_os("APPIMAGE") else {
-        reveal_file_in_manager(&prepared.downloaded_path);
-        return Ok(ApplyOutcome::ManualActionRequired {
-            message: format!("Verified {} is ready.", prepared.asset.filename),
-            file_path: prepared.downloaded_path.clone(),
-            install_command: None,
-        });
-    };
-    let target_path = PathBuf::from(target_raw);
-    let Some(parent) = target_path.parent() else {
-        reveal_file_in_manager(&prepared.downloaded_path);
-        return Ok(ApplyOutcome::ManualActionRequired {
-            message: format!("Verified {} is ready.", prepared.asset.filename),
-            file_path: prepared.downloaded_path.clone(),
-            install_command: None,
-        });
-    };
-    if !is_directory_writable(parent) {
-        reveal_file_in_manager(&prepared.downloaded_path);
-        return Ok(ApplyOutcome::ManualActionRequired {
-            message: format!(
-                "No write permission for {}. Replace the AppImage manually.",
-                parent.display()
-            ),
-            file_path: prepared.downloaded_path.clone(),
-            install_command: None,
-        });
-    }
-
-    let tmp_target = parent.join(format!(".pawsh-update-{}.AppImage", std::process::id()));
-    std::fs::copy(&prepared.downloaded_path, &tmp_target)
-        .map_err(|err| UpdateError::Install(format!("failed to stage AppImage: {err}")))?;
-    let mut perms = std::fs::metadata(&tmp_target)
-        .map_err(|err| UpdateError::Io(err.to_string()))?
-        .permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&tmp_target, perms).map_err(|err| UpdateError::Io(err.to_string()))?;
-
-    if let Err(err) = std::fs::rename(&tmp_target, &target_path) {
-        let _ = std::fs::remove_file(&tmp_target);
-        return Err(UpdateError::Install(format!(
-            "failed to replace AppImage: {err}"
-        )));
-    }
-
-    std::process::Command::new(&target_path)
-        .spawn()
-        .map_err(|err| UpdateError::Install(format!("failed to restart AppImage: {err}")))?;
-
-    Ok(ApplyOutcome::RestartRequired)
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn apply_linux_tarball(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateError> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let exe_path = std::env::current_exe().map_err(|err| UpdateError::Install(err.to_string()))?;
-    let parent = exe_path
-        .parent()
-        .ok_or_else(|| UpdateError::Install("invalid executable directory".into()))?;
-    if !is_directory_writable(parent) {
-        reveal_file_in_manager(&prepared.downloaded_path);
-        return Ok(ApplyOutcome::ManualActionRequired {
-            message: format!(
-                "No write permission for {}. Install manually from {}.",
-                parent.display(),
-                prepared.asset.filename
-            ),
-            file_path: prepared.downloaded_path.clone(),
-            install_command: None,
-        });
-    }
-
-    let staging_dir = prepared
-        .downloaded_path
-        .parent()
-        .ok_or_else(|| UpdateError::Install("invalid staging directory".into()))?;
-    let staged_bin = staging_dir.join("pawsh");
-    extract_binary_from_tar_gz(&prepared.downloaded_path, &staged_bin)?;
-
-    let tmp_target = parent.join(format!(".pawsh-update-{}", std::process::id()));
-    std::fs::copy(&staged_bin, &tmp_target)
-        .map_err(|err| UpdateError::Install(format!("failed to stage new binary: {err}")))?;
-    let mut perms = std::fs::metadata(&tmp_target)
-        .map_err(|err| UpdateError::Io(err.to_string()))?
-        .permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&tmp_target, perms).map_err(|err| UpdateError::Io(err.to_string()))?;
-
-    if let Err(err) = std::fs::rename(&tmp_target, &exe_path) {
-        let _ = std::fs::remove_file(&tmp_target);
-        return Err(UpdateError::Install(format!(
-            "failed to replace binary: {err}"
-        )));
-    }
-
-    std::process::Command::new(&exe_path)
-        .spawn()
-        .map_err(|err| UpdateError::Install(format!("failed to restart Pawsh: {err}")))?;
 
     Ok(ApplyOutcome::RestartRequired)
 }
@@ -1518,5 +1425,130 @@ mod tests {
         assert_eq!(format_bytes(2 * 1024 * 1024), "2.00 MB");
         assert_eq!(format_epoch_utc(0), "1970-01-01 00:00 UTC");
         assert_eq!(format_epoch_utc(1_700_000_000), "2023-11-14 22:13 UTC");
+    }
+
+    #[test]
+    fn detect_install_kind_treats_linux_usr_bin_as_system_package_even_when_writable() {
+        assert_eq!(
+            detect_install_kind_from_parts(
+                "linux",
+                Path::new("/usr/bin/pawsh"),
+                false,
+                true,
+                None,
+                false
+            ),
+            InstallKind::LinuxSystemPackage { prefer_rpm: false }
+        );
+        assert_eq!(
+            detect_install_kind_from_parts(
+                "linux",
+                Path::new("/bin/pawsh"),
+                false,
+                true,
+                None,
+                false
+            ),
+            InstallKind::LinuxSystemPackage { prefer_rpm: false }
+        );
+        assert_eq!(
+            detect_install_kind_from_parts(
+                "linux",
+                Path::new("/home/user/.local/bin/pawsh"),
+                false,
+                true,
+                None,
+                false
+            ),
+            InstallKind::LinuxTarball
+        );
+    }
+
+    #[test]
+    fn auto_updater_disabled_for_all_linux_targets_and_install_kinds() {
+        let linux_platforms = [
+            RuntimePlatform {
+                os: "linux",
+                arch: "x86_64",
+                target: "x86_64-unknown-linux-gnu",
+            },
+            RuntimePlatform {
+                os: "linux",
+                arch: "arm64",
+                target: "aarch64-unknown-linux-gnu",
+            },
+        ];
+        let linux_kinds = [
+            InstallKind::LinuxSystemPackage { prefer_rpm: false },
+            InstallKind::LinuxSystemPackage { prefer_rpm: true },
+            InstallKind::LinuxAppImage,
+            InstallKind::LinuxTarball,
+            InstallKind::Development,
+            InstallKind::ManualOnly,
+        ];
+        for plat in linux_platforms {
+            assert!(!plat.supports_auto_updater());
+            for kind in linux_kinds {
+                assert!(!is_auto_updater_enabled(plat, kind));
+            }
+        }
+
+        let win_x64 = RuntimePlatform {
+            os: "windows",
+            arch: "x86_64",
+            target: "x86_64-pc-windows-msvc",
+        };
+        assert!(is_auto_updater_enabled(
+            win_x64,
+            InstallKind::WindowsInstaller
+        ));
+        assert!(is_auto_updater_enabled(
+            win_x64,
+            InstallKind::WindowsPortable
+        ));
+        assert!(is_auto_updater_enabled(win_x64, InstallKind::Development));
+
+        let mac_arm = RuntimePlatform {
+            os: "macos",
+            arch: "arm64",
+            target: "aarch64-apple-darwin",
+        };
+        assert!(is_auto_updater_enabled(
+            mac_arm,
+            InstallKind::MacOsAppBundle
+        ));
+        assert!(is_auto_updater_enabled(mac_arm, InstallKind::Development));
+
+        assert!(!InstallKind::LinuxAppImage.supports_in_place_restart());
+        assert!(!InstallKind::LinuxTarball.supports_in_place_restart());
+        assert!(!InstallKind::LinuxSystemPackage { prefer_rpm: false }.supports_in_place_restart());
+        assert!(InstallKind::WindowsInstaller.supports_in_place_restart());
+        assert!(InstallKind::MacOsAppBundle.supports_in_place_restart());
+
+        for kind in [
+            InstallKind::LinuxSystemPackage { prefer_rpm: false },
+            InstallKind::LinuxSystemPackage { prefer_rpm: true },
+            InstallKind::LinuxAppImage,
+            InstallKind::LinuxTarball,
+        ] {
+            let prepared = PreparedUpdate {
+                release: crate::updater::ReleaseInfo {
+                    version: "0.2.0".into(),
+                    tag: "v0.2.0".into(),
+                    prerelease: false,
+                    published_at: "2026-12-20T10:00:00Z".into(),
+                    release_url: "https://github.com/laolarou726/Pawsh/releases/tag/v0.2.0".into(),
+                    checksums_url: None,
+                    notes: None,
+                    assets: Vec::new(),
+                },
+                asset: make_asset("linux", "x86_64", "x86_64-unknown-linux-gnu", "deb", false),
+                downloaded_path: PathBuf::from("/tmp/nonexistent-pawsh.deb"),
+                install_kind: kind,
+                sha256_verified: true,
+                manual_notice: None,
+            };
+            assert_eq!(apply_prepared_update(&prepared), Err(UpdateError::Disabled));
+        }
     }
 }
