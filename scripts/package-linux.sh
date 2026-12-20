@@ -160,14 +160,22 @@ echo "Created tar.gz: $TAR_OUT"
 # 2. Debian (.deb) and 3. RPM (.rpm) via nFPM
 DEB_OUT="$OUT_DIR/Pawsh-${VERSION}-linux-${ARCH}.deb"
 RPM_OUT="$OUT_DIR/Pawsh-${VERSION}-linux-${ARCH}.rpm"
+NFPM_CONFIG="$WORK_DIR/nfpm.yaml"
 
-(
-  cd "$REPO_ROOT"
-  VERSION="$VERSION" NFPM_ARCH="$NFPM_ARCH" BIN_PATH="$BIN_PATH" \
-    nfpm pkg --config packaging/linux/nfpm.yaml --packager deb --target "$DEB_OUT"
-  VERSION="$VERSION" NFPM_ARCH="$NFPM_ARCH" BIN_PATH="$BIN_PATH" \
-    nfpm pkg --config packaging/linux/nfpm.yaml --packager rpm --target "$RPM_OUT"
-)
+VERSION="$VERSION" NFPM_ARCH="$NFPM_ARCH" BIN_PATH="$BIN_PATH" REPO_ROOT="$REPO_ROOT" \
+  python3 - "$REPO_ROOT/packaging/linux/nfpm.yaml" "$NFPM_CONFIG" <<'PY'
+import os, pathlib, sys
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+text = src.read_text(encoding="utf-8")
+for key in ("VERSION", "NFPM_ARCH", "BIN_PATH", "REPO_ROOT"):
+    text = text.replace("${" + key + "}", os.environ[key])
+if "${" in text:
+    raise SystemExit(f"Unexpanded placeholder remains in rendered nfpm config:\n{text}")
+dst.write_text(text, encoding="utf-8", newline="\n")
+PY
+
+nfpm pkg --config "$NFPM_CONFIG" --packager deb --target "$DEB_OUT"
+nfpm pkg --config "$NFPM_CONFIG" --packager rpm --target "$RPM_OUT"
 echo "Created .deb: $DEB_OUT"
 echo "Created .rpm: $RPM_OUT"
 
