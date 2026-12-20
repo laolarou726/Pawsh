@@ -1,5 +1,6 @@
 //! Preferences slide-over drawer settings tab for `pawsh.telemetry`.
 
+use crate::bar::{effective_motion, usage_threshold_tone};
 use crate::types::{
     TelemetryConfig, TelemetryPosition, TelemetrySnapshot, TelemetrySource, TelemetryStatus,
     TelemetryStyle, format_mem_pair, format_rate, format_uptime,
@@ -7,10 +8,12 @@ use crate::types::{
 use crate::{PLUGIN_ID, TelemetryUiMsg};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
-use pawsh_ui::{
-    HostActionSink, ICON_SECTION, IconName, WorkspaceRenderView, render_icon, section_divider,
-    section_header, segmented_option, toggle_row,
+use pawsh_ui::components::{
+    Badge, Banner, Card, ControlSize, Divider, Icon, ProgressBar, SectionHeader, SegmentedControl,
+    SegmentedItem, StatusDot, ToggleRow, Tone,
 };
+use pawsh_ui::{HostActionSink, ICON_SECTION, IconName, WorkspaceRenderView};
+use std::rc::Rc;
 
 /// Renders the `Telemetry` settings tab inside Core's Preferences drawer.
 pub fn render_settings_tab(
@@ -19,7 +22,8 @@ pub fn render_settings_tab(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
+    let ct = &view.theme.components;
+    let motion = effective_motion(view);
 
     // Header
     let header = div()
@@ -34,12 +38,12 @@ pub fn render_settings_tab(
                 .w(px(30.0))
                 .h(px(30.0))
                 .flex_shrink_0()
-                .rounded(px(8.0))
-                .bg(theme.accent_subtle_bg)
+                .rounded(px(ct.radius_md))
+                .bg(ct.accent_subtle)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(render_icon(IconName::Zap, ICON_SECTION, theme.accent)),
+                .child(Icon::new(IconName::Zap, ICON_SECTION, ct.accent)),
         )
         .child(
             div()
@@ -52,244 +56,240 @@ pub fn render_settings_tab(
                     div()
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
+                        .text_color(ct.text)
                         .truncate()
                         .child(view.t("telemetry.header.title").into_owned()),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(theme.text_muted)
+                        .text_color(ct.text_muted)
                         .child(view.t("telemetry.header.subtitle").into_owned()),
                 ),
         );
 
     // Master enable toggle
-    let enabled_sink = sink.clone();
+    let enabled_sink = Rc::clone(sink);
     let enabled_next = !config.enabled;
-    let enabled_toggle = toggle_row(
+    let enabled_toggle = ToggleRow::new(
         "telemetry-set-enabled",
         view.t("telemetry.toggle.enabled.title").into_owned(),
-        view.t("telemetry.toggle.enabled.desc").into_owned(),
         config.enabled,
-        theme,
-        move |window, cx| {
-            enabled_sink(
-                HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetEnabled(enabled_next)),
-                window,
-                cx,
-            );
-        },
-    );
+        ct,
+    )
+    .subtitle(view.t("telemetry.toggle.enabled.desc").into_owned())
+    .motion(motion)
+    .on_toggle(move |window, cx| {
+        enabled_sink(
+            HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetEnabled(enabled_next)),
+            window,
+            cx,
+        );
+    });
 
-    // Position 3-way segmented control
-    let mut pos_row = div()
-        .w_full()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .gap(px(3.0));
-    for pos in TelemetryPosition::ALL {
-        let s = sink.clone();
-        let active = config.position == pos;
-        let id = format!("telemetry-pos-{pos:?}");
-        pos_row = pos_row.child(segmented_option(
-            id,
-            view.t(pos.i18n_key()).into_owned(),
-            None,
-            active,
-            theme,
-            move |window, cx| {
-                s(
+    // Position 3-way SegmentedControl (gliding active pill)
+    let pos_idx = TelemetryPosition::ALL
+        .iter()
+        .position(|&p| p == config.position)
+        .unwrap_or(0);
+    let pos_items: Vec<SegmentedItem> = TelemetryPosition::ALL
+        .iter()
+        .map(|pos| SegmentedItem::new(view.t(pos.i18n_key()).into_owned()))
+        .collect();
+    let pos_sink = Rc::clone(sink);
+    let pos_row = SegmentedControl::new("telemetry-pos-seg", pos_items, pos_idx, ct)
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&pos) = TelemetryPosition::ALL.get(idx) {
+                pos_sink(
                     HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetPosition(pos)),
                     window,
                     cx,
                 );
-            },
-        ));
-    }
+            }
+        });
 
-    // Visual Style 4-way segmented control
-    let mut style_row = div()
-        .w_full()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .gap(px(3.0));
-    for style in TelemetryStyle::ALL {
-        let s = sink.clone();
-        let active = config.style == style;
-        let id = format!("telemetry-style-{style:?}");
-        style_row = style_row.child(segmented_option(
-            id,
-            view.t(style.i18n_key()).into_owned(),
-            None,
-            active,
-            theme,
-            move |window, cx| {
-                s(
+    // Visual Style 4-way SegmentedControl (gliding active pill)
+    let style_idx = TelemetryStyle::ALL
+        .iter()
+        .position(|&s| s == config.style)
+        .unwrap_or(0);
+    let style_items: Vec<SegmentedItem> = TelemetryStyle::ALL
+        .iter()
+        .map(|style| SegmentedItem::new(view.t(style.i18n_key()).into_owned()))
+        .collect();
+    let style_sink = Rc::clone(sink);
+    let style_row = SegmentedControl::new("telemetry-style-seg", style_items, style_idx, ct)
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&style) = TelemetryStyle::ALL.get(idx) {
+                style_sink(
                     HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetStyle(style)),
                     window,
                     cx,
                 );
-            },
-        ));
-    }
+            }
+        });
 
-    // Refresh interval 3-way segmented control (1s / 2s / 5s)
-    let mut interval_row = div()
-        .w_full()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .gap(px(3.0));
-    for secs in TelemetryConfig::REFRESH_PRESETS {
-        let s = sink.clone();
-        let active = config.refresh_interval_secs == secs;
-        interval_row = interval_row.child(segmented_option(
-            format!("telemetry-interval-{secs}s"),
-            format!("{secs}s"),
-            None,
-            active,
-            theme,
-            move |window, cx| {
-                s(
-                    HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetRefreshSecs(secs)),
-                    window,
-                    cx,
-                );
-            },
-        ));
-    }
+    // Refresh interval 3-way SegmentedControl (1s / 2s / 5s)
+    let interval_idx = TelemetryConfig::REFRESH_PRESETS
+        .iter()
+        .position(|&s| s == config.refresh_interval_secs)
+        .unwrap_or(1);
+    let interval_items: Vec<SegmentedItem> = TelemetryConfig::REFRESH_PRESETS
+        .iter()
+        .map(|secs| SegmentedItem::new(format!("{secs}s")))
+        .collect();
+    let interval_sink = Rc::clone(sink);
+    let interval_row =
+        SegmentedControl::new("telemetry-interval-seg", interval_items, interval_idx, ct)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_change(move |idx, window, cx| {
+                if let Some(&secs) = TelemetryConfig::REFRESH_PRESETS.get(idx) {
+                    interval_sink(
+                        HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetRefreshSecs(secs)),
+                        window,
+                        cx,
+                    );
+                }
+            });
 
     // Per-metric toggles
-    let cpu_sink = sink.clone();
+    let cpu_sink = Rc::clone(sink);
     let cpu_next = !config.show_cpu;
-    let cpu_toggle = toggle_row(
+    let cpu_toggle = ToggleRow::new(
         "telemetry-toggle-cpu",
         view.t("telemetry.toggle.cpu.title").into_owned(),
-        view.t("telemetry.toggle.cpu.desc").into_owned(),
         config.show_cpu,
-        theme,
-        move |window, cx| {
-            cpu_sink(
-                HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowCpu(cpu_next)),
-                window,
-                cx,
-            );
-        },
-    );
+        ct,
+    )
+    .subtitle(view.t("telemetry.toggle.cpu.desc").into_owned())
+    .motion(motion)
+    .on_toggle(move |window, cx| {
+        cpu_sink(
+            HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowCpu(cpu_next)),
+            window,
+            cx,
+        );
+    });
 
-    let mem_sink = sink.clone();
+    let mem_sink = Rc::clone(sink);
     let mem_next = !config.show_mem;
-    let mem_toggle = toggle_row(
+    let mem_toggle = ToggleRow::new(
         "telemetry-toggle-mem",
         view.t("telemetry.toggle.mem.title").into_owned(),
-        view.t("telemetry.toggle.mem.desc").into_owned(),
         config.show_mem,
-        theme,
-        move |window, cx| {
-            mem_sink(
-                HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowMem(mem_next)),
-                window,
-                cx,
-            );
-        },
-    );
+        ct,
+    )
+    .subtitle(view.t("telemetry.toggle.mem.desc").into_owned())
+    .motion(motion)
+    .on_toggle(move |window, cx| {
+        mem_sink(
+            HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowMem(mem_next)),
+            window,
+            cx,
+        );
+    });
 
-    let net_sink = sink.clone();
+    let net_sink = Rc::clone(sink);
     let net_next = !config.show_net;
-    let net_toggle = toggle_row(
+    let net_toggle = ToggleRow::new(
         "telemetry-toggle-net",
         view.t("telemetry.toggle.net.title").into_owned(),
-        view.t("telemetry.toggle.net.desc").into_owned(),
         config.show_net,
-        theme,
-        move |window, cx| {
-            net_sink(
-                HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowNet(net_next)),
-                window,
-                cx,
-            );
-        },
-    );
+        ct,
+    )
+    .subtitle(view.t("telemetry.toggle.net.desc").into_owned())
+    .motion(motion)
+    .on_toggle(move |window, cx| {
+        net_sink(
+            HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowNet(net_next)),
+            window,
+            cx,
+        );
+    });
 
-    let model_sink = sink.clone();
+    let model_sink = Rc::clone(sink);
     let model_next = !config.show_cpu_model;
-    let model_toggle = toggle_row(
+    let model_toggle = ToggleRow::new(
         "telemetry-toggle-cpu-model",
         view.t("telemetry.toggle.cpu_model.title").into_owned(),
-        view.t("telemetry.toggle.cpu_model.desc").into_owned(),
         config.show_cpu_model,
-        theme,
-        move |window, cx| {
-            model_sink(
-                HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowCpuModel(model_next)),
-                window,
-                cx,
-            );
-        },
-    );
+        ct,
+    )
+    .subtitle(view.t("telemetry.toggle.cpu_model.desc").into_owned())
+    .motion(motion)
+    .on_toggle(move |window, cx| {
+        model_sink(
+            HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowCpuModel(model_next)),
+            window,
+            cx,
+        );
+    });
 
-    let load_sink = sink.clone();
+    let load_sink = Rc::clone(sink);
     let load_next = !config.show_load_uptime;
-    let load_toggle = toggle_row(
+    let load_toggle = ToggleRow::new(
         "telemetry-toggle-load-uptime",
         view.t("telemetry.toggle.load_uptime.title").into_owned(),
-        view.t("telemetry.toggle.load_uptime.desc").into_owned(),
         config.show_load_uptime,
-        theme,
-        move |window, cx| {
-            load_sink(
-                HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowLoadUptime(load_next)),
-                window,
-                cx,
-            );
-        },
-    );
+        ct,
+    )
+    .subtitle(view.t("telemetry.toggle.load_uptime.desc").into_owned())
+    .motion(motion)
+    .on_toggle(move |window, cx| {
+        load_sink(
+            HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetShowLoadUptime(load_next)),
+            window,
+            cx,
+        );
+    });
 
-    let remote_sink = sink.clone();
+    let remote_sink = Rc::clone(sink);
     let remote_next = !config.remote_enabled;
-    let remote_toggle = toggle_row(
+    let remote_toggle = ToggleRow::new(
         "telemetry-toggle-remote",
         view.t("telemetry.toggle.remote.title").into_owned(),
-        view.t("telemetry.toggle.remote.desc").into_owned(),
         config.remote_enabled,
-        theme,
-        move |window, cx| {
-            remote_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TelemetryUiMsg::SetRemoteEnabled(remote_next),
-                ),
-                window,
-                cx,
-            );
-        },
-    );
+        ct,
+    )
+    .subtitle(view.t("telemetry.toggle.remote.desc").into_owned())
+    .motion(motion)
+    .on_toggle(move |window, cx| {
+        remote_sink(
+            HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::SetRemoteEnabled(remote_next)),
+            window,
+            cx,
+        );
+    });
 
-    // Live Snapshot Summary Card
-    let source_label = match &snapshot.source {
-        TelemetrySource::Local => view.t("telemetry.badge.local").into_owned(),
-        TelemetrySource::Remote { host } => format!("{} · {host}", view.t("telemetry.badge.ssh")),
+    // Live Snapshot Summary Card / Status Banner
+    let (source_label, source_tone, source_icon) = match &snapshot.source {
+        TelemetrySource::Local => (
+            view.t("telemetry.badge.local").into_owned(),
+            Tone::Neutral,
+            IconName::Terminal,
+        ),
+        TelemetrySource::Remote { host } => (
+            format!("{} · {host}", view.t("telemetry.badge.ssh")),
+            Tone::Accent,
+            IconName::Server,
+        ),
     };
-    let summary_text = match &snapshot.status {
+
+    let live_section: AnyElement = match &snapshot.status {
         TelemetryStatus::Ready => {
-            let mut lines = vec![format!(
-                "{} {:.0}%  ·  {} {}  ·  ↓{}  ↑{}",
-                view.t("telemetry.metric.cpu"),
-                snapshot.cpu_usage_pct,
-                view.t("telemetry.metric.mem"),
-                format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes),
+            let cpu_pct = snapshot.cpu_usage_pct;
+            let mem_pct = snapshot.mem_usage_pct();
+            let cpu_label = view.t("telemetry.metric.cpu").into_owned();
+            let mem_label = view.t("telemetry.metric.mem").into_owned();
+            let mem_pair = format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes);
+
+            let mut detail_parts = vec![format!(
+                "↓{}  ↑{}",
                 format_rate(snapshot.net_rx_bytes_per_sec),
                 format_rate(snapshot.net_tx_bytes_per_sec),
             )];
@@ -297,54 +297,186 @@ pub fn render_settings_tab(
             if !model.is_empty() {
                 let cores_s = snapshot.cpu_cores.to_string();
                 let cores_tag = view.t_args("telemetry.metric.cores", &[("count", &cores_s)]);
-                lines.push(format!("{model} ({cores_tag})"));
+                detail_parts.push(format!("{model} ({cores_tag})"));
             }
             if let Some(up) = snapshot.uptime_secs {
-                lines.push(format!(
+                detail_parts.push(format!(
                     "{} {}",
                     view.t("telemetry.metric.up"),
                     format_uptime(up)
                 ));
             }
-            lines.join("\n")
-        }
-        TelemetryStatus::Collecting => view.t("telemetry.status.collecting").into_owned(),
-        TelemetryStatus::Unsupported => view.t("telemetry.status.unsupported").into_owned(),
-        TelemetryStatus::Unavailable(reason) => {
-            format!("{} ({reason})", view.t("telemetry.status.unavailable"))
-        }
-    };
 
-    let live_card = div()
-        .w_full()
-        .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .border_1()
-        .border_color(theme.subtle_border)
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
+            let mut body = div()
                 .w_full()
-                .min_w(px(0.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.accent)
-                .truncate()
-                .child(source_label),
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            Badge::new(source_label, ct)
+                                .tone(source_tone)
+                                .size(ControlSize::Sm)
+                                .icon(source_icon),
+                        )
+                        .child(StatusDot::from_tone(Tone::Success, ct).size(7.0)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(11.0))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(ct.text_muted)
+                                        .child(cpu_label),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ct.text)
+                                        .child(format!("{cpu_pct:.0}%")),
+                                ),
+                        )
+                        .child(
+                            ProgressBar::new(
+                                "telemetry-settings-cpu-bar",
+                                (cpu_pct / 100.0).clamp(0.0, 1.0),
+                                ct,
+                            )
+                            .height(5.0)
+                            .tone(usage_threshold_tone(cpu_pct))
+                            .motion(motion),
+                        ),
+                );
+
+            if snapshot.mem_total_bytes > 0 {
+                body = body.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(11.0))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(ct.text_muted)
+                                        .child(mem_label),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ct.text)
+                                        .child(mem_pair),
+                                ),
+                        )
+                        .child(
+                            ProgressBar::new(
+                                "telemetry-settings-mem-bar",
+                                (mem_pct / 100.0).clamp(0.0, 1.0),
+                                ct,
+                            )
+                            .height(5.0)
+                            .tone(usage_threshold_tone(mem_pct))
+                            .motion(motion),
+                        ),
+                );
+            }
+
+            body = body.child(
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .text_size(px(11.0))
+                    .text_color(ct.text_muted)
+                    .child(detail_parts.join("\n")),
+            );
+
+            Card::new(ct)
+                .padding(11.0)
+                .motion(motion)
+                .child(body)
+                .into_any_element()
+        }
+        TelemetryStatus::Collecting => Card::new(ct)
+            .padding(11.0)
+            .motion(motion)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                StatusDot::from_tone(Tone::Accent, ct)
+                                    .size(7.0)
+                                    .pulsing("telemetry-settings-collecting-dot", true)
+                                    .motion(motion),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(ct.text_muted)
+                                    .child(view.t("telemetry.status.collecting").into_owned()),
+                            ),
+                    )
+                    .child(
+                        Badge::new(source_label, ct)
+                            .tone(source_tone)
+                            .size(ControlSize::Xs)
+                            .icon(source_icon),
+                    ),
+            )
+            .into_any_element(),
+        TelemetryStatus::Unsupported => Banner::new(
+            "telemetry-settings-unsupported",
+            view.t("telemetry.status.unsupported").into_owned(),
+            ct,
         )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .text_size(px(11.5))
-                .text_color(theme.text)
-                .child(summary_text),
-        );
+        .title(source_label)
+        .tone(Tone::Neutral)
+        .icon(IconName::ShieldAlert)
+        .motion(motion)
+        .into_any_element(),
+        TelemetryStatus::Unavailable(reason) => Banner::new(
+            "telemetry-settings-unavailable",
+            format!("{} ({reason})", view.t("telemetry.status.unavailable")),
+            ct,
+        )
+        .title(source_label)
+        .tone(Tone::Warning)
+        .icon(IconName::ShieldAlert)
+        .motion(motion)
+        .into_any_element(),
+    };
 
     div()
         .w_full()
@@ -352,11 +484,10 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(10.0))
         .child(header)
-        .child(section_divider(theme))
-        .child(section_header(
+        .child(Divider::horizontal(ct))
+        .child(SectionHeader::new(
             view.t("telemetry.section.display").into_owned(),
-            None,
-            theme,
+            ct,
         ))
         .child(enabled_toggle)
         .child(
@@ -368,7 +499,7 @@ pub fn render_settings_tab(
                     div()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
+                        .text_color(ct.text_muted)
                         .child(view.t("telemetry.field.position").into_owned()),
                 )
                 .child(pos_row),
@@ -382,36 +513,33 @@ pub fn render_settings_tab(
                     div()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
+                        .text_color(ct.text_muted)
                         .child(view.t("telemetry.field.style").into_owned()),
                 )
                 .child(style_row),
         )
-        .child(section_divider(theme))
-        .child(section_header(
+        .child(Divider::horizontal(ct))
+        .child(SectionHeader::new(
             view.t("telemetry.section.metrics").into_owned(),
-            None,
-            theme,
+            ct,
         ))
         .child(cpu_toggle)
         .child(mem_toggle)
         .child(net_toggle)
         .child(model_toggle)
         .child(load_toggle)
-        .child(section_divider(theme))
-        .child(section_header(
-            view.t("telemetry.section.sampling").into_owned(),
-            Some(format!("{}s", config.refresh_interval_secs).into()),
-            theme,
-        ))
+        .child(Divider::horizontal(ct))
+        .child(
+            SectionHeader::new(view.t("telemetry.section.sampling").into_owned(), ct)
+                .trailing(format!("{}s", config.refresh_interval_secs)),
+        )
         .child(interval_row)
         .child(remote_toggle)
-        .child(section_divider(theme))
-        .child(section_header(
+        .child(Divider::horizontal(ct))
+        .child(SectionHeader::new(
             view.t("telemetry.section.live").into_owned(),
-            None,
-            theme,
+            ct,
         ))
-        .child(live_card)
+        .child(live_section)
         .into_any_element()
 }

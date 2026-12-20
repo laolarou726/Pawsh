@@ -303,7 +303,7 @@ impl SshTunnelsUiPlugin {
                 if let Some(ref draft) = self.ui.draft
                     && draft.editing_id.as_ref() == Some(&id)
                 {
-                    self.ui.draft = None;
+                    self.ui.closing_draft = self.ui.draft.take();
                 }
                 if removed {
                     save_and_notify(&next_cfg)
@@ -354,6 +354,7 @@ impl SshTunnelsUiPlugin {
             TunnelsUiMsg::StartCreate(mode) => {
                 self.shared.refresh_known_profiles();
                 let default_profile = self.shared.known_profiles().first().map(|p| p.id.clone());
+                self.ui.closing_draft = None;
                 self.ui.draft = Some(TunnelEditorDraft::new_for_mode(mode, default_profile));
                 vec![HostAction::NotifyPluginUi]
             }
@@ -361,12 +362,16 @@ impl SshTunnelsUiPlugin {
                 self.shared.refresh_known_profiles();
                 let cfg = self.shared.config();
                 if let Some(existing) = cfg.tunnels.iter().find(|t| t.id == id) {
+                    self.ui.closing_draft = None;
                     self.ui.draft = Some(TunnelEditorDraft::from_config(existing));
                 }
                 vec![HostAction::NotifyPluginUi]
             }
             TunnelsUiMsg::CancelDraft => {
-                self.ui.draft = None;
+                if let Some(mut closing) = self.ui.draft.take() {
+                    closing.focused_field = None;
+                    self.ui.closing_draft = Some(closing);
+                }
                 vec![HostAction::NotifyPluginUi]
             }
             TunnelsUiMsg::SaveDraft => {
@@ -381,7 +386,10 @@ impl SshTunnelsUiPlugin {
                             self.shared.stop_tunnel_async(editing_id);
                         }
                         let next_cfg = self.shared.upsert_tunnel(tunnel_cfg);
-                        self.ui.draft = None;
+                        if let Some(mut closing) = self.ui.draft.take() {
+                            closing.focused_field = None;
+                            self.ui.closing_draft = Some(closing);
+                        }
                         save_and_notify(&next_cfg)
                     }
                     Err(err_key) => {
@@ -477,7 +485,10 @@ impl SshTunnelsUiPlugin {
         draft.focused_field?;
         match key {
             "escape" => {
-                self.ui.draft = None;
+                if let Some(mut closing) = self.ui.draft.take() {
+                    closing.focused_field = None;
+                    self.ui.closing_draft = Some(closing);
+                }
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "enter" => Some(self.apply_message(TunnelsUiMsg::SaveDraft)),
@@ -587,6 +598,7 @@ impl UiPlugin for SshTunnelsUiPlugin {
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.ui_refresh_task = None;
         self.ui.draft = None;
+        self.ui.closing_draft = None;
         self.ui.banner = None;
         self.shared.stop_all_and_shutdown();
         Vec::new()

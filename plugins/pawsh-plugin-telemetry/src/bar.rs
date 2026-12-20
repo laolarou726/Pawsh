@@ -1,5 +1,6 @@
 //! GPUI 0.3 telemetry bar (`TopBar` / `BottomBar`) and compact status-bar segment renderer
-//! supporting 4 configurable visual styles (`Compact`, `Bars`, `Detailed`, `Minimal`).
+//! supporting 4 configurable visual styles (`Compact`, `Bars`, `Detailed`, `Minimal`),
+//! smoothly damped `ProgressBar` meters, and zero-reflow compact bar presence.
 
 use crate::types::{
     TelemetryConfig, TelemetryPosition, TelemetrySnapshot, TelemetrySource, TelemetryStatus,
@@ -7,18 +8,41 @@ use crate::types::{
 };
 use crate::{PLUGIN_ID, TAB_TELEMETRY, TelemetryUiMsg};
 use gpui::{
-    AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, relative,
+    AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, div, point, px,
 };
+use parking_lot::Mutex;
 use pawsh_plugin_api::{HostAction, TerminalBarDock};
-use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
-    render_icon, rgb_to_hsla,
+use pawsh_ui::components::{
+    Badge, Button, ButtonVariant, ComponentTheme, ControlSize, Divider, IconButton, ProgressBar,
+    StatusDot, Tone,
 };
+use pawsh_ui::motion::{
+    MotionExt, MotionPolicy, PrepaintMotionElement, PresenceController, PresencePhase,
+    TransitionPreset,
+};
+use pawsh_ui::{
+    AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_SM, IconName,
+    ResolvedTheme, WorkspaceRenderView, rgb_to_hsla,
+};
+use std::rc::Rc;
+use std::sync::Arc;
 
 const TELEMETRY_BAR_HEIGHT: f32 = 28.0;
 const PROGRESS_BAR_WIDTH: f32 = 44.0;
 const PROGRESS_BAR_HEIGHT: f32 = 5.0;
+const BAR_SLIDE_TRAVEL_PX: f32 = 10.0;
+
+/// Effective frame [`MotionPolicy`] respecting `view.reduce_motion`.
+#[inline]
+pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
+    if view.reduce_motion {
+        MotionPolicy::instant()
+    } else {
+        *view.motion
+    }
+}
 
 /// Color-codes utilization percentages using semantic thresholds (`<65%` green, `65..85%` amber, `>=85%` red).
 #[inline]
@@ -32,6 +56,205 @@ pub fn usage_threshold_color(pct: f32, theme: &ResolvedTheme) -> Hsla {
     }
 }
 
+/// Maps utilization percentages to semantic component [`Tone`] thresholds
+/// (`<65%` `Success`, `65..85%` `Warning`, `>=85%` `Danger`).
+#[inline]
+pub const fn usage_threshold_tone(pct: f32) -> Tone {
+    if pct >= 85.0 {
+        Tone::Danger
+    } else if pct >= 65.0 {
+        Tone::Warning
+    } else {
+        Tone::Success
+    }
+}
+
+#[derive(Debug, Default)]
+struct DockPresenceSlot {
+    controller: Option<PresenceController>,
+    last_config: Option<TelemetryConfig>,
+    last_snapshot: Option<TelemetrySnapshot>,
+}
+
+/// Per-dock presence state enabling smooth enter & exit transitions when toggling telemetry
+/// or relocating between `TopBar`, `BottomBar`, and `StatusBar`.
+#[derive(Debug, Default)]
+pub struct TelemetryBarPresence {
+    top: DockPresenceSlot,
+    bottom: DockPresenceSlot,
+}
+
+impl TelemetryBarPresence {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.top = DockPresenceSlot::default();
+        self.bottom = DockPresenceSlot::default();
+    }
+
+    fn slot_mut(&mut self, dock: TerminalBarDock) -> &mut DockPresenceSlot {
+        match dock {
+            TerminalBarDock::Top => &mut self.top,
+            TerminalBarDock::Bottom => &mut self.bottom,
+        }
+    }
+}
+
+struct TelemetryBarPresenceElement {
+    id: ElementId,
+    dock: TerminalBarDock,
+    should_show: bool,
+    motion: MotionPolicy,
+    presence: Arc<Mutex<TelemetryBarPresence>>,
+    render_fn: Option<Box<dyn FnOnce(PresencePhase, f32) -> AnyElement>>,
+}
+
+impl Element for TelemetryBarPresenceElement {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let now = cx.background_executor().now();
+        let (phase, progress) = {
+            let mut guard = self.presence.lock();
+            let slot = guard.slot_mut(self.dock);
+            let ctrl = slot
+                .controller
+                .get_or_insert_with(|| PresenceController::new(self.should_show, &self.motion));
+            ctrl.sync_policy(&self.motion);
+            ctrl.set_open_at(self.should_show, now);
+            let _ = ctrl.tick_with_cx(window, cx, &self.motion, false);
+            (ctrl.phase(), ctrl.clamped_value())
+        };
+
+        let render_fn = self
+            .render_fn
+            .take()
+            .expect("TelemetryBarPresenceElement::request_layout called once");
+        let mut el = if phase == PresencePhase::Hidden {
+            div().into_any_element()
+        } else {
+            render_fn(phase, progress)
+        };
+        let layout_id = el.request_layout(window, cx);
+        (layout_id, el)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
+/// Renders the dedicated Top or Bottom telemetry bar with stateful smooth enter & exit
+/// presence (zero-reflow clipped prepaint slide+fade on `Ultra`/`Balanced`, instant 0-frame
+/// snap on `LowEnd`/`Minimal`/`Off`).
+pub fn render_telemetry_bar_with_presence(
+    dock: TerminalBarDock,
+    should_show: bool,
+    presence: &Arc<Mutex<TelemetryBarPresence>>,
+    config: &TelemetryConfig,
+    snapshot: &TelemetrySnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let motion = effective_motion(view);
+    let (render_cfg, render_snap) = {
+        let mut guard = presence.lock();
+        let slot = guard.slot_mut(dock);
+        let ctrl = slot
+            .controller
+            .get_or_insert_with(|| PresenceController::new(should_show, &motion));
+
+        if !should_show && !ctrl.is_visible() {
+            return None;
+        }
+
+        if should_show {
+            slot.last_config = Some(config.clone());
+            slot.last_snapshot = Some(snapshot.clone());
+            (config.clone(), snapshot.clone())
+        } else {
+            (
+                slot.last_config.clone().unwrap_or_else(|| config.clone()),
+                slot.last_snapshot
+                    .clone()
+                    .unwrap_or_else(|| snapshot.clone()),
+            )
+        }
+    };
+
+    let bar_div = build_telemetry_bar_div(dock, &render_cfg, &render_snap, view, motion, sink);
+    let elem_id = ElementId::Name(
+        match dock {
+            TerminalBarDock::Top => "pawsh-telemetry-top-presence",
+            TerminalBarDock::Bottom => "pawsh-telemetry-bottom-presence",
+        }
+        .into(),
+    );
+
+    Some(
+        TelemetryBarPresenceElement {
+            id: elem_id,
+            dock,
+            should_show,
+            motion,
+            presence: Arc::clone(presence),
+            render_fn: Some(Box::new(move |_phase, progress| {
+                let p = progress.clamp(0.0, 1.0);
+                let travel = if motion.should_animate_panel() && motion.page_slide_motion {
+                    BAR_SLIDE_TRAVEL_PX
+                } else {
+                    0.0
+                };
+                let offset_y = match dock {
+                    TerminalBarDock::Top => -travel * (1.0 - p),
+                    TerminalBarDock::Bottom => travel * (1.0 - p),
+                };
+                PrepaintMotionElement::new(bar_div.opacity(p), point(px(0.0), px(offset_y)), true)
+                    .into_any_element()
+            })),
+        }
+        .into_any_element(),
+    )
+}
+
 /// Renders the dedicated Top or Bottom telemetry bar (`TerminalBarDock::Top | Bottom`).
 pub fn render_telemetry_bar(
     dock: TerminalBarDock,
@@ -40,7 +263,29 @@ pub fn render_telemetry_bar(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let motion = effective_motion(view);
+    let bar = build_telemetry_bar_div(dock, config, snapshot, view, motion, sink);
+    let dy = match dock {
+        TerminalBarDock::Top => -8.0,
+        TerminalBarDock::Bottom => 8.0,
+    };
+    let enter_id = match dock {
+        TerminalBarDock::Top => "pawsh-telemetry-top-enter",
+        TerminalBarDock::Bottom => "pawsh-telemetry-bottom-enter",
+    };
+    bar.motion_enter(enter_id, &motion, TransitionPreset::Slide { dx: 0.0, dy })
+}
+
+fn build_telemetry_bar_div(
+    dock: TerminalBarDock,
+    config: &TelemetryConfig,
+    snapshot: &TelemetrySnapshot,
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> gpui::Stateful<gpui::Div> {
     let theme = view.theme.as_ref();
+    let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
 
     let mut left = div()
@@ -58,7 +303,7 @@ pub fn render_telemetry_bar(
             &snapshot.source,
             config.style,
             view,
-            theme,
+            ct,
         ));
     }
 
@@ -68,58 +313,70 @@ pub fn render_telemetry_bar(
                 left = append_compact_metrics(left, config, snapshot, view, theme);
             }
             TelemetryStyle::Bars => {
-                left = append_bars_metrics(left, config, snapshot, view, theme, false);
+                left = append_bars_metrics(left, config, snapshot, view, theme, motion, false);
             }
             TelemetryStyle::Detailed => {
-                left = append_bars_metrics(left, config, snapshot, view, theme, true);
+                left = append_bars_metrics(left, config, snapshot, view, theme, motion, true);
             }
             TelemetryStyle::Minimal => {
                 left = append_minimal_metrics(left, config, snapshot, view, theme);
             }
         },
         TelemetryStatus::Collecting => {
-            left = left.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .whitespace_nowrap()
-                    .child(view.t("telemetry.status.collecting").into_owned()),
-            );
+            left = left
+                .child(
+                    StatusDot::from_tone(Tone::Accent, ct)
+                        .size(6.0)
+                        .pulsing("telemetry-bar-collecting-dot", true)
+                        .motion(motion),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(ct.text_muted)
+                        .truncate()
+                        .whitespace_nowrap()
+                        .child(view.t("telemetry.status.collecting").into_owned()),
+                );
         }
         TelemetryStatus::Unsupported => {
-            left = left.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .whitespace_nowrap()
-                    .child(view.t("telemetry.status.unsupported").into_owned()),
-            );
+            left = left
+                .child(StatusDot::from_tone(Tone::Neutral, ct).size(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(ct.text_muted)
+                        .truncate()
+                        .whitespace_nowrap()
+                        .child(view.t("telemetry.status.unsupported").into_owned()),
+                );
         }
         TelemetryStatus::Unavailable(_) => {
-            left = left.child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.warning)
-                    .truncate()
-                    .whitespace_nowrap()
-                    .child(view.t("telemetry.status.unavailable").into_owned()),
-            );
+            left = left
+                .child(StatusDot::from_tone(Tone::Warning, ct).size(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(ct.warning)
+                        .truncate()
+                        .whitespace_nowrap()
+                        .child(view.t("telemetry.status.unavailable").into_owned()),
+                );
         }
     }
 
-    // Right controls: subtle clickable style-cycle pill + settings icon
-    let hover_bg = glass.control_hover_bg;
+    // Right controls: subtle clickable style-cycle pill + settings icon button
     let style_label = view.t(config.style.i18n_key()).into_owned();
-    let cycle_sink = sink.clone();
-    let settings_sink = sink.clone();
+    let cycle_tooltip = view.t("telemetry.cmd.cycle_style").into_owned();
+    let settings_tooltip = view.t("telemetry.cmd.open_settings").into_owned();
+    let cycle_sink = Rc::clone(sink);
+    let settings_sink = Rc::clone(sink);
 
     let right = div()
         .flex()
@@ -128,53 +385,35 @@ pub fn render_telemetry_bar(
         .gap(px(4.0))
         .flex_shrink_0()
         .child(
-            div()
-                .id("telemetry-cycle-style")
-                .h(px(20.0))
-                .px(px(6.0))
-                .rounded(px(4.0))
-                .flex_shrink_0()
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_, window, cx| {
+            Button::new("telemetry-cycle-style", style_label, ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .tooltip(cycle_tooltip)
+                .motion(motion)
+                .on_click(move |window, cx| {
                     cycle_sink(
                         HostAction::plugin_message(PLUGIN_ID, TelemetryUiMsg::CycleStyle),
                         window,
                         cx,
                     );
-                })
-                .child(style_label),
+                }),
         )
+        .child(div().h(px(12.0)).child(Divider::vertical(ct).margin(1.0)))
         .child(
-            div()
-                .id("telemetry-open-settings")
-                .w(px(20.0))
-                .h(px(20.0))
-                .flex_shrink_0()
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_, window, cx| {
+            IconButton::new("telemetry-open-settings", IconName::Sliders, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(ICON_SM - 2.0)
+                .radius(4.0)
+                .tooltip(settings_tooltip)
+                .motion(motion)
+                .on_click(move |window, cx| {
                     settings_sink(
                         HostAction::OpenSettingsTab(TAB_TELEMETRY.to_string()),
                         window,
                         cx,
                     );
-                })
-                .child(render_icon(
-                    IconName::Sliders,
-                    ICON_SM - 2.0,
-                    theme.text_muted,
-                )),
+                }),
         );
 
     let mut bar = div()
@@ -182,6 +421,7 @@ pub fn render_telemetry_bar(
             TerminalBarDock::Top => "pawsh-telemetry-top-bar",
             TerminalBarDock::Bottom => "pawsh-telemetry-bottom-bar",
         })
+        .relative()
         .h(px(TELEMETRY_BAR_HEIGHT))
         .w_full()
         .flex_shrink_0()
@@ -194,6 +434,11 @@ pub fn render_telemetry_bar(
         .gap(px(10.0))
         .bg(glass.status_bar_bg)
         .border_color(glass.divider)
+        .child(AcrylicBackdrop::new(
+            AcrylicSurfaceKind::DockedPanel,
+            glass.status_bar_bg,
+            ct,
+        ))
         .child(left)
         .child(right);
 
@@ -202,7 +447,7 @@ pub fn render_telemetry_bar(
         TerminalBarDock::Bottom => bar.border_t_1(),
     };
 
-    bar.into_any_element()
+    bar
 }
 
 /// Renders compact telemetry segments embedded inside `pawsh.status_bar` (`TelemetryPosition::StatusBar`).
@@ -216,8 +461,10 @@ pub fn render_status_bar_segments(
         return Vec::new();
     }
     let theme = view.theme.as_ref();
-    let hover_bg = theme.control_hover_bg;
-    let click_sink = sink.clone();
+    let ct = &theme.components;
+    let motion = effective_motion(view);
+    let hover_bg = ct.control_hover;
+    let click_sink = Rc::clone(sink);
 
     let mut cluster = div()
         .id("telemetry-status-segment")
@@ -243,15 +490,18 @@ pub fn render_status_bar_segments(
     match &snapshot.status {
         TelemetryStatus::Ready => {
             if config.show_cpu {
+                let cpu_tone = usage_threshold_tone(snapshot.cpu_usage_pct);
                 let cpu_color = usage_threshold_color(snapshot.cpu_usage_pct, theme);
                 let cpu_label = view.t("telemetry.metric.cpu").into_owned();
                 if config.style == TelemetryStyle::Bars {
                     cluster = cluster.child(render_mini_bar_metric(
+                        "telemetry-status-cpu-bar",
                         cpu_label,
                         snapshot.cpu_usage_pct,
                         format!("{:.0}%", snapshot.cpu_usage_pct),
-                        cpu_color,
-                        theme,
+                        cpu_tone,
+                        ct,
+                        motion,
                     ));
                 } else {
                     cluster = cluster.child(
@@ -267,12 +517,18 @@ pub fn render_status_bar_segments(
             }
             if config.show_mem && snapshot.mem_total_bytes > 0 {
                 let mem_pct = snapshot.mem_usage_pct();
-                let mem_color = usage_threshold_color(mem_pct, theme);
+                let mem_tone = usage_threshold_tone(mem_pct);
                 let mem_label = view.t("telemetry.metric.mem").into_owned();
                 let pair = format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes);
                 if config.style == TelemetryStyle::Bars {
                     cluster = cluster.child(render_mini_bar_metric(
-                        mem_label, mem_pct, pair, mem_color, theme,
+                        "telemetry-status-mem-bar",
+                        mem_label,
+                        mem_pct,
+                        pair,
+                        mem_tone,
+                        ct,
+                        motion,
                     ));
                 } else {
                     cluster = cluster.child(
@@ -280,7 +536,7 @@ pub fn render_status_bar_segments(
                             .flex_shrink_0()
                             .whitespace_nowrap()
                             .text_size(px(11.0))
-                            .text_color(theme.text_muted)
+                            .text_color(ct.text_muted)
                             .child(format!("· {mem_label} {pair}")),
                     );
                 }
@@ -294,14 +550,21 @@ pub fn render_status_bar_segments(
             }
         }
         TelemetryStatus::Collecting => {
-            cluster = cluster.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_size(px(10.5))
-                    .text_color(theme.text_muted)
-                    .child(view.t("telemetry.status.collecting").into_owned()),
-            );
+            cluster = cluster
+                .child(
+                    StatusDot::from_tone(Tone::Accent, ct)
+                        .size(6.0)
+                        .pulsing("telemetry-status-collecting-dot", true)
+                        .motion(motion),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_size(px(10.5))
+                        .text_color(ct.text_muted)
+                        .child(view.t("telemetry.status.collecting").into_owned()),
+                );
         }
         TelemetryStatus::Unsupported => {
             cluster = cluster.child(
@@ -309,19 +572,21 @@ pub fn render_status_bar_segments(
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_size(px(10.5))
-                    .text_color(theme.text_muted)
+                    .text_color(ct.text_muted)
                     .child("—"),
             );
         }
         TelemetryStatus::Unavailable(_) => {
-            cluster = cluster.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_size(px(10.5))
-                    .text_color(theme.warning)
-                    .child(view.t("telemetry.status.unavailable").into_owned()),
-            );
+            cluster = cluster
+                .child(StatusDot::from_tone(Tone::Warning, ct).size(6.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_size(px(10.5))
+                        .text_color(ct.warning)
+                        .child(view.t("telemetry.status.unavailable").into_owned()),
+                );
         }
     }
 
@@ -332,14 +597,13 @@ fn render_source_badge(
     source: &TelemetrySource,
     style: TelemetryStyle,
     view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
+    ct: &ComponentTheme,
 ) -> AnyElement {
-    let (icon, text, fg, bg) = match source {
+    let (icon, text, tone) = match source {
         TelemetrySource::Local => (
             IconName::Terminal,
             view.t("telemetry.badge.local").into_owned(),
-            theme.text_muted,
-            theme.pill_bg,
+            Tone::Neutral,
         ),
         TelemetrySource::Remote { host } => {
             let ssh_tag = view.t("telemetry.badge.ssh");
@@ -348,35 +612,19 @@ fn render_source_badge(
             } else {
                 ssh_tag.into_owned()
             };
-            (
-                IconName::Server,
-                label,
-                theme.accent,
-                theme.accent_subtle_bg,
-            )
+            (IconName::Server, label, Tone::Accent)
         }
     };
 
     div()
-        .h(px(18.0))
-        .px(px(6.0))
-        .rounded(px(4.0))
-        .bg(bg)
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.0))
+        .max_w(px(180.0))
+        .overflow_hidden()
         .flex_shrink_0()
-        .child(render_icon(icon, 11.0, fg).flex_shrink_0())
         .child(
-            div()
-                .max_w(px(160.0))
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg)
-                .whitespace_nowrap()
-                .truncate()
-                .child(text),
+            Badge::new(text, ct)
+                .tone(tone)
+                .size(ControlSize::Xs)
+                .icon(icon),
         )
         .into_any_element()
 }
@@ -388,21 +636,26 @@ fn append_compact_metrics(
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
 ) -> gpui::Div {
+    let ct = &theme.components;
     if config.show_cpu {
-        let color = usage_threshold_color(snap.cpu_usage_pct, theme);
+        let tone = usage_threshold_tone(snap.cpu_usage_pct);
         let label = view.t("telemetry.metric.cpu");
-        row = row.child(metric_pill(
-            format!("{label} {:.0}%", snap.cpu_usage_pct),
-            color,
-            theme,
-        ));
+        row = row.child(
+            Badge::new(format!("{label} {:.0}%", snap.cpu_usage_pct), ct)
+                .tone(tone)
+                .size(ControlSize::Xs),
+        );
     }
 
     if config.show_mem && snap.mem_total_bytes > 0 {
-        let color = usage_threshold_color(snap.mem_usage_pct(), theme);
+        let tone = usage_threshold_tone(snap.mem_usage_pct());
         let label = view.t("telemetry.metric.mem");
         let pair = format_mem_pair(snap.mem_used_bytes, snap.mem_total_bytes);
-        row = row.child(metric_pill(format!("{label} {pair}"), color, theme));
+        row = row.child(
+            Badge::new(format!("{label} {pair}"), ct)
+                .tone(tone)
+                .size(ControlSize::Xs),
+        );
     }
 
     if config.show_net {
@@ -410,8 +663,8 @@ fn append_compact_metrics(
             div()
                 .h(px(18.0))
                 .px(px(6.0))
-                .rounded(px(4.0))
-                .bg(theme.pill_bg)
+                .rounded(px(ct.radius_xs))
+                .bg(ct.pill_bg)
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .flex()
@@ -432,7 +685,7 @@ fn append_compact_metrics(
                     .flex_1()
                     .min_w(px(0.0))
                     .text_size(px(11.0))
-                    .text_color(theme.text_muted)
+                    .text_color(ct.text_muted)
                     .truncate()
                     .child(model),
             );
@@ -440,7 +693,7 @@ fn append_compact_metrics(
     }
 
     if config.show_load_uptime {
-        row = append_load_uptime(row, snap, view, theme);
+        row = append_load_uptime(row, snap, view, ct);
     }
 
     row
@@ -452,26 +705,38 @@ fn append_bars_metrics(
     snap: &TelemetrySnapshot,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
+    motion: MotionPolicy,
     detailed: bool,
 ) -> gpui::Div {
+    let ct = &theme.components;
     if config.show_cpu {
-        let color = usage_threshold_color(snap.cpu_usage_pct, theme);
+        let tone = usage_threshold_tone(snap.cpu_usage_pct);
         let label = view.t("telemetry.metric.cpu").into_owned();
         row = row.child(render_mini_bar_metric(
+            "telemetry-bar-cpu-progress",
             label,
             snap.cpu_usage_pct,
             format!("{:.0}%", snap.cpu_usage_pct),
-            color,
-            theme,
+            tone,
+            ct,
+            motion,
         ));
     }
 
     if config.show_mem && snap.mem_total_bytes > 0 {
         let pct = snap.mem_usage_pct();
-        let color = usage_threshold_color(pct, theme);
+        let tone = usage_threshold_tone(pct);
         let label = view.t("telemetry.metric.mem").into_owned();
         let val = format_mem_pair(snap.mem_used_bytes, snap.mem_total_bytes);
-        row = row.child(render_mini_bar_metric(label, pct, val, color, theme));
+        row = row.child(render_mini_bar_metric(
+            "telemetry-bar-mem-progress",
+            label,
+            pct,
+            val,
+            tone,
+            ct,
+            motion,
+        ));
     }
 
     if config.show_net {
@@ -497,7 +762,7 @@ fn append_bars_metrics(
                     .flex_1()
                     .min_w(px(0.0))
                     .text_size(px(11.0))
-                    .text_color(theme.text_muted)
+                    .text_color(ct.text_muted)
                     .truncate()
                     .child(label),
             );
@@ -509,14 +774,14 @@ fn append_bars_metrics(
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_size(px(11.0))
-                    .text_color(theme.text_muted)
+                    .text_color(ct.text_muted)
                     .child(format!("·  {cores_tag}")),
             );
         }
     }
 
     if config.show_load_uptime {
-        row = append_load_uptime(row, snap, view, theme);
+        row = append_load_uptime(row, snap, view, ct);
     }
 
     row
@@ -566,7 +831,7 @@ fn append_minimal_metrics(
             .flex_1()
             .min_w(px(0.0))
             .text_size(px(11.0))
-            .text_color(theme.text_muted)
+            .text_color(theme.components.text_muted)
             .truncate()
             .child(parts.join("  ·  ")),
     );
@@ -577,7 +842,7 @@ fn append_load_uptime(
     mut row: gpui::Div,
     snap: &TelemetrySnapshot,
     view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
+    ct: &ComponentTheme,
 ) -> gpui::Div {
     let mut parts: Vec<String> = Vec::with_capacity(2);
     if let Some((l1, l5, l15)) = snap.load_avg {
@@ -594,39 +859,23 @@ fn append_load_uptime(
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .text_size(px(10.5))
-                .text_color(theme.text_muted)
+                .text_color(ct.text_muted)
                 .child(parts.join("  ·  ")),
         );
     }
     row
 }
 
-fn metric_pill(text: String, accent_fg: Hsla, theme: &ResolvedTheme) -> AnyElement {
-    div()
-        .h(px(18.0))
-        .px(px(6.0))
-        .rounded(px(4.0))
-        .bg(theme.pill_bg)
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .text_size(px(10.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(accent_fg)
-        .child(text)
-        .into_any_element()
-}
-
 fn render_mini_bar_metric(
+    bar_id: &'static str,
     label: String,
     pct: f32,
     value_text: String,
-    bar_color: Hsla,
-    theme: &ResolvedTheme,
+    tone: Tone,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
 ) -> AnyElement {
     let frac = (pct / 100.0).clamp(0.0, 1.0);
-    let track_bg = theme.control_active_bg;
 
     div()
         .flex()
@@ -641,24 +890,16 @@ fn render_mini_bar_metric(
                 .whitespace_nowrap()
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
+                .text_color(ct.text_muted)
                 .child(label),
         )
         .child(
-            div()
-                .w(px(PROGRESS_BAR_WIDTH))
-                .h(px(PROGRESS_BAR_HEIGHT))
-                .flex_shrink_0()
-                .rounded_full()
-                .overflow_hidden()
-                .bg(track_bg)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(frac))
-                        .rounded_full()
-                        .bg(bar_color),
-                ),
+            div().w(px(PROGRESS_BAR_WIDTH)).flex_shrink_0().child(
+                ProgressBar::new(bar_id, frac, ct)
+                    .height(PROGRESS_BAR_HEIGHT)
+                    .tone(tone)
+                    .motion(motion),
+            ),
         )
         .child(
             div()
@@ -666,20 +907,21 @@ fn render_mini_bar_metric(
                 .whitespace_nowrap()
                 .text_size(px(10.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
+                .text_color(ct.text)
                 .child(value_text),
         )
         .into_any_element()
 }
 
 fn render_net_compact(rx_bps: u64, tx_bps: u64, theme: &ResolvedTheme) -> AnyElement {
+    let ct = &theme.components;
     let rx_color = if rx_bps > 0 {
-        theme.success
+        ct.success
     } else {
-        theme.text_muted
+        ct.text_muted
     };
     let tx_color = if tx_bps > 0 {
-        theme.accent
+        ct.accent
     } else {
         rgb_to_hsla(theme.palette.colors.text_muted, 0.85)
     };
@@ -710,4 +952,40 @@ fn render_net_compact(rx_bps: u64, tx_bps: u64, theme: &ResolvedTheme) -> AnyEle
                 .child(format!("↑{}", format_rate_compact(tx_bps))),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_threshold_tone_maps_semantic_bands_cleanly() {
+        assert_eq!(usage_threshold_tone(0.0), Tone::Success);
+        assert_eq!(usage_threshold_tone(64.9), Tone::Success);
+        assert_eq!(usage_threshold_tone(65.0), Tone::Warning);
+        assert_eq!(usage_threshold_tone(84.9), Tone::Warning);
+        assert_eq!(usage_threshold_tone(85.0), Tone::Danger);
+        assert_eq!(usage_threshold_tone(100.0), Tone::Danger);
+    }
+
+    #[test]
+    fn telemetry_bar_presence_degrades_cleanly_on_low_end_and_off() {
+        let mut presence = TelemetryBarPresence::new();
+        let low_end = MotionPolicy::low_end();
+        assert!(!low_end.should_animate_panel());
+        assert!(!low_end.should_animate_control());
+
+        let slot = presence.slot_mut(TerminalBarDock::Top);
+        let ctrl = slot
+            .controller
+            .get_or_insert_with(|| PresenceController::new(false, &low_end));
+        ctrl.set_open(true);
+        assert!(ctrl.is_visible());
+        assert!(!ctrl.is_animating());
+        assert_eq!(ctrl.phase(), PresencePhase::Entered);
+
+        presence.reset();
+        assert!(presence.top.controller.is_none());
+        assert!(presence.bottom.controller.is_none());
+    }
 }

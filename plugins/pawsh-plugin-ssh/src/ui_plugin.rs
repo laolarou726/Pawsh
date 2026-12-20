@@ -25,7 +25,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgba,
+    ParentElement, Styled, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId, SessionId, SplitDirection};
@@ -37,9 +37,14 @@ use pawsh_ssh::{
     AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ReconnectNoticeState,
     SSH_TRANSPORT_ID, SecretString, SshAuthMethod, SshPluginEvent, SshProfile, SshTransportControl,
 };
+use pawsh_ui::components::{
+    Button, ButtonVariant, Chip, ControlSize, DrawerContainer, DrawerDock, IconButton, StatusDot,
+    Tone,
+};
+use pawsh_ui::motion::{MotionPolicy, PresenceController, SpringPreset};
 use pawsh_ui::{
-    AnimatedPresence, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, MotionPolicy,
-    SidebarRenderOutput, UiPlugin, WorkspaceRenderView, render_icon,
+    GlassTokens, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin,
+    WorkspaceRenderView,
 };
 use std::any::Any;
 use std::path::Path;
@@ -144,7 +149,7 @@ fn sync_windows_parent_hwnd(_shared: &Arc<RwLock<SshSharedState>>, _window: &Win
 pub struct SshUiPlugin {
     shared: Arc<RwLock<SshSharedState>>,
     ui_state: SshUiState,
-    sidebar_presence: AnimatedPresence,
+    sidebar_presence: PresenceController,
     filter_cache: SidebarFilterCache,
     pending_vault_tasks: Vec<VaultTask>,
     ssh_watch_task: Option<gpui::Task<()>>,
@@ -156,7 +161,8 @@ impl SshUiPlugin {
         Self {
             shared,
             ui_state: SshUiState::new(),
-            sidebar_presence: AnimatedPresence::new(initial_open, &MotionPolicy::instant()),
+            sidebar_presence: PresenceController::new(initial_open, &MotionPolicy::instant())
+                .with_spring(SpringPreset::Smooth),
             filter_cache: SidebarFilterCache::new(),
             pending_vault_tasks: Vec::new(),
             ssh_watch_task: None,
@@ -962,7 +968,7 @@ impl SshUiPlugin {
                         application,
                         fingerprint,
                     } => {
-                        self.ui_state.active_hardware_touch = Some(HardwareKeyTouchPrompt {
+                        self.ui_state.set_hardware_touch(HardwareKeyTouchPrompt {
                             session_id,
                             host,
                             key_type,
@@ -1286,46 +1292,43 @@ impl UiPlugin for SshUiPlugin {
         if slot != TitlebarSlot::Left {
             return Vec::new();
         }
-        let theme = view.theme;
-        let glass = GlassTokens::from_theme(theme);
+        let ct = &view.theme.components;
+        let motion = if view.reduce_motion {
+            MotionPolicy::instant()
+        } else {
+            *view.motion
+        };
         let sidebar_open = self.shared.read().sidebar_open;
-
         let toggle_sink = Rc::clone(sink);
-        let sidebar_bg = if sidebar_open {
-            glass.control_active_bg
-        } else {
-            rgba(0x00000000).into()
-        };
-        let sidebar_fg = if sidebar_open {
-            theme.text
-        } else {
-            glass.tab_inactive_text
-        };
-        let hover_bg = glass.control_hover_bg;
 
         let button = div()
-            .id("ssh-titlebar-toggle-sidebar")
-            .w(px(28.0))
-            .h(px(26.0))
             .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .bg(sidebar_bg)
-            .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
-            .on_click(move |_ev, window, cx| {
-                toggle_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleSidebar),
-                    window,
-                    cx,
-                );
-            })
-            .child(render_icon(IconName::Sidebar, ICON_TOOLBAR, sidebar_fg))
+            .child(
+                IconButton::new("ssh-titlebar-toggle-sidebar", IconName::Sidebar, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(26.0)
+                    .icon_size(ICON_TOOLBAR)
+                    .active(sidebar_open)
+                    .tooltip_with_shortcut(
+                        view.t("ssh.tooltip.toggle_sidebar").into_owned(),
+                        if cfg!(target_os = "macos") {
+                            "⌘B"
+                        } else {
+                            "Ctrl+Shift+B"
+                        },
+                    )
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        toggle_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleSidebar),
+                            window,
+                            cx,
+                        );
+                    }),
+            )
             .into_any_element();
 
         vec![button]
@@ -1338,6 +1341,7 @@ impl UiPlugin for SshUiPlugin {
         sink: &HostActionSink,
     ) -> Option<SidebarRenderOutput> {
         let target_open = self.shared.read().sidebar_open;
+        self.sidebar_presence.sync_policy(view.motion);
         if self.sidebar_presence.target_open() != target_open {
             self.sidebar_presence.set_open(target_open);
         }
@@ -1350,7 +1354,13 @@ impl UiPlugin for SshUiPlugin {
         }
 
         let shared = self.shared.read();
-        let target_width = shared.sidebar_width.clamp(210.0, 380.0);
+        let vw = f32::from(view.viewport_size.width);
+        let max_sidebar_w = if vw.is_finite() && vw > 420.0 {
+            (vw * 0.42).clamp(210.0, 380.0)
+        } else {
+            380.0
+        };
+        let target_width = shared.sidebar_width.clamp(210.0, max_sidebar_w);
         self.filter_cache.ensure_fresh(
             &self.ui_state.sidebar_filter,
             shared.profiles_version,
@@ -1371,18 +1381,18 @@ impl UiPlugin for SshUiPlugin {
         );
 
         let is_animating = self.sidebar_presence.is_animating();
-        let element = if is_animating {
-            let current_w = self.sidebar_presence.lerp(0.0, target_width);
-            div()
-                .w(px(current_w))
-                .h_full()
-                .flex_shrink_0()
-                .overflow_hidden()
-                .child(panel)
-                .into_any_element()
+        let progress = self.sidebar_presence.clamped_value();
+        let motion = if view.reduce_motion {
+            MotionPolicy::instant()
         } else {
-            panel.into_any_element()
+            *view.motion
         };
+        let mut drawer_theme = view.theme.components;
+        drawer_theme.surface = view.theme.sidebar_bg;
+        let element = DrawerContainer::new(DrawerDock::Left, target_width, progress, &drawer_theme)
+            .motion(motion)
+            .child(panel)
+            .into_any_element();
 
         Some(SidebarRenderOutput {
             element,
@@ -1407,8 +1417,13 @@ impl UiPlugin for SshUiPlugin {
         }
 
         let theme = view.theme;
+        let ct = &theme.components;
         let glass = GlassTokens::from_theme(theme);
-        let hover_bg = glass.control_hover_bg;
+        let motion = if view.reduce_motion {
+            MotionPolicy::instant()
+        } else {
+            *view.motion
+        };
         let session_id = session.id;
         let mut segments: Vec<AnyElement> = Vec::new();
         let mut actively_reconnecting = false;
@@ -1428,9 +1443,9 @@ impl UiPlugin for SshUiPlugin {
                     segments.push(
                         div()
                             .id("ssh-statusbar-reconnecting-pill")
-                            .h(px(20.0))
+                            .h(px(22.0))
                             .px(px(6.0))
-                            .rounded(px(4.0))
+                            .rounded(px(5.0))
                             .bg(glass.warning_tint)
                             .flex_shrink_0()
                             .flex()
@@ -1442,65 +1457,75 @@ impl UiPlugin for SshUiPlugin {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.warning)
                             .child(
-                                render_icon(IconName::RefreshCw, ICON_SM, theme.warning)
-                                    .flex_shrink_0(),
+                                StatusDot::from_tone(Tone::Warning, ct)
+                                    .size(6.0)
+                                    .pulsing("ssh-statusbar-reconnecting-dot", true)
+                                    .motion(motion),
                             )
                             .child(label)
                             .child(
                                 div()
-                                    .id("ssh-statusbar-reconnect-now")
                                     .flex_shrink_0()
-                                    .px(px(4.0))
-                                    .py(px(1.0))
-                                    .rounded(px(3.0))
-                                    .cursor_pointer()
-                                    .whitespace_nowrap()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.accent)
-                                    .hover(move |s| s.bg(hover_bg))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .on_click(move |_ev, window, cx| {
-                                        cx.stop_propagation();
-                                        now_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                SshUiMessage::TriggerReconnectNow(session_id),
-                                            ),
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .child(view.t("ssh.status.reconnect_now").into_owned()),
+                                    .child(
+                                        Button::new(
+                                            "ssh-statusbar-reconnect-now",
+                                            view.t("ssh.status.reconnect_now").into_owned(),
+                                            ct,
+                                        )
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ControlSize::Xs)
+                                        .motion(motion)
+                                        .on_click(
+                                            move |window, cx| {
+                                                cx.stop_propagation();
+                                                now_sink(
+                                                    HostAction::plugin_message(
+                                                        PLUGIN_ID,
+                                                        SshUiMessage::TriggerReconnectNow(
+                                                            session_id,
+                                                        ),
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .id("ssh-statusbar-reconnect-cancel")
                                     .flex_shrink_0()
-                                    .px(px(4.0))
-                                    .py(px(1.0))
-                                    .rounded(px(3.0))
-                                    .cursor_pointer()
-                                    .whitespace_nowrap()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.text_muted)
-                                    .hover(move |s| s.bg(hover_bg))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .on_click(move |_ev, window, cx| {
-                                        cx.stop_propagation();
-                                        cancel_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                SshUiMessage::CancelSessionReconnect(session_id),
-                                            ),
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .child(view.t("ssh.status.cancel").into_owned()),
+                                    .child(
+                                        Button::new(
+                                            "ssh-statusbar-reconnect-cancel",
+                                            view.t("ssh.status.cancel").into_owned(),
+                                            ct,
+                                        )
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ControlSize::Xs)
+                                        .motion(motion)
+                                        .on_click(
+                                            move |window, cx| {
+                                                cx.stop_propagation();
+                                                cancel_sink(
+                                                    HostAction::plugin_message(
+                                                        PLUGIN_ID,
+                                                        SshUiMessage::CancelSessionReconnect(
+                                                            session_id,
+                                                        ),
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    ),
                             )
                             .into_any_element(),
                     );
@@ -1508,106 +1533,76 @@ impl UiPlugin for SshUiPlugin {
                 ReconnectNoticeState::Reconnected { .. } => {
                     let dismiss_sink = Rc::clone(sink);
                     segments.push(
-                        div()
-                            .id("ssh-statusbar-reconnected-pill")
-                            .h(px(20.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(glass.control_active_bg)
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .whitespace_nowrap()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.success)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_ev, window, cx| {
-                                dismiss_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        SshUiMessage::DismissReconnectNotice(session_id),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .child(
-                                render_icon(IconName::Check, ICON_SM, theme.success)
-                                    .flex_shrink_0(),
-                            )
-                            .child(view.t("ssh.status.reconnected").into_owned())
-                            .into_any_element(),
+                        Chip::new(
+                            "ssh-statusbar-reconnected-pill",
+                            view.t("ssh.status.reconnected").into_owned(),
+                            ct,
+                        )
+                        .tone(Tone::Success)
+                        .active(true)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::Check)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            dismiss_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SshUiMessage::DismissReconnectNotice(session_id),
+                                ),
+                                window,
+                                cx,
+                            );
+                        })
+                        .into_any_element(),
                     );
                 }
                 ReconnectNoticeState::Cancelled => {
                     let dismiss_sink = Rc::clone(sink);
                     segments.push(
-                        div()
-                            .id("ssh-statusbar-reconnect-cancelled-pill")
-                            .h(px(20.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(glass.control_bg)
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .whitespace_nowrap()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_ev, window, cx| {
-                                dismiss_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        SshUiMessage::DismissReconnectNotice(session_id),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .child(view.t("ssh.status.reconnect_cancelled").into_owned())
-                            .into_any_element(),
+                        Chip::new(
+                            "ssh-statusbar-reconnect-cancelled-pill",
+                            view.t("ssh.status.reconnect_cancelled").into_owned(),
+                            ct,
+                        )
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            dismiss_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SshUiMessage::DismissReconnectNotice(session_id),
+                                ),
+                                window,
+                                cx,
+                            );
+                        })
+                        .into_any_element(),
                     );
                 }
                 ReconnectNoticeState::GaveUp { .. } => {
                     let dismiss_sink = Rc::clone(sink);
                     segments.push(
-                        div()
-                            .id("ssh-statusbar-reconnect-failed-pill")
-                            .h(px(20.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(glass.danger_tint)
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .whitespace_nowrap()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.danger)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_ev, window, cx| {
-                                dismiss_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        SshUiMessage::DismissReconnectNotice(session_id),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .child(view.t("ssh.status.reconnect_failed").into_owned())
-                            .into_any_element(),
+                        Chip::new(
+                            "ssh-statusbar-reconnect-failed-pill",
+                            view.t("ssh.status.reconnect_failed").into_owned(),
+                            ct,
+                        )
+                        .tone(Tone::Danger)
+                        .active(true)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            dismiss_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SshUiMessage::DismissReconnectNotice(session_id),
+                                ),
+                                window,
+                                cx,
+                            );
+                        })
+                        .into_any_element(),
                     );
                 }
             }
@@ -1621,28 +1616,19 @@ impl UiPlugin for SshUiPlugin {
         if show_reconnect {
             let reconnect_sink = Rc::clone(sink);
             segments.push(
-                div()
-                    .id("ssh-statusbar-reconnect")
-                    .h(px(20.0))
-                    .px(px(6.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .whitespace_nowrap()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.accent)
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(move |_ev, window, cx| {
-                        reconnect_sink(HostAction::ReconnectSession(session_id), window, cx);
-                    })
-                    .child(render_icon(IconName::RefreshCw, ICON_SM, theme.accent).flex_shrink_0())
-                    .child(view.t("ssh.status.reconnect").into_owned())
-                    .into_any_element(),
+                Button::new(
+                    "ssh-statusbar-reconnect",
+                    view.t("ssh.status.reconnect").into_owned(),
+                    ct,
+                )
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Xs)
+                .icon(IconName::RefreshCw)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    reconnect_sink(HostAction::ReconnectSession(session_id), window, cx);
+                })
+                .into_any_element(),
             );
         }
 
@@ -1732,21 +1718,19 @@ impl UiPlugin for SshUiPlugin {
                     sink,
                 ))
             }
-            OVERLAY_HOST_KEY => self
-                .ui_state
-                .active_host_key
-                .as_ref()
-                .map(|prompt| render_host_key_modal(prompt, view, sink)),
+            OVERLAY_HOST_KEY => {
+                self.ui_state.active_host_key.as_ref().map(|prompt| {
+                    render_host_key_modal(prompt, self.ui_state.prompt_seq, view, sink)
+                })
+            }
             OVERLAY_AUTH => {
                 self.ui_state.active_auth.as_ref().map(|prompt| {
                     render_auth_modal(prompt, &self.ui_state, &vault_label, view, sink)
                 })
             }
-            OVERLAY_HARDWARE_TOUCH => self
-                .ui_state
-                .active_hardware_touch
-                .as_ref()
-                .map(|prompt| render_hardware_key_touch_modal(prompt, view, sink)),
+            OVERLAY_HARDWARE_TOUCH => self.ui_state.active_hardware_touch.as_ref().map(|prompt| {
+                render_hardware_key_touch_modal(prompt, self.ui_state.prompt_seq, view, sink)
+            }),
             _ => None,
         }
     }
@@ -2265,5 +2249,45 @@ mod tests {
                 && view_id == "tunnels"
                 && *bound_session == Some(sid)
         ));
+    }
+
+    #[test]
+    fn sidebar_presence_controller_preserves_animating_flag_and_retargets_smoothly() {
+        let (_, mut ui) = crate::create_plugin_pair();
+        let balanced = MotionPolicy::balanced();
+        ui.sidebar_presence.sync_policy(&balanced);
+        ui.sidebar_presence.set_immediate(false);
+        assert!(!ui.sidebar_presence.is_visible());
+        assert!(!ui.sidebar_presence.is_animating());
+
+        let t0 = std::time::Instant::now();
+        ui.sidebar_presence.set_open_at(true, t0);
+        assert!(ui.sidebar_presence.is_visible());
+        assert!(ui.sidebar_presence.is_animating());
+
+        // Advance partway through opening: progress moves smoothly, still animating (SIGWINCH deferred).
+        ui.sidebar_presence
+            .advance_to(t0 + Duration::from_millis(60));
+        let mid = ui.sidebar_presence.clamped_value();
+        assert!(mid > 0.05 && mid < 0.99, "unexpected mid progress {mid}");
+        assert!(ui.sidebar_presence.is_animating());
+
+        // Rapid reverse mid-flight stays visible and continues animating smoothly back to 0.
+        ui.sidebar_presence
+            .set_open_at(false, t0 + Duration::from_millis(60));
+        assert!(ui.sidebar_presence.is_animating());
+        assert!(ui.sidebar_presence.is_visible());
+
+        // Advance to settle closed across realistic 16ms frame ticks.
+        let mut cursor = t0 + Duration::from_millis(60);
+        for _ in 0..80 {
+            cursor += Duration::from_millis(16);
+            ui.sidebar_presence.advance_to(cursor);
+            if !ui.sidebar_presence.is_animating() {
+                break;
+            }
+        }
+        assert!(!ui.sidebar_presence.is_animating());
+        assert!(!ui.sidebar_presence.is_visible());
     }
 }

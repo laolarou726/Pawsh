@@ -31,6 +31,7 @@ pub use types::{
 };
 
 use gpui::{AnyElement, App, AsyncWindowContext, Task, Window};
+use parking_lot::Mutex;
 use pawsh_core::{ConnectionState, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
@@ -232,6 +233,7 @@ impl PawshPlugin for TelemetryPlugin {
 pub struct TelemetryUiPlugin {
     shared: Arc<TelemetrySharedState>,
     ui_refresh_task: Option<Task<()>>,
+    bar_presence: Arc<Mutex<bar::TelemetryBarPresence>>,
 }
 
 impl Default for TelemetryUiPlugin {
@@ -245,6 +247,7 @@ impl TelemetryUiPlugin {
         Self {
             shared: Arc::new(TelemetrySharedState::new()),
             ui_refresh_task: None,
+            bar_presence: Arc::new(Mutex::new(bar::TelemetryBarPresence::new())),
         }
     }
 
@@ -252,6 +255,7 @@ impl TelemetryUiPlugin {
         Self {
             shared,
             ui_refresh_task: None,
+            bar_presence: Arc::new(Mutex::new(bar::TelemetryBarPresence::new())),
         }
     }
 
@@ -363,6 +367,7 @@ impl UiPlugin for TelemetryUiPlugin {
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.ui_refresh_task = None;
+        self.bar_presence.lock().reset();
         self.shared.stop();
         vec![HostAction::NotifyPluginUi]
     }
@@ -421,11 +426,19 @@ impl UiPlugin for TelemetryUiPlugin {
     ) -> Vec<AnyElement> {
         self.sync_from_view(view);
         let cfg = self.shared.config();
-        if !cfg.enabled || cfg.position.as_dock() != Some(dock) {
-            return Vec::new();
-        }
+        let should_show = cfg.enabled && cfg.position.as_dock() == Some(dock);
         let snapshot = self.shared.current_snapshot();
-        vec![bar::render_telemetry_bar(dock, &cfg, &snapshot, view, sink)]
+        bar::render_telemetry_bar_with_presence(
+            dock,
+            should_show,
+            &self.bar_presence,
+            &cfg,
+            &snapshot,
+            view,
+            sink,
+        )
+        .into_iter()
+        .collect()
     }
 
     fn render_status_segments(

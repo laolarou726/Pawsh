@@ -11,15 +11,26 @@ use crate::state::{
 };
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, rgba,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
-use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_INLINE, ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName,
-    ResolvedTheme, WorkspaceRenderView, render_icon, rgb_to_hsla,
+use pawsh_ui::components::{
+    Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Modal, SecretInput,
+    SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
+use pawsh_ui::motion::MotionPolicy;
+use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, rgb_to_hsla};
 use std::path::Path;
 use std::rc::Rc;
+
+#[inline]
+fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
+    if view.reduce_motion {
+        MotionPolicy::instant()
+    } else {
+        *view.motion
+    }
+}
 
 /// Renders the centered Z5 Add / Edit SSH Host modal sheet.
 #[allow(clippy::too_many_arguments)]
@@ -34,7 +45,8 @@ pub fn render_host_editor_modal(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
-    let glass = GlassTokens::from_theme(theme);
+    let ct = &theme.components;
+    let motion = effective_motion(view);
     let draft = &ui_state.host_draft;
     let is_editing = draft.editing_profile_id.is_some() || draft.original_ssh_alias.is_some();
 
@@ -52,76 +64,10 @@ pub fn render_host_editor_modal(
     };
 
     let dismiss_sink = Rc::clone(sink);
-    let close_sink = Rc::clone(sink);
     let cancel_sink = Rc::clone(sink);
     let save_sink = Rc::clone(sink);
-    let hover_bg = glass.control_hover_bg;
 
-    let accent_btn_fg = if theme.palette.colors.accent.is_light() {
-        rgb_to_hsla(theme.palette.colors.bg, 1.0)
-    } else {
-        rgba(0xFFFFFFFF).into()
-    };
-
-    // Header (50px)
-    let header = div()
-        .h(px(50.0))
-        .w_full()
-        .flex_shrink_0()
-        .px(px(18.0))
-        .border_b_1()
-        .border_color(glass.divider)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(9.0))
-                .child(render_icon(IconName::Server, ICON_SECTION, theme.accent).flex_shrink_0())
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .truncate()
-                        .child(if is_editing {
-                            view.t("ssh.editor.title_edit").into_owned()
-                        } else {
-                            view.t("ssh.editor.title_new").into_owned()
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .id("ssh-host-editor-close")
-                .w(px(26.0))
-                .h(px(26.0))
-                .flex_shrink_0()
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_ev, window, cx| {
-                    close_sink(
-                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CancelHostEditor),
-                        window,
-                        cx,
-                    );
-                })
-                .child(render_icon(IconName::Close, ICON_TOOLBAR, theme.text_muted)),
-        );
-
-    let auth_selector = render_auth_segmented(draft.auth, view, &glass, sink);
+    let auth_selector = render_auth_segmented(draft.auth, view, motion, sink);
 
     let auth_detail: AnyElement = match draft.auth {
         HostAuthChoice::PrivateKey => div()
@@ -135,7 +81,7 @@ pub fn render_host_editor_modal(
                 "~/.ssh/id_ed25519",
                 ui_state.focused_input,
                 theme,
-                &glass,
+                motion,
                 sink,
             ))
             .child(render_secret_field(
@@ -157,19 +103,18 @@ pub fn render_host_editor_modal(
                 SshUiMessage::ToggleHostDraftClearSavedSecret,
                 ui_state.focused_input,
                 view,
-                &glass,
+                motion,
                 sink,
             ))
             .into_any_element(),
-        HostAuthChoice::Agent => div()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(7.0))
-            .bg(glass.control_bg)
-            .text_size(px(11.5))
-            .text_color(theme.text_muted)
-            .child(view.t("ssh.editor.agent_info").into_owned())
-            .into_any_element(),
+        HostAuthChoice::Agent => Banner::new(
+            "ssh-host-agent-info",
+            view.t("ssh.editor.agent_info").into_owned(),
+            ct,
+        )
+        .tone(Tone::Neutral)
+        .motion(motion)
+        .into_any_element(),
         HostAuthChoice::Password => render_secret_field(
             &view.t("ssh.editor.field_password"),
             HostDraftField::Secret,
@@ -189,12 +134,11 @@ pub fn render_host_editor_modal(
             SshUiMessage::ToggleHostDraftClearSavedSecret,
             ui_state.focused_input,
             view,
-            &glass,
+            motion,
             sink,
         ),
         HostAuthChoice::HardwareKey => {
             let res_sink = Rc::clone(sink);
-            let checked = draft.hardware_key_resident;
             div()
                 .flex()
                 .flex_col()
@@ -206,73 +150,37 @@ pub fn render_host_editor_modal(
                     &view.t("ssh.editor.placeholder_sk_path"),
                     ui_state.focused_input,
                     theme,
-                    &glass,
+                    motion,
                     sink,
                 ))
                 .child(
-                    div()
-                        .id("ssh-host-sk-resident-toggle")
-                        .cursor_pointer()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .py(px(2.0))
-                        .on_click(move |_ev, window, cx| {
-                            res_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::ToggleHostDraftHardwareResident,
-                                ),
-                                window,
-                                cx,
-                            );
-                        })
-                        .child(
-                            div()
-                                .w(px(15.0))
-                                .h(px(15.0))
-                                .flex_shrink_0()
-                                .rounded(px(4.0))
-                                .bg(if checked {
-                                    theme.accent
-                                } else {
-                                    glass.control_bg
-                                })
-                                .border_1()
-                                .border_color(if checked {
-                                    theme.accent
-                                } else {
-                                    glass.subtle_border
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(if checked {
-                                    render_icon(IconName::Check, 11.0, accent_btn_fg)
-                                        .into_any_element()
-                                } else {
-                                    div().into_any_element()
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(11.5))
-                                .text_color(theme.text)
-                                .child(view.t("ssh.editor.sk_resident_toggle").into_owned()),
-                        ),
+                    Checkbox::new(
+                        "ssh-host-sk-resident-toggle",
+                        draft.hardware_key_resident,
+                        IconName::Check,
+                        ct,
+                    )
+                    .label(view.t("ssh.editor.sk_resident_toggle").into_owned())
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        res_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SshUiMessage::ToggleHostDraftHardwareResident,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
                 )
                 .child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(7.0))
-                        .bg(glass.control_bg)
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(view.t("ssh.editor.sk_info").into_owned()),
+                    Banner::new(
+                        "ssh-host-sk-info",
+                        view.t("ssh.editor.sk_info").into_owned(),
+                        ct,
+                    )
+                    .tone(Tone::Neutral)
+                    .motion(motion),
                 )
                 .into_any_element()
         }
@@ -293,7 +201,7 @@ pub fn render_host_editor_modal(
         .child(render_agent_selector(
             draft.agent_choice,
             view,
-            &glass,
+            motion,
             sink,
         ));
     if draft.agent_choice == HostAgentChoice::CustomPath {
@@ -304,7 +212,7 @@ pub fn render_host_editor_modal(
             &view.t("ssh.editor.placeholder_custom_agent"),
             ui_state.focused_input,
             theme,
-            &glass,
+            motion,
             sink,
         ));
     }
@@ -328,13 +236,13 @@ pub fn render_host_editor_modal(
             &view.t("ssh.editor.placeholder_jump_host"),
             ui_state.focused_input,
             theme,
-            &glass,
+            motion,
             sink,
         ))
         .child(render_proxy_selector(
             draft.proxy_choice,
             view,
-            &glass,
+            motion,
             sink,
         ));
 
@@ -357,7 +265,7 @@ pub fn render_host_editor_modal(
                         &view.t("ssh.editor.placeholder_proxy_host"),
                         ui_state.focused_input,
                         theme,
-                        &glass,
+                        motion,
                         sink,
                     )))
                     .child(div().w(px(82.0)).flex_shrink_0().child(render_text_field(
@@ -367,7 +275,7 @@ pub fn render_host_editor_modal(
                         default_port_ph,
                         ui_state.focused_input,
                         theme,
-                        &glass,
+                        motion,
                         sink,
                     ))),
             )
@@ -378,7 +286,7 @@ pub fn render_host_editor_modal(
                 "proxyuser",
                 ui_state.focused_input,
                 theme,
-                &glass,
+                motion,
                 sink,
             ))
             .child(render_secret_field(
@@ -402,7 +310,7 @@ pub fn render_host_editor_modal(
                 SshUiMessage::ToggleHostDraftClearSavedProxyPassword,
                 ui_state.focused_input,
                 view,
-                &glass,
+                motion,
                 sink,
             ));
     }
@@ -419,7 +327,7 @@ pub fn render_host_editor_modal(
                 .text_color(theme.text_muted)
                 .child(view.t("ssh.editor.section_environment").into_owned()),
         )
-        .child(render_env_selector(draft.env_choice, view, &glass, sink));
+        .child(render_env_selector(draft.env_choice, view, motion, sink));
 
     if draft.env_choice != HostEnvironmentChoice::None {
         if draft.env_choice == HostEnvironmentChoice::Custom {
@@ -430,7 +338,7 @@ pub fn render_host_editor_modal(
                 &view.t("ssh.editor.placeholder_env_label"),
                 ui_state.focused_input,
                 theme,
-                &glass,
+                motion,
                 sink,
             ));
         }
@@ -446,7 +354,7 @@ pub fn render_host_editor_modal(
                     &view.t("ssh.editor.placeholder_env_color"),
                     ui_state.focused_input,
                     theme,
-                    &glass,
+                    motion,
                     sink,
                 )))
                 .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
@@ -456,7 +364,7 @@ pub fn render_host_editor_modal(
                     &view.t("ssh.editor.placeholder_env_watermark"),
                     ui_state.focused_input,
                     theme,
-                    &glass,
+                    motion,
                     sink,
                 ))),
         );
@@ -474,69 +382,32 @@ pub fn render_host_editor_modal(
             draft.color_tag.as_deref(),
             &view.t("ssh.editor.label_tag"),
             theme,
-            &glass,
+            motion,
             sink,
         ))
         .child(
-            div()
-                .id("ssh-host-editor-favorite")
-                .flex_shrink_0()
-                .h(px(28.0))
-                .px(px(10.0))
-                .rounded(px(7.0))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(if draft.favorite {
-                    glass.warning_tint
-                } else {
-                    glass.control_bg
-                })
-                .border_1()
-                .border_color(if draft.favorite {
-                    glass.warning_border
-                } else {
-                    glass.subtle_border
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if draft.favorite {
-                    theme.warning
-                } else {
-                    theme.text_muted
-                })
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_ev, window, cx| {
-                    fav_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ToggleHostDraftFavorite,
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(
-                    render_icon(
-                        IconName::Star,
-                        ICON_SM,
-                        if draft.favorite {
-                            theme.warning
-                        } else {
-                            theme.text_muted
-                        },
-                    )
-                    .flex_shrink_0(),
-                )
-                .child(view.t("ssh.editor.favorite").into_owned()),
+            Chip::new(
+                "ssh-host-editor-favorite",
+                view.t("ssh.editor.favorite").into_owned(),
+                ct,
+            )
+            .icon(IconName::Star)
+            .tone(Tone::Warning)
+            .active(draft.favorite)
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                fav_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleHostDraftFavorite),
+                    window,
+                    cx,
+                );
+            }),
         );
 
     let mut body = div()
         .id("ssh-host-editor-body")
-        .p(px(18.0))
         .max_h(px(body_max_h))
         .overflow_y_scroll()
         .flex()
@@ -549,7 +420,7 @@ pub fn render_host_editor_modal(
             &view.t("ssh.editor.placeholder_name"),
             ui_state.focused_input,
             theme,
-            &glass,
+            motion,
             sink,
         ))
         .child(
@@ -564,7 +435,7 @@ pub fn render_host_editor_modal(
                     &view.t("ssh.editor.placeholder_hostname"),
                     ui_state.focused_input,
                     theme,
-                    &glass,
+                    motion,
                     sink,
                 )))
                 .child(div().w(px(82.0)).flex_shrink_0().child(render_text_field(
@@ -574,7 +445,7 @@ pub fn render_host_editor_modal(
                     "22",
                     ui_state.focused_input,
                     theme,
-                    &glass,
+                    motion,
                     sink,
                 ))),
         )
@@ -590,7 +461,7 @@ pub fn render_host_editor_modal(
                     "ubuntu",
                     ui_state.focused_input,
                     theme,
-                    &glass,
+                    motion,
                     sink,
                 )))
                 .child(div().w(px(148.0)).flex_shrink_0().child(render_text_field(
@@ -600,7 +471,7 @@ pub fn render_host_editor_modal(
                     &view.t("ssh.editor.placeholder_group"),
                     ui_state.focused_input,
                     theme,
-                    &glass,
+                    motion,
                     sink,
                 ))),
         )
@@ -638,91 +509,42 @@ pub fn render_host_editor_modal(
         );
         let sync_on = draft.sync_with_ssh_config;
         let sync_sink = Rc::clone(sink);
-        let row_bg = if sync_on {
-            glass.control_active_bg
-        } else {
-            glass.control_bg
-        };
-        let row_border = if sync_on {
-            theme.accent
-        } else {
-            glass.subtle_border
-        };
-        let check_fg = if sync_on {
-            theme.accent
-        } else {
-            theme.text_muted
-        };
-        let sync_row = div()
-            .id("ssh-host-editor-sync-toggle")
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(8.0))
-            .cursor_pointer()
-            .bg(row_bg)
-            .border_1()
-            .border_color(row_border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(9.0))
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(move |_ev, window, cx| {
-                sync_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::ToggleHostDraftSyncSshConfig,
-                    ),
-                    window,
-                    cx,
-                );
-            })
+
+        let sync_card = Card::new(ct)
+            .tone(if sync_on { Tone::Accent } else { Tone::Neutral })
+            .padding(9.0)
+            .motion(motion)
             .child(
                 div()
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .flex_shrink_0()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(check_fg)
-                    .bg(if sync_on {
-                        theme.accent
-                    } else {
-                        rgba(0x00000000).into()
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(if sync_on {
-                        render_icon(IconName::Check, ICON_SM, accent_btn_fg).into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(1.0))
+                    .gap(px(4.0))
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(view.t("ssh.editor.sync_ssh_config_title").into_owned()),
+                        Checkbox::new("ssh-host-editor-sync-toggle", sync_on, IconName::Check, ct)
+                            .label(view.t("ssh.editor.sync_ssh_config_title").into_owned())
+                            .motion(motion)
+                            .on_toggle(move |window, cx| {
+                                sync_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SshUiMessage::ToggleHostDraftSyncSshConfig,
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }),
                     )
                     .child(
                         div()
+                            .pl(px(24.0))
                             .text_size(px(10.5))
                             .text_color(theme.text_muted)
                             .truncate()
                             .child(sync_desc),
                     ),
             );
-        body = body.child(sync_row);
+        body = body.child(sync_card);
     }
 
     body = body.child(render_text_field(
@@ -732,58 +554,38 @@ pub fn render_host_editor_modal(
         &view.t("ssh.editor.placeholder_startup_cmd"),
         ui_state.focused_input,
         theme,
-        &glass,
+        motion,
         sink,
     ));
 
     if let Some(err) = &draft.validation_error {
         body = body.child(
-            div()
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(7.0))
-                .bg(glass.danger_tint)
-                .border_1()
-                .border_color(glass.danger_border)
-                .text_size(px(12.0))
-                .text_color(theme.danger)
-                .child(err.clone()),
+            Banner::new("ssh-host-validation-error", err.clone(), ct)
+                .tone(Tone::Danger)
+                .motion(motion),
         );
     }
 
-    // Footer (52px)
+    // Footer
     let left_footer: AnyElement = if let Some(edit_id) = draft.editing_profile_id.clone() {
         let del_sink = Rc::clone(sink);
-        let d_bg = glass.danger_tint;
-        div()
-            .id("ssh-host-editor-delete")
-            .flex_shrink_0()
-            .h(px(30.0))
-            .px(px(10.0))
-            .rounded(px(7.0))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.danger)
-            .hover(move |s| s.bg(d_bg))
-            .on_click(move |_ev, window, cx| {
-                del_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::DeleteProfile(edit_id.clone()),
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .child(render_icon(IconName::Trash, ICON_SM, theme.danger).flex_shrink_0())
-            .child(view.t("ssh.editor.delete").into_owned())
-            .into_any_element()
+        Button::new(
+            "ssh-host-editor-delete",
+            view.t("ssh.editor.delete").into_owned(),
+            ct,
+        )
+        .variant(ButtonVariant::DangerOutline)
+        .size(ControlSize::Md)
+        .icon(IconName::Trash)
+        .motion(motion)
+        .on_click(move |window, cx| {
+            del_sink(
+                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::DeleteProfile(edit_id.clone())),
+                window,
+                cx,
+            );
+        })
+        .into_any_element()
     } else {
         div()
             .flex_1()
@@ -796,12 +598,7 @@ pub fn render_host_editor_modal(
     };
 
     let footer = div()
-        .h(px(52.0))
         .w_full()
-        .flex_shrink_0()
-        .px(px(18.0))
-        .border_t_1()
-        .border_color(glass.divider)
         .flex()
         .flex_row()
         .items_center()
@@ -816,119 +613,84 @@ pub fn render_host_editor_modal(
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    div()
-                        .id("ssh-host-editor-cancel")
-                        .flex_shrink_0()
-                        .h(px(30.0))
-                        .px(px(12.0))
-                        .rounded(px(7.0))
-                        .whitespace_nowrap()
-                        .cursor_pointer()
-                        .bg(glass.control_bg)
-                        .border_1()
-                        .border_color(glass.subtle_border)
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(move |_ev, window, cx| {
-                            cancel_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::CancelHostEditor,
-                                ),
-                                window,
-                                cx,
-                            );
-                        })
-                        .child(view.t("ssh.editor.cancel").into_owned()),
+                    Button::new(
+                        "ssh-host-editor-cancel",
+                        view.t("ssh.editor.cancel").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Md)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cancel_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CancelHostEditor),
+                            window,
+                            cx,
+                        );
+                    }),
                 )
                 .child(
-                    div()
-                        .id("ssh-host-editor-save")
-                        .flex_shrink_0()
-                        .h(px(30.0))
-                        .px(px(14.0))
-                        .rounded(px(7.0))
-                        .whitespace_nowrap()
-                        .cursor_pointer()
-                        .bg(theme.accent)
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(accent_btn_fg)
-                        .on_click(move |_ev, window, cx| {
-                            save_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::SubmitHostEditor,
-                                ),
-                                window,
-                                cx,
-                            );
-                        })
-                        .child(if is_editing {
+                    Button::new(
+                        "ssh-host-editor-save",
+                        if is_editing {
                             view.t("ssh.editor.save_changes").into_owned()
                         } else {
                             view.t("ssh.editor.save_host").into_owned()
-                        }),
+                        },
+                        ct,
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Md)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        save_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SubmitHostEditor),
+                            window,
+                            cx,
+                        );
+                    }),
                 ),
         );
 
-    let card = div()
-        .id("ssh-host-editor-card")
-        .w(px(card_w))
-        .rounded(px(12.0))
-        .overflow_hidden()
-        .bg(glass.z5_modal)
-        .border_1()
-        .border_color(glass.subtle_border)
-        .shadow(glass.z5_shadow())
-        .relative()
-        .flex()
-        .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(14.0))
-                .right(px(14.0))
-                .h(px(1.0))
-                .bg(glass.specular_top),
-        )
-        .child(header)
-        .child(body)
-        .child(footer);
+    let title = if is_editing {
+        view.t("ssh.editor.title_edit").into_owned()
+    } else {
+        view.t("ssh.editor.title_new").into_owned()
+    };
 
-    div()
-        .id("ssh-host-editor-scrim")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(glass.z5_scrim)
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
-            cx.stop_propagation();
+    let exiting = view
+        .active_overlay
+        .is_none_or(|id| id.as_str() != crate::OVERLAY_HOST_EDITOR);
+
+    let mut modal = Modal::new("ssh-host-editor-card-enter", ct)
+        .width(card_w)
+        .max_width(480.0)
+        .icon(IconName::Server)
+        .title(title)
+        .close_icon(IconName::Close)
+        .close_tooltip(view.t("ssh.tooltip.close").into_owned())
+        .motion(motion)
+        .footer(footer)
+        .child(body);
+
+    if !exiting {
+        modal = modal.on_dismiss(move |window, cx| {
             dismiss_sink(
                 HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CancelHostEditor),
                 window,
                 cx,
             );
-        })
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(
-            view.motion
-                .wrap_modal_enter("ssh-host-editor-card-enter", view.reduce_motion, card),
-        )
-        .into_any_element()
+        });
+    }
+
+    let mut wrapper = div().id("ssh-host-editor-scrim").absolute().inset_0();
+    if !exiting {
+        wrapper = wrapper
+            .occlude()
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+    }
+    wrapper.child(modal).into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -939,69 +701,12 @@ fn render_text_field(
     placeholder: &str,
     focused_input: Option<SshInputFocus>,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let ct = &theme.components;
     let is_focused = focused_input == Some(SshInputFocus::HostDraft(field));
     let focus_sink = Rc::clone(sink);
-
-    let inner = if value.is_empty() {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(if is_focused {
-                div()
-                    .w(px(1.5))
-                    .h(px(14.0))
-                    .mr(px(2.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent)
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .child(placeholder.to_string()),
-            )
-    } else {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.text)
-                    .truncate()
-                    .child(value.to_string()),
-            )
-            .child(if is_focused {
-                div()
-                    .w(px(1.5))
-                    .h(px(14.0))
-                    .ml(px(1.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent)
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-    };
 
     div()
         .flex()
@@ -1019,24 +724,12 @@ fn render_text_field(
                 .child(label.to_string()),
         )
         .child(
-            div()
-                .id(("ssh-host-field", field as usize))
-                .h(px(32.0))
-                .px(px(10.0))
-                .rounded(px(7.0))
-                .overflow_hidden()
-                .cursor_text()
-                .bg(glass.control_bg)
-                .border_1()
-                .border_color(if is_focused {
-                    theme.accent
-                } else {
-                    glass.subtle_border
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .on_click(move |_ev, window, cx| {
+            TextInput::new(("ssh-host-field", field as usize), value.to_string(), ct)
+                .placeholder(placeholder.to_string())
+                .focused(is_focused)
+                .size(ControlSize::Md)
+                .motion(motion)
+                .on_focus(move |window, cx| {
                     focus_sink(
                         HostAction::plugin_message(
                             PLUGIN_ID,
@@ -1045,8 +738,7 @@ fn render_text_field(
                         window,
                         cx,
                     );
-                })
-                .child(inner),
+                }),
         )
         .into_any_element()
 }
@@ -1067,78 +759,14 @@ fn render_secret_field(
     toggle_clear_msg: SshUiMessage,
     focused_input: Option<SshInputFocus>,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
+    let ct = &theme.components;
     let is_focused = focused_input == Some(SshInputFocus::HostDraft(field));
     let focus_sink = Rc::clone(sink);
     let toggle_vis_sink = Rc::clone(sink);
-    let hover_bg = glass.control_hover_bg;
-
-    let display_value = if visible {
-        value.to_string()
-    } else {
-        "•".repeat(value.chars().count())
-    };
-
-    let inner = if display_value.is_empty() {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(if is_focused {
-                div()
-                    .w(px(1.5))
-                    .h(px(14.0))
-                    .mr(px(2.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent)
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .child(placeholder.to_string()),
-            )
-    } else {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.text)
-                    .truncate()
-                    .child(display_value),
-            )
-            .child(if is_focused {
-                div()
-                    .w(px(1.5))
-                    .h(px(14.0))
-                    .ml(px(1.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent)
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-    };
 
     let mut container = div()
         .flex()
@@ -1146,185 +774,93 @@ fn render_secret_field(
         .gap(px(5.0))
         .child(
             div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if is_focused {
-                            theme.accent
-                        } else {
-                            theme.text_muted
-                        })
-                        .child(label.to_string()),
-                ),
-        )
-        .child(
-            div()
-                .id(("ssh-host-field", field as usize))
-                .h(px(32.0))
-                .px(px(10.0))
-                .rounded(px(7.0))
-                .overflow_hidden()
-                .cursor_text()
-                .bg(glass.control_bg)
-                .border_1()
-                .border_color(if is_focused {
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_focused {
                     theme.accent
                 } else {
-                    glass.subtle_border
+                    theme.text_muted
                 })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .on_click(move |_ev, window, cx| {
-                    focus_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::FocusInput(Some(SshInputFocus::HostDraft(field))),
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(inner)
-                .child(
-                    div()
-                        .id(("ssh-host-secret-vis", field as usize))
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .flex_shrink_0()
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_ev, window, cx| {
-                            cx.stop_propagation();
-                            toggle_vis_sink(
-                                HostAction::plugin_message(PLUGIN_ID, toggle_vis_msg.clone()),
-                                window,
-                                cx,
-                            );
-                        })
-                        .child(render_icon(
-                            if visible {
-                                IconName::EyeOff
-                            } else {
-                                IconName::Eye
-                            },
-                            ICON_INLINE,
-                            theme.text_muted,
-                        )),
-                ),
+                .child(label.to_string()),
+        )
+        .child(
+            SecretInput::new(
+                ("ssh-host-field", field as usize),
+                value.to_string(),
+                visible,
+                IconName::Eye,
+                IconName::EyeOff,
+                ct,
+            )
+            .placeholder(placeholder.to_string())
+            .focused(is_focused)
+            .size(ControlSize::Md)
+            .reveal_tooltips(
+                pawsh_core::t("ssh.tooltip.show_secret").into_owned(),
+                pawsh_core::t("ssh.tooltip.hide_secret").into_owned(),
+            )
+            .motion(motion)
+            .on_focus(move |window, cx| {
+                focus_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::FocusInput(Some(SshInputFocus::HostDraft(field))),
+                    ),
+                    window,
+                    cx,
+                );
+            })
+            .on_toggle_reveal(move |window, cx| {
+                toggle_vis_sink(
+                    HostAction::plugin_message(PLUGIN_ID, toggle_vis_msg.clone()),
+                    window,
+                    cx,
+                );
+            }),
         );
 
     if has_saved_credential && value.is_empty() {
         let clear_sink = Rc::clone(sink);
         if clear_saved {
             container = container.child(
-                div()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(glass.warning_tint)
-                    .border_1()
-                    .border_color(glass.warning_border)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(11.0))
-                            .text_color(theme.warning)
-                            .child(clear_banner_text.to_string()),
-                    )
-                    .child(
-                        div()
-                            .id(("ssh-host-secret-undo", field as usize))
-                            .flex_shrink_0()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_ev, window, cx| {
-                                clear_sink(
-                                    HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .child(view.t("ssh.editor.undo").into_owned()),
-                    ),
+                Banner::new(
+                    ("ssh-host-secret-undo", field as usize),
+                    clear_banner_text.to_string(),
+                    ct,
+                )
+                .tone(Tone::Warning)
+                .motion(motion)
+                .action(
+                    view.t("ssh.editor.undo").into_owned(),
+                    move |window, cx| {
+                        clear_sink(
+                            HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
+                            window,
+                            cx,
+                        );
+                    },
+                ),
             );
         } else {
             container = container.child(
-                div()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(glass.accent_tint)
-                    .border_1()
-                    .border_color(glass.subtle_border)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(5.0))
-                            .text_size(px(11.0))
-                            .text_color(theme.accent)
-                            .child(
-                                render_icon(IconName::Lock, ICON_SM, theme.accent).flex_shrink_0(),
-                            )
-                            .child(div().flex_1().min_w_0().child(
-                                view.t_args("ssh.editor.saved_in_vault", &[("vault", vault_label)]),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id(("ssh-host-secret-clr", field as usize))
-                            .flex_shrink_0()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.danger)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_ev, window, cx| {
-                                clear_sink(
-                                    HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .child(view.t("ssh.editor.clear").into_owned()),
-                    ),
+                Banner::new(
+                    ("ssh-host-secret-clr", field as usize),
+                    view.t_args("ssh.editor.saved_in_vault", &[("vault", vault_label)]),
+                    ct,
+                )
+                .tone(Tone::Accent)
+                .icon(IconName::Lock)
+                .motion(motion)
+                .action(
+                    view.t("ssh.editor.clear").into_owned(),
+                    move |window, cx| {
+                        clear_sink(
+                            HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
+                            window,
+                            cx,
+                        );
+                    },
+                ),
             );
         }
     } else {
@@ -1342,269 +878,123 @@ fn render_secret_field(
 fn render_auth_segmented(
     current: HostAuthChoice,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme;
-    let options = [
-        (
-            HostAuthChoice::PrivateKey,
-            view.t("ssh.editor.auth_private_key").into_owned(),
-            IconName::Key,
-        ),
-        (
-            HostAuthChoice::Agent,
-            view.t("ssh.editor.auth_agent").into_owned(),
-            IconName::Terminal,
-        ),
-        (
-            HostAuthChoice::Password,
-            view.t("ssh.editor.auth_password").into_owned(),
-            IconName::Lock,
-        ),
-        (
-            HostAuthChoice::HardwareKey,
-            view.t("ssh.editor.auth_hardware_key").into_owned(),
-            IconName::ShieldAlert,
-        ),
+    let ct = &view.theme.components;
+    let choices = [
+        HostAuthChoice::PrivateKey,
+        HostAuthChoice::Agent,
+        HostAuthChoice::Password,
+        HostAuthChoice::HardwareKey,
     ];
+    let active_idx = choices.iter().position(|&c| c == current).unwrap_or(0);
+    let items = vec![
+        SegmentedItem::new(view.t("ssh.editor.auth_private_key").into_owned()).icon(IconName::Key),
+        SegmentedItem::new(view.t("ssh.editor.auth_agent").into_owned()).icon(IconName::Terminal),
+        SegmentedItem::new(view.t("ssh.editor.auth_password").into_owned()).icon(IconName::Lock),
+        SegmentedItem::new(view.t("ssh.editor.auth_hardware_key").into_owned())
+            .icon(IconName::ShieldAlert),
+    ];
+    let act_sink = Rc::clone(sink);
 
-    let mut row = div()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(glass.control_bg)
-        .border_1()
-        .border_color(glass.subtle_border)
-        .flex()
-        .flex_row()
-        .gap(px(3.0));
-
-    for (choice, label, icon) in options {
-        let active = current == choice;
-        let act_sink = Rc::clone(sink);
-        let hover_bg = glass.control_hover_bg;
-        let fg = if active { theme.text } else { theme.text_muted };
-        row = row.child(
-            div()
-                .id(("ssh-host-auth", choice as usize))
-                .flex_1()
-                .min_w_0()
-                .h(px(27.0))
-                .px(px(4.0))
-                .rounded(px(6.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(if active {
-                    glass.control_active_bg
-                } else {
-                    rgba(0x00000000).into()
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(4.0))
-                .text_size(px(11.5))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(fg)
-                .hover(move |s| if active { s } else { s.bg(hover_bg) })
-                .on_click(move |_ev, window, cx| {
-                    act_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::SetHostDraftAuth(choice),
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(
-                    render_icon(
-                        icon,
-                        ICON_SM,
-                        if active {
-                            theme.accent
-                        } else {
-                            theme.text_muted
-                        },
-                    )
-                    .flex_shrink_0(),
-                )
-                .child(div().min_w_0().truncate().child(label)),
-        );
-    }
-
-    row.into_any_element()
+    SegmentedControl::new("ssh-host-auth-seg", items, active_idx, ct)
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&choice) = choices.get(idx) {
+                act_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SetHostDraftAuth(choice)),
+                    window,
+                    cx,
+                );
+            }
+        })
+        .into_any_element()
 }
 
 fn render_agent_selector(
     current: HostAgentChoice,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme;
-    let options = [
-        (HostAgentChoice::Auto, view.t("ssh.editor.agent_auto")),
-        (HostAgentChoice::System, view.t("ssh.editor.agent_system")),
-        (
-            HostAgentChoice::OnePassword,
-            view.t("ssh.editor.agent_1password"),
-        ),
-        (
-            HostAgentChoice::CustomPath,
-            view.t("ssh.editor.agent_custom"),
-        ),
-        (
-            HostAgentChoice::Disabled,
-            view.t("ssh.editor.agent_disabled"),
-        ),
+    let ct = &view.theme.components;
+    let choices = [
+        HostAgentChoice::Auto,
+        HostAgentChoice::System,
+        HostAgentChoice::OnePassword,
+        HostAgentChoice::CustomPath,
+        HostAgentChoice::Disabled,
     ];
+    let active_idx = choices.iter().position(|&c| c == current).unwrap_or(0);
+    let items = vec![
+        SegmentedItem::new(view.t("ssh.editor.agent_auto").into_owned()),
+        SegmentedItem::new(view.t("ssh.editor.agent_system").into_owned()),
+        SegmentedItem::new(view.t("ssh.editor.agent_1password").into_owned()),
+        SegmentedItem::new(view.t("ssh.editor.agent_custom").into_owned()),
+        SegmentedItem::new(view.t("ssh.editor.agent_disabled").into_owned()),
+    ];
+    let act_sink = Rc::clone(sink);
 
-    let mut row = div()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(glass.control_bg)
-        .border_1()
-        .border_color(glass.subtle_border)
-        .flex()
-        .flex_row()
-        .gap(px(3.0));
-
-    for (choice, label) in options {
-        let active = current == choice;
-        let act_sink = Rc::clone(sink);
-        let hover_bg = glass.control_hover_bg;
-        row = row.child(
-            div()
-                .id(("ssh-host-agent", choice as usize))
-                .flex_1()
-                .min_w_0()
-                .h(px(25.0))
-                .px(px(4.0))
-                .rounded(px(5.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(if active {
-                    glass.control_active_bg
-                } else {
-                    rgba(0x00000000).into()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.0))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active { theme.text } else { theme.text_muted })
-                .hover(move |s| if active { s } else { s.bg(hover_bg) })
-                .on_click(move |_ev, window, cx| {
-                    act_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::SetHostDraftAgent(choice),
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(div().min_w_0().truncate().child(label.into_owned())),
-        );
-    }
-
-    row.into_any_element()
+    SegmentedControl::new("ssh-host-agent-seg", items, active_idx, ct)
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&choice) = choices.get(idx) {
+                act_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SetHostDraftAgent(choice)),
+                    window,
+                    cx,
+                );
+            }
+        })
+        .into_any_element()
 }
 
 fn render_proxy_selector(
     current: HostProxyChoice,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme;
-    let options = [
-        (HostProxyChoice::None, view.t("ssh.editor.proxy_none")),
-        (
-            HostProxyChoice::HttpConnect,
-            view.t("ssh.editor.proxy_http"),
-        ),
-        (HostProxyChoice::Socks5, view.t("ssh.editor.proxy_socks5")),
+    let ct = &view.theme.components;
+    let choices = [
+        HostProxyChoice::None,
+        HostProxyChoice::HttpConnect,
+        HostProxyChoice::Socks5,
     ];
+    let active_idx = choices.iter().position(|&c| c == current).unwrap_or(0);
+    let items = vec![
+        SegmentedItem::new(view.t("ssh.editor.proxy_none").into_owned()),
+        SegmentedItem::new(view.t("ssh.editor.proxy_http").into_owned()),
+        SegmentedItem::new(view.t("ssh.editor.proxy_socks5").into_owned()),
+    ];
+    let act_sink = Rc::clone(sink);
 
-    let mut row = div()
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .bg(glass.control_bg)
-        .border_1()
-        .border_color(glass.subtle_border)
-        .flex()
-        .flex_row()
-        .gap(px(3.0));
-
-    for (choice, label) in options {
-        let active = current == choice;
-        let act_sink = Rc::clone(sink);
-        let hover_bg = glass.control_hover_bg;
-        row = row.child(
-            div()
-                .id(("ssh-host-proxy", choice as usize))
-                .flex_1()
-                .min_w_0()
-                .h(px(25.0))
-                .px(px(4.0))
-                .rounded(px(5.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(if active {
-                    glass.control_active_bg
-                } else {
-                    rgba(0x00000000).into()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.0))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active { theme.text } else { theme.text_muted })
-                .hover(move |s| if active { s } else { s.bg(hover_bg) })
-                .on_click(move |_ev, window, cx| {
-                    act_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::SetHostDraftProxy(choice),
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(div().min_w_0().truncate().child(label.into_owned())),
-        );
-    }
-
-    row.into_any_element()
+    SegmentedControl::new("ssh-host-proxy-seg", items, active_idx, ct)
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&choice) = choices.get(idx) {
+                act_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SetHostDraftProxy(choice)),
+                    window,
+                    cx,
+                );
+            }
+        })
+        .into_any_element()
 }
 
 fn render_env_selector(
     current: HostEnvironmentChoice,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
+    let ct = &theme.components;
     let options = [
         (
             HostEnvironmentChoice::None,
@@ -1647,39 +1037,11 @@ fn render_env_selector(
     for (choice, label, dot_color) in options {
         let active = current == choice;
         let act_sink = Rc::clone(sink);
-        let hover_bg = glass.control_hover_bg;
         row = row.child(
-            div()
-                .id(("ssh-host-env", choice as usize))
-                .h(px(24.0))
-                .px(px(8.0))
-                .rounded(px(6.0))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(if active {
-                    glass.control_active_bg
-                } else {
-                    glass.control_bg
-                })
-                .border_1()
-                .border_color(if active {
-                    dot_color
-                } else {
-                    glass.subtle_border
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .text_size(px(11.0))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active { theme.text } else { theme.text_muted })
-                .hover(move |s| if active { s } else { s.bg(hover_bg) })
-                .on_click(move |_ev, window, cx| {
+            SwatchPill::new(("ssh-host-env", choice as usize), dot_color, active, ct)
+                .label(label.into_owned())
+                .motion(motion)
+                .on_click(move |window, cx| {
                     act_sink(
                         HostAction::plugin_message(
                             PLUGIN_ID,
@@ -1688,16 +1050,7 @@ fn render_env_selector(
                         window,
                         cx,
                     );
-                })
-                .child(
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(dot_color),
-                )
-                .child(label.into_owned()),
+                }),
         );
     }
 
@@ -1708,9 +1061,10 @@ fn render_color_tag_picker(
     current: Option<&str>,
     label: &str,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let ct = &theme.components;
     let swatches: [(Option<&'static str>, gpui::Hsla); 6] = [
         (None, rgb_to_hsla(theme.palette.colors.text_muted, 0.45)),
         (Some("accent"), theme.accent),
@@ -1728,7 +1082,7 @@ fn render_color_tag_picker(
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(5.0))
         .child(
             div()
                 .flex_shrink_0()
@@ -1744,23 +1098,10 @@ fn render_color_tag_picker(
         let owned_tag = tag_name.map(str::to_string);
 
         row = row.child(
-            div()
-                .id(("ssh-host-tag", idx))
-                .w(px(18.0))
-                .h(px(18.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_1()
-                .border_color(if selected {
-                    theme.text
-                } else {
-                    glass.subtle_border
-                })
-                .on_click(move |_ev, window, cx| {
+            SwatchPill::new(("ssh-host-tag", idx), color, selected, ct)
+                .check_icon(IconName::Check)
+                .motion(motion)
+                .on_click(move |window, cx| {
                     act_sink(
                         HostAction::plugin_message(
                             PLUGIN_ID,
@@ -1769,8 +1110,7 @@ fn render_color_tag_picker(
                         window,
                         cx,
                     );
-                })
-                .child(div().w(px(10.0)).h(px(10.0)).rounded_full().bg(color)),
+                }),
         );
     }
 

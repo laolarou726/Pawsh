@@ -45,8 +45,8 @@ pub fn resolve_remote_runner(services: &ServiceRegistry) -> Option<Arc<dyn Remot
 /// Synchronous local machine sampler backed by `sysinfo` (`system` + `network` features only;
 /// never enumerates OS processes).
 pub struct LocalCollector {
-    system: System,
-    networks: Networks,
+    system: Option<System>,
+    networks: Option<Networks>,
     cpu_model: String,
     cpu_cores: usize,
     last_sample: Instant,
@@ -62,15 +62,27 @@ impl Default for LocalCollector {
 impl LocalCollector {
     /// Initializes a lightweight `sysinfo` collector (CPU + RAM + network counters only).
     pub fn new() -> Self {
-        let refresh = RefreshKind::new()
-            .with_cpu(CpuRefreshKind::new().with_cpu_usage())
-            .with_memory(MemoryRefreshKind::new().with_ram());
-        let system = System::new_with_specifics(refresh);
-        let networks = Networks::new_with_refreshed_list();
-        let cpu_cores = system.cpus().len();
+        let refresh = RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::nothing().with_usage())
+            .with_memory(MemoryRefreshKind::nothing().with_ram());
+        let system = match System::new_with_specifics(refresh) {
+            Ok(system) => Some(system),
+            Err(err) => {
+                tracing::warn!(%err, "failed to initialize sysinfo System collector");
+                None
+            }
+        };
+        let networks = match Networks::new_with_refreshed_list() {
+            Ok(networks) => Some(networks),
+            Err(err) => {
+                tracing::warn!(%err, "failed to initialize sysinfo Networks collector");
+                None
+            }
+        };
+        let cpu_cores = system.as_ref().map_or(0, |s| s.cpus().len());
         let cpu_model = system
-            .cpus()
-            .first()
+            .as_ref()
+            .and_then(|s| s.cpus().first())
             .map(|c| c.brand().trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_default();
@@ -89,10 +101,17 @@ impl LocalCollector {
     ///
     /// Must only be called on a background thread / blocking task — NEVER on the GPUI UI thread.
     pub fn sample(&mut self) -> TelemetrySnapshot {
-        self.system.refresh_cpu_usage();
-        self.system
-            .refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
-        self.networks.refresh();
+        if self.system.is_none() && self.networks.is_none() {
+            return TelemetrySnapshot::unsupported(TelemetrySource::Local);
+        }
+
+        if let Some(system) = self.system.as_mut() {
+            system.refresh_cpu_usage();
+            system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        }
+        if let Some(networks) = self.networks.as_mut() {
+            networks.refresh(true);
+        }
 
         let now = Instant::now();
         let elapsed_secs = now
@@ -104,12 +123,14 @@ impl LocalCollector {
             if self.initialized_delta && elapsed_secs >= 0.05 {
                 let mut rx_total: u64 = 0;
                 let mut tx_total: u64 = 0;
-                for (name, data) in &self.networks {
-                    if is_loopback_interface(name) {
-                        continue;
+                if let Some(networks) = self.networks.as_ref() {
+                    for (name, data) in networks {
+                        if is_loopback_interface(&name.to_string_lossy()) {
+                            continue;
+                        }
+                        rx_total = rx_total.saturating_add(data.received());
+                        tx_total = tx_total.saturating_add(data.transmitted());
                     }
-                    rx_total = rx_total.saturating_add(data.received());
-                    tx_total = tx_total.saturating_add(data.transmitted());
                 }
                 (
                     (rx_total as f64 / elapsed_secs) as u64,
@@ -120,42 +141,44 @@ impl LocalCollector {
                 (0, 0)
             };
 
-        if self.cpu_cores == 0 {
-            self.cpu_cores = self.system.cpus().len();
-        }
-        if self.cpu_model.is_empty()
-            && let Some(first) = self.system.cpus().first()
-        {
-            let brand = first.brand().trim();
-            if !brand.is_empty() {
-                self.cpu_model = brand.to_string();
+        if let Some(system) = self.system.as_ref() {
+            if self.cpu_cores == 0 {
+                self.cpu_cores = system.cpus().len();
+            }
+            if self.cpu_model.is_empty()
+                && let Some(first) = system.cpus().first()
+            {
+                let brand = first.brand().trim();
+                if !brand.is_empty() {
+                    self.cpu_model = brand.to_string();
+                }
             }
         }
 
-        let cpu_usage_pct = self.system.global_cpu_usage();
+        let cpu_usage_pct = self.system.as_ref().map_or(0.0, System::global_cpu_usage);
         let cpu_usage_pct = if cpu_usage_pct.is_finite() {
             cpu_usage_pct.clamp(0.0, 100.0)
         } else {
             0.0
         };
 
-        let load = System::load_average();
-        let load_avg = if load.one > 0.0 || load.five > 0.0 || load.fifteen > 0.0 {
-            Some((load.one as f32, load.five as f32, load.fifteen as f32))
-        } else {
-            None
-        };
+        let load_avg = System::load_average().ok().and_then(|load| {
+            if load.one > 0.0 || load.five > 0.0 || load.fifteen > 0.0 {
+                Some((load.one as f32, load.five as f32, load.fifteen as f32))
+            } else {
+                None
+            }
+        });
 
-        let uptime = System::uptime();
-        let uptime_secs = (uptime > 0).then_some(uptime);
+        let uptime_secs = System::uptime().ok().filter(|&uptime| uptime > 0);
 
         TelemetrySnapshot {
             source: TelemetrySource::Local,
             cpu_usage_pct,
             cpu_model: self.cpu_model.clone(),
             cpu_cores: self.cpu_cores,
-            mem_used_bytes: self.system.used_memory(),
-            mem_total_bytes: self.system.total_memory(),
+            mem_used_bytes: self.system.as_ref().map_or(0, System::used_memory),
+            mem_total_bytes: self.system.as_ref().map_or(0, System::total_memory),
             net_rx_bytes_per_sec,
             net_tx_bytes_per_sec,
             load_avg,

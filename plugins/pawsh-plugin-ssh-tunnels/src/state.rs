@@ -485,6 +485,9 @@ pub struct PageNoticeBanner {
 pub struct TunnelsUiState {
     pub filter: TunnelFilter,
     pub draft: Option<TunnelEditorDraft>,
+    /// Retained snapshot of the most recently dismissed draft so the editor drawer can animate
+    /// closed smoothly without blanking form fields mid-exit.
+    pub closing_draft: Option<TunnelEditorDraft>,
     pub banner: Option<PageNoticeBanner>,
 }
 

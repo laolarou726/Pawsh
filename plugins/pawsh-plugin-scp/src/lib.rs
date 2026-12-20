@@ -20,19 +20,18 @@ pub use state::{
 };
 
 use gpui::{
-    AnyElement, App, AsyncWindowContext, FontWeight, IntoElement, Keystroke, ParentElement,
-    SharedString, Styled, Task, Window, div, px,
+    AnyElement, App, AsyncWindowContext, Keystroke, ParentElement, Styled, Task, Window, div,
 };
+use parking_lot::Mutex;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
     PluginResult, SettingsTabDescriptor, StatusAlign,
 };
-use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView,
-    render_icon,
-};
+use pawsh_ui::components::{Badge, ControlSize, Tone};
+use pawsh_ui::motion::{MotionExt, TransitionPreset};
+use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
@@ -69,6 +68,7 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
         Box::new(ScpUiPlugin {
             shared,
             ui_refresh_task: None,
+            overlay_motion: Arc::new(Mutex::new(overlay::ScpOverlayMotion::new())),
         }),
     )
 }
@@ -192,6 +192,7 @@ impl PawshPlugin for ScpPlugin {
 pub struct ScpUiPlugin {
     shared: Arc<ScpSharedState>,
     ui_refresh_task: Option<Task<()>>,
+    overlay_motion: Arc<Mutex<overlay::ScpOverlayMotion>>,
 }
 
 impl ScpUiPlugin {
@@ -199,6 +200,7 @@ impl ScpUiPlugin {
         Self {
             shared,
             ui_refresh_task: None,
+            overlay_motion: Arc::new(Mutex::new(overlay::ScpOverlayMotion::new())),
         }
     }
 
@@ -393,6 +395,7 @@ impl UiPlugin for ScpUiPlugin {
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.ui_refresh_task = None;
+        self.overlay_motion.lock().clear();
         self.shared.deactivate();
         vec![HostAction::NotifyPluginUi]
     }
@@ -485,7 +488,7 @@ impl UiPlugin for ScpUiPlugin {
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         self.shared.sync_services(view.services);
-        overlay::render_scp_overlay(&self.shared, ctx, view, sink)
+        overlay::render_scp_overlay_with_motion(&self.shared, &self.overlay_motion, ctx, view, sink)
     }
 
     fn render_status_segments(
@@ -504,7 +507,8 @@ impl UiPlugin for ScpUiPlugin {
         let Some(first) = active.first() else {
             return Vec::new();
         };
-        let theme = view.theme.as_ref();
+        let ct = &view.theme.components;
+        let motion = overlay::effective_motion(view);
         let pct = (first.fraction() * 100.0).round() as u32;
         let label = view.t_args(
             "scp.status.uploading",
@@ -517,25 +521,14 @@ impl UiPlugin for ScpUiPlugin {
 
         vec![
             div()
-                .h(px(20.0))
-                .px(px(7.0))
-                .rounded(px(4.0))
-                .bg(theme.accent_subtle_bg)
                 .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .whitespace_nowrap()
-                .child(render_icon(IconName::ArrowUp, ICON_SM - 2.0, theme.accent).flex_shrink_0())
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.accent)
-                        .whitespace_nowrap()
-                        .child(SharedString::from(label)),
+                    Badge::new(label, ct)
+                        .tone(Tone::Accent)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::ArrowUp),
                 )
-                .into_any_element(),
+                .motion_enter("scp-status-segment", &motion, TransitionPreset::Fade),
         ]
     }
 }

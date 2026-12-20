@@ -88,6 +88,15 @@ pub const SFTP_BUNDLE_EN: TranslationBundle = TranslationBundle {
         ("sftp.notice.renamed", "Renamed to {name}"),
         ("sftp.notice.deleted", "Deleted {name}"),
         ("sftp.notice.chmod", "Updated permissions to {mode}"),
+        ("sftp.tooltip.close", "Close SFTP Drawer"),
+        ("sftp.tooltip.edit_path", "Edit Remote Path"),
+        ("sftp.tooltip.search", "Filter Files"),
+        ("sftp.tooltip.cancel_transfer", "Cancel Transfer"),
+        ("sftp.tooltip.refresh_local", "Refresh Local Files"),
+        ("sftp.tooltip.refresh_remote", "Refresh Remote Files"),
+        ("sftp.tooltip.open_folder", "Open Folder"),
+        ("sftp.tooltip.upload", "Upload"),
+        ("sftp.tooltip.download", "Download"),
     ],
 };
 
@@ -171,6 +180,15 @@ pub const SFTP_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle {
         ("sftp.notice.renamed", "已重命名为 {name}"),
         ("sftp.notice.deleted", "已删除 {name}"),
         ("sftp.notice.chmod", "权限已更新为 {mode}"),
+        ("sftp.tooltip.close", "关闭 SFTP 抽屉"),
+        ("sftp.tooltip.edit_path", "编辑远程路径"),
+        ("sftp.tooltip.search", "筛选文件"),
+        ("sftp.tooltip.cancel_transfer", "取消传输"),
+        ("sftp.tooltip.refresh_local", "刷新本地文件"),
+        ("sftp.tooltip.refresh_remote", "刷新远程文件"),
+        ("sftp.tooltip.open_folder", "打开文件夹"),
+        ("sftp.tooltip.upload", "上传"),
+        ("sftp.tooltip.download", "下载"),
     ],
 };
 

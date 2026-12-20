@@ -4,19 +4,23 @@
 //!    Mismatch (MITM) alert (`OverlayId("pawsh.ssh.host_key")`).
 //! 2. [`render_auth_modal`]: Interactive SSH Password, Private Key Passphrase, and
 //!    Keyboard-Interactive / 2FA challenge sheet (`OverlayId("pawsh.ssh.auth")`).
+//! 3. [`render_hardware_key_touch_modal`]: Non-blocking FIDO2 / YubiKey physical touch
+//!    confirmation sheet (`OverlayId("pawsh.ssh.hardware_touch")`).
 
 use crate::PLUGIN_ID;
 use crate::state::{HardwareKeyTouchPrompt, SshInputFocus, SshUiMessage, SshUiState};
 use gpui::{
-    AnyElement, BoxShadow, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, point, px, rgba,
+    AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div, px, rgba,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{AuthPrompt, AuthPromptKind, HostKeyDecision, HostKeyPrompt, HostKeyStatus};
-use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_INLINE, ICON_SECTION, ICON_SM, IconName, ResolvedTheme,
-    WorkspaceRenderView, render_icon, rgb_to_hsla,
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, ControlSize, Modal, SecretInput,
+    StatusDot, TextInput, Tone,
 };
+use pawsh_ui::motion::MotionPolicy;
+use pawsh_ui::{GlassTokens, HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView};
 use std::rc::Rc;
 
 /// Cross-platform monospace font family for fingerprint blocks and server challenge prompts.
@@ -36,14 +40,42 @@ const fn platform_mono_font() -> &'static str {
     }
 }
 
+#[inline]
+fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
+    if view.reduce_motion {
+        MotionPolicy::instant()
+    } else {
+        *view.motion
+    }
+}
+
+/// Wraps a blocking Z5 `Modal` with `.occlude()` and mouse/scroll guards while active so
+/// interactions never bleed through to the underlying terminal pane, and becomes click-through
+/// while `exiting` during host `PresenceSlot` fade-out.
+fn wrap_blocking_modal(guard_id: impl Into<ElementId>, exiting: bool, modal: Modal) -> AnyElement {
+    let mut wrapper = div().id(guard_id).absolute().inset_0();
+    if !exiting {
+        wrapper = wrapper
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+    }
+    wrapper.child(modal).into_any_element()
+}
+
 /// Renders the Z5 Unknown Host Key / Host Key Mismatch security verification modal.
 pub fn render_host_key_modal(
     prompt: &HostKeyPrompt,
+    prompt_seq: u64,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
     let glass = GlassTokens::from_theme(theme);
+    let ct = &theme.components;
+    let motion = effective_motion(view);
+    let seq = prompt_seq as usize;
     let is_mismatch = matches!(prompt.status, HostKeyStatus::Mismatch { .. });
     let session_id = prompt.session_id;
     let request_id = prompt.request_id;
@@ -57,103 +89,39 @@ pub fn render_host_key_modal(
     let vh = f32::from(view.viewport_size.height);
     let max_card_w = if is_mismatch { 490.0 } else { 460.0 };
     let card_width = if vw.is_finite() && vw > 0.0 {
-        px((vw - 32.0).clamp(320.0, max_card_w))
+        (vw - 32.0).clamp(320.0, max_card_w)
     } else {
-        px(max_card_w)
+        max_card_w
     };
     let body_max_h = if vh.is_finite() && vh > 0.0 {
         px((vh - 180.0).clamp(140.0, 460.0))
     } else {
         px(460.0)
     };
-    let rim_color = if is_mismatch {
-        glass.danger_border
-    } else {
-        glass.subtle_border
-    };
 
-    let mut shadows = glass.z5_shadow();
+    let mut modal_theme = *ct;
     if is_mismatch {
-        shadows.push(BoxShadow {
-            color: rgb_to_hsla(theme.palette.colors.danger, 0.18),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(24.0),
-            spread_radius: px(0.0),
-            inset: false,
-        });
+        modal_theme.accent = theme.danger;
+        modal_theme.border_overlay = glass.danger_border;
+    } else {
+        modal_theme.accent = theme.warning;
     }
 
-    let badge_fg = if is_mismatch {
-        theme.danger
+    let title = if is_mismatch {
+        view.t("ssh.hostkey.title_mismatch").into_owned()
     } else {
-        theme.warning
+        view.t("ssh.hostkey.title_unknown").into_owned()
+    };
+    let subtitle = if is_mismatch {
+        view.t_args("ssh.hostkey.desc_mismatch", &[("host", &host_addr)])
+    } else {
+        view.t_args("ssh.hostkey.desc_unknown", &[("host", &host_addr)])
     };
 
-    let header = div()
-        .flex_shrink_0()
-        .px(px(18.0))
-        .pt(px(18.0))
-        .pb(px(12.0))
-        .flex()
-        .flex_row()
-        .items_start()
-        .gap(px(12.0))
-        .child(
-            div()
-                .w(px(36.0))
-                .h(px(36.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(if is_mismatch {
-                    glass.danger_tint
-                } else {
-                    glass.warning_tint
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(render_icon(IconName::ShieldAlert, ICON_SECTION, badge_fg)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if is_mismatch {
-                            theme.danger
-                        } else {
-                            theme.text
-                        })
-                        .child(if is_mismatch {
-                            view.t("ssh.hostkey.title_mismatch").into_owned()
-                        } else {
-                            view.t("ssh.hostkey.title_unknown").into_owned()
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_muted)
-                        .child(if is_mismatch {
-                            view.t_args("ssh.hostkey.desc_mismatch", &[("host", &host_addr)])
-                        } else {
-                            view.t_args("ssh.hostkey.desc_unknown", &[("host", &host_addr)])
-                        }),
-                ),
-        );
-
     let mut body = div()
-        .id("ssh-hostkey-body")
+        .id(("ssh-hostkey-body", seq))
         .max_h(body_max_h)
         .overflow_y_scroll()
-        .px(px(18.0))
-        .pb(px(16.0))
         .flex()
         .flex_col()
         .gap(px(10.0));
@@ -162,40 +130,28 @@ pub fn render_host_key_modal(
         expected_fingerprint,
     } = &prompt.status
     {
-        body = body.child(
-            div()
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(glass.danger_tint)
-                .border_1()
-                .border_color(glass.danger_border)
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.danger)
-                        .child(view.t("ssh.hostkey.mitm_title").into_owned()),
+        body = body
+            .child(
+                Banner::new(
+                    ("ssh-hostkey-mitm-banner", seq),
+                    view.t("ssh.hostkey.mitm_desc").into_owned(),
+                    ct,
                 )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme.text)
-                        .child(view.t("ssh.hostkey.mitm_desc").into_owned()),
-                ),
-        );
-
-        body = body.child(render_fingerprint_card(
-            &host_addr,
-            &prompt.key_type,
-            &prompt.fingerprint_sha256,
-            Some(expected_fingerprint.as_str()),
-            view,
-            &glass,
-            sink,
-        ));
+                .title(view.t("ssh.hostkey.mitm_title").into_owned())
+                .tone(Tone::Danger)
+                .icon(IconName::ShieldAlert)
+                .motion(motion),
+            )
+            .child(render_fingerprint_card(
+                &host_addr,
+                &prompt.key_type,
+                &prompt.fingerprint_sha256,
+                Some(expected_fingerprint.as_str()),
+                view,
+                &glass,
+                motion,
+                sink,
+            ));
     } else {
         body = body.child(render_fingerprint_card(
             &host_addr,
@@ -204,6 +160,7 @@ pub fn render_host_key_modal(
             None,
             view,
             &glass,
+            motion,
             sink,
         ));
     }
@@ -211,190 +168,90 @@ pub fn render_host_key_modal(
     let reject_sink = Rc::clone(sink);
     let once_sink = Rc::clone(sink);
     let save_sink = Rc::clone(sink);
-    let hover_bg = glass.control_hover_bg;
 
-    let white_fg: gpui::Hsla = rgba(0xFFFFFFFF).into();
-    let accent_fg = if theme.palette.colors.accent.is_light() {
-        rgb_to_hsla(theme.palette.colors.bg, 1.0)
+    let reject_btn = Button::new(
+        "ssh-hostkey-reject",
+        if is_mismatch {
+            view.t("ssh.hostkey.reject_disconnect").into_owned()
+        } else {
+            view.t("ssh.hostkey.reject").into_owned()
+        },
+        ct,
+    )
+    .variant(if is_mismatch {
+        ButtonVariant::Danger
     } else {
-        white_fg
-    };
-    let danger_fg = if theme.palette.colors.danger.is_light() {
-        rgb_to_hsla(theme.palette.colors.bg, 1.0)
-    } else {
-        white_fg
-    };
+        ButtonVariant::Secondary
+    })
+    .size(ControlSize::Md)
+    .motion(motion)
+    .on_click(move |window, cx| {
+        reject_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                SshUiMessage::SubmitHostKeyDecision {
+                    session_id,
+                    request_id,
+                    decision: HostKeyDecision::Reject,
+                },
+            ),
+            window,
+            cx,
+        );
+    });
 
-    let reject_btn = if is_mismatch {
-        div()
-            .id("ssh-hostkey-reject")
-            .flex_shrink_0()
-            .h(px(32.0))
-            .px(px(14.0))
-            .rounded(px(7.0))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .bg(theme.danger)
-            .flex()
-            .items_center()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(danger_fg)
-            .on_click(move |_ev, window, cx| {
-                reject_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::SubmitHostKeyDecision {
-                            session_id,
-                            request_id,
-                            decision: HostKeyDecision::Reject,
-                        },
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .child(view.t("ssh.hostkey.reject_disconnect").into_owned())
-    } else {
-        div()
-            .id("ssh-hostkey-reject")
-            .flex_shrink_0()
-            .h(px(32.0))
-            .px(px(12.0))
-            .rounded(px(7.0))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .bg(glass.control_bg)
-            .border_1()
-            .border_color(glass.subtle_border)
-            .flex()
-            .items_center()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(move |_ev, window, cx| {
-                reject_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::SubmitHostKeyDecision {
-                            session_id,
-                            request_id,
-                            decision: HostKeyDecision::Reject,
-                        },
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .child(view.t("ssh.hostkey.reject").into_owned())
-    };
+    let accept_once_btn = Button::new(
+        "ssh-hostkey-accept-once",
+        view.t("ssh.hostkey.accept_once").into_owned(),
+        ct,
+    )
+    .variant(ButtonVariant::Secondary)
+    .size(ControlSize::Md)
+    .motion(motion)
+    .on_click(move |window, cx| {
+        once_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                SshUiMessage::SubmitHostKeyDecision {
+                    session_id,
+                    request_id,
+                    decision: HostKeyDecision::AcceptOnce,
+                },
+            ),
+            window,
+            cx,
+        );
+    });
 
-    let accept_once_btn = div()
-        .id("ssh-hostkey-accept-once")
-        .flex_shrink_0()
-        .h(px(32.0))
-        .px(px(12.0))
-        .rounded(px(7.0))
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .bg(glass.control_bg)
-        .border_1()
-        .border_color(glass.subtle_border)
-        .flex()
-        .items_center()
-        .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.text)
-        .hover(move |s| s.bg(hover_bg))
-        .on_click(move |_ev, window, cx| {
-            once_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    SshUiMessage::SubmitHostKeyDecision {
-                        session_id,
-                        request_id,
-                        decision: HostKeyDecision::AcceptOnce,
-                    },
-                ),
-                window,
-                cx,
-            );
-        })
-        .child(view.t("ssh.hostkey.accept_once").into_owned());
-
-    let trust_save_btn = if is_mismatch {
-        let d_hover = glass.danger_tint;
-        div()
-            .id("ssh-hostkey-trust-save")
-            .flex_shrink_0()
-            .h(px(32.0))
-            .px(px(12.0))
-            .rounded(px(7.0))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .bg(rgba(0x00000000))
-            .border_1()
-            .border_color(glass.danger_border)
-            .flex()
-            .items_center()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.danger)
-            .hover(move |s| s.bg(d_hover))
-            .on_click(move |_ev, window, cx| {
-                save_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::SubmitHostKeyDecision {
-                            session_id,
-                            request_id,
-                            decision: HostKeyDecision::AcceptAndSave,
-                        },
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .child(view.t("ssh.hostkey.trust_save").into_owned())
+    let trust_save_btn = Button::new(
+        "ssh-hostkey-trust-save",
+        view.t("ssh.hostkey.trust_save").into_owned(),
+        ct,
+    )
+    .variant(if is_mismatch {
+        ButtonVariant::DangerOutline
     } else {
-        div()
-            .id("ssh-hostkey-trust-save")
-            .flex_shrink_0()
-            .h(px(32.0))
-            .px(px(14.0))
-            .rounded(px(7.0))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .bg(theme.accent)
-            .flex()
-            .items_center()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(accent_fg)
-            .on_click(move |_ev, window, cx| {
-                save_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::SubmitHostKeyDecision {
-                            session_id,
-                            request_id,
-                            decision: HostKeyDecision::AcceptAndSave,
-                        },
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .child(view.t("ssh.hostkey.trust_save").into_owned())
-    };
+        ButtonVariant::Primary
+    })
+    .size(ControlSize::Md)
+    .motion(motion)
+    .on_click(move |window, cx| {
+        save_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                SshUiMessage::SubmitHostKeyDecision {
+                    session_id,
+                    request_id,
+                    decision: HostKeyDecision::AcceptAndSave,
+                },
+            ),
+            window,
+            cx,
+        );
+    });
 
     let footer = div()
-        .flex_shrink_0()
-        .px(px(18.0))
-        .py(px(12.0))
-        .border_t_1()
-        .border_color(glass.divider)
+        .w_full()
         .flex()
         .flex_row()
         .flex_wrap()
@@ -413,51 +270,23 @@ pub fn render_host_key_modal(
                 .child(trust_save_btn),
         );
 
-    let card = div()
-        .id("ssh-hostkey-modal-card")
-        .w(card_width)
-        .rounded(px(12.0))
-        .overflow_hidden()
-        .bg(glass.z5_modal)
-        .border_1()
-        .border_color(rim_color)
-        .shadow(shadows)
-        .relative()
-        .flex()
-        .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(14.0))
-                .right(px(14.0))
-                .h(px(1.0))
-                .bg(glass.specular_top),
-        )
-        .child(header)
-        .child(body)
-        .child(footer);
+    let modal = Modal::new(("ssh-hostkey-card-enter", seq), &modal_theme)
+        .width(card_width)
+        .max_width(max_card_w)
+        .icon(IconName::ShieldAlert)
+        .title(title)
+        .subtitle(subtitle)
+        .motion(motion)
+        .footer(footer)
+        .child(body);
 
-    div()
-        .id("ssh-hostkey-modal-scrim")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(glass.z5_scrim)
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(
-            view.motion
-                .wrap_modal_enter("ssh-hostkey-card-enter", view.reduce_motion, card),
-        )
-        .into_any_element()
+    let exiting = view
+        .active_overlay
+        .is_none_or(|id| id.as_str() != crate::OVERLAY_HOST_KEY);
+    wrap_blocking_modal(("ssh-hostkey-modal-scrim", seq), exiting, modal)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_fingerprint_card(
     host_addr: &str,
     key_type: &str,
@@ -465,73 +294,53 @@ fn render_fingerprint_card(
     expected_fp: Option<&str>,
     view: &WorkspaceRenderView<'_>,
     glass: &GlassTokens,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
+    let ct = &theme.components;
     let copy_sink = Rc::clone(sink);
     let fp_copy = received_fp.to_string();
-    let hover_bg = glass.control_hover_bg;
 
-    let mut card = div()
-        .p(px(12.0))
-        .rounded(px(8.0))
-        .overflow_hidden()
-        .bg(glass.control_bg)
-        .border_1()
-        .border_color(glass.subtle_border)
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .child(view.t("ssh.hostkey.label_host").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .truncate()
-                                .child(host_addr.to_string()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(glass.pill_bg)
-                        .text_size(px(10.5))
-                        .text_color(theme.accent)
-                        .child(key_type.to_string()),
-                ),
-        );
+    let mut content = div().w_full().flex().flex_col().gap(px(8.0)).child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(view.t("ssh.hostkey.label_host").into_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .truncate()
+                            .child(host_addr.to_string()),
+                    ),
+            )
+            .child(Badge::new(key_type.to_string(), ct).tone(Tone::Accent)),
+    );
 
     if let Some(expected) = expected_fp {
-        card = card.child(
+        content = content.child(
             div()
                 .flex()
                 .flex_col()
@@ -560,7 +369,7 @@ fn render_fingerprint_card(
         );
     }
 
-    card = card.child(
+    content = content.child(
         div()
             .flex()
             .flex_col()
@@ -590,29 +399,18 @@ fn render_fingerprint_card(
                             }),
                     )
                     .child(
-                        div()
-                            .id("ssh-hostkey-copy-fp")
-                            .flex_shrink_0()
-                            .h(px(22.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .text_size(px(10.5))
-                            .text_color(theme.text_muted)
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(move |_ev, window, cx| {
-                                copy_sink(HostAction::WriteClipboard(fp_copy.clone()), window, cx);
-                            })
-                            .child(
-                                render_icon(IconName::Copy, ICON_SM, theme.text_muted)
-                                    .flex_shrink_0(),
-                            )
-                            .child(view.t("ssh.hostkey.copy").into_owned()),
+                        Button::new(
+                            "ssh-hostkey-copy-fp",
+                            view.t("ssh.hostkey.copy").into_owned(),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::Copy)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            copy_sink(HostAction::WriteClipboard(fp_copy.clone()), window, cx);
+                        }),
                     ),
             )
             .child(
@@ -637,10 +435,17 @@ fn render_fingerprint_card(
             ),
     );
 
-    card.into_any_element()
+    Card::new(ct)
+        .padding(12.0)
+        .motion(motion)
+        .child(content)
+        .into_any_element()
 }
 
 /// Renders the Z5 interactive SSH Password / Key Passphrase / Keyboard-Interactive modal.
+///
+/// Includes the monotonic `ui_state.prompt_seq` in the modal animation ID so consecutive
+/// queued auth prompts cleanly replay their entrance transition.
 pub fn render_auth_modal(
     prompt: &AuthPrompt,
     ui_state: &SshUiState,
@@ -649,7 +454,9 @@ pub fn render_auth_modal(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
-    let glass = GlassTokens::from_theme(theme);
+    let ct = &theme.components;
+    let motion = effective_motion(view);
+    let seq = ui_state.prompt_seq as usize;
     let session_id = prompt.session_id;
     let request_id = prompt.request_id;
     let target_pill = format!("{}@{}", prompt.username, prompt.host);
@@ -700,26 +507,12 @@ pub fn render_auth_modal(
         }
     };
 
-    let show_plain = force_echo || ui_state.auth_secret_visible;
-    let display_value = if show_plain {
-        ui_state.auth_input.clone()
-    } else {
-        "•".repeat(ui_state.auth_input.chars().count())
-    };
     let input_focused = ui_state.focused_input == Some(SshInputFocus::AuthSecret);
-
     let focus_sink = Rc::clone(sink);
     let toggle_sink = Rc::clone(sink);
     let remember_sink = Rc::clone(sink);
     let cancel_sink = Rc::clone(sink);
     let submit_sink = Rc::clone(sink);
-
-    let hover_bg = glass.control_hover_bg;
-    let accent_fg = if theme.palette.colors.accent.is_light() {
-        rgb_to_hsla(theme.palette.colors.bg, 1.0)
-    } else {
-        rgba(0xFFFFFFFF).into()
-    };
 
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
@@ -734,295 +527,130 @@ pub fn render_auth_modal(
         420.0
     };
 
-    let header = div()
-        .flex_shrink_0()
-        .px(px(18.0))
-        .pt(px(18.0))
-        .pb(px(12.0))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(12.0))
-        .child(
-            div()
-                .w(px(36.0))
-                .h(px(36.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(glass.accent_tint)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(render_icon(header_icon, ICON_SECTION, theme.accent)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_muted)
-                        .truncate()
-                        .child(subtitle),
-                ),
-        );
-
     let mut body = div()
-        .id("ssh-auth-body")
+        .id(("ssh-auth-body", seq))
         .max_h(px(body_max_h))
         .overflow_y_scroll()
-        .px(px(18.0))
-        .pb(px(16.0))
         .flex()
         .flex_col()
         .gap(px(10.0));
 
     if let Some(callout) = server_callout {
         body = body.child(
-            div()
-                .id("ssh-auth-server-callout")
-                .max_h(px(160.0))
-                .overflow_y_scroll()
-                .p(px(10.0))
-                .rounded(px(7.0))
-                .bg(glass.control_bg)
-                .border_1()
-                .border_color(glass.subtle_border)
-                .font_family(platform_mono_font())
-                .text_size(px(11.0))
-                .text_color(theme.text)
-                .child(callout),
+            Card::new(ct).padding(10.0).motion(motion).child(
+                div()
+                    .id(("ssh-auth-server-callout", seq))
+                    .max_h(px(160.0))
+                    .overflow_y_scroll()
+                    .font_family(platform_mono_font())
+                    .text_size(px(11.0))
+                    .text_color(theme.text)
+                    .child(callout),
+            ),
         );
     }
-
-    let input_content = if display_value.is_empty() {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(if input_focused {
-                div()
-                    .w(px(1.5))
-                    .h(px(15.0))
-                    .mr(px(2.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent)
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(13.0))
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .child(placeholder),
-            )
-    } else {
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_row()
-            .items_center()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(13.0))
-                    .text_color(theme.text)
-                    .truncate()
-                    .child(display_value),
-            )
-            .child(if input_focused {
-                div()
-                    .w(px(1.5))
-                    .h(px(15.0))
-                    .ml(px(1.0))
-                    .flex_shrink_0()
-                    .bg(theme.accent)
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            })
-    };
 
     if let Some(hint) = &prompt.status_hint
         && ui_state.auth_error.is_none()
     {
         body = body.child(
-            div()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(7.0))
-                .bg(glass.warning_tint)
-                .border_1()
-                .border_color(glass.warning_border)
-                .text_size(px(11.5))
-                .text_color(theme.warning)
-                .child(hint.clone()),
+            Banner::new(("ssh-auth-hint", seq), hint.clone(), ct)
+                .tone(Tone::Warning)
+                .motion(motion),
         );
     }
 
-    body = body.child(
-        div()
-            .id("ssh-auth-secret-input")
-            .h(px(36.0))
-            .px(px(10.0))
-            .rounded(px(7.0))
-            .overflow_hidden()
-            .cursor_text()
-            .bg(glass.control_bg)
-            .border_1()
-            .border_color(if input_focused {
-                theme.accent
-            } else {
-                glass.subtle_border
-            })
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .on_click(move |_ev, window, cx| {
-                focus_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::FocusInput(Some(SshInputFocus::AuthSecret)),
-                    ),
+    let input_el: AnyElement = if force_echo {
+        TextInput::new(
+            ("ssh-auth-secret-input", seq),
+            ui_state.auth_input.clone(),
+            ct,
+        )
+        .placeholder(placeholder)
+        .focused(input_focused)
+        .invalid(ui_state.auth_error.is_some())
+        .size(ControlSize::Lg)
+        .motion(motion)
+        .on_focus(move |window, cx| {
+            focus_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SshUiMessage::FocusInput(Some(SshInputFocus::AuthSecret)),
+                ),
+                window,
+                cx,
+            );
+        })
+        .into_any_element()
+    } else {
+        SecretInput::new(
+            ("ssh-auth-secret-input", seq),
+            ui_state.auth_input.clone(),
+            ui_state.auth_secret_visible,
+            IconName::Eye,
+            IconName::EyeOff,
+            ct,
+        )
+        .placeholder(placeholder)
+        .focused(input_focused)
+        .invalid(ui_state.auth_error.is_some())
+        .size(ControlSize::Lg)
+        .reveal_tooltips(
+            view.t("ssh.tooltip.show_secret").into_owned(),
+            view.t("ssh.tooltip.hide_secret").into_owned(),
+        )
+        .motion(motion)
+        .on_focus(move |window, cx| {
+            focus_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SshUiMessage::FocusInput(Some(SshInputFocus::AuthSecret)),
+                ),
+                window,
+                cx,
+            );
+        })
+        .on_toggle_reveal(move |window, cx| {
+            toggle_sink(
+                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleAuthVisibility),
+                window,
+                cx,
+            );
+        })
+        .into_any_element()
+    };
+    body = body.child(input_el);
+
+    if prompt.can_save {
+        body = body.child(
+            Checkbox::new(
+                ("ssh-auth-remember-toggle", seq),
+                ui_state.auth_remember_credential,
+                IconName::Check,
+                ct,
+            )
+            .label(view.t_args("ssh.auth.save_in_vault", &[("vault", vault_label)]))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                remember_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleAuthRemember),
                     window,
                     cx,
                 );
-            })
-            .child(input_content)
-            .child(
-                div()
-                    .id("ssh-auth-toggle-visibility")
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .flex_shrink_0()
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, window, cx| {
-                        cx.stop_propagation();
-                        toggle_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::ToggleAuthVisibility,
-                            ),
-                            window,
-                            cx,
-                        );
-                    })
-                    .child(render_icon(
-                        if show_plain {
-                            IconName::EyeOff
-                        } else {
-                            IconName::Eye
-                        },
-                        ICON_INLINE,
-                        theme.text_muted,
-                    )),
-            ),
-    );
-
-    if prompt.can_save {
-        let checked = ui_state.auth_remember_credential;
-        body = body.child(
-            div()
-                .id("ssh-auth-remember-toggle")
-                .cursor_pointer()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .py(px(2.0))
-                .on_click(move |_ev, window, cx| {
-                    remember_sink(
-                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleAuthRemember),
-                        window,
-                        cx,
-                    );
-                })
-                .child(
-                    div()
-                        .w(px(16.0))
-                        .h(px(16.0))
-                        .flex_shrink_0()
-                        .rounded(px(4.0))
-                        .bg(if checked {
-                            theme.accent
-                        } else {
-                            glass.control_bg
-                        })
-                        .border_1()
-                        .border_color(if checked {
-                            theme.accent
-                        } else {
-                            glass.subtle_border
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(if checked {
-                            render_icon(IconName::Check, 11.0, accent_fg).into_any_element()
-                        } else {
-                            div().into_any_element()
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.0))
-                        .text_color(theme.text)
-                        .child(view.t_args("ssh.auth.save_in_vault", &[("vault", vault_label)])),
-                ),
+            }),
         );
     }
 
     if let Some(err) = &ui_state.auth_error {
         body = body.child(
-            div()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(7.0))
-                .bg(glass.danger_tint)
-                .border_1()
-                .border_color(glass.danger_border)
-                .text_size(px(11.5))
-                .text_color(theme.danger)
-                .child(err.clone()),
+            Banner::new(("ssh-auth-error", seq), err.clone(), ct)
+                .tone(Tone::Danger)
+                .motion(motion),
         );
     }
 
     let footer = div()
-        .flex_shrink_0()
-        .px(px(18.0))
-        .py(px(12.0))
-        .border_t_1()
-        .border_color(glass.divider)
+        .w_full()
         .flex()
         .flex_row()
         .flex_wrap()
@@ -1030,125 +658,80 @@ pub fn render_auth_modal(
         .justify_end()
         .gap(px(8.0))
         .child(
-            div()
-                .id("ssh-auth-modal-cancel")
-                .flex_shrink_0()
-                .h(px(30.0))
-                .px(px(12.0))
-                .rounded(px(7.0))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(glass.control_bg)
-                .border_1()
-                .border_color(glass.subtle_border)
-                .flex()
-                .items_center()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .hover(move |s| s.bg(hover_bg))
-                .on_click(move |_ev, window, cx| {
-                    cancel_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::CancelAuthPrompt {
-                                session_id,
-                                request_id,
-                            },
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(view.t("ssh.editor.cancel").into_owned()),
+            Button::new(
+                "ssh-auth-modal-cancel",
+                view.t("ssh.editor.cancel").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Md)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                cancel_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::CancelAuthPrompt {
+                            session_id,
+                            request_id,
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+            }),
         )
         .child(
-            div()
-                .id("ssh-auth-modal-submit")
-                .flex_shrink_0()
-                .h(px(30.0))
-                .px(px(14.0))
-                .rounded(px(7.0))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(theme.accent)
-                .flex()
-                .items_center()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(accent_fg)
-                .on_click(move |_ev, window, cx| {
-                    submit_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::SubmitActiveAuthPrompt {
-                                session_id,
-                                request_id,
-                            },
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(view.t("ssh.auth.authenticate").into_owned()),
+            Button::new(
+                "ssh-auth-modal-submit",
+                view.t("ssh.auth.authenticate").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Md)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                submit_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::SubmitActiveAuthPrompt {
+                            session_id,
+                            request_id,
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+            }),
         );
 
-    let card = div()
-        .id("ssh-auth-modal-card")
-        .w(px(card_w))
-        .rounded(px(12.0))
-        .overflow_hidden()
-        .bg(glass.z5_modal)
-        .border_1()
-        .border_color(glass.subtle_border)
-        .shadow(glass.z5_shadow())
-        .relative()
-        .flex()
-        .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(14.0))
-                .right(px(14.0))
-                .h(px(1.0))
-                .bg(glass.specular_top),
-        )
-        .child(header)
-        .child(body)
-        .child(footer);
+    let modal = Modal::new(("ssh-auth-card-enter", seq), ct)
+        .width(card_w)
+        .max_width(410.0)
+        .icon(header_icon)
+        .title(title)
+        .subtitle(subtitle)
+        .motion(motion)
+        .footer(footer)
+        .child(body);
 
-    div()
-        .id("ssh-auth-modal-scrim")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(glass.z5_scrim)
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(
-            view.motion
-                .wrap_modal_enter("ssh-auth-card-enter", view.reduce_motion, card),
-        )
-        .into_any_element()
+    let exiting = view
+        .active_overlay
+        .is_none_or(|id| id.as_str() != crate::OVERLAY_AUTH);
+    wrap_blocking_modal(("ssh-auth-modal-scrim", seq), exiting, modal)
 }
 
 /// Renders the non-blocking FIDO2 / YubiKey physical touch confirmation sheet
 /// (`OverlayId("pawsh.ssh.hardware_touch")`), auto-dismissed on `HardwareKeyTouchCleared`.
 pub fn render_hardware_key_touch_modal(
     prompt: &HardwareKeyTouchPrompt,
+    prompt_seq: u64,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
-    let glass = GlassTokens::from_theme(theme);
-    let hover_bg = glass.control_hover_bg;
+    let ct = &theme.components;
+    let motion = effective_motion(view);
+    let seq = prompt_seq as usize;
     let dismiss_sink = Rc::clone(sink);
 
     let vw = f32::from(view.viewport_size.width);
@@ -1164,183 +747,97 @@ pub fn render_hardware_key_touch_modal(
         380.0
     };
 
-    let card = div()
-        .id("ssh-fido2-touch-card")
-        .w(px(card_w))
-        .rounded(px(12.0))
-        .overflow_hidden()
-        .bg(glass.z5_modal)
-        .border_1()
-        .border_color(glass.subtle_border)
-        .shadow(glass.z5_shadow())
-        .relative()
+    let body = div()
+        .id(("ssh-fido2-body", seq))
+        .max_h(px(body_max_h))
+        .overflow_y_scroll()
         .flex()
         .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .gap(px(8.0))
         .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(14.0))
-                .right(px(14.0))
-                .h(px(1.0))
-                .bg(glass.specular_top),
+            Card::new(ct).padding(10.0).motion(motion).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(render_kv_row(
+                        &view.t("ssh.fido2.key_type"),
+                        &prompt.key_type,
+                        theme,
+                    ))
+                    .child(render_kv_row(
+                        &view.t("ssh.fido2.application"),
+                        &prompt.application,
+                        theme,
+                    ))
+                    .child(render_kv_row(
+                        &view.t("ssh.fido2.fingerprint"),
+                        &prompt.fingerprint,
+                        theme,
+                    )),
+            ),
         )
         .child(
-            div()
-                .flex_shrink_0()
-                .px(px(18.0))
-                .pt(px(18.0))
-                .pb(px(12.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
+            Card::new(ct)
+                .tone(Tone::Accent)
+                .padding(9.0)
+                .motion(motion)
                 .child(
                     div()
-                        .w(px(38.0))
-                        .h(px(38.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(glass.accent_tint)
-                        .border_1()
-                        .border_color(theme.accent)
+                        .w_full()
                         .flex()
+                        .flex_row()
                         .items_center()
-                        .justify_center()
-                        .child(render_icon(IconName::Key, ICON_SECTION, theme.accent)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
+                        .gap(px(8.0))
                         .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(view.t("ssh.fido2.title").into_owned()),
+                            StatusDot::from_tone(Tone::Accent, ct)
+                                .size(7.0)
+                                .pulsing(("ssh-fido2-pulse", seq), true)
+                                .motion(motion),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(theme.text_muted)
-                                .child(
-                                    view.t_args("ssh.fido2.subtitle", &[("host", &prompt.host)]),
-                                ),
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent)
+                                .child(view.t("ssh.fido2.waiting").into_owned()),
                         ),
-                ),
-        )
-        .child(
-            div()
-                .id("ssh-fido2-body")
-                .max_h(px(body_max_h))
-                .overflow_y_scroll()
-                .px(px(18.0))
-                .pb(px(14.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .p(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(glass.control_bg)
-                        .border_1()
-                        .border_color(glass.subtle_border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(render_kv_row(
-                            &view.t("ssh.fido2.key_type"),
-                            &prompt.key_type,
-                            theme,
-                        ))
-                        .child(render_kv_row(
-                            &view.t("ssh.fido2.application"),
-                            &prompt.application,
-                            theme,
-                        ))
-                        .child(render_kv_row(
-                            &view.t("ssh.fido2.fingerprint"),
-                            &prompt.fingerprint,
-                            theme,
-                        )),
-                )
-                .child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(7.0))
-                        .bg(glass.accent_tint)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.accent)
-                        .child(view.t("ssh.fido2.waiting").into_owned()),
-                ),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .px(px(18.0))
-                .py(px(10.0))
-                .border_t_1()
-                .border_color(glass.divider)
-                .flex()
-                .flex_row()
-                .justify_end()
-                .child(
-                    div()
-                        .id("ssh-fido2-touch-dismiss")
-                        .flex_shrink_0()
-                        .h(px(28.0))
-                        .px(px(12.0))
-                        .rounded(px(7.0))
-                        .whitespace_nowrap()
-                        .cursor_pointer()
-                        .bg(glass.control_bg)
-                        .border_1()
-                        .border_color(glass.subtle_border)
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.0))
-                        .text_color(theme.text)
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(move |_ev, window, cx| {
-                            dismiss_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::DismissHardwareTouch,
-                                ),
-                                window,
-                                cx,
-                            );
-                        })
-                        .child(view.t("ssh.editor.cancel").into_owned()),
                 ),
         );
 
-    div()
-        .id("ssh-fido2-touch-scrim")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(glass.z5_scrim)
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(
-            view.motion
-                .wrap_modal_enter("ssh-fido2-touch-enter", view.reduce_motion, card),
-        )
-        .into_any_element()
+    let footer = Button::new(
+        "ssh-fido2-touch-dismiss",
+        view.t("ssh.editor.cancel").into_owned(),
+        ct,
+    )
+    .variant(ButtonVariant::Secondary)
+    .size(ControlSize::Sm)
+    .motion(motion)
+    .on_click(move |window, cx| {
+        dismiss_sink(
+            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::DismissHardwareTouch),
+            window,
+            cx,
+        );
+    });
+
+    let modal = Modal::new(("ssh-fido2-touch-enter", seq), ct)
+        .width(card_w)
+        .max_width(420.0)
+        .icon(IconName::Key)
+        .title(view.t("ssh.fido2.title").into_owned())
+        .subtitle(view.t_args("ssh.fido2.subtitle", &[("host", &prompt.host)]))
+        .motion(motion)
+        .footer(footer)
+        .child(body);
+
+    let exiting = view
+        .active_overlay
+        .is_none_or(|id| id.as_str() != crate::OVERLAY_HARDWARE_TOUCH);
+    wrap_blocking_modal(("ssh-fido2-touch-scrim", seq), exiting, modal)
 }
 
 fn render_kv_row(label: &str, value: &str, theme: &ResolvedTheme) -> AnyElement {

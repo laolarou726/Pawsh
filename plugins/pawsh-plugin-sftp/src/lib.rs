@@ -28,9 +28,8 @@ pub use transfers::{
 };
 
 use gpui::{
-    AnyElement, App, AsyncWindowContext, FontWeight, InteractiveElement, IntoElement, Keystroke,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    div, px,
+    AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use pawsh_core::{PluginId, SessionId};
 use pawsh_plugin_api::{
@@ -38,9 +37,11 @@ use pawsh_plugin_api::{
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
     PluginInitContext, PluginManifest, PluginResult, TitlebarSlot,
 };
+use pawsh_ui::components::{Badge, ButtonVariant, IconButton, TooltipView};
+use pawsh_ui::motion::{MotionPolicy, PresenceController};
 use pawsh_ui::{
-    HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView,
-    render_icon,
+    ControlSize, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, Tone, UiPlugin,
+    WorkspaceRenderView, render_icon,
 };
 use std::any::Any;
 use std::path::Path;
@@ -77,6 +78,10 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
             shared: Arc::clone(&shared),
         }),
         Box::new(SftpUiPlugin {
+            drawer_presence: PresenceController::new(
+                shared.is_drawer_open(),
+                &MotionPolicy::instant(),
+            ),
             shared,
             ui_refresh_task: None,
         }),
@@ -180,19 +185,27 @@ impl PawshPlugin for SftpPlugin {
 /// GPUI 0.3 UI companion plugin for `pawsh.sftp`.
 pub struct SftpUiPlugin {
     shared: Arc<SftpSharedState>,
+    drawer_presence: PresenceController,
     ui_refresh_task: Option<Task<()>>,
 }
 
 impl SftpUiPlugin {
     pub fn with_shared(shared: Arc<SftpSharedState>) -> Self {
+        let initially_open = shared.is_drawer_open();
         Self {
             shared,
+            drawer_presence: PresenceController::new(initially_open, &MotionPolicy::instant()),
             ui_refresh_task: None,
         }
     }
 
     pub fn shared(&self) -> &Arc<SftpSharedState> {
         &self.shared
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drawer_presence_mut(&mut self) -> &mut PresenceController {
+        &mut self.drawer_presence
     }
 
     fn save_config_action(cfg: &SftpConfig) -> HostAction {
@@ -547,6 +560,7 @@ impl UiPlugin for SftpUiPlugin {
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.ui_refresh_task = None;
+        self.drawer_presence.set_immediate(false);
         self.shared.deactivate();
         vec![HostAction::NotifyPluginUi]
     }
@@ -652,23 +666,51 @@ impl UiPlugin for SftpUiPlugin {
         let theme = view.theme.as_ref();
         let open = self.shared.is_drawer_open();
         let active_transfers = self.shared.transfers.active_count();
-        let fg = if open || active_transfers > 0 {
-            theme.accent
+        let sink_click = Rc::clone(sink);
+        let tip = view.t("sftp.drawer.title").into_owned();
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘⇧E"
         } else {
-            theme.text_muted
+            "Ctrl+Shift+E"
         };
+
+        if active_transfers == 0 {
+            let btn = div()
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    IconButton::new("sftp-titlebar-toggle", IconName::Folder, &theme.components)
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(26.0)
+                        .icon_size(ICON_TOOLBAR - 1.0)
+                        .active(open)
+                        .tooltip_with_shortcut(tip, shortcut)
+                        .motion(*view.motion)
+                        .on_click(move |window, cx| {
+                            sink_click(
+                                HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
+                                window,
+                                cx,
+                            );
+                        }),
+                );
+            return vec![btn.into_any_element()];
+        }
+
+        let fg = theme.accent;
         let bg = if open {
             theme.accent_subtle_bg
         } else {
             gpui::transparent_black()
         };
         let hover_bg = theme.control_hover_bg;
-        let sink_click = Rc::clone(sink);
 
-        let mut btn = div()
+        let btn = div()
             .id("sftp-titlebar-toggle")
             .h(px(26.0))
-            .px(px(7.0))
+            .px(px(6.0))
             .rounded(px(6.0))
             .bg(bg)
             .flex_shrink_0()
@@ -678,6 +720,12 @@ impl UiPlugin for SftpUiPlugin {
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
+            .tooltip(TooltipView::for_shortcut(
+                tip,
+                shortcut,
+                &theme.components,
+                *view.motion,
+            ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -688,19 +736,12 @@ impl UiPlugin for SftpUiPlugin {
                     cx,
                 );
             })
-            .child(render_icon(IconName::Folder, ICON_TOOLBAR - 1.0, fg).flex_shrink_0());
-
-        if active_transfers > 0 {
-            btn = btn.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .whitespace_nowrap()
-                    .child(SharedString::from(active_transfers.to_string())),
+            .child(render_icon(IconName::Folder, ICON_TOOLBAR - 1.0, fg).flex_shrink_0())
+            .child(
+                Badge::new(active_transfers.to_string(), &theme.components)
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Xs),
             );
-        }
 
         vec![btn.into_any_element()]
     }
@@ -708,12 +749,24 @@ impl UiPlugin for SftpUiPlugin {
     fn render_right_drawer(
         &mut self,
         view: &WorkspaceRenderView<'_>,
-        _window: &Window,
+        window: &Window,
         sink: &HostActionSink,
     ) -> Option<SidebarRenderOutput> {
-        if !self.shared.is_active() || !self.shared.is_drawer_open() {
+        if !self.shared.is_active() {
+            self.drawer_presence.set_immediate(false);
             return None;
         }
+        let target_open = self.shared.is_drawer_open();
+        self.drawer_presence.sync_policy(view.motion);
+        self.drawer_presence.set_open(target_open);
+        let progress = self
+            .drawer_presence
+            .tick(window, view.motion, view.reduce_motion);
+        if !self.drawer_presence.is_visible() {
+            return None;
+        }
+        let is_animating = self.drawer_presence.is_animating();
+
         self.shared.sync_services(view.services);
         let active_sid = view.active_session.map(|s| s.id);
         self.shared
@@ -733,12 +786,13 @@ impl UiPlugin for SftpUiPlugin {
             &live_sessions,
             &saved_profiles,
             width_px,
+            progress,
             view,
             sink,
         );
         Some(SidebarRenderOutput {
             element,
-            is_animating: false,
+            is_animating,
         })
     }
 
@@ -1227,5 +1281,67 @@ mod tests {
                 .quick_connect_draft,
             ""
         );
+    }
+
+    #[test]
+    fn drawer_presence_animates_under_ultra_and_snaps_under_low_end_and_off() {
+        use std::time::Instant;
+
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let mut ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+
+        // Ultra policy: opening and closing transitions report `is_animating() == true`
+        // (deferring terminal SIGWINCH) and settle cleanly.
+        let ultra = MotionPolicy::ultra();
+        let t0 = Instant::now();
+        ui.drawer_presence_mut().sync_policy(&ultra);
+        ui.drawer_presence_mut().set_open_at(true, t0);
+        assert!(ui.drawer_presence_mut().is_animating());
+        assert!(ui.drawer_presence_mut().is_visible());
+
+        ui.drawer_presence_mut()
+            .advance_to(t0 + Duration::from_millis(60));
+        assert!(ui.drawer_presence_mut().value() > 0.05);
+        assert!(ui.drawer_presence_mut().is_animating());
+
+        // Settle open
+        let mut t = t0 + Duration::from_millis(60);
+        for _ in 0..80 {
+            t += Duration::from_millis(16);
+            ui.drawer_presence_mut().advance_to(t);
+            if !ui.drawer_presence_mut().is_animating() {
+                break;
+            }
+        }
+        assert!(!ui.drawer_presence_mut().is_animating());
+        assert!((ui.drawer_presence_mut().value() - 1.0).abs() < 1e-3);
+
+        // Close transition stays visible while exiting so DrawerContainer animates out.
+        ui.drawer_presence_mut().set_open_at(false, t);
+        assert!(ui.drawer_presence_mut().is_animating());
+        assert!(ui.drawer_presence_mut().is_visible());
+
+        for _ in 0..80 {
+            t += Duration::from_millis(16);
+            ui.drawer_presence_mut().advance_to(t);
+            if !ui.drawer_presence_mut().is_animating() {
+                break;
+            }
+        }
+        assert!(!ui.drawer_presence_mut().is_visible());
+        assert!(!ui.drawer_presence_mut().is_animating());
+
+        // Low-End & Off: panel_animations disabled -> instant snap, zero animating frames.
+        for policy in [MotionPolicy::low_end(), MotionPolicy::instant()] {
+            ui.drawer_presence_mut().sync_policy(&policy);
+            ui.drawer_presence_mut().set_open_at(true, t);
+            assert!(!ui.drawer_presence_mut().is_animating());
+            assert_eq!(ui.drawer_presence_mut().value(), 1.0);
+            ui.drawer_presence_mut().set_open_at(false, t);
+            assert!(!ui.drawer_presence_mut().is_animating());
+            assert!(!ui.drawer_presence_mut().is_visible());
+        }
     }
 }

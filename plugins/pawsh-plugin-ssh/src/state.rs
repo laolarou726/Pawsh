@@ -1003,6 +1003,9 @@ pub struct SshUiState {
     pub active_auth: Option<AuthPrompt>,
     pub queued_auths: VecDeque<AuthPrompt>,
     pub active_hardware_touch: Option<HardwareKeyTouchPrompt>,
+    /// Monotonic prompt transition counter included in modal animation IDs so consecutive
+    /// queued security/auth prompts always replay entrance choreography cleanly.
+    pub prompt_seq: u64,
     pub reconnect_notices: HashMap<SessionId, ReconnectNotice>,
 }
 
@@ -1072,8 +1075,18 @@ impl SshUiState {
         self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
     }
 
+    fn bump_prompt_seq(&mut self) {
+        self.prompt_seq = self.prompt_seq.wrapping_add(1);
+    }
+
+    pub fn set_hardware_touch(&mut self, prompt: HardwareKeyTouchPrompt) {
+        self.bump_prompt_seq();
+        self.active_hardware_touch = Some(prompt);
+    }
+
     pub fn enqueue_host_key(&mut self, prompt: HostKeyPrompt) -> bool {
         if self.active_host_key.is_none() {
+            self.bump_prompt_seq();
             self.active_host_key = Some(prompt);
             self.focused_input = None;
             true
@@ -1089,6 +1102,7 @@ impl SshUiState {
                 &prompt.kind,
                 pawsh_ssh::AuthPromptKind::KeyboardInteractive { echo: true, .. }
             );
+            self.bump_prompt_seq();
             self.auth_input.zeroize();
             self.auth_secret_visible = echo;
             self.auth_remember_credential = prompt.can_save && save_by_default;
@@ -1106,6 +1120,7 @@ impl SshUiState {
     pub fn advance_host_key_queue(&mut self) -> bool {
         self.active_host_key = self.queued_host_keys.pop_front();
         if self.active_host_key.is_some() {
+            self.bump_prompt_seq();
             self.focused_input = None;
             true
         } else {
@@ -1123,8 +1138,10 @@ impl SshUiState {
                 &next.kind,
                 pawsh_ssh::AuthPromptKind::KeyboardInteractive { echo: true, .. }
             );
+            let remember = next.can_save && save_by_default;
+            self.bump_prompt_seq();
             self.auth_secret_visible = echo;
-            self.auth_remember_credential = next.can_save && save_by_default;
+            self.auth_remember_credential = remember;
             self.focused_input = Some(SshInputFocus::AuthSecret);
             true
         } else {
@@ -1727,5 +1744,55 @@ mod tests {
         assert_eq!(reloaded.proxy_port, "8443");
         assert_eq!(reloaded.env_choice, HostEnvironmentChoice::Production);
         assert_eq!(reloaded.env_watermark, "PROD-CLUSTER");
+    }
+
+    #[test]
+    fn queued_prompts_advance_monotonic_prompt_seq() {
+        let mut ui = SshUiState::new();
+        let sid = SessionId::new();
+        assert_eq!(ui.prompt_seq, 0);
+
+        let make_auth = |req_id: u64| AuthPrompt {
+            request_id: req_id,
+            session_id: sid,
+            host: "prod.example.com".into(),
+            port: 22,
+            username: "ops".into(),
+            kind: pawsh_ssh::AuthPromptKind::Password,
+            can_save: true,
+            status_hint: None,
+        };
+
+        assert!(ui.enqueue_auth(make_auth(1), true));
+        let seq1 = ui.prompt_seq;
+        assert_eq!(seq1, 1);
+
+        // Queueing a second prompt behind an active prompt must NOT bump seq until promoted.
+        assert!(!ui.enqueue_auth(make_auth(2), true));
+        assert_eq!(ui.prompt_seq, seq1);
+
+        // Advancing promotes prompt #2 and strictly bumps prompt_seq so modal enter replays.
+        assert!(ui.advance_auth_queue(true));
+        let seq2 = ui.prompt_seq;
+        assert!(seq2 > seq1);
+
+        // Advancing with empty queue does not bump unnecessarily.
+        assert!(!ui.advance_auth_queue(true));
+        assert_eq!(ui.prompt_seq, seq2);
+
+        // Host-key and hardware-touch prompts also bump prompt_seq monotonically.
+        ui.set_hardware_touch(HardwareKeyTouchPrompt {
+            session_id: sid,
+            host: "prod.example.com".into(),
+            key_type: "sk-ssh-ed25519@openssh.com".into(),
+            application: "ssh:".into(),
+            fingerprint: "SHA256:test".into(),
+        });
+        assert!(ui.prompt_seq > seq2);
+        let seq3 = ui.prompt_seq;
+
+        // `reset_all()` preserves monotonic counter so reactivating never collides with prior IDs.
+        ui.reset_all();
+        assert_eq!(ui.prompt_seq, seq3);
     }
 }

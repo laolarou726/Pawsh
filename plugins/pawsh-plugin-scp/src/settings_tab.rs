@@ -2,13 +2,15 @@
 //! SFTP fallback toggle, status-bar progress toggle, and recent transfer log.
 
 use crate::PLUGIN_ID;
+use crate::overlay::effective_motion;
 use crate::state::{ScpConfig, ScpTransferRecord, ScpTransferStatus, ScpUiMsg, format_bytes};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
-use pawsh_ui::{
-    HostActionSink, IconName, WorkspaceRenderView, icon_action_button, quiet_chip, rgb_to_hsla,
-    section_divider, section_header, toggle_row,
+use pawsh_ui::components::{
+    Badge, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, ProgressBar,
+    SectionHeader, TextInput, ToggleRow, Tone,
 };
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
 fn dispatch(
@@ -34,56 +36,60 @@ pub fn render_settings_tab(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
+    let ct = &view.theme.components;
+    let motion = effective_motion(view);
 
-    let fallback_row = if editing_dir {
-        div()
-            .w_full()
-            .p(px(10.0))
-            .rounded(px(8.0))
-            .bg(theme.control_bg)
-            .border_1()
-            .border_color(theme.focus_ring)
-            .flex()
-            .items_center()
-            .gap(px(6.0))
+    let fallback_row: AnyElement = if editing_dir {
+        Card::new(ct)
+            .padding(10.0)
+            .motion(motion)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(5.0))
-                    .bg(theme.window_bg)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .text_color(theme.text)
-                    .child(SharedString::from(format!("{dir_draft}▏"))),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
+                    .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .child(quiet_chip(
-                        "scp-fallback-save",
-                        view.t("scp.settings.fallback_dir.apply").into_owned(),
-                        true,
-                        false,
-                        theme,
-                        dispatch(sink, ScpUiMsg::CommitFallbackDir),
-                    ))
-                    .child(quiet_chip(
-                        "scp-fallback-cancel",
-                        view.t("scp.settings.fallback_dir.cancel").into_owned(),
-                        false,
-                        false,
-                        theme,
-                        dispatch(sink, ScpUiMsg::CancelEditFallbackDir),
-                    )),
+                    .gap(px(6.0))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            TextInput::new("scp-fallback-input", dir_draft.to_string(), ct)
+                                .focused(true)
+                                .monospace(true)
+                                .size(ControlSize::Sm)
+                                .leading_icon(IconName::Folder)
+                                .motion(motion),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                Button::new(
+                                    "scp-fallback-save",
+                                    view.t("scp.settings.fallback_dir.apply").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_click(dispatch(sink, ScpUiMsg::CommitFallbackDir)),
+                            )
+                            .child(
+                                Button::new(
+                                    "scp-fallback-cancel",
+                                    view.t("scp.settings.fallback_dir.cancel").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Secondary)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_click(dispatch(sink, ScpUiMsg::CancelEditFallbackDir)),
+                            ),
+                    ),
             )
+            .into_any_element()
     } else {
         div()
             .w_full()
@@ -103,13 +109,13 @@ pub fn render_settings_tab(
                         div()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
+                            .text_color(ct.text)
                             .child(view.t("scp.settings.fallback_dir.title").into_owned()),
                     )
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(theme.text_muted)
+                            .text_color(ct.text_muted)
                             .child(view.t("scp.settings.fallback_dir.subtitle").into_owned()),
                     ),
             )
@@ -120,74 +126,113 @@ pub fn render_settings_tab(
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        div()
-                            .max_w(px(140.0))
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(5.0))
-                            .bg(theme.control_bg)
-                            .text_size(px(11.5))
-                            .text_color(theme.text)
-                            .truncate()
-                            .child(SharedString::from(cfg.fallback_remote_dir.clone())),
+                        div().max_w(px(150.0)).overflow_hidden().child(
+                            Badge::new(cfg.fallback_remote_dir.clone(), ct)
+                                .tone(Tone::Neutral)
+                                .size(ControlSize::Sm)
+                                .icon(IconName::Folder),
+                        ),
                     )
-                    .child(div().flex_shrink_0().child(icon_action_button(
-                        "scp-fallback-edit",
-                        IconName::Edit,
-                        view.t("scp.settings.fallback_dir.edit").into_owned(),
-                        false,
-                        theme,
-                        dispatch(sink, ScpUiMsg::BeginEditFallbackDir),
-                    ))),
+                    .child(
+                        Button::new(
+                            "scp-fallback-edit",
+                            view.t("scp.settings.fallback_dir.edit").into_owned(),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Edit)
+                        .motion(motion)
+                        .on_click(dispatch(sink, ScpUiMsg::BeginEditFallbackDir)),
+                    ),
             )
+            .into_any_element()
     };
 
-    let mut history_box = div()
-        .w_full()
-        .rounded(px(8.0))
-        .bg(theme.control_bg)
-        .border_1()
-        .border_color(theme.subtle_border)
-        .overflow_hidden()
-        .flex()
-        .flex_col();
-
-    if history.is_empty() {
-        history_box = history_box.child(
-            div()
-                .w_full()
-                .p(px(12.0))
-                .text_size(px(11.5))
-                .text_color(theme.text_muted)
-                .child(view.t("scp.settings.history.empty").into_owned()),
-        );
+    let history_box: AnyElement = if history.is_empty() {
+        Card::new(ct)
+            .padding(4.0)
+            .motion(motion)
+            .child(
+                EmptyState::new(view.t("scp.settings.history.empty").into_owned(), ct)
+                    .icon(IconName::ArrowUp)
+                    .motion(motion),
+            )
+            .into_any_element()
     } else {
+        let mut rows = div().w_full().overflow_hidden().flex().flex_col();
         for (idx, rec) in history.iter().take(15).enumerate() {
-            let (badge_label, badge_color) = match &rec.status {
+            if idx > 0 {
+                rows = rows.child(Divider::horizontal(ct).margin(0.0));
+            }
+            let (badge_label, badge_tone) = match &rec.status {
                 ScpTransferStatus::Running => (
                     view.t("scp.settings.badge.running").into_owned(),
-                    theme.accent,
+                    Tone::Accent,
                 ),
                 ScpTransferStatus::Completed {
                     used_sftp_fallback: false,
-                } => (view.t("scp.settings.badge.scp").into_owned(), theme.success),
+                } => (view.t("scp.settings.badge.scp").into_owned(), Tone::Success),
                 ScpTransferStatus::Completed {
                     used_sftp_fallback: true,
                 } => (
                     view.t("scp.settings.badge.sftp").into_owned(),
-                    theme.success,
+                    Tone::Success,
                 ),
                 ScpTransferStatus::Cancelled => (
                     view.t("scp.settings.badge.cancelled").into_owned(),
-                    theme.warning,
+                    Tone::Warning,
                 ),
                 ScpTransferStatus::Failed(_) => (
                     view.t("scp.settings.badge.failed").into_owned(),
-                    theme.danger,
+                    Tone::Danger,
                 ),
             };
 
-            let mut row = div()
+            let mut info_col = div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ct.text)
+                        .truncate()
+                        .child(SharedString::from(format!(
+                            "{} → {}:{}",
+                            rec.current_item, rec.host_label, rec.target_dir
+                        ))),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(10.5))
+                        .text_color(ct.text_muted)
+                        .truncate()
+                        .child(SharedString::from(format!(
+                            "{}/{} · {}",
+                            rec.items_completed,
+                            rec.items_total,
+                            format_bytes(rec.bytes_transferred)
+                        ))),
+                );
+
+            if rec.status.is_running() {
+                info_col = info_col.child(
+                    ProgressBar::new(("scp-history-progress", rec.id.0), rec.fraction(), ct)
+                        .height(3.0)
+                        .tone(Tone::Accent)
+                        .motion(motion),
+                );
+            }
+
+            let row = div()
                 .w_full()
                 .px(px(10.0))
                 .py(px(7.0))
@@ -195,69 +240,22 @@ pub fn render_settings_tab(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
+                .child(info_col)
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .truncate()
-                                .child(SharedString::from(format!(
-                                    "{} → {}:{}",
-                                    rec.current_item, rec.host_label, rec.target_dir
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .text_size(px(10.5))
-                                .text_color(theme.text_muted)
-                                .truncate()
-                                .child(SharedString::from(format!(
-                                    "{}/{} · {}",
-                                    rec.items_completed,
-                                    rec.items_total,
-                                    format_bytes(rec.bytes_transferred)
-                                ))),
-                        ),
-                )
-                .child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(rgb_to_hsla(
-                            match &rec.status {
-                                ScpTransferStatus::Running => theme.palette.colors.accent,
-                                ScpTransferStatus::Completed { .. } => theme.palette.colors.success,
-                                ScpTransferStatus::Cancelled => theme.palette.colors.warning,
-                                ScpTransferStatus::Failed(_) => theme.palette.colors.danger,
-                            },
-                            0.14,
-                        ))
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(badge_color)
-                        .whitespace_nowrap()
-                        .flex_shrink_0()
-                        .child(SharedString::from(badge_label)),
+                    Badge::new(badge_label, ct)
+                        .tone(badge_tone)
+                        .size(ControlSize::Xs),
                 );
 
-            if idx > 0 {
-                row = row.border_t_1().border_color(theme.divider_hairline);
-            }
-            history_box = history_box.child(row);
+            rows = rows.child(row);
         }
-    }
+
+        Card::new(ct)
+            .padding(0.0)
+            .motion(motion)
+            .child(rows)
+            .into_any_element()
+    };
 
     let mut history_header = div()
         .w_full()
@@ -265,25 +263,23 @@ pub fn render_settings_tab(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .truncate()
-                .child(view.t("scp.settings.section.history").into_owned()),
-        );
-    if !history.is_empty() {
-        history_header = history_header.child(div().flex_shrink_0().child(quiet_chip(
-            "scp-clear-history",
-            view.t("scp.settings.history.clear").into_owned(),
-            false,
-            false,
-            theme,
-            dispatch(sink, ScpUiMsg::ClearHistory),
+        .child(div().flex_1().min_w_0().child(SectionHeader::new(
+            view.t("scp.settings.section.history").into_owned(),
+            ct,
         )));
+    if !history.is_empty() {
+        history_header = history_header.child(
+            Button::new(
+                "scp-clear-history",
+                view.t("scp.settings.history.clear").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .icon(IconName::Trash)
+            .motion(motion)
+            .on_click(dispatch(sink, ScpUiMsg::ClearHistory)),
+        );
     }
 
     div()
@@ -291,40 +287,51 @@ pub fn render_settings_tab(
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .child(section_header(
+        .child(SectionHeader::new(
             view.t("scp.settings.section.general").into_owned(),
-            None,
-            theme,
+            ct,
         ))
-        .child(toggle_row(
-            "scp-enabled",
-            view.t("scp.settings.enabled.title").into_owned(),
-            view.t("scp.settings.enabled.subtitle").into_owned(),
-            cfg.enabled,
-            theme,
-            dispatch(sink, ScpUiMsg::SetEnabled(!cfg.enabled)),
-        ))
-        .child(toggle_row(
-            "scp-sftp-fallback",
-            view.t("scp.settings.sftp_fallback.title").into_owned(),
-            view.t("scp.settings.sftp_fallback.subtitle").into_owned(),
-            cfg.enable_sftp_fallback,
-            theme,
-            dispatch(sink, ScpUiMsg::SetSftpFallback(!cfg.enable_sftp_fallback)),
-        ))
-        .child(toggle_row(
-            "scp-status-bar",
-            view.t("scp.settings.status_bar.title").into_owned(),
-            view.t("scp.settings.status_bar.subtitle").into_owned(),
-            cfg.show_status_segment,
-            theme,
-            dispatch(
+        .child(
+            ToggleRow::new(
+                "scp-enabled",
+                view.t("scp.settings.enabled.title").into_owned(),
+                cfg.enabled,
+                ct,
+            )
+            .subtitle(view.t("scp.settings.enabled.subtitle").into_owned())
+            .motion(motion)
+            .on_toggle(dispatch(sink, ScpUiMsg::SetEnabled(!cfg.enabled))),
+        )
+        .child(
+            ToggleRow::new(
+                "scp-sftp-fallback",
+                view.t("scp.settings.sftp_fallback.title").into_owned(),
+                cfg.enable_sftp_fallback,
+                ct,
+            )
+            .subtitle(view.t("scp.settings.sftp_fallback.subtitle").into_owned())
+            .motion(motion)
+            .on_toggle(dispatch(
+                sink,
+                ScpUiMsg::SetSftpFallback(!cfg.enable_sftp_fallback),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "scp-status-bar",
+                view.t("scp.settings.status_bar.title").into_owned(),
+                cfg.show_status_segment,
+                ct,
+            )
+            .subtitle(view.t("scp.settings.status_bar.subtitle").into_owned())
+            .motion(motion)
+            .on_toggle(dispatch(
                 sink,
                 ScpUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
-            ),
-        ))
+            )),
+        )
         .child(fallback_row)
-        .child(section_divider(theme))
+        .child(Divider::horizontal(ct))
         .child(history_header)
         .child(history_box)
         .into_any_element()

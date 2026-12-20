@@ -190,6 +190,7 @@ pub const SSH_TUNNELS_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "ssh_tunnels.settings.refresh_title",
             "Traffic Sampler Interval",
         ),
+        ("ssh_tunnels.tooltip.close", "Close"),
     ],
 );
 
@@ -365,6 +366,7 @@ pub const SSH_TUNNELS_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "在底部状态栏展示活跃隧道数与实时吞吐速率",
         ),
         ("ssh_tunnels.settings.refresh_title", "流量统计采样间隔"),
+        ("ssh_tunnels.tooltip.close", "关闭"),
     ],
 );
 
