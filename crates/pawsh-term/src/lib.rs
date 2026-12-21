@@ -17,13 +17,15 @@ pub use asciinema::{
 };
 pub use engine::{
     DEFAULT_HINT_ALPHABET, DEFAULT_MAX_HINTS, DEFAULT_SCROLLBACK_LINES,
-    DEFAULT_SYNC_UPDATE_TIMEOUT, DetectedLink, EXTRACT_SLICE_ROWS, HintCategories, HintCategory,
-    HintInputOutcome, HintMatch, HintScanConfig, HintSession, LinkTarget, MAX_COMMAND_BLOCKS,
+    DEFAULT_SYNC_UPDATE_TIMEOUT, DecodedSixel, DetectedLink, EXTRACT_SLICE_ROWS, GraphicsError,
+    HintCategories, HintCategory, HintInputOutcome, HintMatch, HintScanConfig, HintSession,
+    ITerm2Dimension, ITerm2FileArgs, InlineGraphicsStore, LinkTarget, MAX_COMMAND_BLOCKS,
     MAX_MINIMAP_BUCKETS, MAX_SEARCH_MATCHES, PromptSnapshot, SEARCH_PAGE_LINES, SearchIndex,
     TerminalEngine, TextPage, ViKeyOutcome, ViModeState, ViMotionKind, ViSearchDirection,
-    ViSelectionMode, encode_input_with_protocols, encode_key_event, generate_hint_labels,
-    link_at_cell, nearest_match_index, parse_file_path_target, scan_row_links, scan_viewport_hints,
-    scan_viewport_links,
+    ViSelectionMode, decode_base64_bounded, decode_bmp, decode_png, decode_sixel,
+    decompress_zlib_bounded, encode_input_with_protocols, encode_key_event, generate_hint_labels,
+    link_at_cell, nearest_match_index, parse_file_path_target, parse_iterm2_file_payload,
+    scan_row_links, scan_viewport_hints, scan_viewport_links,
 };
 pub use export::{ExportFormat, ExportOptions, ExportScope, export_engine_transcript};
 pub use observers::{

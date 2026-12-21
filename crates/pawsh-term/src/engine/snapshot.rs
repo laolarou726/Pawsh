@@ -14,8 +14,8 @@ use alacritty_terminal::index::Line;
 use alacritty_terminal::term::{TermDamage, TermMode, point_to_viewport};
 use pawsh_core::{
     CommandBlock, CommandBlockId, CommandBlockState, CommandBlockVisualSpan, CursorShape,
-    CursorState, SelectionPoint, TerminalRow, TerminalSelection, TerminalSize, TerminalSnapshot,
-    empty_visible_blocks,
+    CursorState, SelectionPoint, TerminalModeFlags, TerminalRow, TerminalSelection, TerminalSize,
+    TerminalSnapshot, empty_visible_blocks,
 };
 
 use super::TerminalEngine;
@@ -88,10 +88,13 @@ impl TerminalEngine {
             .abs_line_zero
             .saturating_sub(display_offset as u64);
 
+        let graphics_rev = self.graphics.revision();
+
         // Fast zero-work path if nothing in the engine mutated since the previous snapshot.
         if !self.force_full_damage
             && !self.grid_mutated_since_snapshot
             && self.last_was_collapsed == has_collapsed
+            && self.last_graphics_revision == graphics_rev
             && let Some(prev) = &self.last_snapshot
             && prev.generation == self.generation
             && prev.abs_top_line == abs_top_line
@@ -264,8 +267,14 @@ impl TerminalEngine {
         let kitty_flags = self.kitty_keyboard_flags();
         let mok_mode = self.modify_other_keys_mode();
         let sync_active = self.is_sync_update_active();
+        let has_inline_graphics = self.graphics.has_active_placements();
+        self.last_graphics_revision = self.graphics.revision();
         let renderable = self.term.renderable_content();
-        let mode = convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
+        let mut mode =
+            convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
+        if has_inline_graphics {
+            mode.insert(TerminalModeFlags::HAS_INLINE_GRAPHICS);
+        }
         let in_vi_mode = renderable.mode.contains(TermMode::VI);
 
         let raw_cursor = renderable.cursor;
@@ -505,8 +514,14 @@ impl TerminalEngine {
         let kitty_flags = self.kitty_keyboard_flags();
         let mok_mode = self.modify_other_keys_mode();
         let sync_active = self.is_sync_update_active();
+        let has_inline_graphics = self.graphics.has_active_placements();
+        self.last_graphics_revision = self.graphics.revision();
         let renderable = self.term.renderable_content();
-        let mode = convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
+        let mut mode =
+            convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
+        if has_inline_graphics {
+            mode.insert(TerminalModeFlags::HAS_INLINE_GRAPHICS);
+        }
         let in_vi_mode = renderable.mode.contains(TermMode::VI);
         let raw_cursor = renderable.cursor;
         let shape = convert_cursor_shape(raw_cursor.shape);

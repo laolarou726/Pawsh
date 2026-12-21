@@ -659,6 +659,7 @@ bitflags! {
         const MODIFY_OTHER_KEYS_1          = 1 << 18;
         const MODIFY_OTHER_KEYS_2          = 1 << 19;
         const SYNCHRONIZED_OUTPUT          = 1 << 20;
+        const HAS_INLINE_GRAPHICS          = 1 << 21;
     }
 }
 

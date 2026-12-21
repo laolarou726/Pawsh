@@ -12,6 +12,7 @@
 //! - [`osc133`]: zero-alloc streaming OSC 133/7/9/99/777 + CSI 16t scanner, exact `TermProxy`, and command blocks
 
 pub(crate) mod convert;
+pub mod graphics;
 pub mod hints;
 pub mod hyperlinks;
 mod input;
@@ -37,11 +38,17 @@ use alacritty_terminal::vte::ansi::{ClearMode, Handler, NamedColor, Processor, R
 use parking_lot::Mutex;
 use pawsh_core::{
     ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId, CommandBlockState,
-    KittyKeyboardFlags, MinimapSnapshot, ModifyOtherKeysMode, Osc133Marker, RgbColor, SessionId,
-    TerminalInputEvent, TerminalModeFlags, TerminalNotification, TerminalProgress, TerminalRow,
-    TerminalSize, TerminalSnapshot, ThemePalette, resolve_xterm_256,
+    InlineImageData, KittyKeyboardFlags, MinimapSnapshot, ModifyOtherKeysMode, Osc133Marker,
+    RgbColor, SessionId, TerminalInputEvent, TerminalModeFlags, TerminalNotification,
+    TerminalProgress, TerminalRow, TerminalSize, TerminalSnapshot, ThemePalette,
+    VisibleImagePlacement, resolve_xterm_256,
 };
 
+pub use graphics::{
+    DecodedSixel, GraphicsError, ITerm2Dimension, ITerm2FileArgs, InlineGraphicsStore,
+    decode_base64_bounded, decode_bmp, decode_png, decode_sixel, decompress_zlib_bounded,
+    parse_iterm2_file_payload,
+};
 pub use hints::{
     DEFAULT_HINT_ALPHABET, DEFAULT_MAX_HINTS, HintCategories, HintCategory, HintInputOutcome,
     HintMatch, HintScanConfig, HintSession, generate_hint_labels, scan_viewport_hints,
@@ -349,6 +356,7 @@ pub struct TerminalEngine {
     osc_scanner: osc133::OscScanner,
     pub(crate) abs_tracker: osc133::AbsLineTracker,
     pub(crate) blocks: osc133::CommandBlockTracker,
+    pub(crate) graphics: InlineGraphicsStore,
 
     // Incremental snapshot row cache state
     pub(crate) cached_rows: Vec<Arc<TerminalRow>>,
@@ -356,6 +364,7 @@ pub struct TerminalEngine {
     pub(crate) last_history_size: usize,
     pub(crate) last_dims: (usize, usize),
     pub(crate) last_snapshot: Option<Arc<TerminalSnapshot>>,
+    pub(crate) last_graphics_revision: u64,
     pub(crate) force_full_damage: bool,
     pub(crate) grid_mutated_since_snapshot: bool,
     pub(crate) last_was_collapsed: bool,
@@ -412,11 +421,13 @@ impl TerminalEngine {
             osc_scanner: osc133::OscScanner::new(),
             abs_tracker: osc133::AbsLineTracker::new(dims.rows),
             blocks: osc133::CommandBlockTracker::new(),
+            graphics: InlineGraphicsStore::default(),
             cached_rows: Vec::with_capacity(dims.rows),
             last_display_offset: 0,
             last_history_size: 0,
             last_dims: (0, 0),
             last_snapshot: None,
+            last_graphics_revision: 0,
             force_full_damage: true,
             grid_mutated_since_snapshot: true,
             last_was_collapsed: false,
@@ -475,6 +486,7 @@ impl TerminalEngine {
             let parser = &mut self.parser;
             let abs_tracker = &mut self.abs_tracker;
             let blocks = &mut self.blocks;
+            let graphics = &mut self.graphics;
             let kbd = &mut self.keyboard_protocol;
             let event_proxy = &self.event_proxy;
             let progress = &mut self.progress;
@@ -483,15 +495,48 @@ impl TerminalEngine {
             let notif_assembler = &mut self.notification_assembler;
             let size = self.size;
 
+            let apply_graphics_outcome =
+                |outcome: graphics::GraphicsCommandOutcome,
+                 term: &mut Term<EngineEventProxy>,
+                 abs_tracker: &mut osc133::AbsLineTracker,
+                 kbd: &mut osc133::KeyboardProtocolState,
+                 event_proxy: &EngineEventProxy,
+                 sync_active: bool| {
+                    if let Some(reply) = outcome.pty_reply {
+                        event_proxy.push_raw_reply(reply);
+                    }
+                    if let Some(adv) = outcome.cursor_advance {
+                        let mut proxy = osc133::TermProxy::new(
+                            term,
+                            abs_tracker,
+                            kbd,
+                            event_proxy,
+                            sync_active,
+                        );
+                        for _ in 0..adv.linefeeds {
+                            proxy.linefeed();
+                        }
+                        if let Some(target_col) = adv.target_col {
+                            proxy.goto_col(target_col);
+                        }
+                    }
+                };
+
             osc_scanner.scan(bytes, |chunk| match chunk {
                 osc133::OscScanChunk::Passthrough(passthrough) => {
+                    let before_alt = term.mode().contains(TermMode::ALT_SCREEN);
                     let sync_active = parser.sync_timeout().pending_timeout();
                     let mut proxy =
                         osc133::TermProxy::new(term, abs_tracker, kbd, event_proxy, sync_active);
                     parser.advance(&mut proxy, passthrough);
+                    let after_alt = term.mode().contains(TermMode::ALT_SCREEN);
+                    if before_alt != after_alt {
+                        graphics.set_alt_screen(after_alt);
+                    }
                     if abs_tracker.saw_reset {
                         abs_tracker.saw_reset = false;
                         blocks.clear();
+                        graphics.clear_all();
                         notif_assembler.clear();
                         if *progress != TerminalProgress::HIDDEN {
                             *progress = TerminalProgress::HIDDEN;
@@ -501,16 +546,61 @@ impl TerminalEngine {
                     if abs_tracker.saw_clear_saved {
                         abs_tracker.saw_clear_saved = false;
                         blocks.prune_before(abs_tracker.abs_line_zero);
+                        graphics.prune_before(abs_tracker.abs_line_zero);
                     }
                     if abs_tracker.saw_clear_all {
                         abs_tracker.saw_clear_all = false;
                         blocks.invalidate_active_prompt_origin();
+                        graphics.clear_viewport(abs_tracker.abs_line_zero, term.screen_lines());
+                    }
+                    if abs_tracker.saw_alt_clear_all {
+                        abs_tracker.saw_alt_clear_all = false;
+                        graphics.clear_viewport(abs_tracker.abs_line_zero, term.screen_lines());
                     }
                 }
                 osc133::OscScanChunk::Csi16tCellSizeQuery => {
                     event_proxy.push_raw_reply(
                         format!("\x1b[6;{};{}t", size.cell_height_px, size.cell_width_px)
                             .into_bytes(),
+                    );
+                }
+                osc133::OscScanChunk::KittyApc(payload) => {
+                    let sync_active = parser.sync_timeout().pending_timeout();
+                    let ctx = build_placement_ctx(term, abs_tracker, size);
+                    let outcome = graphics.handle_kitty_apc(payload, ctx);
+                    apply_graphics_outcome(
+                        outcome,
+                        term,
+                        abs_tracker,
+                        kbd,
+                        event_proxy,
+                        sync_active,
+                    );
+                }
+                osc133::OscScanChunk::SixelDcs { params, body } => {
+                    let sync_active = parser.sync_timeout().pending_timeout();
+                    let ctx = build_placement_ctx(term, abs_tracker, size);
+                    let outcome = graphics.handle_sixel_dcs(params, body, ctx);
+                    apply_graphics_outcome(
+                        outcome,
+                        term,
+                        abs_tracker,
+                        kbd,
+                        event_proxy,
+                        sync_active,
+                    );
+                }
+                osc133::OscScanChunk::ITerm2Osc1337(payload) => {
+                    let sync_active = parser.sync_timeout().pending_timeout();
+                    let ctx = build_placement_ctx(term, abs_tracker, size);
+                    let outcome = graphics.handle_iterm2_osc1337(payload, ctx);
+                    apply_graphics_outcome(
+                        outcome,
+                        term,
+                        abs_tracker,
+                        kbd,
+                        event_proxy,
+                        sync_active,
                     );
                 }
                 osc133::OscScanChunk::Osc(kind, payload) => {
@@ -563,11 +653,16 @@ impl TerminalEngine {
             });
         }
 
-        if !self.blocks.blocks().is_empty() {
+        if !self.blocks.blocks().is_empty() || self.graphics.has_active_placements() {
             let history_size = self.term.grid().history_size();
             if history_size >= self.scrollback_lines {
                 let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
-                self.blocks.prune_evicted(oldest);
+                if !self.blocks.blocks().is_empty() {
+                    self.blocks.prune_evicted(oldest);
+                }
+                if self.graphics.has_active_placements() {
+                    self.graphics.prune_scrollback(oldest);
+                }
             }
         }
 
@@ -621,6 +716,7 @@ impl TerminalEngine {
         let history_size = self.term.grid().history_size();
         let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
         self.blocks.prune_evicted(oldest);
+        self.graphics.prune_scrollback(oldest);
         self.flush_events();
         self.layout_epoch = self.layout_epoch.saturating_add(1);
         self.force_full_damage = true;
@@ -635,6 +731,7 @@ impl TerminalEngine {
         self.osc_scanner.reset();
         self.abs_tracker.on_reset(self.term.screen_lines());
         self.blocks.clear();
+        self.graphics.clear_all();
         self.keyboard_protocol.reset();
         self.notification_assembler.clear();
         self.vi.clear_all();
@@ -739,6 +836,7 @@ impl TerminalEngine {
             return false;
         }
         {
+            let before_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
             let mut proxy = osc133::TermProxy::new(
                 &mut self.term,
                 &mut self.abs_tracker,
@@ -747,18 +845,31 @@ impl TerminalEngine {
                 true,
             );
             self.parser.stop_sync(&mut proxy);
+            let after_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+            if before_alt != after_alt {
+                self.graphics.set_alt_screen(after_alt);
+            }
             if self.abs_tracker.saw_reset {
                 self.abs_tracker.saw_reset = false;
                 self.blocks.clear();
+                self.graphics.clear_all();
                 self.notification_assembler.clear();
             }
             if self.abs_tracker.saw_clear_saved {
                 self.abs_tracker.saw_clear_saved = false;
                 self.blocks.prune_before(self.abs_tracker.abs_line_zero);
+                self.graphics.prune_before(self.abs_tracker.abs_line_zero);
             }
             if self.abs_tracker.saw_clear_all {
                 self.abs_tracker.saw_clear_all = false;
                 self.blocks.invalidate_active_prompt_origin();
+                self.graphics
+                    .clear_viewport(self.abs_tracker.abs_line_zero, self.term.screen_lines());
+            }
+            if self.abs_tracker.saw_alt_clear_all {
+                self.abs_tracker.saw_alt_clear_all = false;
+                self.graphics
+                    .clear_viewport(self.abs_tracker.abs_line_zero, self.term.screen_lines());
             }
         }
         self.flush_events();
@@ -903,6 +1014,7 @@ impl TerminalEngine {
         let had_history = self.history_len() > 0 || self.display_offset() > 0;
         self.term.clear_screen(ClearMode::Saved);
         self.blocks.prune_before(self.abs_tracker.abs_line_zero);
+        self.graphics.prune_before(self.abs_tracker.abs_line_zero);
         self.flush_events();
         if had_history {
             self.layout_epoch = self.layout_epoch.saturating_add(1);
@@ -1186,14 +1298,93 @@ impl TerminalEngine {
         self.clipboard_store.take()
     }
 
-    /// Returns active DEC/xterm/Kitty/sync terminal mode flags.
+    /// Returns active DEC/xterm/Kitty/sync/inline-graphics terminal mode flags.
     pub fn mode_flags(&self) -> TerminalModeFlags {
-        convert::convert_mode_with_protocols(
+        let mut flags = convert::convert_mode_with_protocols(
             *self.term.mode(),
             self.kitty_keyboard_flags(),
             self.modify_other_keys_mode(),
             self.is_sync_update_active(),
-        )
+        );
+        if self.graphics.has_active_placements() {
+            flags.insert(TerminalModeFlags::HAS_INLINE_GRAPHICS);
+        }
+        flags
+    }
+
+    /// Returns `true` when the active screen currently retains one or more inline image placements.
+    #[inline]
+    pub fn has_inline_images(&self) -> bool {
+        self.graphics.has_active_placements()
+    }
+
+    /// Computes all viewport-visible inline image placements (Kitty, Sixel, iTerm2) for the
+    /// current scrollback `display_offset`, sorted by ascending `(z_index, placement_id)`.
+    pub fn visible_placements(&self) -> Vec<VisibleImagePlacement> {
+        if !self.graphics.has_active_placements() {
+            return Vec::new();
+        }
+        let grid = self.term.grid();
+        let history_size = grid.history_size();
+        let display_offset = grid.display_offset().min(history_size);
+        let abs_top_line = self
+            .abs_tracker
+            .abs_line_zero
+            .saturating_sub(display_offset as u64);
+        self.graphics
+            .visible_placements(abs_top_line, grid.screen_lines())
+    }
+
+    /// Returns viewport-visible inline image placements as a shared `Arc` slice (zero allocations
+    /// when empty).
+    pub fn visible_images(&self) -> Arc<[VisibleImagePlacement]> {
+        if !self.graphics.has_active_placements() {
+            return pawsh_core::empty_visible_images();
+        }
+        let grid = self.term.grid();
+        let history_size = grid.history_size();
+        let display_offset = grid.display_offset().min(history_size);
+        let abs_top_line = self
+            .abs_tracker
+            .abs_line_zero
+            .saturating_sub(display_offset as u64);
+        self.graphics
+            .visible_placements_arc(abs_top_line, grid.screen_lines())
+    }
+
+    /// Looks up a decoded inline image stored in this session by its image ID.
+    pub fn inline_image(&self, image_id: u32) -> Option<Arc<InlineImageData>> {
+        self.graphics.get_image(image_id)
+    }
+
+    /// Total decoded RGBA8 bytes currently retained in this session's inline graphics LRU cache.
+    #[inline]
+    pub const fn inline_graphics_bytes(&self) -> usize {
+        self.graphics.used_bytes()
+    }
+
+    /// Configured maximum byte budget for this session's inline graphics LRU cache.
+    #[inline]
+    pub const fn inline_graphics_budget(&self) -> usize {
+        self.graphics.max_bytes()
+    }
+
+    /// Updates this session's inline graphics memory budget (evicting LRU images if needed).
+    pub fn set_inline_graphics_budget(&mut self, max_bytes: usize) {
+        let prev_rev = self.graphics.revision();
+        self.graphics.set_max_bytes(max_bytes);
+        if self.graphics.revision() != prev_rev {
+            self.bump_generation();
+        }
+    }
+
+    /// Clears all stored inline images and placements in this session.
+    pub fn clear_inline_graphics(&mut self) {
+        let prev_rev = self.graphics.revision();
+        self.graphics.clear_all();
+        if self.graphics.revision() != prev_rev {
+            self.bump_generation();
+        }
     }
 
     /// Returns raw `alacritty_terminal::term::TermMode` bits for lock-free atomic mirroring.
@@ -1275,6 +1466,25 @@ impl TerminalEngine {
     #[inline]
     pub(crate) fn bump_generation(&mut self) {
         self.generation = self.generation.saturating_add(1);
+    }
+}
+
+fn build_placement_ctx(
+    term: &Term<EngineEventProxy>,
+    abs_tracker: &osc133::AbsLineTracker,
+    size: TerminalSize,
+) -> graphics::PlacementContext {
+    let grid = term.grid();
+    let cursor = grid.cursor.point;
+    graphics::PlacementContext {
+        cursor_abs_line: abs_tracker.line_to_abs(cursor.line),
+        cursor_col: cursor.column.0,
+        abs_line_zero: abs_tracker.abs_line_zero,
+        screen_cols: grid.columns(),
+        screen_rows: grid.screen_lines(),
+        cell_width_px: size.cell_width_px,
+        cell_height_px: size.cell_height_px,
+        in_alt_screen: term.mode().contains(TermMode::ALT_SCREEN),
     }
 }
 

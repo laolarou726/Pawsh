@@ -230,6 +230,7 @@ pub struct FramePrepStats {
     pub shape_calls: usize,
     pub grapheme_hits: usize,
     pub text_runs: usize,
+    pub inline_images: usize,
 }
 
 /// Fast row slot key checked in O(1) before consulting the content-hash LRU.

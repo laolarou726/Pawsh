@@ -40,7 +40,14 @@ pub const MAX_COMMAND_BLOCKS: usize = 2_000;
 /// Maximum OSC payload size buffered (`8 KiB`) before discarding overflowed sequence.
 const MAX_OSC_PAYLOAD_LEN: usize = 8_192;
 
-/// Maximum OSC numeric prefix digits buffered before `;` (e.g. `777` = 3 bytes).
+/// Maximum graphics wire payload buffered for Kitty APC, Sixel DCS, or iTerm2 OSC 1337 (`24 MiB`,
+/// accommodating base64-encoded payloads up to 16 MiB decoded).
+const MAX_GRAPHICS_WIRE_LEN: usize = 24 * 1024 * 1024;
+
+/// Maximum DCS parameter bytes buffered before `q` for Sixel (`P1;P2;P3`).
+const MAX_DCS_PARAM_LEN: usize = 32;
+
+/// Maximum OSC numeric prefix digits buffered before `;` (e.g. `1337` = 4 bytes).
 const MAX_OSC_CODE_LEN: usize = 8;
 
 /// Maximum Kitty keyboard mode stack depth per screen buffer.
@@ -69,6 +76,9 @@ pub(crate) enum OscScanChunk<'a> {
     Passthrough(&'a [u8]),
     Osc(InterceptedOscKind, &'a [u8]),
     Csi16tCellSizeQuery,
+    KittyApc(&'a [u8]),
+    SixelDcs { params: &'a [u8], body: &'a [u8] },
+    ITerm2Osc1337(&'a [u8]),
 }
 
 /// Parsed semantic OSC event emitted by [`OscScanner`].
@@ -84,9 +94,20 @@ pub(crate) enum ParsedOscEvent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraphicsStringKind {
+    KittyApc,
+    SixelDcs,
+    ITerm2Osc1337,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScannerState {
     Ground,
     SawEsc,
+    /// Saw `\x1b_` (APC introducer); expecting `G` for Kitty graphics.
+    SawApc,
+    /// Saw `\x1bP` (DCS introducer); collecting `[0-9;]*` before `q` for Sixel.
+    CollectingDcsParams,
     /// Matched `len` (`2..=4`) prefix bytes of `\x1b[16t` across a chunk boundary.
     MatchingCsi16t(u8),
     CollectingCode,
@@ -95,19 +116,31 @@ enum ScannerState {
         saw_esc: bool,
         overflowed: bool,
     },
+    CollectingGraphics {
+        kind: GraphicsStringKind,
+        saw_esc: bool,
+        overflowed: bool,
+    },
 }
 
 /// Zero-allocation streaming byte scanner intercepting `OSC 133`, `OSC 7`, `OSC 9`,
-/// `OSC 99`, `OSC 777`, and `CSI 16t` across arbitrary chunk boundaries while forwarding
-/// all other terminal bytes verbatim.
+/// `OSC 99`, `OSC 777`, `OSC 1337;File=...`, `APC G` (Kitty Graphics), `DCS q` (Sixel),
+/// and `CSI 16t` across arbitrary chunk boundaries while forwarding all other terminal
+/// bytes verbatim.
 pub(crate) struct OscScanner {
     finder: memmem::Finder<'static>,
     csi16t_finder: memmem::Finder<'static>,
+    apc_finder: memmem::Finder<'static>,
+    dcs_finder: memmem::Finder<'static>,
     state: ScannerState,
     code_buf: [u8; MAX_OSC_CODE_LEN],
     code_len: usize,
+    dcs_param_buf: [u8; MAX_DCS_PARAM_LEN],
+    dcs_param_len: usize,
     payload_buf: Box<[u8; MAX_OSC_PAYLOAD_LEN]>,
     payload_len: usize,
+    /// Lazily allocated buffer for Kitty/Sixel/iTerm2 payloads (0 bytes when unused).
+    graphics_buf: Vec<u8>,
 }
 
 impl Default for OscScanner {
@@ -121,11 +154,16 @@ impl OscScanner {
         Self {
             finder: memmem::Finder::new(b"\x1b]"),
             csi16t_finder: memmem::Finder::new(CSI_16T),
+            apc_finder: memmem::Finder::new(b"\x1b_"),
+            dcs_finder: memmem::Finder::new(b"\x1bP"),
             state: ScannerState::Ground,
             code_buf: [0u8; MAX_OSC_CODE_LEN],
             code_len: 0,
+            dcs_param_buf: [0u8; MAX_DCS_PARAM_LEN],
+            dcs_param_len: 0,
             payload_buf: Box::new([0u8; MAX_OSC_PAYLOAD_LEN]),
             payload_len: 0,
+            graphics_buf: Vec::new(),
         }
     }
 
@@ -133,11 +171,52 @@ impl OscScanner {
     pub(crate) fn reset(&mut self) {
         self.state = ScannerState::Ground;
         self.code_len = 0;
+        self.dcs_param_len = 0;
         self.payload_len = 0;
+        self.clear_graphics_buf();
+    }
+
+    #[inline]
+    fn clear_graphics_buf(&mut self) {
+        self.graphics_buf.clear();
+        if self.graphics_buf.capacity() > 65_536 {
+            self.graphics_buf.shrink_to(0);
+        }
+    }
+
+    #[inline]
+    fn emit_graphics_chunk<F>(
+        &mut self,
+        kind: GraphicsStringKind,
+        overflowed: bool,
+        on_chunk: &mut F,
+    ) where
+        F: FnMut(OscScanChunk<'_>),
+    {
+        if !overflowed {
+            match kind {
+                GraphicsStringKind::KittyApc => {
+                    on_chunk(OscScanChunk::KittyApc(&self.graphics_buf));
+                }
+                GraphicsStringKind::SixelDcs => {
+                    on_chunk(OscScanChunk::SixelDcs {
+                        params: &self.dcs_param_buf[..self.dcs_param_len],
+                        body: &self.graphics_buf,
+                    });
+                }
+                GraphicsStringKind::ITerm2Osc1337 => {
+                    if self.graphics_buf.starts_with(b"File=") {
+                        on_chunk(OscScanChunk::ITerm2Osc1337(&self.graphics_buf));
+                    }
+                }
+            }
+        }
+        self.dcs_param_len = 0;
+        self.clear_graphics_buf();
     }
 
     /// Feeds `bytes` through the scanner, invoking `on_chunk` in strict byte order for
-    /// non-intercepted slices, intercepted OSC payloads, and `CSI 16t` queries.
+    /// non-intercepted slices, intercepted OSC/APC/DCS payloads, and `CSI 16t` queries.
     #[inline]
     pub(crate) fn scan<F>(&mut self, bytes: &[u8], mut on_chunk: F)
     where
@@ -147,10 +226,12 @@ impl OscScanner {
             return;
         }
 
-        // Ultra-fast common case: in Ground state with no `\x1b]` and no `\x1b[16t`.
+        // Ultra-fast common case: in Ground state with no `\x1b]`, `\x1b[16t`, `\x1b_`, or `\x1bP`.
         if self.state == ScannerState::Ground
             && self.finder.find(bytes).is_none()
             && self.csi16t_finder.find(bytes).is_none()
+            && self.apc_finder.find(bytes).is_none()
+            && self.dcs_finder.find(bytes).is_none()
         {
             let tail_prefix = trailing_csi16t_prefix_len(bytes);
             if tail_prefix == 0 {
@@ -176,6 +257,14 @@ impl OscScanner {
     where
         F: FnMut(OscScanChunk<'_>),
     {
+        #[derive(Clone, Copy)]
+        enum GroundMatch {
+            Osc,
+            Csi16t,
+            Apc,
+            Dcs,
+        }
+
         let mut i = 0usize;
         let len = bytes.len();
 
@@ -183,33 +272,48 @@ impl OscScanner {
             match self.state {
                 ScannerState::Ground => {
                     let rem = &bytes[i..];
-                    let osc_pos = self.finder.find(rem);
-                    let csi16_pos = self.csi16t_finder.find(rem);
+                    let candidates = [
+                        self.finder.find(rem).map(|p| (p, GroundMatch::Osc)),
+                        self.csi16t_finder
+                            .find(rem)
+                            .map(|p| (p, GroundMatch::Csi16t)),
+                        self.apc_finder.find(rem).map(|p| (p, GroundMatch::Apc)),
+                        self.dcs_finder.find(rem).map(|p| (p, GroundMatch::Dcs)),
+                    ];
+                    let earliest = candidates.into_iter().flatten().min_by_key(|(pos, _)| *pos);
 
-                    match (osc_pos, csi16_pos) {
-                        (Some(o), Some(c)) if c < o => {
-                            if c > 0 {
-                                on_chunk(OscScanChunk::Passthrough(&rem[..c]));
+                    match earliest {
+                        Some((pos, GroundMatch::Osc)) => {
+                            if pos > 0 {
+                                on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
                             }
-                            on_chunk(OscScanChunk::Csi16tCellSizeQuery);
-                            i += c + CSI_16T.len();
-                        }
-                        (Some(o), _) => {
-                            if o > 0 {
-                                on_chunk(OscScanChunk::Passthrough(&rem[..o]));
-                            }
-                            i += o + 2;
+                            i += pos + 2;
                             self.code_len = 0;
                             self.state = ScannerState::CollectingCode;
                         }
-                        (None, Some(c)) => {
-                            if c > 0 {
-                                on_chunk(OscScanChunk::Passthrough(&rem[..c]));
+                        Some((pos, GroundMatch::Csi16t)) => {
+                            if pos > 0 {
+                                on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
                             }
                             on_chunk(OscScanChunk::Csi16tCellSizeQuery);
-                            i += c + CSI_16T.len();
+                            i += pos + CSI_16T.len();
                         }
-                        (None, None) => {
+                        Some((pos, GroundMatch::Apc)) => {
+                            if pos > 0 {
+                                on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
+                            }
+                            i += pos + 2;
+                            self.state = ScannerState::SawApc;
+                        }
+                        Some((pos, GroundMatch::Dcs)) => {
+                            if pos > 0 {
+                                on_chunk(OscScanChunk::Passthrough(&rem[..pos]));
+                            }
+                            i += pos + 2;
+                            self.dcs_param_len = 0;
+                            self.state = ScannerState::CollectingDcsParams;
+                        }
+                        None => {
                             let tail_prefix = trailing_csi16t_prefix_len(rem);
                             if tail_prefix == 0 {
                                 on_chunk(OscScanChunk::Passthrough(rem));
@@ -229,17 +333,72 @@ impl OscScanner {
                     }
                 }
                 ScannerState::SawEsc => {
-                    if bytes[i] == b']' {
+                    match bytes[i] {
+                        b']' => {
+                            i += 1;
+                            self.code_len = 0;
+                            self.state = ScannerState::CollectingCode;
+                        }
+                        b'[' => {
+                            i += 1;
+                            self.state = ScannerState::MatchingCsi16t(2);
+                        }
+                        b'_' => {
+                            i += 1;
+                            self.state = ScannerState::SawApc;
+                        }
+                        b'P' => {
+                            i += 1;
+                            self.dcs_param_len = 0;
+                            self.state = ScannerState::CollectingDcsParams;
+                        }
+                        _ => {
+                            on_chunk(OscScanChunk::Passthrough(&[0x1b]));
+                            self.state = ScannerState::Ground;
+                            // Do not consume `bytes[i]`; re-process it in Ground state.
+                        }
+                    }
+                }
+                ScannerState::SawApc => {
+                    if bytes[i] == b'G' {
                         i += 1;
-                        self.code_len = 0;
-                        self.state = ScannerState::CollectingCode;
-                    } else if bytes[i] == b'[' {
-                        i += 1;
-                        self.state = ScannerState::MatchingCsi16t(2);
+                        self.graphics_buf.clear();
+                        self.state = ScannerState::CollectingGraphics {
+                            kind: GraphicsStringKind::KittyApc,
+                            saw_esc: false,
+                            overflowed: false,
+                        };
                     } else {
-                        on_chunk(OscScanChunk::Passthrough(&[0x1b]));
+                        on_chunk(OscScanChunk::Passthrough(b"\x1b_"));
                         self.state = ScannerState::Ground;
-                        // Do not consume `bytes[i]`; re-process it in Ground state.
+                        // Re-process `bytes[i]` in Ground state.
+                    }
+                }
+                ScannerState::CollectingDcsParams => {
+                    let b = bytes[i];
+                    if (b.is_ascii_digit() || b == b';') && self.dcs_param_len < MAX_DCS_PARAM_LEN {
+                        self.dcs_param_buf[self.dcs_param_len] = b;
+                        self.dcs_param_len += 1;
+                        i += 1;
+                    } else if b == b'q' {
+                        i += 1;
+                        self.graphics_buf.clear();
+                        self.state = ScannerState::CollectingGraphics {
+                            kind: GraphicsStringKind::SixelDcs,
+                            saw_esc: false,
+                            overflowed: false,
+                        };
+                    } else {
+                        // Not a Sixel DCS (`DCS [0-9;]* q`): replay buffered `\x1bP<params>`.
+                        let mut replay = [0u8; MAX_DCS_PARAM_LEN + 2];
+                        replay[0] = 0x1b;
+                        replay[1] = b'P';
+                        replay[2..2 + self.dcs_param_len]
+                            .copy_from_slice(&self.dcs_param_buf[..self.dcs_param_len]);
+                        on_chunk(OscScanChunk::Passthrough(&replay[..2 + self.dcs_param_len]));
+                        self.dcs_param_len = 0;
+                        self.state = ScannerState::Ground;
+                        // Re-process `bytes[i]` in Ground state.
                     }
                 }
                 ScannerState::MatchingCsi16t(matched) => {
@@ -267,32 +426,41 @@ impl OscScanner {
                     } else if b == b';' {
                         i += 1;
                         let code = &self.code_buf[..self.code_len];
-                        let intercepted = match code {
-                            b"133" => Some(InterceptedOscKind::Osc133),
-                            b"7" => Some(InterceptedOscKind::Osc7),
-                            b"9" => Some(InterceptedOscKind::Osc9),
-                            b"99" => Some(InterceptedOscKind::Osc99),
-                            b"777" => Some(InterceptedOscKind::Osc777),
-                            _ => None,
-                        };
-                        if let Some(kind) = intercepted {
-                            self.payload_len = 0;
-                            self.state = ScannerState::CollectingPayload {
-                                kind,
+                        if code == b"1337" {
+                            self.graphics_buf.clear();
+                            self.state = ScannerState::CollectingGraphics {
+                                kind: GraphicsStringKind::ITerm2Osc1337,
                                 saw_esc: false,
                                 overflowed: false,
                             };
                         } else {
-                            // Replay normal OSC prefix (e.g. `\x1b]0;`, `\x1b]8;`, `\x1b]52;`) to VTE.
-                            let mut replay = [0u8; MAX_OSC_CODE_LEN + 3];
-                            replay[0] = 0x1b;
-                            replay[1] = b']';
-                            replay[2..2 + self.code_len]
-                                .copy_from_slice(&self.code_buf[..self.code_len]);
-                            replay[2 + self.code_len] = b';';
-                            on_chunk(OscScanChunk::Passthrough(&replay[..3 + self.code_len]));
-                            self.code_len = 0;
-                            self.state = ScannerState::Ground;
+                            let intercepted = match code {
+                                b"133" => Some(InterceptedOscKind::Osc133),
+                                b"7" => Some(InterceptedOscKind::Osc7),
+                                b"9" => Some(InterceptedOscKind::Osc9),
+                                b"99" => Some(InterceptedOscKind::Osc99),
+                                b"777" => Some(InterceptedOscKind::Osc777),
+                                _ => None,
+                            };
+                            if let Some(kind) = intercepted {
+                                self.payload_len = 0;
+                                self.state = ScannerState::CollectingPayload {
+                                    kind,
+                                    saw_esc: false,
+                                    overflowed: false,
+                                };
+                            } else {
+                                // Replay normal OSC prefix (e.g. `\x1b]0;`, `\x1b]8;`, `\x1b]52;`) to VTE.
+                                let mut replay = [0u8; MAX_OSC_CODE_LEN + 3];
+                                replay[0] = 0x1b;
+                                replay[1] = b']';
+                                replay[2..2 + self.code_len]
+                                    .copy_from_slice(&self.code_buf[..self.code_len]);
+                                replay[2 + self.code_len] = b';';
+                                on_chunk(OscScanChunk::Passthrough(&replay[..3 + self.code_len]));
+                                self.code_len = 0;
+                                self.state = ScannerState::Ground;
+                            }
                         }
                     } else {
                         // Not a semicolon-delimited intercepted OSC: replay buffered `\x1b]<code>`.
@@ -385,6 +553,108 @@ impl OscScanner {
                             }
                             i = len;
                             self.state = ScannerState::CollectingPayload {
+                                kind,
+                                saw_esc: false,
+                                overflowed,
+                            };
+                        }
+                    }
+                }
+                ScannerState::CollectingGraphics {
+                    kind,
+                    mut saw_esc,
+                    mut overflowed,
+                } => {
+                    if saw_esc {
+                        let b = bytes[i];
+                        if b == b'\\' {
+                            i += 1;
+                            self.emit_graphics_chunk(kind, overflowed, on_chunk);
+                            self.state = ScannerState::Ground;
+                        } else if b == 0x1b {
+                            i += 1;
+                            self.state = ScannerState::CollectingGraphics {
+                                kind,
+                                saw_esc: true,
+                                overflowed,
+                            };
+                        } else {
+                            // Interrupted control string: abort cleanly and inspect new ESC sequence.
+                            self.dcs_param_len = 0;
+                            self.clear_graphics_buf();
+                            self.state = ScannerState::SawEsc;
+                        }
+                    } else {
+                        let rem = &bytes[i..];
+                        // Locate earliest terminator/abort byte: ESC (0x1b), CAN (0x18), SUB (0x1a),
+                        // plus BEL (0x07) for iTerm2 OSC 1337 or 8-bit ST (0x9c) for APC/DCS.
+                        let found = match kind {
+                            GraphicsStringKind::ITerm2Osc1337 => {
+                                let p1 = memchr::memchr3(0x07, 0x1b, 0x18, rem);
+                                let p2 = memchr::memchr(0x1a, rem);
+                                match (p1, p2) {
+                                    (Some(a), Some(b)) => Some(a.min(b)),
+                                    (a, b) => a.or(b),
+                                }
+                            }
+                            GraphicsStringKind::KittyApc | GraphicsStringKind::SixelDcs => {
+                                let p1 = memchr::memchr3(0x1b, 0x9c, 0x18, rem);
+                                let p2 = memchr::memchr(0x1a, rem);
+                                match (p1, p2) {
+                                    (Some(a), Some(b)) => Some(a.min(b)),
+                                    (a, b) => a.or(b),
+                                }
+                            }
+                        };
+
+                        let append_slice = |buf: &mut Vec<u8>, ovf: &mut bool, slice: &[u8]| {
+                            if *ovf || slice.is_empty() {
+                                return;
+                            }
+                            if buf.len().saturating_add(slice.len()) <= MAX_GRAPHICS_WIRE_LEN {
+                                buf.extend_from_slice(slice);
+                                if kind == GraphicsStringKind::ITerm2Osc1337
+                                    && buf.len() >= 5
+                                    && !buf.starts_with(b"File=")
+                                {
+                                    // Non-File OSC 1337 subcommand: stop buffering immediately.
+                                    *ovf = true;
+                                    buf.clear();
+                                }
+                            } else {
+                                *ovf = true;
+                                buf.clear();
+                            }
+                        };
+
+                        if let Some(rel) = found {
+                            append_slice(&mut self.graphics_buf, &mut overflowed, &rem[..rel]);
+                            let term_byte = rem[rel];
+                            i += rel + 1;
+                            match term_byte {
+                                0x1b => {
+                                    saw_esc = true;
+                                    self.state = ScannerState::CollectingGraphics {
+                                        kind,
+                                        saw_esc,
+                                        overflowed,
+                                    };
+                                }
+                                0x07 | 0x9c => {
+                                    self.emit_graphics_chunk(kind, overflowed, on_chunk);
+                                    self.state = ScannerState::Ground;
+                                }
+                                // CAN (0x18) / SUB (0x1a) aborts the control string cleanly.
+                                _ => {
+                                    self.dcs_param_len = 0;
+                                    self.clear_graphics_buf();
+                                    self.state = ScannerState::Ground;
+                                }
+                            }
+                        } else {
+                            append_slice(&mut self.graphics_buf, &mut overflowed, rem);
+                            i = len;
+                            self.state = ScannerState::CollectingGraphics {
                                 kind,
                                 saw_esc: false,
                                 overflowed,
@@ -965,6 +1235,8 @@ pub(crate) struct AbsLineTracker {
     pub(crate) saw_clear_saved: bool,
     /// Set when `clear_screen(ClearMode::All)` was triggered on primary screen (e.g. `Ctrl+L`).
     pub(crate) saw_clear_all: bool,
+    /// Set when `clear_screen(ClearMode::All)` was triggered on the alternate screen.
+    pub(crate) saw_alt_clear_all: bool,
 }
 
 impl AbsLineTracker {
@@ -976,6 +1248,7 @@ impl AbsLineTracker {
             saw_reset: false,
             saw_clear_saved: false,
             saw_clear_all: false,
+            saw_alt_clear_all: false,
         }
     }
 
@@ -1000,6 +1273,7 @@ impl AbsLineTracker {
         self.saw_reset = false;
         self.saw_clear_saved = false;
         self.saw_clear_all = false;
+        self.saw_alt_clear_all = false;
     }
 
     /// Converts a grid `Line` (`-history_size .. screen_lines`) into its monotonic `abs_line`.
@@ -1340,6 +1614,10 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 self.term.clear_screen(mode);
                 self.record_primary_scroll_up(positions);
                 self.tracker.saw_clear_all = true;
+            }
+            ClearMode::All => {
+                self.term.clear_screen(mode);
+                self.tracker.saw_alt_clear_all = true;
             }
             ClearMode::Saved => {
                 self.term.clear_screen(mode);

@@ -5,6 +5,7 @@
 pub mod canvas;
 pub mod effects;
 pub mod font_plan;
+pub mod graphics;
 pub mod hyperlinks;
 pub mod input;
 pub mod modes;
@@ -355,8 +356,9 @@ pub struct TerminalPaneView {
     font_key: Option<FontConfigKey>,
     font_bundle: Option<Arc<ResolvedFontBundle>>,
 
-    // Per-pane two-tier render cache, viewport bounds & cursor anchor geometry
+    // Per-pane two-tier render cache, GPU inline graphics texture cache, viewport bounds & cursor anchor geometry
     cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
+    graphics_cache: Rc<RefCell<graphics::InlineGraphicsTextureCache>>,
     bounds_cell: Rc<Cell<Bounds<Pixels>>>,
     cursor_rect_cell: Rc<Cell<Bounds<Pixels>>>,
     highlighter: Option<Arc<dyn RowHighlighter>>,
@@ -468,6 +470,7 @@ impl TerminalPaneView {
             font_key: None,
             font_bundle: None,
             cache: Rc::new(RefCell::new(TerminalCanvasCache::new())),
+            graphics_cache: Rc::new(RefCell::new(graphics::InlineGraphicsTextureCache::default())),
             bounds_cell: Rc::new(Cell::new(Bounds::default())),
             cursor_rect_cell: Rc::new(Cell::new(Bounds::default())),
             highlighter: None,
@@ -893,6 +896,7 @@ impl TerminalPaneView {
         self.vi_search_status = None;
         self.hint_session = None;
         self.cache.borrow_mut().clear();
+        self.graphics_cache.borrow_mut().clear();
         self.sync_worker_protocol_metrics();
 
         let task = cx.spawn(async move |this, cx| {
@@ -4349,6 +4353,19 @@ impl Render for TerminalPaneView {
             Vec::new()
         };
 
+        let visible_images = if self
+            .snapshot
+            .mode
+            .contains(TerminalModeFlags::HAS_INLINE_GRAPHICS)
+        {
+            self.worker.as_ref().map_or_else(
+                pawsh_core::empty_visible_images,
+                SessionWorkerHandle::latest_visible_images,
+            )
+        } else {
+            pawsh_core::empty_visible_images()
+        };
+
         let canvas = TerminalCanvas::new(
             ElementId::from(("terminal-canvas", self.pane_id.as_u64())),
             Arc::clone(&self.snapshot),
@@ -4374,6 +4391,8 @@ impl Render for TerminalPaneView {
         .skip_base_bg(has_wallpaper)
         .shader(active_shader)
         .cursor_trail(cursor_trail_samples)
+        .visible_images(visible_images)
+        .graphics_cache(Rc::clone(&self.graphics_cache))
         .scrollbar_right_inset(scrollbar_right_inset)
         .scrollbar_opacity(scrollbar_alpha)
         .scrollbar_width(scrollbar_width)

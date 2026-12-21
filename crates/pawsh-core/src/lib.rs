@@ -11,6 +11,7 @@ pub use tracing as __tracing;
 
 pub mod color;
 pub mod environment;
+pub mod graphics;
 pub mod highlight;
 pub mod i18n;
 pub mod id;
@@ -27,6 +28,12 @@ pub use color::{
     relative_luminance, resolve_xterm_256, rgb_to_hsl, wcag_contrast_level,
 };
 pub use environment::{EnvironmentVisualStyle, SessionWatermark};
+pub use graphics::{
+    DEFAULT_GRAPHICS_MEMORY_BUDGET, ImagePlacement, ImageSourceRect, InlineImageData,
+    InlineImageFormat, MAX_GRAPHICS_PAYLOAD_BYTES, MAX_INLINE_IMAGE_BYTES,
+    MAX_INLINE_IMAGE_DIMENSION, MAX_INLINE_PLACEMENTS, VisibleImageClip, VisibleImagePlacement,
+    empty_visible_images, validate_image_dimensions,
+};
 pub use highlight::{HighlightSpan, HighlightStyle, RowHighlighter};
 pub use i18n::{
     CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, I18nError, I18nRegistry, I18nSnapshot, Locale,

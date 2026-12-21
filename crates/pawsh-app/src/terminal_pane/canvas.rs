@@ -17,6 +17,10 @@ use crate::terminal_pane::effects::{
 use crate::terminal_pane::font_plan::{
     ASCII_ATLAS_END, ASCII_ATLAS_START, AsciiGlyphEntry, ResolvedFontBundle,
 };
+use crate::terminal_pane::graphics::{
+    ImageRectF32, InlineGraphicsTextureCache, PreparedInlineImage, paint_inline_images,
+    prepare_inline_images,
+};
 use crate::terminal_pane::prep::{
     CachedRowVisual, DecorationKind, FramePrepStats, RowTextShaper, SegmentStride,
     TerminalCanvasCache,
@@ -30,7 +34,7 @@ use gpui::{
 };
 use pawsh_core::{
     CellFlags, CursorShape, RowHighlighter, SearchMatchSnapshot, TerminalRow, TerminalSize,
-    TerminalSnapshot,
+    TerminalSnapshot, VisibleImagePlacement, empty_visible_images,
 };
 use pawsh_ui::ResolvedTheme;
 use std::cell::{Cell, RefCell};
@@ -121,6 +125,8 @@ pub struct TerminalCanvas {
     skip_base_bg: bool,
     shader: Option<ShaderEffectsSpec>,
     cursor_trail: Vec<CursorTrailSample>,
+    visible_images: Arc<[VisibleImagePlacement]>,
+    graphics_cache: Option<Rc<RefCell<InlineGraphicsTextureCache>>>,
     on_selection_end: Option<SelectionEndCallback>,
 }
 
@@ -169,6 +175,8 @@ impl TerminalCanvas {
             skip_base_bg: false,
             shader: None,
             cursor_trail: Vec::new(),
+            visible_images: empty_visible_images(),
+            graphics_cache: None,
             on_selection_end: None,
         }
     }
@@ -289,6 +297,18 @@ impl TerminalCanvas {
         self
     }
 
+    /// Attaches viewport-visible inline image placements (Kitty, Sixel, iTerm2) for compositing.
+    pub fn visible_images(mut self, images: Arc<[VisibleImagePlacement]>) -> Self {
+        self.visible_images = images;
+        self
+    }
+
+    /// Attaches the pane's bounded LRU GPU [`RenderImage`] texture cache for inline graphics.
+    pub fn graphics_cache(mut self, cache: Rc<RefCell<InlineGraphicsTextureCache>>) -> Self {
+        self.graphics_cache = Some(cache);
+        self
+    }
+
     pub fn on_selection_end(mut self, callback: Option<SelectionEndCallback>) -> Self {
         self.on_selection_end = callback;
         self
@@ -307,6 +327,7 @@ pub struct TerminalCanvasPrepaint {
     grid_top: f32,
     effective_grid_top: f32,
     overscan_top_visual: Option<Arc<CachedRowVisual<ShapedLine>>>,
+    inline_images: Vec<PreparedInlineImage>,
     watermark: Option<WatermarkPaint>,
     cursor_quad: Option<PaintQuad>,
     cursor_glyph: Option<CursorGlyphPaint>,
@@ -388,7 +409,7 @@ impl Element for TerminalCanvas {
 
         let allow_tier1 = self.font_bundle.ascii_atlas_ready && !self.font_bundle.ligatures_enabled;
 
-        let (prep_stats, overscan_top_visual) = {
+        let (mut prep_stats, overscan_top_visual) = {
             let mut shaper = GpuiWindowShaper {
                 window,
                 font_size: px(metrics.font_size),
@@ -424,6 +445,29 @@ impl Element for TerminalCanvas {
                 None
             };
             (stats, overscan_visual)
+        };
+
+        // Fast-path inline graphics prep (0 ns / 0 allocs when no inline images are visible).
+        let inline_images = if !self.visible_images.is_empty()
+            && let Some(gcache) = &self.graphics_cache
+        {
+            let grid_w = (bounds_w - padding * 2.0 - self.content_right_inset).max(0.0);
+            let grid_h = (bounds_h - padding * 2.0).max(0.0);
+            let viewport_clip = ImageRectF32::new(grid_left, grid_top, grid_w, grid_h);
+            let mut cache_guard = gcache.borrow_mut();
+            let list = prepare_inline_images(
+                &self.visible_images,
+                &mut cache_guard,
+                grid_left,
+                effective_grid_top,
+                viewport_clip,
+                metrics.cell_width,
+                metrics.line_height,
+            );
+            prep_stats.inline_images = list.len();
+            list
+        } else {
+            Vec::new()
         };
 
         // Record exact window-space cursor anchor bounds (independent of blink alpha so
@@ -543,6 +587,7 @@ impl Element for TerminalCanvas {
             grid_top,
             effective_grid_top,
             overscan_top_visual,
+            inline_images,
             watermark,
             cursor_quad,
             cursor_glyph,
@@ -581,6 +626,15 @@ impl Element for TerminalCanvas {
         let cache = self.cache.borrow();
         let rows = cache.prepared_rows();
         let overscan_visual = prepaint.overscan_top_visual.as_deref();
+
+        // Release any GPU sprite-atlas tiles evicted from the inline graphics LRU cache.
+        if let Some(gcache) = &self.graphics_cache
+            && gcache.borrow().has_evicted()
+        {
+            for evicted in gcache.borrow_mut().drain_evicted() {
+                let _ = window.drop_image(evicted);
+            }
+        }
         let scroll_mask = (self.scroll_offset_y > 0.001).then(|| ContentMask {
             bounds: Bounds::new(
                 point(bounds.origin.x, px(grid_top)),
@@ -653,6 +707,11 @@ impl Element for TerminalCanvas {
                     );
                 }
 
+                // 1.75) Inline terminal graphics behind text (`z_index < 0`; 0 ns when empty)
+                if !prepaint.inline_images.is_empty() {
+                    paint_inline_images(&prepaint.inline_images, true, window);
+                }
+
                 // 2) Glyphs + decorations (Tier 1 direct glyph painting & Tier 2 shaped segments)
                 if let Some(over) = overscan_visual {
                     paint_row_foreground(
@@ -710,6 +769,11 @@ impl Element for TerminalCanvas {
                             wavy: false,
                         },
                     );
+                }
+
+                // 2.75) Inline terminal graphics above cells (`z_index >= 0`; 0 ns when empty)
+                if !prepaint.inline_images.is_empty() {
+                    paint_inline_images(&prepaint.inline_images, false, window);
                 }
 
                 // 2.9) Optional decaying cursor trail layer (strictly behind live cursor; 0 ns when empty)

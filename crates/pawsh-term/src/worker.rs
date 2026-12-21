@@ -15,7 +15,7 @@ use pawsh_core::{
     SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionScrollMetrics,
     SessionTransport, TerminalInputEvent, TerminalModeFlags, TerminalProgress,
     TerminalProtocolEvent, TerminalSize, TerminalSnapshot, ThemePalette, TransportControl,
-    TransportError,
+    TransportError, VisibleImagePlacement, empty_visible_images,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -71,6 +71,8 @@ struct WorkerShared {
     session_id: SessionId,
     engine: Mutex<TerminalEngine>,
     latest_snapshot: ArcSwap<TerminalSnapshot>,
+    latest_visible_images: ArcSwap<Arc<[VisibleImagePlacement]>>,
+    images_populated: AtomicBool,
     latest_prompt: ArcSwap<Option<PromptSnapshot>>,
     prompt_populated: AtomicBool,
     mode_flags: AtomicU32,
@@ -112,6 +114,20 @@ impl WorkerShared {
             .store(engine.packed_protocol_state(), Ordering::Release);
         self.progress_packed
             .store(engine.progress().to_packed_u16(), Ordering::Release);
+    }
+
+    #[inline]
+    fn sync_visible_images(&self, engine: &TerminalEngine) {
+        if !engine.has_inline_images() {
+            if self.images_populated.swap(false, Ordering::AcqRel) {
+                self.latest_visible_images
+                    .store(Arc::new(empty_visible_images()));
+            }
+            return;
+        }
+        let next = engine.visible_images();
+        self.latest_visible_images.store(Arc::new(next));
+        self.images_populated.store(true, Ordering::Release);
     }
 
     #[inline]
@@ -209,6 +225,8 @@ impl SessionWorkerHandle {
             session_id,
             engine: Mutex::new(engine),
             latest_snapshot: ArcSwap::new(initial_snap),
+            latest_visible_images: ArcSwap::from_pointee(empty_visible_images()),
+            images_populated: AtomicBool::new(false),
             latest_prompt: ArcSwap::from_pointee(initial_prompt),
             prompt_populated: AtomicBool::new(initial_prompt_populated),
             mode_flags: AtomicU32::new(initial_mode_bits),
@@ -375,6 +393,20 @@ impl SessionWorkerHandle {
     #[inline]
     pub fn latest_snapshot(&self) -> Arc<TerminalSnapshot> {
         self.shared.latest_snapshot.load_full()
+    }
+
+    /// Lock-free read of viewport-visible inline image placements (zero allocations when empty).
+    #[inline]
+    pub fn latest_visible_images(&self) -> Arc<[VisibleImagePlacement]> {
+        if !self.shared.images_populated.load(Ordering::Acquire) {
+            return empty_visible_images();
+        }
+        Arc::clone(&self.shared.latest_visible_images.load())
+    }
+
+    /// Updates this session's bounded inline graphics memory budget in bytes.
+    pub fn set_inline_graphics_budget(&self, max_bytes: usize) {
+        self.with_engine(|engine| engine.set_inline_graphics_budget(max_bytes));
     }
 
     /// Lock-free read of the mirrored DEC/xterm terminal mode flags (`AtomicU32`).
@@ -564,6 +596,7 @@ impl SessionWorkerHandle {
             None
         } else {
             self.shared.sync_prompt_if_subscribed(&engine);
+            self.shared.sync_visible_images(&engine);
             Some(engine.sync_snapshot())
         };
         drop(engine);
@@ -1231,6 +1264,7 @@ fn flush_and_publish_engine_state(
             None
         } else {
             shared.sync_prompt_if_subscribed(&eng);
+            shared.sync_visible_images(&eng);
             Some(eng.sync_snapshot())
         };
         shared.sync_mode_atomics(&eng);
@@ -2140,6 +2174,104 @@ mod tests {
             tokio::select! {
                 () = &mut deadline_s => panic!("timed out waiting for DEC 2026 timeout flush"),
                 () = tokio::time::sleep(Duration::from_millis(15)) => {}
+            }
+        }
+
+        worker.close();
+    }
+
+    #[tokio::test]
+    async fn worker_publishes_lock_free_inline_images_and_kitty_query_reply() {
+        let session_id = SessionId::new();
+        let mock = MockTransportHandle::new(session_id);
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let active_hooks = Arc::new(AtomicU64::new(0));
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            session_id,
+            mock.transport,
+            WorkerConfig::default(),
+            active_hooks,
+            Arc::new(|| {}),
+            event_tx,
+        );
+
+        // Zero-allocation empty fast path initially.
+        assert_eq!(worker.latest_visible_images().len(), 0);
+        assert!(
+            !worker
+                .mode_flags()
+                .contains(TerminalModeFlags::HAS_INLINE_GRAPHICS)
+        );
+
+        // 1) Kitty query (`a=q`) writes `\x1b_Gi=9;OK\x1b\\` back to transport.
+        mock.out_tx
+            .send(Bytes::from_static(
+                b"\x1b_Ga=q,i=9,s=1,v=1,f=32;//8A/w==\x1b\\",
+            ))
+            .await
+            .unwrap();
+        let deadline_q = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline_q);
+        loop {
+            if mock
+                .writes
+                .lock()
+                .iter()
+                .any(|w| w.as_slice() == b"\x1b_Gi=9;OK\x1b\\")
+            {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline_q => panic!("timed out waiting for Kitty OK write"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+
+        // 2) Kitty `a=T` publishes lock-free visible placement + HAS_INLINE_GRAPHICS flag.
+        mock.out_tx
+            .send(Bytes::from_static(
+                b"\x1b_Ga=T,i=12,f=32,s=1,v=1,c=4,r=2,q=1;//8A/w==\x1b\\",
+            ))
+            .await
+            .unwrap();
+        let deadline_img = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline_img);
+        loop {
+            let imgs = worker.latest_visible_images();
+            if imgs.len() == 1 && imgs[0].image_id == 12 {
+                assert_eq!((imgs[0].cols, imgs[0].rows), (4, 2));
+                assert!(
+                    worker
+                        .mode_flags()
+                        .contains(TerminalModeFlags::HAS_INLINE_GRAPHICS)
+                );
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline_img => panic!("timed out waiting for visible inline image"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+
+        // 3) Kitty delete all (`a=d,d=A`) clears lock-free visible images back to empty.
+        mock.out_tx
+            .send(Bytes::from_static(b"\x1b_Ga=d,d=A\x1b\\"))
+            .await
+            .unwrap();
+        let deadline_clr = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline_clr);
+        loop {
+            if worker.latest_visible_images().is_empty()
+                && !worker
+                    .mode_flags()
+                    .contains(TerminalModeFlags::HAS_INLINE_GRAPHICS)
+            {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline_clr => panic!("timed out waiting for inline image clear"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
             }
         }
 
