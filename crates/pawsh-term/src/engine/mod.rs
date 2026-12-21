@@ -346,11 +346,14 @@ pub struct TerminalEngine {
     pub(crate) vi: vi_mode::ViController,
     pub(crate) observers: Arc<ObserverHub>,
     pub(crate) generation: u64,
+    /// Monotonically bumped ONLY on grid content/layout mutations (NOT scroll/focus/selection),
+    /// keeping `cached_minimap` hits O(1) while scrolling or dragging the minimap thumb.
+    pub(crate) content_generation: u64,
     /// Monotonically bumped on reflow/reset/clear-scrollback/capacity changes to invalidate
     /// cached historical search pages cleanly without affecting normal output bursts.
     pub(crate) layout_epoch: u64,
-    /// Lazily populated minimap cache keyed by `(generation, max_buckets)` — `None` unless queried.
-    pub(crate) cached_minimap: Option<(u64, usize, Arc<MinimapSnapshot>)>,
+    /// Lazily populated minimap cache keyed by `(content_generation, max_buckets, highlight_rev)` — `None` unless queried.
+    pub(crate) cached_minimap: Option<(u64, usize, u64, Arc<MinimapSnapshot>)>,
 
     // OSC 133 semantic command block + OSC 7 CWD tracking
     osc_scanner: osc133::OscScanner,
@@ -416,6 +419,7 @@ impl TerminalEngine {
             vi: vi_mode::ViController::default(),
             observers,
             generation: 0,
+            content_generation: 0,
             layout_epoch: 0,
             cached_minimap: None,
             osc_scanner: osc133::OscScanner::new(),
@@ -668,7 +672,7 @@ impl TerminalEngine {
 
         self.flush_events();
         if !self.is_sync_update_active() {
-            self.grid_mutated_since_snapshot = true;
+            self.mark_grid_mutated();
             self.bump_generation();
         }
     }
@@ -693,7 +697,7 @@ impl TerminalEngine {
             self.flush_events();
             self.layout_epoch = self.layout_epoch.saturating_add(1);
             self.force_full_damage = true;
-            self.grid_mutated_since_snapshot = true;
+            self.mark_grid_mutated();
             self.bump_generation();
         } else if px_changed {
             self.bump_generation();
@@ -720,7 +724,7 @@ impl TerminalEngine {
         self.flush_events();
         self.layout_epoch = self.layout_epoch.saturating_add(1);
         self.force_full_damage = true;
-        self.grid_mutated_since_snapshot = true;
+        self.mark_grid_mutated();
         self.bump_generation();
     }
 
@@ -745,7 +749,7 @@ impl TerminalEngine {
         self.flush_events();
         self.layout_epoch = self.layout_epoch.saturating_add(1);
         self.force_full_damage = true;
-        self.grid_mutated_since_snapshot = true;
+        self.mark_grid_mutated();
         self.bump_generation();
     }
 
@@ -873,7 +877,7 @@ impl TerminalEngine {
             }
         }
         self.flush_events();
-        self.grid_mutated_since_snapshot = true;
+        self.mark_grid_mutated();
         self.bump_generation();
         true
     }
@@ -1019,7 +1023,7 @@ impl TerminalEngine {
         if had_history {
             self.layout_epoch = self.layout_epoch.saturating_add(1);
             self.force_full_damage = true;
-            self.grid_mutated_since_snapshot = true;
+            self.mark_grid_mutated();
             self.bump_generation();
         }
     }
@@ -1054,7 +1058,7 @@ impl TerminalEngine {
     pub fn toggle_block_collapsed(&mut self, id: CommandBlockId) -> bool {
         if self.blocks.toggle_collapsed(id) {
             self.force_full_damage = true;
-            self.grid_mutated_since_snapshot = true;
+            self.mark_grid_mutated();
             self.bump_generation();
             true
         } else {
@@ -1066,7 +1070,7 @@ impl TerminalEngine {
     pub fn set_block_collapsed(&mut self, id: CommandBlockId, collapsed: bool) -> bool {
         if self.blocks.set_collapsed(id, collapsed) {
             self.force_full_damage = true;
-            self.grid_mutated_since_snapshot = true;
+            self.mark_grid_mutated();
             self.bump_generation();
             true
         } else {
@@ -1461,6 +1465,12 @@ impl TerminalEngine {
             self.clipboard_loads
                 .push(ClipboardLoadRequest::new(id, target, formatter));
         }
+    }
+
+    #[inline]
+    pub(crate) fn mark_grid_mutated(&mut self) {
+        self.grid_mutated_since_snapshot = true;
+        self.content_generation = self.content_generation.saturating_add(1);
     }
 
     #[inline]

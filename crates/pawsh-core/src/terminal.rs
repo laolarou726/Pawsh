@@ -1168,13 +1168,91 @@ impl SearchMatchSnapshot {
     }
 }
 
-/// Strided terminal line summary bucket for GPU minimap rendering.
+/// Maximum number of per-row horizontal colored runs stored inside a [`MinimapBucket`].
+pub const MAX_MINIMAP_RUNS: usize = 12;
+
+/// [`MinimapRun::flags`] bit: run represents bold foreground text.
+pub const MINIMAP_RUN_BOLD: u8 = 1 << 0;
+/// [`MinimapRun::flags`] bit: run represents dim/faint foreground text.
+pub const MINIMAP_RUN_DIM: u8 = 1 << 1;
+/// [`MinimapRun::flags`] bit: run represents a background-only highlight (no visible glyph).
+pub const MINIMAP_RUN_BG_ONLY: u8 = 1 << 2;
+
+/// Compact 8-byte horizontal color segment inside a [`MinimapBucket`] (`[start_bin, end_bin)` in `0..=64`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(C)]
+pub struct MinimapRun {
+    pub start_bin: u8,
+    pub end_bin: u8,
+    pub flags: u8,
+    _pad: u8,
+    pub color: PackedColor,
+}
+
+const _: () = assert!(size_of::<MinimapRun>() == 8);
+
+impl MinimapRun {
+    #[inline]
+    pub const fn new(start_bin: u8, end_bin: u8, color: PackedColor, flags: u8) -> Self {
+        Self {
+            start_bin,
+            end_bin,
+            flags,
+            _pad: 0,
+            color,
+        }
+    }
+
+    #[inline]
+    pub const fn is_bold(self) -> bool {
+        (self.flags & MINIMAP_RUN_BOLD) != 0
+    }
+
+    #[inline]
+    pub const fn is_dim(self) -> bool {
+        (self.flags & MINIMAP_RUN_DIM) != 0
+    }
+
+    #[inline]
+    pub const fn is_bg_only(self) -> bool {
+        (self.flags & MINIMAP_RUN_BG_ONLY) != 0
+    }
+
+    #[inline]
+    pub const fn bin_len(self) -> u8 {
+        self.end_bin.saturating_sub(self.start_bin)
+    }
+}
+
+/// Strided terminal line summary bucket for GPU minimap rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MinimapBucket {
     pub abs_line: u64,
     pub occupancy_mask: u64,
     pub dominant_color: Option<RgbColor>,
     pub has_content: bool,
+    pub run_count: u8,
+    pub runs: [MinimapRun; MAX_MINIMAP_RUNS],
+}
+
+impl Default for MinimapBucket {
+    fn default() -> Self {
+        Self {
+            abs_line: 0,
+            occupancy_mask: 0,
+            dominant_color: None,
+            has_content: false,
+            run_count: 0,
+            runs: [MinimapRun::default(); MAX_MINIMAP_RUNS],
+        }
+    }
+}
+
+impl MinimapBucket {
+    #[inline]
+    pub fn runs(&self) -> &[MinimapRun] {
+        &self.runs[..(self.run_count as usize).min(MAX_MINIMAP_RUNS)]
+    }
 }
 
 /// Immutable strided minimap snapshot cached per `(generation, max_buckets)`.
@@ -1370,5 +1448,37 @@ mod tests {
         assert_eq!(req.id, 7);
         assert_eq!(req.target, ClipboardTarget::Clipboard);
         assert_eq!(req.format_response("YWJj"), b"\x1b]52;c;YWJj\x07");
+    }
+
+    #[test]
+    fn minimap_run_layout_flags_and_bucket_slice() {
+        assert_eq!(size_of::<MinimapRun>(), 8);
+
+        let r = MinimapRun::new(
+            4,
+            18,
+            PackedColor::indexed(2),
+            MINIMAP_RUN_BOLD | MINIMAP_RUN_DIM,
+        );
+        assert!(r.is_bold());
+        assert!(r.is_dim());
+        assert!(!r.is_bg_only());
+        assert_eq!(r.bin_len(), 14);
+
+        let bg = MinimapRun::new(0, 6, PackedColor::rgb(RgbColor::new(10, 20, 30)), MINIMAP_RUN_BG_ONLY);
+        assert!(!bg.is_bold());
+        assert!(!bg.is_dim());
+        assert!(bg.is_bg_only());
+
+        let mut bucket = MinimapBucket::default();
+        assert_eq!(bucket.runs(), []);
+        bucket.runs[0] = r;
+        bucket.runs[1] = bg;
+        bucket.run_count = 2;
+        assert_eq!(bucket.runs(), &[r, bg]);
+
+        // Clamps safely if run_count ever exceeds MAX_MINIMAP_RUNS.
+        bucket.run_count = u8::MAX;
+        assert_eq!(bucket.runs().len(), MAX_MINIMAP_RUNS);
     }
 }

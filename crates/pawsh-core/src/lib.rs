@@ -64,7 +64,8 @@ pub use session::{
 pub use terminal::{
     CellExtra, CellFlags, ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId,
     CommandBlockState, CommandBlockVisualSpan, CompactCell, CursorBlinkStyle, CursorShape,
-    CursorState, HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, MinimapBucket,
+    CursorState, HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, MAX_MINIMAP_RUNS,
+    MINIMAP_RUN_BG_ONLY, MINIMAP_RUN_BOLD, MINIMAP_RUN_DIM, MinimapBucket, MinimapRun,
     MinimapSnapshot, Modifiers, ModifyOtherKeysMode, MouseButton, MouseEventKind,
     NotificationProtocol, Osc133Marker, PackedColor, RowFlags, ScrollbarMode, SearchMatch,
     SearchMatchSnapshot, SearchQuery, SelectionPoint, SessionScrollMetrics, TerminalCell,

@@ -11,7 +11,7 @@ use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
     ClipboardLoadRequest, CommandBlock, CommandBlockId, ConnectionState, KeyCode,
-    KittyKeyboardFlags, MinimapSnapshot, Modifiers, ModifyOtherKeysMode, RgbColor,
+    KittyKeyboardFlags, MinimapSnapshot, Modifiers, ModifyOtherKeysMode, RgbColor, RowHighlighter,
     SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionScrollMetrics,
     SessionTransport, TerminalInputEvent, TerminalModeFlags, TerminalProgress,
     TerminalProtocolEvent, TerminalSize, TerminalSnapshot, ThemePalette, TransportControl,
@@ -736,6 +736,16 @@ impl SessionWorkerHandle {
     /// Does not trigger snapshot republication when the engine state is unchanged.
     pub fn sample_minimap(&self, max_buckets: usize) -> Arc<MinimapSnapshot> {
         self.with_engine(|engine| engine.sample_minimap(max_buckets))
+    }
+
+    /// Returns a cached strided [`MinimapSnapshot`] incorporating an optional active
+    /// [`RowHighlighter`]. Does not trigger snapshot republication when unchanged.
+    pub fn sample_minimap_with_highlighter(
+        &self,
+        max_buckets: usize,
+        highlighter: Option<&dyn RowHighlighter>,
+    ) -> Arc<MinimapSnapshot> {
+        self.with_engine(|engine| engine.sample_minimap_with_highlighter(max_buckets, highlighter))
     }
 
     /// Executes a high-performance console search against this session's scrollback & live grid
