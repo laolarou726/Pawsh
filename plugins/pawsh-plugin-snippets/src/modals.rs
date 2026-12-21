@@ -19,7 +19,7 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, ControlSize, Divider, EmptyState, ListRow,
     Modal, SearchInput, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    TextInput, ToggleRow, Tone,
+    SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -196,8 +196,23 @@ pub fn render_quick_run_modal(
         }
     }
 
+    let vw = f32::from(view.viewport_size.width);
+    let vh = f32::from(view.viewport_size.height);
+    let modal_w = if vw > 1.0 {
+        (vw - 40.0).clamp(320.0, 560.0)
+    } else {
+        560.0
+    };
+    let modal_max_h = if vh > 1.0 {
+        (vh - 48.0).clamp(280.0, 620.0)
+    } else {
+        620.0
+    };
+
     Modal::new("snippets-quick-run-modal", ct)
-        .width(560.0)
+        .width(modal_w)
+        .max_height(modal_max_h)
+        .scrollable(true)
         .title(view.t("snippets.quick_run.title").into_owned())
         .subtitle(view.t("snippets.quick_run.subtitle").into_owned())
         .icon(ICON_SNIPPETS_ASSET_PATH)
@@ -355,12 +370,17 @@ pub fn render_param_prompt_modal(
         .gap(px(8.0))
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .truncate()
                 .child(view.t("snippets.prompt.hint_keys").into_owned()),
         )
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -383,19 +403,31 @@ pub fn render_param_prompt_modal(
                 ),
         );
 
+    let vw = f32::from(view.viewport_size.width);
+    let vh = f32::from(view.viewport_size.height);
+    let modal_w = if vw > 1.0 {
+        (vw - 40.0).clamp(320.0, 520.0)
+    } else {
+        520.0
+    };
+    let modal_max_h = if vh > 1.0 {
+        (vh - 48.0).clamp(280.0, 620.0)
+    } else {
+        620.0
+    };
+
     Modal::new("snippets-param-prompt-modal", ct)
-        .width(520.0)
+        .width(modal_w)
         .title(format!(
             "{}: {}",
             view.t("snippets.prompt.title"),
             prompt.snippet_title
         ))
-        .subtitle(view.t("snippets.prompt.subtitle").into_owned())
         .icon(ICON_SNIPPETS_ASSET_PATH)
         .close_icon(IconName::Close)
         .close_tooltip(view.t("snippets.action.close").into_owned())
         .scrollable(true)
-        .max_height(620.0)
+        .max_height(modal_max_h)
         .footer(footer)
         .motion(motion)
         .on_dismiss(dispatch(sink, SnippetsMessage::CancelParamPrompt))
@@ -559,54 +591,48 @@ pub fn render_editor_modal(
             EditorField::Description,
         ))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
+            SettingsGroup::new(ct)
+                .motion(motion)
                 .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .child(view.t("snippets.editor.field.shell").into_owned()),
+                    SettingRow::new(
+                        "snippets-ed-shell-row",
+                        view.t("snippets.editor.field.shell").into_owned(),
+                        ct,
+                    )
+                    .stacked(true)
+                    .control(shell_control)
+                    .motion(motion),
                 )
-                .child(shell_control),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
                 .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .child(view.t("snippets.editor.field.os").into_owned()),
+                    SettingRow::new(
+                        "snippets-ed-os-row",
+                        view.t("snippets.editor.field.os").into_owned(),
+                        ct,
+                    )
+                    .stacked(true)
+                    .control(os_control)
+                    .motion(motion),
                 )
-                .child(os_control),
-        )
-        .child(
-            ToggleRow::new(
-                "snippets-ed-fav",
-                view.t("snippets.editor.field.favorite").into_owned(),
-                editor.favorite,
-                ct,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(sink, SnippetsMessage::ToggleEditorFavorite)),
-        )
-        .child(
-            ToggleRow::new(
-                "snippets-ed-auto",
-                view.t("snippets.editor.field.auto_execute").into_owned(),
-                editor.auto_execute,
-                ct,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(sink, SnippetsMessage::ToggleEditorAutoExecute)),
+                .child(
+                    ToggleRow::new(
+                        "snippets-ed-fav",
+                        view.t("snippets.editor.field.favorite").into_owned(),
+                        editor.favorite,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(sink, SnippetsMessage::ToggleEditorFavorite)),
+                )
+                .child(
+                    ToggleRow::new(
+                        "snippets-ed-auto",
+                        view.t("snippets.editor.field.auto_execute").into_owned(),
+                        editor.auto_execute,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(sink, SnippetsMessage::ToggleEditorAutoExecute)),
+                ),
         );
 
     if let Some(err_key) = &editor.validation_error {
@@ -646,14 +672,27 @@ pub fn render_editor_modal(
             .on_click(dispatch(sink, SnippetsMessage::SaveEditor)),
         );
 
+    let vw = f32::from(view.viewport_size.width);
+    let vh = f32::from(view.viewport_size.height);
+    let modal_w = if vw > 1.0 {
+        (vw - 40.0).clamp(320.0, 540.0)
+    } else {
+        540.0
+    };
+    let modal_max_h = if vh > 1.0 {
+        (vh - 48.0).clamp(280.0, 660.0)
+    } else {
+        660.0
+    };
+
     Modal::new("snippets-editor-modal", ct)
-        .width(540.0)
+        .width(modal_w)
         .title(view.t(title_key).into_owned())
         .icon(ICON_SNIPPETS_ASSET_PATH)
         .close_icon(IconName::Close)
         .close_tooltip(view.t("snippets.action.close").into_owned())
         .scrollable(true)
-        .max_height(660.0)
+        .max_height(modal_max_h)
         .footer(footer)
         .motion(motion)
         .on_dismiss(dispatch(sink, SnippetsMessage::CancelEditor))

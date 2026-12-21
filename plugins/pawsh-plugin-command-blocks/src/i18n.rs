@@ -39,54 +39,22 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("action.explain_fix", "Explain & Fix"),
         ("settings.section.general", "COMMAND BLOCK DISPLAY"),
         ("settings.enabled.title", "Enable Command Blocks"),
-        (
-            "settings.enabled.subtitle",
-            "Decorate OSC 133 shell commands with status rails, duration chips, and quick actions",
-        ),
         ("settings.gutter.title", "Left Gutter Accent Stripe"),
-        (
-            "settings.gutter.subtitle",
-            "Color-code each command block along the left edge (accent while running, green on exit 0, red on error)",
-        ),
         ("settings.exit_code.title", "Show Exit Code Badge"),
-        (
-            "settings.exit_code.subtitle",
-            "Display compact ✓ / ✗ exit status indicators on finished blocks",
-        ),
         ("settings.duration.title", "Show Execution Duration"),
-        (
-            "settings.duration.subtitle",
-            "Display live elapsed runtime while running and total runtime once finished (e.g. 12ms, 2.4s)",
-        ),
         ("settings.timestamp.title", "Show Start Timestamp"),
-        (
-            "settings.timestamp.subtitle",
-            "Display local system start time (HH:MM:SS) inside each command pill",
-        ),
         (
             "settings.copy_actions.title",
             "Show Copy Cmd / Output Buttons",
         ),
-        (
-            "settings.copy_actions.subtitle",
-            "Include one-click Copy Command and Copy Output buttons on each block pill",
-        ),
         ("settings.running.title", "Show Running Indicator"),
-        (
-            "settings.running.subtitle",
-            "Show a live running badge while a command is still executing",
-        ),
         ("settings.section.shell", "SHELL INTEGRATION (OSC 133)"),
-        (
-            "settings.shell.hint",
-            "Install automatically into your detected shell profiles or copy the snippet manually.",
-        ),
         ("settings.shell.copy", "Copy Snippet"),
         ("settings.shell.copied", "Copied!"),
-        ("settings.shell.auto_card_title", "One-Click Auto Configure"),
+        ("settings.shell.auto_card_title", "Auto Configure"),
         (
             "settings.shell.auto_card_subtitle",
-            "Safely appends a Pawsh-managed OSC 133 block without replacing your existing prompt, theme, or aliases. Changes apply to new terminal tabs.",
+            "Appends an OSC 133 block. Applies to new tabs.",
         ),
         ("settings.shell.auto_all", "Auto Configure All"),
         ("settings.shell.all_configured", "All Configured"),
@@ -96,7 +64,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "settings.shell.summary_none_detected",
-            "No local shells detected yet — choose a shell below to configure",
+            "No local shells detected.",
         ),
         ("settings.shell.auto_configure", "Auto Configure"),
         ("settings.shell.update", "Update Script"),
@@ -108,7 +76,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.shell.status.file_missing", "Profile Not Created"),
         (
             "settings.shell.manual_note",
-            "Existing OSC 133 integration was detected in this profile. Auto-configure leaves it untouched to avoid duplicate markers.",
+            "Existing OSC 133 integration left untouched.",
         ),
         (
             "settings.shell.feedback.configured",
@@ -175,51 +143,19 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("action.explain_fix", "AI 诊断修复"),
         ("settings.section.general", "命令块显示"),
         ("settings.enabled.title", "启用命令块"),
-        (
-            "settings.enabled.subtitle",
-            "为 OSC 133 命令显示状态色条、执行耗时与快捷操作栏",
-        ),
         ("settings.gutter.title", "左侧状态色条"),
-        (
-            "settings.gutter.subtitle",
-            "在终端左侧按执行状态着色（运行中为主题色、成功为绿色、失败为红色）",
-        ),
         ("settings.exit_code.title", "显示退出码徽章"),
-        (
-            "settings.exit_code.subtitle",
-            "在已完成的命令块上显示 ✓ / ✗ 退出码状态",
-        ),
         ("settings.duration.title", "显示执行耗时"),
-        (
-            "settings.duration.subtitle",
-            "运行时实时显示已执行时长，完成后显示总耗时（如 12ms、2.4s）",
-        ),
         ("settings.timestamp.title", "显示开始时间戳"),
-        (
-            "settings.timestamp.subtitle",
-            "在命令操作栏中显示本地开始时间（HH:MM:SS）",
-        ),
         ("settings.copy_actions.title", "显示复制命令 / 输出按钮"),
-        (
-            "settings.copy_actions.subtitle",
-            "在命令块操作栏提供一键复制命令与复制完整输出按钮",
-        ),
         ("settings.running.title", "显示运行中指示器"),
-        (
-            "settings.running.subtitle",
-            "命令正在执行时显示实时运行中徽章",
-        ),
         ("settings.section.shell", "SHELL 集成脚本 (OSC 133)"),
-        (
-            "settings.shell.hint",
-            "可一键自动写入已检测的 Shell 配置文件，或手动复制脚本。",
-        ),
         ("settings.shell.copy", "复制脚本"),
         ("settings.shell.copied", "已复制！"),
-        ("settings.shell.auto_card_title", "一键自动配置"),
+        ("settings.shell.auto_card_title", "自动配置"),
         (
             "settings.shell.auto_card_subtitle",
-            "安全追加受 Pawsh 管理的 OSC 133 代码块，不会覆盖现有提示符、主题或别名。更改将在新打开的标签页生效。",
+            "追加 OSC 133 代码块，新标签页生效。",
         ),
         ("settings.shell.auto_all", "一键配置全部"),
         ("settings.shell.all_configured", "已全部配置"),
@@ -229,7 +165,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "settings.shell.summary_none_detected",
-            "未检测到本地 Shell，请在下方手动选择需要配置的 Shell",
+            "未检测到本地 Shell。",
         ),
         ("settings.shell.auto_configure", "自动配置"),
         ("settings.shell.update", "更新脚本"),
@@ -241,7 +177,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.shell.status.file_missing", "配置尚未创建"),
         (
             "settings.shell.manual_note",
-            "检测到此配置文件中已存在 OSC 133 集成。自动配置已跳过该文件以避免重复标记。",
+            "已跳过现有 OSC 133 集成。",
         ),
         (
             "settings.shell.feedback.configured",

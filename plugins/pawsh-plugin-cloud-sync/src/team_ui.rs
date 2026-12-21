@@ -12,7 +12,8 @@ use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, Modal, SecretInput,
-    SectionHeader, SegmentedControl, SegmentedItem, TextInput, ToggleRow, Tone,
+    SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
+    ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,13 +83,7 @@ pub fn render_team_vaults_section(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(header)
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(view.t("cloud_sync.team.subtitle").into_owned()),
-        );
+        .child(header);
 
     if snap.team_vaults.is_empty() {
         root = root.child(
@@ -534,6 +529,7 @@ pub fn render_team_vault_editor_modal(
     let s_role = Rc::clone(sink);
     let role_seg = SegmentedControl::new("team-editor-role", role_items, editor.role.index(), comp)
         .size(ControlSize::Sm)
+        .compact()
         .motion(motion)
         .on_change(move |idx, w, cx| {
             s_role(
@@ -557,7 +553,7 @@ pub fn render_team_vault_editor_modal(
         editor.cipher.index(),
         comp,
     )
-    .size(ControlSize::Xs)
+    .size(ControlSize::Sm)
     .motion(motion)
     .on_change(move |idx, w, cx| {
         s_cipher(
@@ -609,103 +605,104 @@ pub fn render_team_vault_editor_modal(
             sink,
         ))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
+            SettingsGroup::new(comp)
+                .motion(motion)
                 .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(view.t("cloud_sync.team.field.role").into_owned()),
+                    SettingRow::new(
+                        "team-editor-role-row",
+                        view.t("cloud_sync.team.field.role").into_owned(),
+                        comp,
+                    )
+                    .control(role_seg)
+                    .motion(motion),
                 )
-                .child(role_seg),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
                 .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(view.t("cloud_sync.field.cipher").into_owned()),
-                )
-                .child(cipher_seg),
+                    SettingRow::new(
+                        "team-editor-cipher-row",
+                        view.t("cloud_sync.field.cipher").into_owned(),
+                        comp,
+                    )
+                    .stacked(true)
+                    .control(cipher_seg)
+                    .motion(motion),
+                ),
         )
         .child(SectionHeader::new(
             view.t("cloud_sync.team.field.categories").into_owned(),
             comp,
         ))
         .child(
-            ToggleRow::new(
-                "team-cat-hosts",
-                view.t("cloud_sync.team.cat.hosts").into_owned(),
-                editor.categories.shared_hosts,
-                comp,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                CloudSyncMessage::TeamEditorToggleCategory(TeamCategoryKind::SharedHosts),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "team-cat-env",
-                view.t("cloud_sync.team.cat.env_tags").into_owned(),
-                editor.categories.environment_tags,
-                comp,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                CloudSyncMessage::TeamEditorToggleCategory(TeamCategoryKind::EnvironmentTags),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "team-cat-tunnels",
-                view.t("cloud_sync.team.cat.tunnels").into_owned(),
-                editor.categories.ssh_tunnels,
-                comp,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                CloudSyncMessage::TeamEditorToggleCategory(TeamCategoryKind::SshTunnels),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "team-cat-snippets",
-                view.t("cloud_sync.team.cat.snippets").into_owned(),
-                editor.categories.snippets,
-                comp,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                CloudSyncMessage::TeamEditorToggleCategory(TeamCategoryKind::Snippets),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "team-cat-creds",
-                view.t("cloud_sync.team.cat.credentials").into_owned(),
-                editor.categories.shared_credentials,
-                comp,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                CloudSyncMessage::TeamEditorToggleCategory(TeamCategoryKind::SharedCredentials),
-            )),
+            SettingsGroup::new(comp)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "team-cat-hosts",
+                        view.t("cloud_sync.team.cat.hosts").into_owned(),
+                        editor.categories.shared_hosts,
+                        comp,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(
+                        sink,
+                        CloudSyncMessage::TeamEditorToggleCategory(TeamCategoryKind::SharedHosts),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "team-cat-env",
+                        view.t("cloud_sync.team.cat.env_tags").into_owned(),
+                        editor.categories.environment_tags,
+                        comp,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(
+                        sink,
+                        CloudSyncMessage::TeamEditorToggleCategory(
+                            TeamCategoryKind::EnvironmentTags,
+                        ),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "team-cat-tunnels",
+                        view.t("cloud_sync.team.cat.tunnels").into_owned(),
+                        editor.categories.ssh_tunnels,
+                        comp,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(
+                        sink,
+                        CloudSyncMessage::TeamEditorToggleCategory(TeamCategoryKind::SshTunnels),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "team-cat-snippets",
+                        view.t("cloud_sync.team.cat.snippets").into_owned(),
+                        editor.categories.snippets,
+                        comp,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(
+                        sink,
+                        CloudSyncMessage::TeamEditorToggleCategory(TeamCategoryKind::Snippets),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "team-cat-creds",
+                        view.t("cloud_sync.team.cat.credentials").into_owned(),
+                        editor.categories.shared_credentials,
+                        comp,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(
+                        sink,
+                        CloudSyncMessage::TeamEditorToggleCategory(
+                            TeamCategoryKind::SharedCredentials,
+                        ),
+                    )),
+                ),
         )
         .child(render_modal_text_field(
             &view.t("cloud_sync.team.field.folder_override"),
@@ -754,12 +751,24 @@ pub fn render_team_vault_editor_modal(
             .on_click(dispatch(sink, CloudSyncMessage::TeamEditorSave)),
         );
 
+    let vw = f32::from(view.viewport_size.width);
+    let vh = f32::from(view.viewport_size.height);
+    let modal_w = if vw > 1.0 {
+        (vw - 40.0).clamp(320.0, 560.0)
+    } else {
+        560.0
+    };
+    let modal_max_h = if vh > 1.0 {
+        (vh - 48.0).clamp(280.0, 600.0)
+    } else {
+        600.0
+    };
+
     Modal::new("cloud-sync-team-editor-modal", comp)
-        .width(560.0)
-        .max_height(600.0)
+        .width(modal_w)
+        .max_height(modal_max_h)
         .scrollable(true)
         .title(title)
-        .subtitle(view.t("cloud_sync.team.editor.subtitle").into_owned())
         .icon(IconName::Layers)
         .close_icon(IconName::Close)
         .motion(motion)

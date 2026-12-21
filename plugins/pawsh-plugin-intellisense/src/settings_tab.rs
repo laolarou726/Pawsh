@@ -2,10 +2,11 @@
 
 use crate::engine::IntelliSenseConfig;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Button, ButtonVariant, Divider, SectionHeader, SegmentedControl, SegmentedItem, ToggleRow,
+    Button, ButtonVariant, Divider, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
+    SettingsGroup, ToggleRow,
 };
 use pawsh_ui::{ControlSize, HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -87,6 +88,7 @@ pub fn render_intellisense_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
+    .compact()
     .disabled(child_disabled || !config.auto_trigger)
     .motion(motion);
 
@@ -138,6 +140,7 @@ pub fn render_intellisense_settings_tab(
     let remote_ttl_seg =
         SegmentedControl::new("intellisense-remote-ttl-seg", ttl_items, active_ttl_idx, ct)
             .size(ControlSize::Sm)
+            .compact()
             .disabled(child_disabled || !config.enable_remote_paths)
             .motion(motion);
 
@@ -162,6 +165,7 @@ pub fn render_intellisense_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
+    .compact()
     .disabled(child_disabled)
     .motion(motion);
 
@@ -172,12 +176,6 @@ pub fn render_intellisense_settings_tab(
         "intellisense.settings.history_count",
         &[("count", &count_str)],
     );
-
-    let field_label_color = if child_disabled {
-        ct.text_muted
-    } else {
-        theme.text
-    };
 
     div()
         .w_full()
@@ -193,112 +191,68 @@ pub fn render_intellisense_settings_tab(
             .icon(IconName::Sparkles),
         )
         .child(
-            ToggleRow::new(
-                "intellisense-enable-toggle",
-                view.t("intellisense.settings.enabled.label").into_owned(),
-                config.enabled,
-                ct,
-            )
-            .subtitle(view.t("intellisense.settings.enabled.desc").into_owned())
-            .motion(motion)
-            .on_toggle(on_toggle_enabled),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "intellisense-enable-toggle",
+                        view.t("intellisense.settings.enabled.label").into_owned(),
+                        config.enabled,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(on_toggle_enabled),
+                )
+                .child(
+                    SettingRow::new(
+                        "intellisense-trigger-mode-row",
+                        view.t("intellisense.settings.trigger_mode.label")
+                            .into_owned(),
+                        ct,
+                    )
+                    .indent(true)
+                    .stacked(true)
+                    .disabled(child_disabled)
+                    .control(trigger_seg)
+                    .motion(motion),
+                )
+                .child(
+                    SettingRow::new(
+                        "intellisense-min-prefix-row",
+                        view.t("intellisense.settings.min_prefix.label")
+                            .into_owned(),
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(child_disabled || !config.auto_trigger)
+                    .control(min_prefix_seg)
+                    .motion(motion),
+                )
+                .child(
+                    SettingRow::new(
+                        "intellisense-max-items-row",
+                        view.t("intellisense.settings.max_items.label").into_owned(),
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(child_disabled)
+                    .control(max_items_row)
+                    .motion(motion),
+                )
+                .child(
+                    ToggleRow::new(
+                        "intellisense-show-desc-toggle",
+                        view.t("intellisense.settings.show_descriptions.label")
+                            .into_owned(),
+                        config.show_descriptions,
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(on_desc),
+                ),
         )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(field_label_color)
-                        .child(
-                            view.t("intellisense.settings.trigger_mode.label")
-                                .into_owned(),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(
-                            view.t("intellisense.settings.trigger_mode.desc")
-                                .into_owned(),
-                        ),
-                )
-                .child(trigger_seg),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if child_disabled || !config.auto_trigger {
-                            ct.text_muted
-                        } else {
-                            theme.text
-                        })
-                        .child(
-                            view.t("intellisense.settings.min_prefix.label")
-                                .into_owned(),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(view.t("intellisense.settings.min_prefix.desc").into_owned()),
-                )
-                .child(min_prefix_seg),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(field_label_color)
-                        .child(view.t("intellisense.settings.max_items.label").into_owned()),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(view.t("intellisense.settings.max_items.desc").into_owned()),
-                )
-                .child(max_items_row),
-        )
-        .child(
-            ToggleRow::new(
-                "intellisense-show-desc-toggle",
-                view.t("intellisense.settings.show_descriptions.label")
-                    .into_owned(),
-                config.show_descriptions,
-                ct,
-            )
-            .subtitle(
-                view.t("intellisense.settings.show_descriptions.desc")
-                    .into_owned(),
-            )
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(on_desc),
-        )
-        .child(Divider::horizontal(ct))
         // Section 2: Suggestion Sources
         .child(
             SectionHeader::new(
@@ -308,42 +262,42 @@ pub fn render_intellisense_settings_tab(
             .icon(IconName::Sliders),
         )
         .child(
-            ToggleRow::new(
-                "intellisense-specs-toggle",
-                view.t("intellisense.settings.specs.label").into_owned(),
-                config.enable_specs,
-                ct,
-            )
-            .subtitle(view.t("intellisense.settings.specs.desc").into_owned())
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(on_specs),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "intellisense-specs-toggle",
+                        view.t("intellisense.settings.specs.label").into_owned(),
+                        config.enable_specs,
+                        ct,
+                    )
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(on_specs),
+                )
+                .child(
+                    ToggleRow::new(
+                        "intellisense-history-toggle",
+                        view.t("intellisense.settings.history.label").into_owned(),
+                        config.enable_history,
+                        ct,
+                    )
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(on_hist),
+                )
+                .child(
+                    ToggleRow::new(
+                        "intellisense-paths-toggle",
+                        view.t("intellisense.settings.paths.label").into_owned(),
+                        config.enable_paths,
+                        ct,
+                    )
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(on_paths),
+                ),
         )
-        .child(
-            ToggleRow::new(
-                "intellisense-history-toggle",
-                view.t("intellisense.settings.history.label").into_owned(),
-                config.enable_history,
-                ct,
-            )
-            .subtitle(view.t("intellisense.settings.history.desc").into_owned())
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(on_hist),
-        )
-        .child(
-            ToggleRow::new(
-                "intellisense-paths-toggle",
-                view.t("intellisense.settings.paths.label").into_owned(),
-                config.enable_paths,
-                ct,
-            )
-            .subtitle(view.t("intellisense.settings.paths.desc").into_owned())
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(on_paths),
-        )
-        .child(Divider::horizontal(ct))
         // Section 3: Remote SSH IntelliSense
         .child(
             SectionHeader::new(
@@ -353,68 +307,52 @@ pub fn render_intellisense_settings_tab(
             .icon(IconName::Server),
         )
         .child(
-            ToggleRow::new(
-                "intellisense-remote-paths-toggle",
-                view.t("intellisense.settings.remote_paths.label")
-                    .into_owned(),
-                config.enable_remote_paths,
-                ct,
-            )
-            .subtitle(
-                view.t("intellisense.settings.remote_paths.desc")
-                    .into_owned(),
-            )
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(on_remote_paths),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
+            SettingsGroup::new(ct)
+                .motion(motion)
                 .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if child_disabled || !config.enable_remote_paths {
-                            ct.text_muted
-                        } else {
-                            theme.text
-                        })
-                        .child(
-                            view.t("intellisense.settings.remote_path_ttl.label")
-                                .into_owned(),
-                        ),
+                    ToggleRow::new(
+                        "intellisense-remote-paths-toggle",
+                        view.t("intellisense.settings.remote_paths.label")
+                            .into_owned(),
+                        config.enable_remote_paths,
+                        ct,
+                    )
+                    .subtitle(
+                        view.t("intellisense.settings.remote_paths.desc")
+                            .into_owned(),
+                    )
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(on_remote_paths),
                 )
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(
-                            view.t("intellisense.settings.remote_path_ttl.desc")
-                                .into_owned(),
-                        ),
+                    SettingRow::new(
+                        "intellisense-remote-ttl-row",
+                        view.t("intellisense.settings.remote_path_ttl.label")
+                            .into_owned(),
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(child_disabled || !config.enable_remote_paths)
+                    .control(remote_ttl_seg)
+                    .motion(motion),
                 )
-                .child(remote_ttl_seg),
-        )
-        .child(
-            ToggleRow::new(
-                "intellisense-remote-history-toggle",
-                view.t("intellisense.settings.remote_history.label")
-                    .into_owned(),
-                config.enable_remote_history,
-                ct,
-            )
-            .subtitle(
-                view.t("intellisense.settings.remote_history.desc")
-                    .into_owned(),
-            )
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(on_remote_hist),
+                .child(
+                    ToggleRow::new(
+                        "intellisense-remote-history-toggle",
+                        view.t("intellisense.settings.remote_history.label")
+                            .into_owned(),
+                        config.enable_remote_history,
+                        ct,
+                    )
+                    .subtitle(
+                        view.t("intellisense.settings.remote_history.desc")
+                            .into_owned(),
+                    )
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(on_remote_hist),
+                ),
         )
         .child(Divider::horizontal(ct))
         // Section 4: History Maintenance

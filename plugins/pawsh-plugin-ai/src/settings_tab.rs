@@ -8,11 +8,11 @@
 use crate::PLUGIN_ID;
 use crate::config::{AiConfig, AiProviderKind};
 use crate::state::{AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode, AiUiState};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ComponentTheme, ControlSize, Divider, SecretInput,
-    SectionHeader, SegmentedControl, SegmentedItem, TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, SecretInput,
+    SectionHeader, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -67,30 +67,10 @@ pub fn render_settings_tab(
 
     let mut root = div().w_full().flex().flex_col().gap(px(14.0)).child(
         div()
+            .w_full()
             .flex()
             .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ct.text)
-                            .child(view.t("ai.settings.title").into_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(ct.text_muted)
-                            .child(view.t("ai.settings.subtitle").into_owned()),
-                    ),
-            )
+            .justify_end()
             .child(
                 Button::new(
                     "ai-settings-open-assistant",
@@ -123,11 +103,26 @@ pub fn render_settings_tab(
     }
 
     // Section 1: Provider Profile
-    let provider_items: Vec<SegmentedItem> = AiProviderKind::ALL
-        .iter()
-        .map(|p| SegmentedItem::new(view.t(p.label_key()).into_owned()))
-        .collect();
-    let sink_prov = Rc::clone(sink);
+    let mut provider_chips = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.0));
+    for (pidx, &p) in AiProviderKind::ALL.iter().enumerate() {
+        provider_chips = provider_chips.child(
+            Chip::new(
+                SharedString::from(format!("ai-provider-chip-{pidx}")),
+                view.t(p.label_key()).into_owned(),
+                ct,
+            )
+            .active(provider == p)
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch(sink, AiMessage::SetProvider(p))),
+        );
+    }
 
     let model_input = {
         let f = &snap.inputs.settings_model;
@@ -190,7 +185,6 @@ pub fn render_settings_tab(
     };
 
     root = root
-        .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
             view.t("ai.section.provider").into_owned(),
             ct,
@@ -199,20 +193,7 @@ pub fn render_settings_tab(
             Card::new(ct)
                 .gap(10.0)
                 .motion(motion)
-                .child(
-                    SegmentedControl::new("ai-provider-seg", provider_items, provider.index(), ct)
-                        .motion(motion)
-                        .on_change(move |idx, window, cx| {
-                            sink_prov(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    AiMessage::SetProvider(AiProviderKind::from_index(idx)),
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
-                )
+                .child(provider_chips)
                 .child(labeled_field(
                     view.t("ai.field.model").into_owned(),
                     model_input,
@@ -268,12 +249,6 @@ pub fn render_settings_tab(
                     .tone(Tone::Neutral)
                     .size(ControlSize::Xs),
                 ),
-        )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(ct.text_muted)
-                .child(view.t("ai.keychain.security_note").into_owned()),
         );
 
     if provider.supports_api_key() {
@@ -381,8 +356,7 @@ pub fn render_settings_tab(
             ct,
         ))
         .child(
-            Card::new(ct)
-                .gap(8.0)
+            SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
                     ToggleRow::new(
@@ -391,7 +365,6 @@ pub fn render_settings_tab(
                         cfg.include_cwd_context,
                         ct,
                     )
-                    .subtitle(view.t("ai.toggle.include_cwd_desc").into_owned())
                     .motion(motion)
                     .on_toggle(dispatch(sink, AiMessage::ToggleIncludeCwd)),
                 )
@@ -402,7 +375,6 @@ pub fn render_settings_tab(
                         cfg.show_failed_command_badge,
                         ct,
                     )
-                    .subtitle(view.t("ai.toggle.failed_badge_desc").into_owned())
                     .motion(motion)
                     .on_toggle(dispatch(sink, AiMessage::ToggleFailedCommandBadge)),
                 )
@@ -450,6 +422,7 @@ pub fn render_settings_tab(
 fn labeled_field(label: String, input: AnyElement, ct: &ComponentTheme) -> AnyElement {
     div()
         .w_full()
+        .min_w(px(0.0))
         .flex()
         .flex_col()
         .gap(px(4.0))

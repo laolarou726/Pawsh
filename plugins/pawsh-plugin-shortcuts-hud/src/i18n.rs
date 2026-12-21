@@ -11,28 +11,12 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
     ("settings.tab_label", "Shortcuts"),
     ("settings.section.hold", "Hold-to-Peek Trigger"),
     ("settings.enabled.title", "Enable Hold-a-Key Shortcuts HUD"),
-    (
-        "settings.enabled.subtitle",
-        "Hold a modifier key briefly to reveal all active shortcuts for the current workspace.",
-    ),
     ("settings.trigger.title", "Hold Trigger Key"),
-    (
-        "settings.trigger.subtitle",
-        "Modifier key (or chord) held alone to summon the quick reference overlay.",
-    ),
     ("settings.delay.title", "Hold Delay"),
-    (
-        "settings.delay.subtitle",
-        "Time to keep holding the trigger key before the overlay appears (cancels automatically on any keypress or click).",
-    ),
     ("settings.section.display", "Display & Testing"),
     (
         "settings.show_unbound.title",
         "Include Commands Without Shortcuts",
-    ),
-    (
-        "settings.show_unbound.subtitle",
-        "Also list active commands that do not currently have a keyboard binding.",
     ),
     ("settings.preview_btn", "Preview Shortcuts HUD"),
     ("settings.reset_defaults", "Reset Defaults"),
@@ -78,10 +62,6 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
         "Click any action to run · Hold {trigger} anytime to peek",
     ),
     ("hud.empty.title", "No matching shortcuts"),
-    (
-        "hud.empty.desc",
-        "Try another keyword, key name (e.g. Ctrl or Tab), or clear the filter.",
-    ),
     // Categories
     ("category.tabs", "Tabs & Windows"),
     ("category.split_panes", "Split Panes"),
@@ -122,26 +102,10 @@ pub const ZH_CN_ENTRIES: &[(&str, &str)] = &[
     ("settings.tab_label", "快捷键"),
     ("settings.section.hold", "长按呼出快捷键速查"),
     ("settings.enabled.title", "启用长按快捷键提示面板"),
-    (
-        "settings.enabled.subtitle",
-        "短暂长按修饰键即可浮层预览当前工作区中所有已启用的快捷键。",
-    ),
     ("settings.trigger.title", "长按触发键"),
-    (
-        "settings.trigger.subtitle",
-        "单独长按此修饰键（或组合）以呼出快捷键速查浮层。",
-    ),
     ("settings.delay.title", "长按延迟"),
-    (
-        "settings.delay.subtitle",
-        "持续按住触发键多久后显示浮层（期间按下任意其他键或点击鼠标会自动取消）。",
-    ),
     ("settings.section.display", "显示与预览"),
     ("settings.show_unbound.title", "包含未绑定快捷键的命令"),
-    (
-        "settings.show_unbound.subtitle",
-        "在速查面板中同时列出当前没有键盘快捷键的已启用命令。",
-    ),
     ("settings.preview_btn", "预览快捷键面板"),
     ("settings.reset_defaults", "恢复默认"),
     // Trigger key labels
@@ -177,10 +141,6 @@ pub const ZH_CN_ENTRIES: &[(&str, &str)] = &[
         "点击任意条目直接执行 · 随时长按 {trigger} 快速预览",
     ),
     ("hud.empty.title", "未找到匹配的快捷键"),
-    (
-        "hud.empty.desc",
-        "请尝试其他关键词、按键名称（如 Ctrl 或 Tab），或清空筛选条件。",
-    ),
     // Categories
     ("category.tabs", "标签页与窗口"),
     ("category.split_panes", "分屏窗格"),

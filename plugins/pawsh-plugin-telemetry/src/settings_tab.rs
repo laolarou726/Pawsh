@@ -9,10 +9,10 @@ use crate::{PLUGIN_ID, TelemetryUiMsg};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Card, ControlSize, Divider, Icon, ProgressBar, SectionHeader, SegmentedControl,
-    SegmentedItem, StatusDot, ToggleRow, Tone,
+    Badge, Banner, Card, ControlSize, Divider, ProgressBar, SectionHeader, SegmentedControl,
+    SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
-use pawsh_ui::{HostActionSink, ICON_SECTION, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
 /// Renders the `Telemetry` settings tab inside Core's Preferences drawer.
@@ -25,50 +25,6 @@ pub fn render_settings_tab(
     let ct = &view.theme.components;
     let motion = effective_motion(view);
 
-    // Header
-    let header = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .pb(px(4.0))
-        .child(
-            div()
-                .w(px(30.0))
-                .h(px(30.0))
-                .flex_shrink_0()
-                .rounded(px(ct.radius_md))
-                .bg(ct.accent_subtle)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::Zap, ICON_SECTION, ct.accent)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ct.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(view.t("telemetry.header.title").into_owned()),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(ct.text_muted)
-                        .child(view.t("telemetry.header.subtitle").into_owned()),
-                ),
-        );
-
     // Master enable toggle
     let enabled_sink = Rc::clone(sink);
     let enabled_next = !config.enabled;
@@ -78,7 +34,6 @@ pub fn render_settings_tab(
         config.enabled,
         ct,
     )
-    .subtitle(view.t("telemetry.toggle.enabled.desc").into_owned())
     .motion(motion)
     .on_toggle(move |window, cx| {
         enabled_sink(
@@ -172,7 +127,7 @@ pub fn render_settings_tab(
         config.show_cpu,
         ct,
     )
-    .subtitle(view.t("telemetry.toggle.cpu.desc").into_owned())
+    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -191,7 +146,7 @@ pub fn render_settings_tab(
         config.show_mem,
         ct,
     )
-    .subtitle(view.t("telemetry.toggle.mem.desc").into_owned())
+    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -210,7 +165,7 @@ pub fn render_settings_tab(
         config.show_net,
         ct,
     )
-    .subtitle(view.t("telemetry.toggle.net.desc").into_owned())
+    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -229,7 +184,7 @@ pub fn render_settings_tab(
         config.show_cpu_model,
         ct,
     )
-    .subtitle(view.t("telemetry.toggle.cpu_model.desc").into_owned())
+    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -248,7 +203,7 @@ pub fn render_settings_tab(
         config.show_load_uptime,
         ct,
     )
-    .subtitle(view.t("telemetry.toggle.load_uptime.desc").into_owned())
+    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -268,6 +223,7 @@ pub fn render_settings_tab(
         ct,
     )
     .subtitle(view.t("telemetry.toggle.remote.desc").into_owned())
+    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -504,67 +460,79 @@ pub fn render_settings_tab(
         .into_any_element(),
     };
 
+    let display_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(enabled_toggle)
+        .child(
+            SettingRow::new(
+                "telemetry-pos-row",
+                view.t("telemetry.field.position").into_owned(),
+                ct,
+            )
+            .indent(true)
+            .stacked(true)
+            .disabled(child_disabled)
+            .control(pos_row)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "telemetry-style-row",
+                view.t("telemetry.field.style").into_owned(),
+                ct,
+            )
+            .indent(true)
+            .stacked(true)
+            .disabled(child_disabled)
+            .control(style_row)
+            .motion(motion),
+        );
+
+    let metrics_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(cpu_toggle)
+        .child(mem_toggle)
+        .child(net_toggle)
+        .child(model_toggle)
+        .child(load_toggle);
+
+    let sampling_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            SettingRow::new(
+                "telemetry-interval-row",
+                view.t("telemetry.section.sampling").into_owned(),
+                ct,
+            )
+            .indent(true)
+            .disabled(child_disabled)
+            .control(interval_row.compact())
+            .motion(motion),
+        )
+        .child(remote_toggle);
+
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .child(header)
-        .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
             view.t("telemetry.section.display").into_owned(),
             ct,
         ))
-        .child(enabled_toggle)
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text_muted)
-                        .child(view.t("telemetry.field.position").into_owned()),
-                )
-                .child(pos_row),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text_muted)
-                        .child(view.t("telemetry.field.style").into_owned()),
-                )
-                .child(style_row),
-        )
+        .child(display_group)
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
             view.t("telemetry.section.metrics").into_owned(),
             ct,
         ))
-        .child(cpu_toggle)
-        .child(mem_toggle)
-        .child(net_toggle)
-        .child(model_toggle)
-        .child(load_toggle)
+        .child(metrics_group)
         .child(Divider::horizontal(ct))
         .child(
             SectionHeader::new(view.t("telemetry.section.sampling").into_owned(), ct)
                 .trailing(format!("{}s", config.refresh_interval_secs)),
         )
-        .child(interval_row)
-        .child(remote_toggle)
+        .child(sampling_group)
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
             view.t("telemetry.section.live").into_owned(),

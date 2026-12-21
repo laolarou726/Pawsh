@@ -7,8 +7,7 @@
 
 use crate::search::{
     PaletteItem, PaletteSection, build_palette_items_with_snippets, has_direct_target,
-    localized_command_category, localized_command_description, localized_command_title,
-    resolve_snippet_provider,
+    localized_command_category, localized_command_title, resolve_snippet_provider,
 };
 use crate::{CMD_TOGGLE_PALETTE, OVERLAY_ID, PLUGIN_ID, PaletteMsg};
 use gpui::{
@@ -162,11 +161,7 @@ pub fn render_command_palette_modal_with_scroll(
     };
 
     let empty_title = i18n.t("palette.empty.title").into_owned();
-    let empty_hint = if has_providers {
-        i18n.t("palette.empty.with_providers").into_owned()
-    } else {
-        i18n.t("palette.empty.commands_only").into_owned()
-    };
+    let empty_hint = has_providers.then(|| i18n.t("palette.empty.with_providers").into_owned());
     let clear_label = i18n.t("palette.tooltip.clear").into_owned();
 
     let dismiss_sink = sink.clone();
@@ -358,6 +353,9 @@ pub fn render_command_palette_modal_with_scroll(
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| {
                 cx.stop_propagation();
+            })
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
             });
     }
 
@@ -457,16 +455,18 @@ pub fn render_command_palette_modal_with_scroll(
 
 fn render_empty_state(
     empty_title: String,
-    empty_hint: String,
+    empty_hint: Option<String>,
     clear_label: Option<String>,
     theme: &ResolvedTheme,
     policy: MotionPolicy,
     sink: &HostActionSink,
 ) -> Div {
     let mut empty = EmptyState::new(empty_title, &theme.components)
-        .description(empty_hint)
         .icon(IconName::Search)
         .motion(policy);
+    if let Some(hint) = empty_hint {
+        empty = empty.description(hint);
+    }
     if let Some(label) = clear_label {
         let clear_sink = sink.clone();
         empty = empty.action(label, move |window, cx| {
@@ -620,7 +620,6 @@ fn render_command_row(
     );
 
     let title_text = localized_command_title(spec, Some(i18n)).into_owned();
-    let desc_text = localized_command_description(spec, Some(i18n)).into_owned();
     let cat_text = localized_command_category(spec, Some(i18n)).into_owned();
 
     let shortcut_hint = spec.shortcut_hint().map(str::to_string);
@@ -641,10 +640,6 @@ fn render_command_row(
                 cx,
             );
         });
-
-    if !desc_text.is_empty() {
-        row = row.subtitle(desc_text);
-    }
 
     if let Some((hint, is_shortcut)) = badge {
         row = row.trailing(
@@ -685,7 +680,6 @@ fn render_local_tab_row(
         &theme.components,
     )
     .icon(IconName::Terminal)
-    .subtitle(i18n.t("palette.local_tab.desc").into_owned())
     .selected(is_selected)
     .compact(true)
     .trailing(split_btn)
@@ -809,7 +803,7 @@ mod tests {
         assert_eq!(
             render_empty_state(
                 "No results".to_string(),
-                "empty".to_string(),
+                Some("empty".to_string()),
                 Some("Clear".to_string()),
                 &theme,
                 policy,

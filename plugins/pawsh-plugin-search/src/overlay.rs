@@ -208,6 +208,7 @@ pub fn render_search_bar(
         .absolute()
         .top(px(8.0))
         .right(px(12.0 + right_inset_px))
+        .max_w(gpui::relative(0.94))
         .px(px(8.0))
         .py(px(5.0))
         .rounded(px(8.0))
@@ -226,7 +227,14 @@ pub fn render_search_bar(
             AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingPopover, comp.popover_bg, comp)
                 .radius(8.0),
         )
-        .child(div().w(px(196.0)).child(search_input));
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(108.0))
+                .max_w(px(196.0))
+                .w(px(196.0))
+                .child(search_input),
+        );
 
     if !status_text.is_empty() {
         bar = bar.child(

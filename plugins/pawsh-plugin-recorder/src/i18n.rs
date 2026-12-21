@@ -5,10 +5,6 @@ use pawsh_core::{Locale, TranslationBundle};
 const EN: &[(&str, &str)] = &[
     ("recorder.tab.label", "Recorder"),
     ("recorder.settings.title", "Session Logging & Recording"),
-    (
-        "recorder.settings.subtitle",
-        "Export transcripts (TXT/ANSI/HTML), stream redacted session logs to disk, and record or replay asciinema v2 (.cast) sessions.",
-    ),
     ("recorder.section.export", "Transcript Export"),
     ("recorder.section.autolog", "Real-Time Auto-Logging"),
     (
@@ -49,15 +45,8 @@ const EN: &[(&str, &str)] = &[
     ("recorder.action.close", "Close"),
     ("recorder.action.reset_defaults", "Reset to Defaults"),
     ("recorder.toggle.auto_log_all", "Auto-log all sessions"),
-    (
-        "recorder.toggle.auto_log_all_desc",
-        "Automatically stream every terminal session's output to disk using the configured log template.",
-    ),
     ("recorder.toggle.timestamps", "Prefix lines with timestamps"),
-    (
-        "recorder.toggle.timestamps_desc",
-        "Prepend [HH:MM:SS] to each logged line when writing plain-text session logs.",
-    ),
+    ("recorder.toggle.timestamps_desc", "Plain-text logs only"),
     ("recorder.field.log_format", "Auto-Log Format"),
     ("recorder.format.plain", "Plain Text"),
     ("recorder.format.ansi", "Raw ANSI"),
@@ -67,21 +56,14 @@ const EN: &[(&str, &str)] = &[
     ),
     ("recorder.policy.enabled", "Log"),
     ("recorder.policy.disabled", "Skip"),
-    (
-        "recorder.policy.empty",
-        "No per-host overrides configured. Add a glob pattern to enable or exclude specific hosts.",
-    ),
+    ("recorder.policy.empty", "No per-host policies."),
     (
         "recorder.toggle.redact_secrets",
         "Redact secrets before writing to disk",
     ),
     (
         "recorder.toggle.redact_secrets_desc",
-        "Scrubs AWS keys, Bearer/JWT tokens, GitHub/GitLab PATs, password=/secret=/api_key= values, and PEM private keys.",
-    ),
-    (
-        "recorder.badge.builtin_rules",
-        "Built-in rules active: AWS, JWT/Bearer, GitHub/GitLab PAT, password/secret/api_key, PEM keys",
+        "AWS, Bearer/JWT, GitHub/GitLab PAT, password/secret/api_key, PEM keys",
     ),
     (
         "recorder.placeholder.custom_regex",
@@ -103,7 +85,7 @@ const EN: &[(&str, &str)] = &[
     ),
     (
         "recorder.toggle.record_input_desc",
-        "Include 'i' input events in .cast files. Keep disabled to avoid capturing password prompts.",
+        "May capture passwords typed at prompts.",
     ),
     ("recorder.status.recording", "REC {time}"),
     ("recorder.status.paused", "PAUSED {time}"),
@@ -117,23 +99,11 @@ const EN: &[(&str, &str)] = &[
         "Real-time session auto-logging active",
     ),
     ("recorder.replay.title", "Asciinema Replay Viewer"),
-    (
-        "recorder.replay.subtitle",
-        "Play, pause, scrub, and inspect asciinema v2 (.cast) session recordings.",
-    ),
     ("recorder.replay.recent", "Recent Recordings"),
     ("recorder.replay.no_recordings", "No .cast recordings found"),
     (
-        "recorder.replay.no_recordings_desc",
-        "Start recording a session with the toggle command or load any .cast file path below.",
-    ),
-    (
         "recorder.replay.empty_stage",
         "Select a recording to replay",
-    ),
-    (
-        "recorder.replay.empty_stage_desc",
-        "Choose a .cast file from the list or paste a file path to inspect frames inside an isolated terminal engine.",
     ),
     ("recorder.replay.placeholder_path", "Path to .cast file…"),
     ("recorder.replay.speed", "Speed"),
@@ -161,10 +131,6 @@ const EN: &[(&str, &str)] = &[
 const ZH_CN: &[(&str, &str)] = &[
     ("recorder.tab.label", "录制与日志"),
     ("recorder.settings.title", "会话日志与终端录制"),
-    (
-        "recorder.settings.subtitle",
-        "一键导出会话记录（TXT/ANSI/HTML），自动写入脱敏会话日志，并录制或回放 asciinema v2（.cast）会话。",
-    ),
     ("recorder.section.export", "会话记录导出"),
     ("recorder.section.autolog", "实时自动日志"),
     ("recorder.section.host_policies", "按主机日志策略"),
@@ -202,15 +168,8 @@ const ZH_CN: &[(&str, &str)] = &[
     ("recorder.action.close", "关闭"),
     ("recorder.action.reset_defaults", "恢复默认设置"),
     ("recorder.toggle.auto_log_all", "自动记录所有会话"),
-    (
-        "recorder.toggle.auto_log_all_desc",
-        "按配置的日志模板自动将每个终端会话的输出流式写入磁盘。",
-    ),
     ("recorder.toggle.timestamps", "每行附加时间戳"),
-    (
-        "recorder.toggle.timestamps_desc",
-        "写入纯文本会话日志时，在每行前添加 [HH:MM:SS] 时间戳。",
-    ),
+    ("recorder.toggle.timestamps_desc", "仅用于纯文本日志"),
     ("recorder.field.log_format", "自动日志格式"),
     ("recorder.format.plain", "纯文本"),
     ("recorder.format.ansi", "原始 ANSI"),
@@ -220,18 +179,11 @@ const ZH_CN: &[(&str, &str)] = &[
     ),
     ("recorder.policy.enabled", "记录"),
     ("recorder.policy.disabled", "跳过"),
-    (
-        "recorder.policy.empty",
-        "尚未配置主机覆盖策略。添加通配符规则以针对特定主机开启或排除日志。",
-    ),
+    ("recorder.policy.empty", "暂无主机策略。"),
     ("recorder.toggle.redact_secrets", "写入磁盘前自动脱敏密钥"),
     (
         "recorder.toggle.redact_secrets_desc",
-        "自动过滤 AWS 密钥、Bearer/JWT 令牌、GitHub/GitLab PAT、password=/secret=/api_key= 赋值及 PEM 私钥。",
-    ),
-    (
-        "recorder.badge.builtin_rules",
-        "内置脱敏规则已启用：AWS、JWT/Bearer、GitHub/GitLab PAT、password/secret/api_key、PEM 私钥",
+        "AWS、Bearer/JWT、GitHub/GitLab PAT、password/secret/api_key、PEM 私钥",
     ),
     (
         "recorder.placeholder.custom_regex",
@@ -253,7 +205,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ("recorder.toggle.record_input", "录制键盘输入事件"),
     (
         "recorder.toggle.record_input_desc",
-        "在 .cast 文件中包含 'i' 输入事件。建议保持关闭以免误录密码输入。",
+        "可能误录输入的密码。",
     ),
     ("recorder.status.recording", "录制中 {time}"),
     ("recorder.status.paused", "已暂停 {time}"),
@@ -264,21 +216,9 @@ const ZH_CN: &[(&str, &str)] = &[
     ),
     ("recorder.status.tooltip_log", "实时会话自动日志记录中"),
     ("recorder.replay.title", "Asciinema 回放查看器"),
-    (
-        "recorder.replay.subtitle",
-        "播放、暂停、拖动进度条并查看 asciinema v2（.cast）会话录像。",
-    ),
     ("recorder.replay.recent", "最近录制"),
     ("recorder.replay.no_recordings", "未找到 .cast 录制文件"),
-    (
-        "recorder.replay.no_recordings_desc",
-        "使用录制命令开始录制会话，或在下方输入任意 .cast 文件路径加载。",
-    ),
     ("recorder.replay.empty_stage", "选择要回放的录制文件"),
-    (
-        "recorder.replay.empty_stage_desc",
-        "从左侧列表选择 .cast 文件或粘贴路径，在独立终端引擎中精准回放每一帧。",
-    ),
     ("recorder.replay.placeholder_path", "输入 .cast 文件路径…"),
     ("recorder.replay.speed", "倍速"),
     ("recorder.replay.markers", "书签标记"),

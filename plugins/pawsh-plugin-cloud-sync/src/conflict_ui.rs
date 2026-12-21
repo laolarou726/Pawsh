@@ -43,10 +43,34 @@ pub fn render_conflict_diff_modal(
     let comp = &theme.components;
     let motion = view.effective_motion();
 
+    let vw = f32::from(view.viewport_size.width);
+    let vh = f32::from(view.viewport_size.height);
+    let empty_modal_w = if vw > 1.0 {
+        (vw - 40.0).clamp(320.0, 640.0)
+    } else {
+        640.0
+    };
+    let empty_modal_max_h = if vh > 1.0 {
+        (vh - 48.0).clamp(240.0, 520.0)
+    } else {
+        520.0
+    };
+    let modal_w = if vw > 1.0 {
+        (vw - 40.0).clamp(320.0, 780.0)
+    } else {
+        780.0
+    };
+    let modal_max_h = if vh > 1.0 {
+        (vh - 48.0).clamp(280.0, 620.0)
+    } else {
+        620.0
+    };
+    let stacked_diff = modal_w < 600.0;
+
     let Some(session) = session else {
         return Modal::new("cloud-sync-conflict-modal", comp)
-            .width(640.0)
-            .max_height(520.0)
+            .width(empty_modal_w)
+            .max_height(empty_modal_max_h)
             .title(view.t("cloud_sync.conflict.modal.title").into_owned())
             .icon(IconName::ShieldAlert)
             .close_icon(IconName::Close)
@@ -182,7 +206,13 @@ pub fn render_conflict_diff_modal(
     } else {
         for (idx, conflict) in visible.into_iter().enumerate() {
             list = list.child(render_field_conflict_row(
-                idx, conflict, view, theme, motion, sink,
+                idx,
+                conflict,
+                stacked_diff,
+                view,
+                theme,
+                motion,
+                sink,
             ));
         }
     }
@@ -203,12 +233,17 @@ pub fn render_conflict_diff_modal(
         .gap(px(8.0))
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(11.5))
                 .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .truncate()
                 .child(footer_summary),
         )
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -238,8 +273,8 @@ pub fn render_conflict_diff_modal(
         );
 
     Modal::new("cloud-sync-conflict-modal", comp)
-        .width(780.0)
-        .max_height(620.0)
+        .width(modal_w)
+        .max_height(modal_max_h)
         .scrollable(true)
         .title(view.t("cloud_sync.conflict.modal.title").into_owned())
         .subtitle(subtitle)
@@ -256,6 +291,7 @@ pub fn render_conflict_diff_modal(
 fn render_field_conflict_row(
     idx: usize,
     conflict: &FieldConflict,
+    stacked: bool,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -381,6 +417,7 @@ fn render_field_conflict_row(
         )
         .child(
             div()
+                .min_w(px(0.0))
                 .text_size(px(11.5))
                 .text_color(theme.text)
                 .child(conflict.display_local()),
@@ -435,15 +472,33 @@ fn render_field_conflict_row(
         )
         .child(
             div()
+                .min_w(px(0.0))
                 .text_size(px(11.5))
                 .text_color(theme.text)
                 .child(conflict.display_remote()),
         );
 
+    let comparison: AnyElement = if stacked {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(local_card)
+            .child(remote_card)
+            .into_any_element()
+    } else {
+        CardRow::new()
+            .gap(8.0)
+            .child(local_card)
+            .child(remote_card)
+            .into_any_element()
+    };
+
     Card::new(comp)
         .padding(10.0)
         .gap(8.0)
         .child(header)
-        .child(CardRow::new().gap(8.0).child(local_card).child(remote_card))
+        .child(comparison)
         .into_any_element()
 }

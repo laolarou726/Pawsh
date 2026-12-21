@@ -6,11 +6,11 @@ use crate::crypto::{KdfProfile, PERSONAL_VAULT_ID, VaultCipher};
 use crate::state::{CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, SyncOp, SyncStatus};
 use crate::team::TeamSyncedItemRecord;
 use crate::team_ui::{TeamVaultsRenderSnapshot, render_team_vaults_section};
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::{HostAction, SyncScopeDescriptor};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, ControlSize, Divider, SecretInput, SectionHeader,
-    SegmentedControl, SegmentedItem, TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, Divider, SecretInput, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
 use std::collections::{BTreeMap, BTreeSet};
@@ -186,28 +186,18 @@ pub fn render_settings_tab(
         .gap(px(14.0))
         .child(
             div()
+                .w_full()
                 .flex()
                 .items_start()
                 .justify_between()
                 .gap(px(10.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(view.t("cloud_sync.settings.title").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .child(view.t("cloud_sync.settings.subtitle").into_owned()),
-                        )
                         .child(
                             div()
                                 .text_size(px(10.5))
@@ -215,7 +205,11 @@ pub fn render_settings_tab(
                                 .child(last_sync_line),
                         ),
                 )
-                .child(Badge::new(status_label, comp).tone(status_tone)),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(Badge::new(status_label, comp).tone(status_tone)),
+                ),
         )
         .child(action_bar);
 
@@ -427,124 +421,104 @@ pub fn render_settings_tab(
                     }),
                 ),
         )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(view.t("cloud_sync.hint.zero_knowledge").into_owned()),
-        )
         .child({
             let s_cipher = Rc::clone(sink);
             let s_kdf = Rc::clone(sink);
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
+            SettingsGroup::new(comp)
+                .motion(motion)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_muted)
-                                .child(view.t("cloud_sync.field.cipher").into_owned()),
+                    SettingRow::new(
+                        "cloud-sync-cipher-row",
+                        view.t("cloud_sync.field.cipher").into_owned(),
+                        comp,
+                    )
+                    .stacked(true)
+                    .control(
+                        SegmentedControl::new(
+                            "cloud-sync-cipher-seg",
+                            vec![
+                                SegmentedItem::new(
+                                    view.t("cloud_sync.cipher.aes256gcm").into_owned(),
+                                ),
+                                SegmentedItem::new(
+                                    view.t("cloud_sync.cipher.chacha20").into_owned(),
+                                ),
+                            ],
+                            cfg.vault_cipher.index(),
+                            comp,
                         )
-                        .child(
-                            SegmentedControl::new(
-                                "cloud-sync-cipher-seg",
-                                vec![
-                                    SegmentedItem::new(
-                                        view.t("cloud_sync.cipher.aes256gcm").into_owned(),
-                                    ),
-                                    SegmentedItem::new(
-                                        view.t("cloud_sync.cipher.chacha20").into_owned(),
-                                    ),
-                                ],
-                                cfg.vault_cipher.index(),
-                                comp,
-                            )
-                            .size(ControlSize::Xs)
-                            .motion(motion)
-                            .on_change(move |idx, w, cx| {
-                                s_cipher(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        CloudSyncMessage::SetVaultCipher(VaultCipher::from_index(
-                                            idx,
-                                        )),
-                                    ),
-                                    w,
-                                    cx,
-                                );
-                            }),
-                        ),
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_change(move |idx, w, cx| {
+                            s_cipher(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    CloudSyncMessage::SetVaultCipher(VaultCipher::from_index(idx)),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .motion(motion),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_muted)
-                                .child(view.t("cloud_sync.field.kdf_profile").into_owned()),
+                    SettingRow::new(
+                        "cloud-sync-kdf-row",
+                        view.t("cloud_sync.field.kdf_profile").into_owned(),
+                        comp,
+                    )
+                    .stacked(true)
+                    .control(
+                        SegmentedControl::new(
+                            "cloud-sync-kdf-seg",
+                            vec![
+                                SegmentedItem::new(
+                                    view.t("cloud_sync.kdf.interactive").into_owned(),
+                                ),
+                                SegmentedItem::new(view.t("cloud_sync.kdf.sensitive").into_owned()),
+                            ],
+                            cfg.vault_kdf_profile.index(),
+                            comp,
                         )
-                        .child(
-                            SegmentedControl::new(
-                                "cloud-sync-kdf-seg",
-                                vec![
-                                    SegmentedItem::new(
-                                        view.t("cloud_sync.kdf.interactive").into_owned(),
-                                    ),
-                                    SegmentedItem::new(
-                                        view.t("cloud_sync.kdf.sensitive").into_owned(),
-                                    ),
-                                ],
-                                cfg.vault_kdf_profile.index(),
-                                comp,
-                            )
-                            .size(ControlSize::Xs)
-                            .motion(motion)
-                            .on_change(move |idx, w, cx| {
-                                s_kdf(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        CloudSyncMessage::SetVaultKdfProfile(
-                                            KdfProfile::from_index(idx),
-                                        ),
-                                    ),
-                                    w,
-                                    cx,
-                                );
-                            }),
-                        ),
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_change(move |idx, w, cx| {
+                            s_kdf(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    CloudSyncMessage::SetVaultKdfProfile(KdfProfile::from_index(
+                                        idx,
+                                    )),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .motion(motion),
                 )
-        })
-        .child(
-            ToggleRow::new(
-                "cloud-sync-toggle-remember-creds",
-                view.t("cloud_sync.toggle.remember_creds").into_owned(),
-                cfg.remember_encrypted_credentials,
-                comp,
-            )
-            .subtitle(view.t("cloud_sync.toggle.remember_creds_desc").into_owned())
-            .motion(motion)
-            .on_toggle(move |window, cx| {
-                s_rem(
-                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleRememberCreds),
-                    window,
-                    cx,
-                );
-            }),
-        );
+                .child(
+                    ToggleRow::new(
+                        "cloud-sync-toggle-remember-creds",
+                        view.t("cloud_sync.toggle.remember_creds").into_owned(),
+                        cfg.remember_encrypted_credentials,
+                        comp,
+                    )
+                    .subtitle(view.t("cloud_sync.toggle.remember_creds_desc").into_owned())
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        s_rem(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::ToggleRememberCreds,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+        });
 
     if snap.unlocked && cfg.remember_encrypted_credentials && snap.has_ram_secrets {
         enc_section = enc_section.child(
@@ -571,31 +545,39 @@ pub fn render_settings_tab(
     }
 
     // 3. Third-Party Provider Section
-    let provider_items = vec![
-        SegmentedItem::new(view.t("cloud_sync.provider.github_gist").into_owned()),
-        SegmentedItem::new(view.t("cloud_sync.provider.webdav").into_owned()),
-        SegmentedItem::new(view.t("cloud_sync.provider.s3").into_owned()),
-        SegmentedItem::new(view.t("cloud_sync.provider.folder").into_owned()),
+    let providers = [
+        (ProviderKind::GitHubGist, "cloud_sync.provider.github_gist"),
+        (ProviderKind::WebDav, "cloud_sync.provider.webdav"),
+        (ProviderKind::S3, "cloud_sync.provider.s3"),
+        (ProviderKind::LocalFolder, "cloud_sync.provider.folder"),
     ];
-    let s_prov = Rc::clone(sink);
-    let provider_selector = SegmentedControl::new(
-        "cloud-sync-provider-seg",
-        provider_items,
-        cfg.provider.index(),
-        comp,
-    )
-    .size(ControlSize::Sm)
-    .motion(motion)
-    .on_change(move |idx, window, cx| {
-        s_prov(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                CloudSyncMessage::SetProvider(ProviderKind::from_index(idx)),
-            ),
-            window,
-            cx,
+    let mut provider_selector = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.0));
+    for (pidx, (kind, label_key)) in providers.into_iter().enumerate() {
+        let s_prov = Rc::clone(sink);
+        provider_selector = provider_selector.child(
+            Chip::new(
+                SharedString::from(format!("cloud-sync-provider-chip-{pidx}")),
+                view.t(label_key).into_owned(),
+                comp,
+            )
+            .active(cfg.provider == kind)
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                s_prov(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::SetProvider(kind)),
+                    window,
+                    cx,
+                );
+            }),
         );
-    });
+    }
 
     let provider_fields = render_provider_fields(cfg, &snap.inputs, view, theme, motion, sink);
 
@@ -608,78 +590,87 @@ pub fn render_settings_tab(
     let scopes_section = div()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(8.0))
         .child(SectionHeader::new(
             view.t("cloud_sync.section.scopes").into_owned(),
             comp,
         ))
         .child(
-            ToggleRow::new(
-                "cloud-sync-scope-core",
-                view.t("cloud_sync.scope.core").into_owned(),
-                cfg.scopes.core_terminal,
-                comp,
-            )
-            .subtitle(view.t("cloud_sync.scope.core_desc").into_owned())
-            .motion(motion)
-            .on_toggle(move |window, cx| {
-                s_core(
-                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeCore),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            ToggleRow::new(
-                "cloud-sync-scope-appearance",
-                view.t("cloud_sync.scope.appearance").into_owned(),
-                cfg.scopes.appearance,
-                comp,
-            )
-            .subtitle(view.t("cloud_sync.scope.appearance_desc").into_owned())
-            .motion(motion)
-            .on_toggle(move |window, cx| {
-                s_app(
-                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeAppearance),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            ToggleRow::new(
-                "cloud-sync-scope-plugins",
-                view.t("cloud_sync.scope.plugins").into_owned(),
-                cfg.scopes.plugins,
-                comp,
-            )
-            .subtitle(view.t("cloud_sync.scope.plugins_desc").into_owned())
-            .motion(motion)
-            .on_toggle(move |window, cx| {
-                s_plug(
-                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopePlugins),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            ToggleRow::new(
-                "cloud-sync-toggle-auto",
-                view.t("cloud_sync.toggle.auto_sync").into_owned(),
-                cfg.auto_sync,
-                comp,
-            )
-            .subtitle(view.t("cloud_sync.toggle.auto_sync_desc").into_owned())
-            .motion(motion)
-            .on_toggle(move |window, cx| {
-                s_auto(
-                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleAutoSync),
-                    window,
-                    cx,
-                );
-            }),
+            SettingsGroup::new(comp)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "cloud-sync-scope-core",
+                        view.t("cloud_sync.scope.core").into_owned(),
+                        cfg.scopes.core_terminal,
+                        comp,
+                    )
+                    .subtitle(view.t("cloud_sync.scope.core_desc").into_owned())
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        s_core(
+                            HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeCore),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "cloud-sync-scope-appearance",
+                        view.t("cloud_sync.scope.appearance").into_owned(),
+                        cfg.scopes.appearance,
+                        comp,
+                    )
+                    .subtitle(view.t("cloud_sync.scope.appearance_desc").into_owned())
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        s_app(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::ToggleScopeAppearance,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "cloud-sync-scope-plugins",
+                        view.t("cloud_sync.scope.plugins").into_owned(),
+                        cfg.scopes.plugins,
+                        comp,
+                    )
+                    .subtitle(view.t("cloud_sync.scope.plugins_desc").into_owned())
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        s_plug(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::ToggleScopePlugins,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "cloud-sync-toggle-auto",
+                        view.t("cloud_sync.toggle.auto_sync").into_owned(),
+                        cfg.auto_sync,
+                        comp,
+                    )
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        s_auto(
+                            HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleAutoSync),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
         );
 
     // 5. Opt-In Encrypted Credential & Snippet Vault Section
@@ -688,37 +679,28 @@ pub fn render_settings_tab(
     let s_vkeys = Rc::clone(sink);
     let s_vplug = Rc::clone(sink);
 
-    let mut vault_section = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(SectionHeader::new(
-            view.t("cloud_sync.section.vault").into_owned(),
+    let mut vault_group = SettingsGroup::new(comp).motion(motion).child(
+        ToggleRow::new(
+            "cloud-sync-scope-encrypted-vault",
+            view.t("cloud_sync.scope.encrypted_vault").into_owned(),
+            cfg.scopes.encrypted_vault,
             comp,
-        ))
-        .child(
-            ToggleRow::new(
-                "cloud-sync-scope-encrypted-vault",
-                view.t("cloud_sync.scope.encrypted_vault").into_owned(),
-                cfg.scopes.encrypted_vault,
-                comp,
-            )
-            .subtitle(view.t("cloud_sync.scope.encrypted_vault_desc").into_owned())
-            .motion(motion)
-            .on_toggle(move |window, cx| {
-                s_vault(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        CloudSyncMessage::ToggleScopeEncryptedVault,
-                    ),
-                    window,
-                    cx,
-                );
-            }),
-        );
+        )
+        .motion(motion)
+        .on_toggle(move |window, cx| {
+            s_vault(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    CloudSyncMessage::ToggleScopeEncryptedVault,
+                ),
+                window,
+                cx,
+            );
+        }),
+    );
 
     if cfg.scopes.encrypted_vault {
-        vault_section = vault_section
+        vault_group = vault_group
             .child(
                 ToggleRow::new(
                     "cloud-sync-vault-ssh-creds",
@@ -726,7 +708,7 @@ pub fn render_settings_tab(
                     cfg.scopes.vault_ssh_credentials,
                     comp,
                 )
-                .subtitle(view.t("cloud_sync.scope.vault_ssh_creds_desc").into_owned())
+                .indent(true)
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     s_vcreds(
@@ -746,7 +728,7 @@ pub fn render_settings_tab(
                     cfg.scopes.vault_ssh_keys,
                     comp,
                 )
-                .subtitle(view.t("cloud_sync.scope.vault_ssh_keys_desc").into_owned())
+                .indent(true)
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     s_vkeys(
@@ -763,10 +745,7 @@ pub fn render_settings_tab(
                     cfg.scopes.vault_plugin_scopes,
                     comp,
                 )
-                .subtitle(
-                    view.t("cloud_sync.scope.vault_plugin_scopes_desc")
-                        .into_owned(),
-                )
+                .indent(true)
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     s_vplug(
@@ -779,52 +758,62 @@ pub fn render_settings_tab(
                     );
                 }),
             );
+    }
 
-        if cfg.scopes.vault_plugin_scopes {
-            if snap.discovered_contributors.is_empty() {
-                vault_section = vault_section.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(view.t("cloud_sync.vault.contributors_none").into_owned()),
+    let mut vault_section = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(SectionHeader::new(
+            view.t("cloud_sync.section.vault").into_owned(),
+            comp,
+        ))
+        .child(vault_group);
+
+    if cfg.scopes.encrypted_vault && cfg.scopes.vault_plugin_scopes {
+        if snap.discovered_contributors.is_empty() {
+            vault_section = vault_section.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(view.t("cloud_sync.vault.contributors_none").into_owned()),
+            );
+        } else {
+            let mut contrib_row = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(view.t_args(
+                        "cloud_sync.vault.contributors_active",
+                        &[("count", &snap.discovered_contributors.len().to_string())],
+                    )),
+            );
+            for (c_idx, desc) in snap.discovered_contributors.iter().enumerate() {
+                let enabled = cfg.is_contributor_scope_enabled(&desc.scope_id);
+                let scope_id = desc.scope_id.clone();
+                let s_contrib = Rc::clone(sink);
+                contrib_row = contrib_row.child(
+                    Button::new(("cloud-sync-contrib", c_idx), desc.scope_id.clone(), comp)
+                        .variant(if enabled {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            s_contrib(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    CloudSyncMessage::ToggleContributorScope(scope_id.clone()),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
                 );
-            } else {
-                let mut contrib_row = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(view.t_args(
-                            "cloud_sync.vault.contributors_active",
-                            &[("count", &snap.discovered_contributors.len().to_string())],
-                        )),
-                );
-                for (c_idx, desc) in snap.discovered_contributors.iter().enumerate() {
-                    let enabled = cfg.is_contributor_scope_enabled(&desc.scope_id);
-                    let scope_id = desc.scope_id.clone();
-                    let s_contrib = Rc::clone(sink);
-                    contrib_row = contrib_row.child(
-                        Button::new(("cloud-sync-contrib", c_idx), desc.scope_id.clone(), comp)
-                            .variant(if enabled {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .size(ControlSize::Xs)
-                            .motion(motion)
-                            .on_click(move |w, cx| {
-                                s_contrib(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        CloudSyncMessage::ToggleContributorScope(scope_id.clone()),
-                                    ),
-                                    w,
-                                    cx,
-                                );
-                            }),
-                    );
-                }
-                vault_section = vault_section.child(contrib_row);
             }
+            vault_section = vault_section.child(contrib_row);
         }
     }
 
@@ -969,9 +958,11 @@ fn render_provider_fields(
             ))
             .child(
                 div()
+                    .w_full()
                     .flex()
+                    .flex_wrap()
                     .gap(px(8.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
+                    .child(div().flex_1().min_w(px(160.0)).child(render_text_field(
                         &view.t("cloud_sync.field.gist_id"),
                         CloudSyncInputFocus::GistId,
                         &view.t("cloud_sync.placeholder.gist_id"),
@@ -980,7 +971,7 @@ fn render_provider_fields(
                         motion,
                         sink,
                     )))
-                    .child(div().w(px(176.0)).flex_shrink_0().child(render_text_field(
+                    .child(div().flex_1().min_w(px(150.0)).child(render_text_field(
                         &view.t("cloud_sync.field.gist_filename"),
                         CloudSyncInputFocus::GistFilename,
                         "pawsh-sync-v1.json",
@@ -1001,7 +992,8 @@ fn render_provider_fields(
             let s_auth = Rc::clone(sink);
             let s_http = Rc::clone(sink);
             let auth_seg = SegmentedControl::new("cloud-sync-dav-auth", auth_items, auth_idx, comp)
-                .size(ControlSize::Xs)
+                .size(ControlSize::Sm)
+                .compact()
                 .motion(motion)
                 .on_change(move |idx, window, cx| {
                     let mode = if idx == 1 {
@@ -1042,18 +1034,15 @@ fn render_provider_fields(
                     sink,
                 ))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_muted)
-                                .child(view.t("cloud_sync.field.webdav_auth").into_owned()),
+                    SettingsGroup::new(comp).motion(motion).child(
+                        SettingRow::new(
+                            "cloud-sync-dav-auth-row",
+                            view.t("cloud_sync.field.webdav_auth").into_owned(),
+                            comp,
                         )
-                        .child(auth_seg),
+                        .control(auth_seg)
+                        .motion(motion),
+                    ),
                 );
 
             if cfg.webdav_auth_mode == WebDavAuthMode::Basic {
@@ -1101,7 +1090,6 @@ fn render_provider_fields(
                     cfg.webdav_allow_insecure_http,
                     comp,
                 )
-                .subtitle(view.t("cloud_sync.toggle.allow_http_desc").into_owned())
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     s_http(
@@ -1135,9 +1123,11 @@ fn render_provider_fields(
                 ))
                 .child(
                     div()
+                        .w_full()
                         .flex()
+                        .flex_wrap()
                         .gap(px(8.0))
-                        .child(div().w(px(120.0)).flex_shrink_0().child(render_text_field(
+                        .child(div().flex_1().min_w(px(96.0)).child(render_text_field(
                             &view.t("cloud_sync.field.s3_region"),
                             CloudSyncInputFocus::S3Region,
                             "auto",
@@ -1146,7 +1136,7 @@ fn render_provider_fields(
                             motion,
                             sink,
                         )))
-                        .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
+                        .child(div().flex_1().min_w(px(130.0)).child(render_text_field(
                             &view.t("cloud_sync.field.s3_bucket"),
                             CloudSyncInputFocus::S3Bucket,
                             "pawsh-sync",
@@ -1155,7 +1145,7 @@ fn render_provider_fields(
                             motion,
                             sink,
                         )))
-                        .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
+                        .child(div().flex_1().min_w(px(140.0)).child(render_text_field(
                             &view.t("cloud_sync.field.s3_object_key"),
                             CloudSyncInputFocus::S3ObjectKey,
                             "pawsh-sync-v1.json",
@@ -1167,9 +1157,11 @@ fn render_provider_fields(
                 )
                 .child(
                     div()
+                        .w_full()
                         .flex()
+                        .flex_wrap()
                         .gap(px(8.0))
-                        .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
+                        .child(div().flex_1().min_w(px(150.0)).child(render_text_field(
                             &view.t("cloud_sync.field.s3_access_key"),
                             CloudSyncInputFocus::S3AccessKeyId,
                             "AKIA…",
@@ -1178,7 +1170,7 @@ fn render_provider_fields(
                             motion,
                             sink,
                         )))
-                        .child(div().flex_1().min_w(px(0.0)).child(render_secret_field(
+                        .child(div().flex_1().min_w(px(150.0)).child(render_secret_field(
                             &view.t("cloud_sync.field.s3_secret_key"),
                             CloudSyncInputFocus::S3SecretKey,
                             "••••••••",
@@ -1190,44 +1182,47 @@ fn render_provider_fields(
                         ))),
                 )
                 .child(
-                    ToggleRow::new(
-                        "cloud-sync-s3-path-style",
-                        view.t("cloud_sync.toggle.s3_path_style").into_owned(),
-                        cfg.s3_force_path_style,
-                        comp,
-                    )
-                    .subtitle(view.t("cloud_sync.toggle.s3_path_style_desc").into_owned())
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_path(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                CloudSyncMessage::ToggleS3ForcePathStyle,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "cloud-sync-s3-http",
-                        view.t("cloud_sync.toggle.allow_http").into_owned(),
-                        cfg.s3_allow_insecure_http,
-                        comp,
-                    )
-                    .subtitle(view.t("cloud_sync.toggle.allow_http_desc").into_owned())
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_http(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                CloudSyncMessage::ToggleS3AllowHttp,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    SettingsGroup::new(comp)
+                        .motion(motion)
+                        .child(
+                            ToggleRow::new(
+                                "cloud-sync-s3-path-style",
+                                view.t("cloud_sync.toggle.s3_path_style").into_owned(),
+                                cfg.s3_force_path_style,
+                                comp,
+                            )
+                            .subtitle(view.t("cloud_sync.toggle.s3_path_style_desc").into_owned())
+                            .motion(motion)
+                            .on_toggle(move |window, cx| {
+                                s_path(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        CloudSyncMessage::ToggleS3ForcePathStyle,
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "cloud-sync-s3-http",
+                                view.t("cloud_sync.toggle.allow_http").into_owned(),
+                                cfg.s3_allow_insecure_http,
+                                comp,
+                            )
+                            .motion(motion)
+                            .on_toggle(move |window, cx| {
+                                s_http(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        CloudSyncMessage::ToggleS3AllowHttp,
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
                 )
                 .into_any_element()
         }

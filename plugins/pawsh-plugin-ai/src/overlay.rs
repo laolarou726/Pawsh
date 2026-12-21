@@ -16,14 +16,15 @@ use crate::state::{
     FailedCommandRecord,
 };
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, ComponentTheme, ControlSize, Divider,
     Modal, SegmentedControl, SegmentedItem, TextInput, Tone,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
 use std::rc::Rc;
 
@@ -104,7 +105,7 @@ pub fn render_ai_overlay(
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
     let modal_w = if vw > 1.0 {
-        (vw - 48.0).clamp(480.0, 760.0)
+        (vw - 48.0).clamp(320.0, 760.0)
     } else {
         680.0
     };
@@ -139,6 +140,7 @@ pub fn render_ai_overlay(
                 mode_idx,
                 ct,
             )
+            .compact()
             .motion(motion)
             .on_change(move |idx, window, cx| {
                 let mode = match idx {
@@ -291,7 +293,6 @@ pub fn render_ai_overlay(
         .max_height(modal_max_h)
         .scrollable(true)
         .title(view.t("ai.overlay.title").into_owned())
-        .subtitle(view.t("ai.overlay.subtitle").into_owned())
         .icon(IconName::Sparkles)
         .close_icon(IconName::Close)
         .close_tooltip(view.t("ai.action.close").into_owned())
@@ -554,16 +555,19 @@ fn render_command_preview_card(
         )
         .child(
             div()
+                .id("ai-command-preview-scroll")
                 .w_full()
                 .p(px(10.0))
                 .rounded(px(ct.radius_sm))
                 .bg(view.theme.term_bg)
                 .border_1()
                 .border_color(ct.border_subtle)
+                .overflow_x_scroll()
                 .font_family("monospace")
                 .text_size(px(12.5))
                 .text_color(view.theme.term_fg)
-                .child(proposal.command.clone()),
+                .child(div().whitespace_nowrap().child(proposal.command.clone()))
+                .smooth_scroll(),
         );
 
     if !proposal.explanation.is_empty() {
@@ -729,6 +733,7 @@ fn render_summary_card(
 
     if !summary.root_causes.is_empty() {
         card = card.child(render_bullet_section(
+            "root-causes",
             &view.t("ai.summary.root_causes"),
             &summary.root_causes,
             Tone::Danger,
@@ -737,6 +742,7 @@ fn render_summary_card(
     }
     if !summary.key_metrics.is_empty() {
         card = card.child(render_bullet_section(
+            "metrics",
             &view.t("ai.summary.metrics"),
             &summary.key_metrics,
             Tone::Accent,
@@ -745,6 +751,7 @@ fn render_summary_card(
     }
     if !summary.next_steps.is_empty() {
         card = card.child(render_bullet_section(
+            "next-steps",
             &view.t("ai.summary.next_steps"),
             &summary.next_steps,
             Tone::Success,
@@ -756,6 +763,7 @@ fn render_summary_card(
 }
 
 fn render_bullet_section(
+    section_id: &'static str,
     heading: &str,
     items: &[String],
     tone: Tone,
@@ -772,7 +780,7 @@ fn render_bullet_section(
     for (idx, item) in items.iter().enumerate() {
         col = col.child(
             div()
-                .id(SharedString::from(format!("ai-sum-item-{heading}-{idx}")))
+                .id(SharedString::from(format!("ai-sum-item-{section_id}-{idx}")))
                 .text_size(px(11.5))
                 .text_color(ct.text)
                 .child(format!("• {item}")),

@@ -5,10 +5,6 @@ use pawsh_core::{Locale, TranslationBundle};
 const EN: &[(&str, &str)] = &[
     ("cloud_sync.tab.label", "Cloud Sync"),
     ("cloud_sync.settings.title", "Encrypted Cloud & Vault Sync"),
-    (
-        "cloud_sync.settings.subtitle",
-        "Zero-knowledge client-side encrypted settings, credential vault, conflict merge, revision history, and team vaults (Argon2id + HKDF-SHA256 + AEAD).",
-    ),
     ("cloud_sync.status.locked", "Vault Locked"),
     ("cloud_sync.status.ready", "Vault Unlocked"),
     ("cloud_sync.status.testing", "Testing connection…"),
@@ -49,7 +45,7 @@ const EN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.placeholder.passphrase",
-        "Enter master passphrase (never stored in config.toml)",
+        "Master passphrase (never saved to config.toml)",
     ),
     ("cloud_sync.field.cipher", "AEAD Cipher"),
     ("cloud_sync.cipher.aes256gcm", "AES-256-GCM"),
@@ -61,11 +57,7 @@ const EN: &[(&str, &str)] = &[
     ("cloud_sync.tooltip.hide_secret", "Hide secret"),
     (
         "cloud_sync.hint.vault_present",
-        "Encrypted local credentials vault detected — enter your sync passphrase to unlock.",
-    ),
-    (
-        "cloud_sync.hint.zero_knowledge",
-        "All settings and vault secrets are compressed and encrypted locally with Argon2id + HKDF-SHA256 + AEAD before upload. Plaintext passphrases and credentials are never written to config.toml or sync staging files.",
+        "Local vault found. Enter passphrase to unlock.",
     ),
     (
         "cloud_sync.toggle.remember_creds",
@@ -73,7 +65,7 @@ const EN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.toggle.remember_creds_desc",
-        "Encrypts provider tokens and team vault passphrases with your master passphrase in credentials.enc (mode 0600); disable to keep RAM-only.",
+        "Encrypted in credentials.enc (0600); off keeps RAM-only.",
     ),
     ("cloud_sync.section.provider", "Storage Provider"),
     ("cloud_sync.provider.github_gist", "GitHub Gist"),
@@ -85,10 +77,7 @@ const EN: &[(&str, &str)] = &[
         "GitHub Personal Access Token (gist scope)",
     ),
     ("cloud_sync.placeholder.github_pat", "ghp_… or github_pat_…"),
-    (
-        "cloud_sync.field.gist_id",
-        "Gist ID (optional — auto-creates private gist)",
-    ),
+    ("cloud_sync.field.gist_id", "Gist ID (optional)"),
     (
         "cloud_sync.placeholder.gist_id",
         "Leave empty to auto-create",
@@ -113,10 +102,6 @@ const EN: &[(&str, &str)] = &[
         "cloud_sync.toggle.allow_http",
         "Allow insecure HTTP (trusted LAN only)",
     ),
-    (
-        "cloud_sync.toggle.allow_http_desc",
-        "Only enable for local LAN NAS/MinIO servers without HTTPS.",
-    ),
     ("cloud_sync.field.s3_endpoint", "S3 Endpoint URL"),
     (
         "cloud_sync.placeholder.s3_endpoint",
@@ -130,7 +115,7 @@ const EN: &[(&str, &str)] = &[
     ("cloud_sync.toggle.s3_path_style", "Force path-style URLs"),
     (
         "cloud_sync.toggle.s3_path_style_desc",
-        "Recommended for Cloudflare R2, MinIO, Backblaze B2, and custom endpoints.",
+        "For R2, MinIO, B2, and custom endpoints.",
     ),
     ("cloud_sync.field.folder_path", "Synced Folder Path"),
     (
@@ -163,32 +148,16 @@ const EN: &[(&str, &str)] = &[
         "Enable End-to-End Encrypted Vault Sync",
     ),
     (
-        "cloud_sync.scope.encrypted_vault_desc",
-        "Opt-in zero-knowledge vault using domain-separated HKDF-SHA256 per-scope keys and AEAD AAD binding.",
-    ),
-    (
         "cloud_sync.scope.vault_ssh_creds",
         "SSH Credentials & Key Passphrases",
     ),
     (
-        "cloud_sync.scope.vault_ssh_creds_desc",
-        "Reads from and writes to the OS Credential Store strictly in zeroized memory buffers (never staged unencrypted).",
-    ),
-    (
         "cloud_sync.scope.vault_ssh_keys",
-        "SSH Private & Public Key Pairs (Opt-In)",
-    ),
-    (
-        "cloud_sync.scope.vault_ssh_keys_desc",
-        "Syncs ~/.ssh private/public key files inside the E2E encrypted vault with strict 0600 permissions on restore.",
+        "SSH Private & Public Keys",
     ),
     (
         "cloud_sync.scope.vault_plugin_scopes",
         "Snippets, Triggers & Registered Plugin Scopes",
-    ),
-    (
-        "cloud_sync.scope.vault_plugin_scopes_desc",
-        "Syncs active SyncContributor scopes (e.g. snippets, triggers) with independent per-scope encryption keys.",
     ),
     (
         "cloud_sync.vault.contributors_active",
@@ -196,19 +165,15 @@ const EN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.vault.contributors_none",
-        "No external SyncContributor plugins registered yet",
+        "No plugin contributors registered",
     ),
     (
         "cloud_sync.toggle.auto_sync",
         "Auto-push on settings change",
     ),
     (
-        "cloud_sync.toggle.auto_sync_desc",
-        "Automatically encrypts and pushes after settings change while the vault is unlocked.",
-    ),
-    (
         "cloud_sync.conflict.banner",
-        "Remote vault changed on {device} (rev {rev}, {time}). Review field-level diffs to merge, pull remote, or overwrite remote.",
+        "Remote changed on {device} (rev {rev}, {time}). Review diffs, pull, or overwrite.",
     ),
     ("cloud_sync.conflict.modal.title", "Resolve Sync Conflicts"),
     (
@@ -238,10 +203,7 @@ const EN: &[(&str, &str)] = &[
     ("cloud_sync.conflict.cat.trigger", "Trigger"),
     ("cloud_sync.conflict.cat.theme", "Theme"),
     ("cloud_sync.conflict.cat.plugin_scope", "Plugin Scope"),
-    (
-        "cloud_sync.conflict.empty",
-        "No field-level conflicts detected — you can safely apply or close.",
-    ),
+    ("cloud_sync.conflict.empty", "No conflicts."),
     (
         "cloud_sync.conflict.summary_footer",
         "Selected: {local} Local · {remote} Remote",
@@ -249,7 +211,7 @@ const EN: &[(&str, &str)] = &[
     ("cloud_sync.section.history", "Snapshot Revision History"),
     (
         "cloud_sync.history.summary",
-        "{count} encrypted snapshots stored locally (max {max}). Rollback always creates a safety backup first.",
+        "{count} snapshots stored (max {max}).",
     ),
     (
         "cloud_sync.history.modal.title",
@@ -257,7 +219,7 @@ const EN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.history.modal.subtitle",
-        "Vault: {vault} · {count} bounded encrypted snapshots",
+        "{vault} · {count} snapshots",
     ),
     (
         "cloud_sync.history.empty",
@@ -271,7 +233,7 @@ const EN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.history.rollback_warning",
-        "Rolling back to rev {rev} ({time}) will automatically create a Pre-Rollback Backup snapshot of your current state first.",
+        "Creates a backup before rolling back to rev {rev} ({time}).",
     ),
     (
         "cloud_sync.history.inspected_title",
@@ -290,15 +252,8 @@ const EN: &[(&str, &str)] = &[
     ("cloud_sync.history.reason.pre_rollback", "Safety Backup"),
     ("cloud_sync.history.reason.manual", "Checkpoint"),
     ("cloud_sync.section.team_vaults", "Shared Team Vaults"),
-    (
-        "cloud_sync.team.subtitle",
-        "Configure isolated team namespaces (team/<vault_id>) with independent Argon2id passphrases and Read-Only / Read-Write access policies.",
-    ),
     ("cloud_sync.team.add", "Create / Join Team Vault"),
-    (
-        "cloud_sync.team.empty",
-        "No team vaults configured yet. Add a shared team vault to sync team hosts, PROD/STAGING/DEV tags, tunnels, and snippets.",
-    ),
+    ("cloud_sync.team.empty", "No team vaults configured."),
     ("cloud_sync.team.role.read_only", "Read-Only"),
     ("cloud_sync.team.role.read_write", "Read-Write"),
     ("cloud_sync.team.switch_to_rw", "Switch to Read-Write"),
@@ -334,10 +289,6 @@ const EN: &[(&str, &str)] = &[
         "Create / Join Team Vault",
     ),
     ("cloud_sync.team.editor.title_edit", "Configure Team Vault"),
-    (
-        "cloud_sync.team.editor.subtitle",
-        "Uses isolated namespace team/<vault_id> and independent Argon2id key derivation.",
-    ),
     ("cloud_sync.team.field.name", "Team Vault Name"),
     ("cloud_sync.team.placeholder.name", "e.g. SRE Platform Team"),
     (
@@ -354,7 +305,7 @@ const EN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.team.placeholder.passphrase",
-        "Independent team encryption key (never stored in config.toml)",
+        "Team passphrase (never saved to config.toml)",
     ),
     ("cloud_sync.team.field.role", "Access Policy / Role"),
     ("cloud_sync.team.field.categories", "Synced Team Categories"),
@@ -385,10 +336,6 @@ const EN: &[(&str, &str)] = &[
 const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.tab.label", "云端同步"),
     ("cloud_sync.settings.title", "加密云端与保险库同步"),
-    (
-        "cloud_sync.settings.subtitle",
-        "基于零知识客户端加密（Argon2id + HKDF-SHA256 + AEAD）的配置、凭据保险库、冲突合并、历史快照回滚与团队保险库同步。",
-    ),
     ("cloud_sync.status.locked", "保险库已锁定"),
     ("cloud_sync.status.ready", "保险库已解锁"),
     ("cloud_sync.status.testing", "正在测试连接…"),
@@ -420,7 +367,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.field.passphrase", "同步主口令（至少 8 位）"),
     (
         "cloud_sync.placeholder.passphrase",
-        "输入加密主口令（绝不会以明文写入 config.toml）",
+        "主口令（不写入 config.toml）",
     ),
     ("cloud_sync.field.cipher", "AEAD 加密算法"),
     ("cloud_sync.cipher.aes256gcm", "AES-256-GCM"),
@@ -432,11 +379,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.tooltip.hide_secret", "隐藏密钥"),
     (
         "cloud_sync.hint.vault_present",
-        "检测到本地加密凭据保险库——输入同步主口令即可一键解锁并恢复凭据。",
-    ),
-    (
-        "cloud_sync.hint.zero_knowledge",
-        "所有配置与保险库密钥在上传前均在本地压缩并使用 Argon2id + HKDF-SHA256 + AEAD 加密。明文口令与凭据永不写入 config.toml 或暂存文件。",
+        "检测到本地保险库，输入口令即可解锁。",
     ),
     (
         "cloud_sync.toggle.remember_creds",
@@ -444,7 +387,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.toggle.remember_creds_desc",
-        "使用主口令加密服务商令牌与团队口令并保存至 credentials.enc（0600 权限）；关闭则仅驻留内存。",
+        "加密存至 credentials.enc（0600）；关闭则仅存内存。",
     ),
     ("cloud_sync.section.provider", "第三方同步服务商"),
     ("cloud_sync.provider.github_gist", "GitHub Gist"),
@@ -456,10 +399,7 @@ const ZH_CN: &[(&str, &str)] = &[
         "GitHub 个人访问令牌（需 gist 权限）",
     ),
     ("cloud_sync.placeholder.github_pat", "ghp_… 或 github_pat_…"),
-    (
-        "cloud_sync.field.gist_id",
-        "Gist ID（可选——留空将自动创建私有 Gist）",
-    ),
+    ("cloud_sync.field.gist_id", "Gist ID（可选）"),
     ("cloud_sync.placeholder.gist_id", "留空自动创建私有 Gist"),
     ("cloud_sync.field.gist_filename", "同步文件名"),
     ("cloud_sync.field.webdav_url", "WebDAV 服务地址"),
@@ -478,10 +418,6 @@ const ZH_CN: &[(&str, &str)] = &[
         "cloud_sync.toggle.allow_http",
         "允许不安全的 HTTP（仅限可信局域网）",
     ),
-    (
-        "cloud_sync.toggle.allow_http_desc",
-        "仅建议为无 HTTPS 的内网 NAS / MinIO 开启。",
-    ),
     ("cloud_sync.field.s3_endpoint", "S3 端点 URL"),
     (
         "cloud_sync.placeholder.s3_endpoint",
@@ -495,7 +431,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.toggle.s3_path_style", "强制使用 Path-Style URL"),
     (
         "cloud_sync.toggle.s3_path_style_desc",
-        "推荐用于 Cloudflare R2、MinIO、Backblaze B2 及自定义端点。",
+        "适用于 R2、MinIO、B2 及自定义端点。",
     ),
     ("cloud_sync.field.folder_path", "本地 / 网盘同步文件夹路径"),
     (
@@ -527,30 +463,11 @@ const ZH_CN: &[(&str, &str)] = &[
         "cloud_sync.scope.encrypted_vault",
         "启用端到端加密保险库同步",
     ),
-    (
-        "cloud_sync.scope.encrypted_vault_desc",
-        "按需启用的零知识保险库，为每个同步域派生独立 HKDF-SHA256 子密钥并严格绑定 AAD。",
-    ),
     ("cloud_sync.scope.vault_ssh_creds", "SSH 凭据与密钥口令"),
-    (
-        "cloud_sync.scope.vault_ssh_creds_desc",
-        "仅在清零保护的内存缓冲区中与系统凭据库交互（绝不落盘明文暂存文件）。",
-    ),
-    (
-        "cloud_sync.scope.vault_ssh_keys",
-        "SSH 私钥与公钥对（可选启用）",
-    ),
-    (
-        "cloud_sync.scope.vault_ssh_keys_desc",
-        "在端到端加密保险库中同步 ~/.ssh 密钥文件，恢复时强制应用 0600 私有权限。",
-    ),
+    ("cloud_sync.scope.vault_ssh_keys", "SSH 私钥与公钥"),
     (
         "cloud_sync.scope.vault_plugin_scopes",
         "命令片段、触发器与已注册插件同步域",
-    ),
-    (
-        "cloud_sync.scope.vault_plugin_scopes_desc",
-        "同步已注册的 SyncContributor 插件域（如 snippets、triggers），各域独立加密。",
     ),
     (
         "cloud_sync.vault.contributors_active",
@@ -558,16 +475,12 @@ const ZH_CN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.vault.contributors_none",
-        "暂未发现已注册的外部 SyncContributor 插件",
+        "暂无已注册的插件贡献者",
     ),
     ("cloud_sync.toggle.auto_sync", "配置修改后自动推送"),
     (
-        "cloud_sync.toggle.auto_sync_desc",
-        "保险库解锁状态下，修改配置后自动防抖加密并推送至远端。",
-    ),
-    (
         "cloud_sync.conflict.banner",
-        "远端保险库已由 {device} 更新（版本 {rev}，{time}）。可打开字段级差异视图合并，或选择拉取/覆盖远端。",
+        "远端已由 {device} 更新（版本 {rev}，{time}）。请查看差异、拉取或覆盖。",
     ),
     ("cloud_sync.conflict.modal.title", "字段级同步冲突合并"),
     (
@@ -594,10 +507,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.conflict.cat.trigger", "输出触发器"),
     ("cloud_sync.conflict.cat.theme", "主题"),
     ("cloud_sync.conflict.cat.plugin_scope", "插件域"),
-    (
-        "cloud_sync.conflict.empty",
-        "当前无字段级冲突——可直接应用合并结果或关闭窗口。",
-    ),
+    ("cloud_sync.conflict.empty", "无冲突。"),
     (
         "cloud_sync.conflict.summary_footer",
         "已选择：{local} 项本地 · {remote} 项远端",
@@ -605,12 +515,12 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.section.history", "快照版本历史"),
     (
         "cloud_sync.history.summary",
-        "本地保留 {count} 个加密历史快照（上限 {max} 个）。回滚前始终自动创建安全备份。",
+        "本地保留 {count} 个快照（上限 {max} 个）。",
     ),
     ("cloud_sync.history.modal.title", "历史快照与安全回滚"),
     (
         "cloud_sync.history.modal.subtitle",
-        "保险库：{vault} · 共 {count} 个有界加密快照",
+        "{vault} · {count} 个快照",
     ),
     (
         "cloud_sync.history.empty",
@@ -621,7 +531,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.history.confirm_rollback", "确认安全回滚"),
     (
         "cloud_sync.history.rollback_warning",
-        "回滚至版本 {rev}（{time}）前，系统会自动为当前状态创建一份“回滚前安全备份”快照。",
+        "回滚至版本 {rev}（{time}）前会自动创建备份。",
     ),
     ("cloud_sync.history.inspected_title", "快照内容预览"),
     (
@@ -637,15 +547,8 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.history.reason.pre_rollback", "安全备份"),
     ("cloud_sync.history.reason.manual", "手动快照"),
     ("cloud_sync.section.team_vaults", "共享团队保险库"),
-    (
-        "cloud_sync.team.subtitle",
-        "配置独立的加密团队命名空间（team/<vault_id>），支持独立 Argon2id 口令及只读/读写权限策略。",
-    ),
     ("cloud_sync.team.add", "创建 / 加入团队保险库"),
-    (
-        "cloud_sync.team.empty",
-        "尚未配置共享团队保险库。添加后可与团队安全同步共享主机、PROD/STAGING/DEV 环境标签、隧道与命令片段。",
-    ),
+    ("cloud_sync.team.empty", "尚未配置团队保险库。"),
     ("cloud_sync.team.role.read_only", "只读 (Read-Only)"),
     ("cloud_sync.team.role.read_write", "读写 (Read-Write)"),
     ("cloud_sync.team.switch_to_rw", "切换为读写"),
@@ -681,10 +584,6 @@ const ZH_CN: &[(&str, &str)] = &[
         "创建 / 加入共享团队保险库",
     ),
     ("cloud_sync.team.editor.title_edit", "配置共享团队保险库"),
-    (
-        "cloud_sync.team.editor.subtitle",
-        "使用隔离的远端命名空间 team/<vault_id> 与独立的 Argon2id 密钥派生。",
-    ),
     ("cloud_sync.team.field.name", "团队保险库名称"),
     ("cloud_sync.team.placeholder.name", "例如：SRE 平台运维团队"),
     (
@@ -701,7 +600,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ),
     (
         "cloud_sync.team.placeholder.passphrase",
-        "独立团队加密口令（绝不会以明文写入 config.toml）",
+        "团队口令（不写入 config.toml）",
     ),
     ("cloud_sync.team.field.role", "访问权限角色"),
     ("cloud_sync.team.field.categories", "团队同步类别"),

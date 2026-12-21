@@ -100,11 +100,14 @@ pub fn render_shortcuts_hud_overlay(
 
     // Header row
     let mut header_left = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
-        .gap(px(10.0))
-        .min_w(px(0.0))
+        .gap(px(8.0))
         .child(
             div()
                 .w(px(30.0))
@@ -323,7 +326,6 @@ pub fn render_shortcuts_hud_overlay(
     // Scrollable category cards body
     let body_content = if groups.is_empty() {
         let mut empty = EmptyState::new(view.t("shortcuts_hud.hud.empty.title").into_owned(), ct)
-            .description(view.t("shortcuts_hud.hud.empty.desc").into_owned())
             .icon(IconName::Search)
             .motion(motion);
         if !query.trim().is_empty() {

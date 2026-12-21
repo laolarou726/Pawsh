@@ -3,10 +3,10 @@
 use crate::PLUGIN_ID;
 use crate::config::SearchPluginConfig;
 use crate::state::SearchMessage;
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, ControlSize, Divider, SectionHeader, ToggleRow,
+    Badge, Button, ButtonVariant, ControlSize, SectionHeader, SettingRow, SettingsGroup, ToggleRow,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -57,29 +57,10 @@ pub fn render_settings_tab(
         .gap(px(14.0))
         .child(
             div()
+                .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(view.t("search.settings.title").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .child(view.t("search.settings.subtitle").into_owned()),
-                        ),
-                )
+                .justify_end()
                 .child(
                     Button::new(
                         "search-settings-reset",
@@ -100,16 +81,13 @@ pub fn render_settings_tab(
                     }),
                 ),
         )
-        .child(Divider::horizontal(comp))
         .child(SectionHeader::new(
             view.t("search.settings.defaults_section").into_owned(),
             comp,
         ))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
+            SettingsGroup::new(comp)
+                .motion(motion)
                 .child(
                     ToggleRow::new(
                         "search-toggle-case-default",
@@ -117,7 +95,6 @@ pub fn render_settings_tab(
                         config.case_sensitive_default,
                         comp,
                     )
-                    .subtitle(view.t("search.settings.case_default_desc").into_owned())
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_case(
@@ -137,7 +114,6 @@ pub fn render_settings_tab(
                         config.whole_word_default,
                         comp,
                     )
-                    .subtitle(view.t("search.settings.word_default_desc").into_owned())
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_word(
@@ -157,7 +133,6 @@ pub fn render_settings_tab(
                         config.use_regex_default,
                         comp,
                     )
-                    .subtitle(view.t("search.settings.regex_default_desc").into_owned())
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_regex(
@@ -171,16 +146,13 @@ pub fn render_settings_tab(
                     }),
                 ),
         )
-        .child(Divider::horizontal(comp))
         .child(SectionHeader::new(
             view.t("search.settings.behavior_section").into_owned(),
             comp,
         ))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
+            SettingsGroup::new(comp)
+                .motion(motion)
                 .child(
                     ToggleRow::new(
                         "search-toggle-wrap",
@@ -188,7 +160,6 @@ pub fn render_settings_tab(
                         config.wrap_around,
                         comp,
                     )
-                    .subtitle(view.t("search.settings.wrap_around_desc").into_owned())
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_wrap(
@@ -208,7 +179,6 @@ pub fn render_settings_tab(
                         config.auto_jump_on_type,
                         comp,
                     )
-                    .subtitle(view.t("search.settings.auto_jump_desc").into_owned())
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_jump(
@@ -222,29 +192,33 @@ pub fn render_settings_tab(
                     }),
                 ),
         )
-        .child(Divider::horizontal(comp))
         .child(SectionHeader::new(
             view.t("search.settings.shortcuts_section").into_owned(),
             comp,
         ))
         .child(
-            Card::new(comp)
+            SettingsGroup::new(comp)
+                .motion(motion)
                 .child(shortcut_row(
+                    "search-shortcut-open",
                     view.t("search.settings.shortcut_open").into_owned(),
                     open_hint,
                     theme,
                 ))
                 .child(shortcut_row(
+                    "search-shortcut-next",
                     view.t("search.settings.shortcut_next").into_owned(),
                     next_hint,
                     theme,
                 ))
                 .child(shortcut_row(
+                    "search-shortcut-prev",
                     view.t("search.settings.shortcut_prev").into_owned(),
                     prev_hint,
                     theme,
                 ))
                 .child(shortcut_row(
+                    "search-shortcut-close",
                     view.t("search.settings.shortcut_close").into_owned(),
                     "Esc",
                     theme,
@@ -253,20 +227,18 @@ pub fn render_settings_tab(
         .into_any_element()
 }
 
-fn shortcut_row(label: String, shortcut: &str, theme: &pawsh_ui::ResolvedTheme) -> AnyElement {
-    div()
-        .w_full()
-        .py(px(4.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.text)
-                .child(label),
+fn shortcut_row(
+    id: &'static str,
+    label: String,
+    shortcut: &str,
+    theme: &pawsh_ui::ResolvedTheme,
+) -> AnyElement {
+    SettingRow::new(id, label, &theme.components)
+        .control(
+            Badge::new(shortcut.to_string(), &theme.components)
+                .bordered(true)
+                .monospace(true)
+                .size(ControlSize::Xs),
         )
-        .child(Badge::new(shortcut.to_string(), &theme.components))
         .into_any_element()
 }

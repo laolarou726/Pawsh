@@ -15,8 +15,8 @@ use gpui::{
 use pawsh_plugin_api::{HostAction, NotificationUrgency, TerminalNotificationSource};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
-    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, TextEditState, TextInput,
-    ToggleRow, Tone, TooltipView,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
+    TextEditState, TextInput, ToggleRow, Tone, TooltipView,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -352,6 +352,7 @@ pub fn render_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
+    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(osc_disabled)
     .motion(motion)
@@ -398,10 +399,7 @@ pub fn render_settings_tab(
             }
         });
 
-    let osc_card = Card::new(ct)
-        .padding(12.0)
-        .gap(10.0)
-        .elevation(Elevation::Control)
+    let osc_card = SettingsGroup::new(ct)
         .motion(motion)
         .child(
             ToggleRow::new(
@@ -411,10 +409,6 @@ pub fn render_settings_tab(
                 cfg.notify_on_terminal_osc,
                 ct,
             )
-            .subtitle(
-                view.t("notifications.settings.osc.enabled.subtitle")
-                    .into_owned(),
-            )
             .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -422,32 +416,18 @@ pub fn render_settings_tab(
                 NotificationsMessage::SetNotifyOnTerminalOsc(!cfg.notify_on_terminal_osc),
             )),
         )
-        .child(Divider::horizontal(ct))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .child(
-                            view.t("notifications.settings.osc.min_urgency.title")
-                                .into_owned(),
-                        ),
-                )
-                .child(
-                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
-                        view.t("notifications.settings.osc.min_urgency.subtitle")
-                            .into_owned(),
-                    ),
-                )
-                .child(div().w_full().pt(px(2.0)).child(urgency_control)),
+            SettingRow::new(
+                "notif-osc-urgency-row",
+                view.t("notifications.settings.osc.min_urgency.title")
+                    .into_owned(),
+                ct,
+            )
+            .indent(true)
+            .disabled(osc_disabled)
+            .control(urgency_control)
+            .motion(motion),
         )
-        .child(Divider::horizontal(ct))
         .child(
             ToggleRow::new(
                 "notif-osc-critical-always",
@@ -460,6 +440,7 @@ pub fn render_settings_tab(
                 view.t("notifications.settings.osc.critical_always.subtitle")
                     .into_owned(),
             )
+            .indent(true)
             .disabled(osc_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -467,30 +448,18 @@ pub fn render_settings_tab(
                 NotificationsMessage::SetCriticalAlwaysNotify(!cfg.critical_always_notify),
             )),
         )
-        .child(Divider::horizontal(ct))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .child(
-                            view.t("notifications.settings.osc.cooldown.title")
-                                .into_owned(),
-                        ),
-                )
-                .child(
-                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
-                        view.t("notifications.settings.osc.cooldown.subtitle")
-                            .into_owned(),
-                    ),
-                )
-                .child(div().w_full().pt(px(2.0)).child(cd_control)),
+            SettingRow::new(
+                "notif-osc-cooldown-row",
+                view.t("notifications.settings.osc.cooldown.title")
+                    .into_owned(),
+                ct,
+            )
+            .indent(true)
+            .stacked(true)
+            .disabled(osc_disabled)
+            .control(cd_control)
+            .motion(motion),
         );
 
     // 5. Ignored commands CSV text input
@@ -522,84 +491,43 @@ pub fn render_settings_tab(
             );
         });
 
-    let trigger_card = Card::new(ct)
-        .padding(12.0)
-        .gap(12.0)
-        .elevation(Elevation::Control)
+    let trigger_card = SettingsGroup::new(ct)
         .motion(motion)
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .child(
-                            view.t("notifications.settings.focus_scope.title")
-                                .into_owned(),
-                        ),
-                )
-                .child(
-                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
-                        view.t("notifications.settings.focus_scope.subtitle")
-                            .into_owned(),
-                    ),
-                )
-                .child(div().w_full().pt(px(2.0)).child(focus_control)),
+            SettingRow::new(
+                "notif-focus-scope-row",
+                view.t("notifications.settings.focus_scope.title")
+                    .into_owned(),
+                ct,
+            )
+            .stacked(true)
+            .disabled(child_disabled)
+            .control(focus_control)
+            .motion(motion),
         )
-        .child(Divider::horizontal(ct))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .child(
-                            view.t("notifications.settings.status_filter.title")
-                                .into_owned(),
-                        ),
-                )
-                .child(
-                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
-                        view.t("notifications.settings.status_filter.subtitle")
-                            .into_owned(),
-                    ),
-                )
-                .child(div().w_full().pt(px(2.0)).child(status_control)),
+            SettingRow::new(
+                "notif-status-filter-row",
+                view.t("notifications.settings.status_filter.title")
+                    .into_owned(),
+                ct,
+            )
+            .stacked(true)
+            .disabled(child_disabled)
+            .control(status_control)
+            .motion(motion),
         )
-        .child(Divider::horizontal(ct))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .child(
-                            view.t("notifications.settings.min_duration.title")
-                                .into_owned(),
-                        ),
-                )
-                .child(
-                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
-                        view.t("notifications.settings.min_duration.subtitle")
-                            .into_owned(),
-                    ),
-                )
-                .child(div().w_full().pt(px(2.0)).child(dur_control)),
+            SettingRow::new(
+                "notif-min-duration-row",
+                view.t("notifications.settings.min_duration.title")
+                    .into_owned(),
+                ct,
+            )
+            .stacked(true)
+            .disabled(child_disabled)
+            .control(dur_control)
+            .motion(motion),
         );
 
     let osc133_banner = Banner::new(
@@ -623,7 +551,7 @@ pub fn render_settings_tab(
     )
     .icon(ICON_BELL_ASSET_PATH);
     if state.total_sent > 0 || state.test_sent_feedback {
-        let mut header_badges = div().flex().items_center().gap(px(6.0));
+        let mut header_badges = div().flex().items_center().flex_wrap().gap(px(6.0));
         if state.total_sent > 0 {
             let count_s = state.total_sent.to_string();
             header_badges = header_badges.child(
@@ -689,17 +617,13 @@ pub fn render_settings_tab(
     let history_card = if state.history.is_empty() {
         Card::new(ct)
             .padding(6.0)
-            .elevation(Elevation::Control)
+            .elevation(Elevation::Flat)
             .motion(motion)
             .child(
                 EmptyState::new(
                     view.t("notifications.settings.history.empty_title")
                         .into_owned(),
                     ct,
-                )
-                .description(
-                    view.t("notifications.settings.history.empty_desc")
-                        .into_owned(),
                 )
                 .icon(ICON_BELL_ASSET_PATH)
                 .motion(motion),
@@ -714,7 +638,7 @@ pub fn render_settings_tab(
         }
         Card::new(ct)
             .padding(6.0)
-            .elevation(Elevation::Control)
+            .elevation(Elevation::Flat)
             .motion(motion)
             .child(list)
     };
@@ -761,21 +685,19 @@ pub fn render_settings_tab(
         .gap(px(10.0))
         .child(general_header)
         .child(
-            ToggleRow::new(
-                "notif-enabled",
-                view.t("notifications.settings.enabled.title").into_owned(),
-                cfg.enabled,
-                ct,
-            )
-            .subtitle(
-                view.t("notifications.settings.enabled.subtitle")
-                    .into_owned(),
-            )
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                NotificationsMessage::SetEnabled(!cfg.enabled),
-            )),
+            SettingsGroup::new(ct).motion(motion).child(
+                ToggleRow::new(
+                    "notif-enabled",
+                    view.t("notifications.settings.enabled.title").into_owned(),
+                    cfg.enabled,
+                    ct,
+                )
+                .motion(motion)
+                .on_toggle(dispatch_msg(
+                    sink,
+                    NotificationsMessage::SetEnabled(!cfg.enabled),
+                )),
+            ),
         )
         .child(osc133_banner)
         .child(
@@ -804,57 +726,53 @@ pub fn render_settings_tab(
             .icon(IconName::Terminal),
         )
         .child(
-            ToggleRow::new(
-                "notif-include-cmd",
-                view.t("notifications.settings.include_cmd.title")
-                    .into_owned(),
-                cfg.include_command_text,
-                ct,
-            )
-            .subtitle(
-                view.t("notifications.settings.include_cmd.subtitle")
-                    .into_owned(),
-            )
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                NotificationsMessage::SetIncludeCommandText(!cfg.include_command_text),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "notif-include-exit",
-                view.t("notifications.settings.include_exit.title")
-                    .into_owned(),
-                cfg.include_exit_code,
-                ct,
-            )
-            .subtitle(
-                view.t("notifications.settings.include_exit.subtitle")
-                    .into_owned(),
-            )
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                NotificationsMessage::SetIncludeExitCode(!cfg.include_exit_code),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "notif-bell",
-                view.t("notifications.settings.bell.title").into_owned(),
-                cfg.notify_on_bell,
-                ct,
-            )
-            .subtitle(view.t("notifications.settings.bell.subtitle").into_owned())
-            .disabled(child_disabled)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                NotificationsMessage::SetNotifyOnBell(!cfg.notify_on_bell),
-            )),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "notif-include-cmd",
+                        view.t("notifications.settings.include_cmd.title")
+                            .into_owned(),
+                        cfg.include_command_text,
+                        ct,
+                    )
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        NotificationsMessage::SetIncludeCommandText(!cfg.include_command_text),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "notif-include-exit",
+                        view.t("notifications.settings.include_exit.title")
+                            .into_owned(),
+                        cfg.include_exit_code,
+                        ct,
+                    )
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        NotificationsMessage::SetIncludeExitCode(!cfg.include_exit_code),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "notif-bell",
+                        view.t("notifications.settings.bell.title").into_owned(),
+                        cfg.notify_on_bell,
+                        ct,
+                    )
+                    .subtitle(view.t("notifications.settings.bell.subtitle").into_owned())
+                    .disabled(child_disabled)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        NotificationsMessage::SetNotifyOnBell(!cfg.notify_on_bell),
+                    )),
+                ),
         )
         .child(
             SectionHeader::new(
@@ -864,20 +782,7 @@ pub fn render_settings_tab(
             )
             .icon(IconName::EyeOff),
         )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
-                        view.t("notifications.settings.ignored.subtitle")
-                            .into_owned(),
-                    ),
-                )
-                .child(ignored_input),
-        )
+        .child(ignored_input)
         .child(Divider::horizontal(ct))
         .child(history_header)
         .child(history_card)

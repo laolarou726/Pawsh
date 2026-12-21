@@ -23,8 +23,8 @@ use pawsh_core::RgbColor;
 use pawsh_plugin_api::{HostAction, NotificationUrgency};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
-    IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    SwatchPill, Switch, TextInput, ToggleRow, Tone,
+    IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
+    SettingsGroup, SwatchPill, Switch, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, ICON_SM, IconName, WorkspaceRenderView, rgb_to_hsla};
 use std::rc::Rc;
@@ -171,18 +171,19 @@ pub fn render_triggers_tab(
         .flex_col()
         .gap(px(8.0))
         .child(
-            ToggleRow::new(
-                "trig-master-toggle",
-                view.t("triggers.master.title").into_owned(),
-                guard.config.enabled,
-                ct,
-            )
-            .subtitle(view.t("triggers.master.desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                TriggersMessage::SetMasterEnabled(!guard.config.enabled),
-            )),
+            SettingsGroup::new(ct).motion(motion).child(
+                ToggleRow::new(
+                    "trig-master-toggle",
+                    view.t("triggers.master.title").into_owned(),
+                    guard.config.enabled,
+                    ct,
+                )
+                .motion(motion)
+                .on_toggle(dispatch(
+                    sink,
+                    TriggersMessage::SetMasterEnabled(!guard.config.enabled),
+                )),
+            ),
         )
         .child(summary_pills)
         .child(
@@ -246,7 +247,7 @@ fn render_tester_section(
     let motion = view.effective_motion();
 
     let mut card = Card::new(ct)
-        .elevation(Elevation::Control)
+        .elevation(Elevation::Flat)
         .padding(10.0)
         .motion(motion)
         .child(
@@ -257,24 +258,30 @@ fn render_tester_section(
                 .gap(px(8.0))
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(SectionHeader::new(
-                            view.t("triggers.section.tester").into_owned(),
-                            ct,
-                        ))
+                        .gap(px(8.0))
                         .child(
-                            Button::new(
-                                "trig-test-run",
-                                view.t("triggers.action.test_run").into_owned(),
+                            div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
+                                view.t("triggers.section.tester").into_owned(),
                                 ct,
-                            )
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Xs)
-                            .icon(IconName::Zap)
-                            .motion(motion)
-                            .on_click(dispatch(sink, TriggersMessage::RunRuleTester)),
+                            )),
+                        )
+                        .child(
+                            div().flex_shrink_0().child(
+                                Button::new(
+                                    "trig-test-run",
+                                    view.t("triggers.action.test_run").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .size(ControlSize::Xs)
+                                .icon(IconName::Zap)
+                                .motion(motion)
+                                .on_click(dispatch(sink, TriggersMessage::RunRuleTester)),
+                            ),
                         ),
                 )
                 .child(
@@ -670,7 +677,7 @@ fn render_rule_card(
         );
 
     let mut card = Card::new(ct)
-        .elevation(Elevation::Control)
+        .elevation(Elevation::Flat)
         .padding(10.0)
         .motion(motion)
         .child(
@@ -713,92 +720,118 @@ fn render_inline_editor(
     let validation_err =
         validate_trigger_pattern(rule.match_mode, &rule.pattern, rule.case_insensitive).err();
 
-    let mode_sink = Rc::clone(sink);
-    let mode_rule_id = rule_id.clone();
-    let match_mode_ctrl = SegmentedControl::new(
-        SharedString::from(format!("trig-ed-mode-{idx}")),
-        vec![
-            SegmentedItem::new(view.t("triggers.match.keyword").into_owned()),
-            SegmentedItem::new(view.t("triggers.match.regex").into_owned()),
-        ],
-        usize::from(rule.match_mode == TriggerMatchMode::Regex),
-        ct,
-    )
-    .size(ControlSize::Sm)
-    .motion(motion)
-    .on_change(move |sel, window, cx| {
-        let mode = if sel == 0 {
-            TriggerMatchMode::Keyword
-        } else {
-            TriggerMatchMode::Regex
-        };
-        mode_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
+    let match_mode_ctrl = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.0))
+        .child(
+            Chip::new(
+                SharedString::from(format!("trig-ed-mode-kw-{idx}")),
+                view.t("triggers.match.keyword").into_owned(),
+                ct,
+            )
+            .active(rule.match_mode == TriggerMatchMode::Keyword)
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
                 TriggersMessage::SetRuleMatchMode {
-                    rule_id: mode_rule_id.clone(),
-                    mode,
+                    rule_id: rule_id.clone(),
+                    mode: TriggerMatchMode::Keyword,
                 },
-            ),
-            window,
-            cx,
+            )),
+        )
+        .child(
+            Chip::new(
+                SharedString::from(format!("trig-ed-mode-re-{idx}")),
+                view.t("triggers.match.regex").into_owned(),
+                ct,
+            )
+            .active(rule.match_mode == TriggerMatchMode::Regex)
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                TriggersMessage::SetRuleMatchMode {
+                    rule_id: rule_id.clone(),
+                    mode: TriggerMatchMode::Regex,
+                },
+            )),
         );
-    });
 
-    let scope_sink = Rc::clone(sink);
-    let scope_rule_id = rule_id.clone();
-    let scope_ctrl = SegmentedControl::new(
-        SharedString::from(format!("trig-ed-scope-{idx}")),
-        vec![
-            SegmentedItem::new(view.t("triggers.scope.global").into_owned()),
-            SegmentedItem::new(view.t("triggers.scope.scoped").into_owned()),
-        ],
-        usize::from(!rule.scope.is_global()),
-        ct,
-    )
-    .size(ControlSize::Sm)
-    .motion(motion)
-    .on_change(move |sel, window, cx| {
-        scope_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
+    let scope_ctrl = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.0))
+        .child(
+            Chip::new(
+                SharedString::from(format!("trig-ed-scope-global-{idx}")),
+                view.t("triggers.scope.global").into_owned(),
+                ct,
+            )
+            .active(rule.scope.is_global())
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
                 TriggersMessage::SetRuleScopeGlobal {
-                    rule_id: scope_rule_id.clone(),
-                    global: sel == 0,
+                    rule_id: rule_id.clone(),
+                    global: true,
                 },
-            ),
-            window,
-            cx,
+            )),
+        )
+        .child(
+            Chip::new(
+                SharedString::from(format!("trig-ed-scope-scoped-{idx}")),
+                view.t("triggers.scope.scoped").into_owned(),
+                ct,
+            )
+            .active(!rule.scope.is_global())
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                TriggersMessage::SetRuleScopeGlobal {
+                    rule_id: rule_id.clone(),
+                    global: false,
+                },
+            )),
         );
-    });
 
-    let act_sink = Rc::clone(sink);
-    let act_rule_id = rule_id.clone();
-    let action_ctrl = SegmentedControl::new(
-        SharedString::from(format!("trig-ed-act-{idx}")),
-        TriggerActionKind::ALL
-            .iter()
-            .map(|k| SegmentedItem::new(view.t(k.i18n_key()).into_owned()))
-            .collect(),
-        rule.action.kind().index(),
-        ct,
-    )
-    .pill_style(SegmentedPillStyle::Accent)
-    .size(ControlSize::Xs)
-    .motion(motion)
-    .on_change(move |sel, window, cx| {
-        act_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
+    let mut action_ctrl = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.0));
+    for (kidx, kind) in TriggerActionKind::ALL.iter().copied().enumerate() {
+        action_ctrl = action_ctrl.child(
+            Chip::new(
+                SharedString::from(format!("trig-ed-act-{idx}-{kidx}")),
+                view.t(kind.i18n_key()).into_owned(),
+                ct,
+            )
+            .active(rule.action.kind() == kind)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
                 TriggersMessage::SetRuleActionKind {
-                    rule_id: act_rule_id.clone(),
-                    kind: TriggerActionKind::from_index(sel),
+                    rule_id: rule_id.clone(),
+                    kind,
                 },
-            ),
-            window,
-            cx,
+            )),
         );
-    });
+    }
 
     let labeled_input = |id: String,
                          label_key: &'static str,
@@ -891,19 +924,12 @@ fn render_inline_editor(
         .child(scope_ctrl);
 
     if !rule.scope.is_global() {
-        form = form
-            .child(labeled_input(
-                format!("trig-ed-scope-pats-{idx}"),
-                "triggers.field.scope_patterns",
-                "triggers.placeholder.scope",
-                TriggerEditField::RuleScopePatterns,
-            ))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(view.t("triggers.hint.scope_globs").into_owned()),
-            );
+        form = form.child(labeled_input(
+            format!("trig-ed-scope-pats-{idx}"),
+            "triggers.field.scope_patterns",
+            "triggers.placeholder.scope",
+            TriggerEditField::RuleScopePatterns,
+        ));
     }
 
     form = form.child(Divider::horizontal(ct)).child(action_ctrl);
@@ -929,30 +955,34 @@ fn render_inline_editor(
                         .child(view.t("triggers.hint.send_escapes").into_owned()),
                 )
                 .child(
-                    ToggleRow::new(
-                        SharedString::from(format!("trig-ed-cr-{idx}")),
-                        view.t("triggers.field.append_newline").into_owned(),
-                        *append_newline,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch(
-                        sink,
-                        TriggersMessage::ToggleSendAppendNewline(rule_id.clone()),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        SharedString::from(format!("trig-ed-mask-{idx}")),
-                        view.t("triggers.field.mask_in_log").into_owned(),
-                        *mask_in_log,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch(
-                        sink,
-                        TriggersMessage::ToggleSendMaskInLog(rule_id.clone()),
-                    )),
+                    SettingsGroup::new(ct)
+                        .motion(motion)
+                        .child(
+                            ToggleRow::new(
+                                SharedString::from(format!("trig-ed-cr-{idx}")),
+                                view.t("triggers.field.append_newline").into_owned(),
+                                *append_newline,
+                                ct,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch(
+                                sink,
+                                TriggersMessage::ToggleSendAppendNewline(rule_id.clone()),
+                            )),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                SharedString::from(format!("trig-ed-mask-{idx}")),
+                                view.t("triggers.field.mask_in_log").into_owned(),
+                                *mask_in_log,
+                                ct,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch(
+                                sink,
+                                TriggersMessage::ToggleSendMaskInLog(rule_id.clone()),
+                            )),
+                        ),
                 );
         }
         TriggerAction::Notify { urgency, .. } => {
@@ -988,6 +1018,7 @@ fn render_inline_editor(
                         ct,
                     )
                     .size(ControlSize::Sm)
+                    .compact()
                     .motion(motion)
                     .on_change(move |sel, window, cx| {
                         let next = match sel {
@@ -1102,6 +1133,7 @@ fn render_inline_editor(
                     ct,
                 )
                 .size(ControlSize::Sm)
+                .compact()
                 .motion(motion)
                 .on_change(move |sel, window, cx| {
                     log_sink(
@@ -1133,141 +1165,130 @@ fn render_inline_editor(
             ct,
         ))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
+            SettingsGroup::new(ct)
+                .motion(motion)
                 .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(ct.text)
-                        .child(view.t("triggers.field.cooldown_ms").into_owned()),
-                )
-                .child(
-                    NumericStepper::new(
-                        SharedString::from(format!("trig-cool-{idx}")),
-                        format!("{}ms", g.cooldown_ms),
-                        IconName::Minimize,
-                        IconName::Plus,
+                    SettingRow::new(
+                        SharedString::from(format!("trig-cool-row-{idx}")),
+                        view.t("triggers.field.cooldown_ms").into_owned(),
                         ct,
                     )
-                    .size(ControlSize::Xs)
-                    .motion(motion)
-                    .on_decrement(dispatch(
-                        sink,
-                        TriggersMessage::AdjustCooldown {
-                            rule_id: rule_id.clone(),
-                            delta_ms: -500,
-                        },
-                    ))
-                    .on_increment(dispatch(
-                        sink,
-                        TriggersMessage::AdjustCooldown {
-                            rule_id: rule_id.clone(),
-                            delta_ms: 500,
-                        },
-                    )),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(ct.text)
-                        .child(view.t("triggers.field.max_per_min").into_owned()),
+                    .control(
+                        NumericStepper::new(
+                            SharedString::from(format!("trig-cool-{idx}")),
+                            format!("{}ms", g.cooldown_ms),
+                            IconName::Minimize,
+                            IconName::Plus,
+                            ct,
+                        )
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_decrement(dispatch(
+                            sink,
+                            TriggersMessage::AdjustCooldown {
+                                rule_id: rule_id.clone(),
+                                delta_ms: -500,
+                            },
+                        ))
+                        .on_increment(dispatch(
+                            sink,
+                            TriggersMessage::AdjustCooldown {
+                                rule_id: rule_id.clone(),
+                                delta_ms: 500,
+                            },
+                        )),
+                    )
+                    .motion(motion),
                 )
                 .child(
-                    NumericStepper::new(
-                        SharedString::from(format!("trig-rate-{idx}")),
-                        format!("{}/m", g.max_per_minute),
-                        IconName::Minimize,
-                        IconName::Plus,
+                    SettingRow::new(
+                        SharedString::from(format!("trig-rate-row-{idx}")),
+                        view.t("triggers.field.max_per_min").into_owned(),
                         ct,
                     )
-                    .size(ControlSize::Xs)
-                    .motion(motion)
-                    .on_decrement(dispatch(
-                        sink,
-                        TriggersMessage::AdjustMaxPerMin {
-                            rule_id: rule_id.clone(),
-                            delta: -1,
-                        },
-                    ))
-                    .on_increment(dispatch(
-                        sink,
-                        TriggersMessage::AdjustMaxPerMin {
-                            rule_id: rule_id.clone(),
-                            delta: 1,
-                        },
-                    )),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(ct.text)
-                        .child(view.t("triggers.field.max_consec").into_owned()),
+                    .control(
+                        NumericStepper::new(
+                            SharedString::from(format!("trig-rate-{idx}")),
+                            format!("{}/m", g.max_per_minute),
+                            IconName::Minimize,
+                            IconName::Plus,
+                            ct,
+                        )
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_decrement(dispatch(
+                            sink,
+                            TriggersMessage::AdjustMaxPerMin {
+                                rule_id: rule_id.clone(),
+                                delta: -1,
+                            },
+                        ))
+                        .on_increment(dispatch(
+                            sink,
+                            TriggersMessage::AdjustMaxPerMin {
+                                rule_id: rule_id.clone(),
+                                delta: 1,
+                            },
+                        )),
+                    )
+                    .motion(motion),
                 )
                 .child(
-                    NumericStepper::new(
-                        SharedString::from(format!("trig-consec-{idx}")),
-                        g.max_consecutive_auto_sends.to_string(),
-                        IconName::Minimize,
-                        IconName::Plus,
+                    SettingRow::new(
+                        SharedString::from(format!("trig-consec-row-{idx}")),
+                        view.t("triggers.field.max_consec").into_owned(),
                         ct,
                     )
-                    .size(ControlSize::Xs)
+                    .control(
+                        NumericStepper::new(
+                            SharedString::from(format!("trig-consec-{idx}")),
+                            g.max_consecutive_auto_sends.to_string(),
+                            IconName::Minimize,
+                            IconName::Plus,
+                            ct,
+                        )
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_decrement(dispatch(
+                            sink,
+                            TriggersMessage::AdjustMaxConsecutive {
+                                rule_id: rule_id.clone(),
+                                delta: -1,
+                            },
+                        ))
+                        .on_increment(dispatch(
+                            sink,
+                            TriggersMessage::AdjustMaxConsecutive {
+                                rule_id: rule_id.clone(),
+                                delta: 1,
+                            },
+                        )),
+                    )
+                    .motion(motion),
+                )
+                .child(
+                    ToggleRow::new(
+                        SharedString::from(format!("trig-once-{idx}")),
+                        view.t("triggers.field.fire_once").into_owned(),
+                        g.fire_once,
+                        ct,
+                    )
                     .motion(motion)
-                    .on_decrement(dispatch(
+                    .on_toggle(dispatch(
                         sink,
-                        TriggersMessage::AdjustMaxConsecutive {
-                            rule_id: rule_id.clone(),
-                            delta: -1,
-                        },
-                    ))
-                    .on_increment(dispatch(
-                        sink,
-                        TriggersMessage::AdjustMaxConsecutive {
-                            rule_id: rule_id.clone(),
-                            delta: 1,
-                        },
+                        TriggersMessage::ToggleFireOnce(rule_id.clone()),
                     )),
+                )
+                .child(
+                    ToggleRow::new(
+                        SharedString::from(format!("trig-stop-{idx}")),
+                        view.t("triggers.field.stop_on_match").into_owned(),
+                        rule.stop_on_match,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(sink, TriggersMessage::ToggleStopOnMatch(rule_id))),
                 ),
-        )
-        .child(
-            ToggleRow::new(
-                SharedString::from(format!("trig-once-{idx}")),
-                view.t("triggers.field.fire_once").into_owned(),
-                g.fire_once,
-                ct,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                TriggersMessage::ToggleFireOnce(rule_id.clone()),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                SharedString::from(format!("trig-stop-{idx}")),
-                view.t("triggers.field.stop_on_match").into_owned(),
-                rule.stop_on_match,
-                ct,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(sink, TriggersMessage::ToggleStopOnMatch(rule_id))),
         );
 
     form.child(guardrails_box).into_any_element()
@@ -1379,16 +1400,21 @@ fn render_audit_row(entry: &TriggerAuditEntry, view: &WorkspaceRenderView<'_>) -
                 .gap(px(6.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
+                        .whitespace_nowrap()
                         .truncate()
                         .child(format!("{} · {}", entry.rule_name, entry.session_label)),
                 )
                 .child(
-                    Badge::new(status_badge, ct)
-                        .tone(status_tone)
-                        .size(ControlSize::Xs),
+                    div().flex_shrink_0().child(
+                        Badge::new(status_badge, ct)
+                            .tone(status_tone)
+                            .size(ControlSize::Xs),
+                    ),
                 ),
         )
         .child(

@@ -172,15 +172,16 @@ pub fn render_replay_overlay(
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
     let modal_w = if vw > 1.0 {
-        (vw - 48.0).clamp(520.0, 1040.0)
+        (vw - 48.0).clamp(340.0, 1040.0)
     } else {
         920.0
     };
     let modal_max_h = if vh > 1.0 {
-        (vh - 64.0).clamp(360.0, 720.0)
+        (vh - 64.0).clamp(320.0, 720.0)
     } else {
         660.0
     };
+    let stacked_layout = modal_w < 720.0;
 
     // Quick export toolbar row for the active live session
     let mut top_bar = div()
@@ -320,26 +321,36 @@ pub fn render_replay_overlay(
     }
 
     // Left rail: Recent recordings list
-    let recent_panel = render_recent_recordings_rail(snap, view, ct, motion, sink);
+    let recent_panel = render_recent_recordings_rail(snap, stacked_layout, view, ct, motion, sink);
 
     // Right main stage: Terminal frame preview + transport controls
     let stage = render_replay_stage(snap, view, theme, ct, motion, sink);
 
-    let main_body = div()
-        .w_full()
-        .flex_1()
-        .min_h(px(320.0))
-        .flex()
-        .flex_row()
-        .gap(px(12.0))
-        .child(recent_panel)
-        .child(stage);
+    let main_body = if stacked_layout {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(stage)
+            .child(recent_panel)
+    } else {
+        div()
+            .w_full()
+            .flex_1()
+            .min_h(px(280.0))
+            .flex()
+            .flex_row()
+            .gap(px(12.0))
+            .child(recent_panel)
+            .child(stage)
+    };
 
     Modal::new("recorder-replay-modal", ct)
         .width(modal_w)
         .max_height(modal_max_h)
+        .scrollable(true)
         .title(view.t("recorder.replay.title").into_owned())
-        .subtitle(view.t("recorder.replay.subtitle").into_owned())
         .icon(ICON_RECORDER_PATH)
         .close_icon(IconName::Close)
         .close_tooltip(view.t("recorder.action.close").into_owned())
@@ -348,7 +359,6 @@ pub fn render_replay_overlay(
         .child(
             div()
                 .w_full()
-                .p(px(14.0))
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -360,6 +370,7 @@ pub fn render_replay_overlay(
 
 fn render_recent_recordings_rail(
     snap: &ReplayRenderSnapshot,
+    full_width: bool,
     view: &WorkspaceRenderView<'_>,
     ct: &ComponentTheme,
     motion: MotionPolicy,
@@ -399,7 +410,6 @@ fn render_recent_recordings_rail(
     if snap.recent.is_empty() {
         list = list.child(
             EmptyState::new(view.t("recorder.replay.no_recordings").into_owned(), ct)
-                .description(view.t("recorder.replay.no_recordings_desc").into_owned())
                 .motion(motion),
         );
     } else {
@@ -425,11 +435,9 @@ fn render_recent_recordings_rail(
         }
     }
 
-    div()
-        .w(px(230.0))
-        .flex_shrink_0()
+    let mut panel = div()
         .rounded(px(ct.radius_md))
-        .bg(ct.surface)
+        .bg(ct.control_bg)
         .border_1()
         .border_color(ct.border_subtle)
         .p(px(10.0))
@@ -437,8 +445,15 @@ fn render_recent_recordings_rail(
         .flex_col()
         .gap(px(8.0))
         .child(header)
-        .child(list)
-        .into_any_element()
+        .child(list);
+
+    panel = if full_width {
+        panel.w_full()
+    } else {
+        panel.w(px(230.0)).flex_shrink_0()
+    };
+
+    panel.into_any_element()
 }
 
 fn render_replay_stage(
@@ -454,7 +469,7 @@ fn render_replay_stage(
             .flex_1()
             .min_w(px(0.0))
             .rounded(px(ct.radius_md))
-            .bg(ct.surface)
+            .bg(ct.control_bg)
             .border_1()
             .border_color(ct.border_subtle)
             .flex()
@@ -463,7 +478,6 @@ fn render_replay_stage(
             .p(px(20.0))
             .child(
                 EmptyState::new(view.t("recorder.replay.empty_stage").into_owned(), ct)
-                    .description(view.t("recorder.replay.empty_stage_desc").into_owned())
                     .motion(motion),
             )
             .into_any_element();
@@ -473,20 +487,24 @@ fn render_replay_stage(
     let meta_row = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(8.0))
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
-                .min_w(px(0.0))
                 .child(
                     div()
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
+                        .whitespace_nowrap()
                         .truncate()
                         .child(snap.title.clone()),
                 )
@@ -518,8 +536,11 @@ fn render_replay_stage(
         )
         .child(
             div()
+                .max_w(px(180.0))
                 .text_size(px(11.0))
                 .text_color(ct.text_muted)
+                .whitespace_nowrap()
+                .truncate()
                 .child(snap.file_label.clone()),
         );
 
@@ -593,7 +614,7 @@ fn render_replay_stage(
         format_duration_mmss(snap.total_duration)
     );
 
-    let mut speed_row = div().flex().items_center().gap(px(4.0));
+    let mut speed_row = div().flex().flex_wrap().items_center().gap(px(4.0));
     for spd in ReplaySpeed::ALL {
         speed_row = speed_row.child(
             Chip::new(
@@ -611,7 +632,7 @@ fn render_replay_stage(
     let transport = div()
         .w_full()
         .rounded(px(ct.radius_sm))
-        .bg(ct.surface)
+        .bg(ct.control_bg)
         .border_1()
         .border_color(ct.border_subtle)
         .p(px(10.0))
@@ -622,6 +643,7 @@ fn render_replay_stage(
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
                 .child(

@@ -502,6 +502,12 @@ fn render_block_action_pill(
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
         });
 
     // Status / Exit code badge

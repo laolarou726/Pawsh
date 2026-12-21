@@ -150,6 +150,8 @@ pub fn render_snippets_drawer(
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ct.text)
+                                .whitespace_nowrap()
+                                .truncate()
                                 .child(view.t("snippets.drawer.title").into_owned()),
                         )
                         .child(
@@ -276,7 +278,6 @@ pub fn render_snippets_drawer(
         list = list.child(
             EmptyState::new(view.t("snippets.drawer.empty_title").into_owned(), ct)
                 .icon(ICON_SNIPPETS_ASSET_PATH)
-                .description(view.t("snippets.drawer.empty_desc").into_owned())
                 .motion(motion),
         );
     } else {
@@ -971,6 +972,7 @@ fn render_snippet_card(
     let actions_row = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(4.0))
         .child(
@@ -1014,7 +1016,7 @@ fn render_snippet_card(
         );
 
     let mut card = Card::new(ct)
-        .elevation(Elevation::Control)
+        .elevation(Elevation::Flat)
         .padding(8.0)
         .motion(motion)
         .child(

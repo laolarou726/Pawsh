@@ -11,8 +11,9 @@ use jiff::Timestamp;
 use pawsh_plugin_api::HostAction;
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider,
-    IconButton, SectionHeader, SegmentedControl, SegmentedItem, TextInput, ToggleRow, Tone,
+    Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider, IconButton,
+    SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
+    ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
 use std::rc::Rc;
@@ -109,25 +110,7 @@ pub fn render_settings_tab(
     let export_preview =
         render_filename_template(&cfg.export_filename_template, &sample_ctx, Some("html"));
 
-    let mut root = div().w_full().flex().flex_col().gap(px(14.0)).child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .child(
-                div()
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ct.text)
-                    .child(view.t("recorder.settings.title").into_owned()),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(ct.text_muted)
-                    .child(view.t("recorder.settings.subtitle").into_owned()),
-            ),
-    );
+    let mut root = div().w_full().flex().flex_col().gap(px(14.0));
 
     if let Some(fb) = &snap.feedback {
         let (msg, tone) = match fb {
@@ -336,47 +319,41 @@ pub fn render_settings_tab(
                         ),
                 )
                 .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(ct.text)
-                                .child(view.t("recorder.field.default_scope").into_owned()),
+                    SettingRow::new(
+                        "recorder-scope-row",
+                        view.t("recorder.field.default_scope").into_owned(),
+                        ct,
+                    )
+                    .control(
+                        SegmentedControl::new(
+                            "recorder-scope-seg",
+                            vec![
+                                SegmentedItem::new(view.t("recorder.scope.all").into_owned()),
+                                SegmentedItem::new(view.t("recorder.scope.viewport").into_owned()),
+                            ],
+                            scope_idx,
+                            ct,
                         )
-                        .child(
-                            SegmentedControl::new(
-                                "recorder-scope-seg",
-                                vec![
-                                    SegmentedItem::new(view.t("recorder.scope.all").into_owned()),
-                                    SegmentedItem::new(
-                                        view.t("recorder.scope.viewport").into_owned(),
-                                    ),
-                                ],
-                                scope_idx,
-                                ct,
-                            )
-                            .motion(motion)
-                            .on_change(move |idx, window, cx| {
-                                let scope = if idx == 0 {
-                                    ExportScopeConfig::All
-                                } else {
-                                    ExportScopeConfig::Viewport
-                                };
-                                sink_scope(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        RecorderMessage::SetDefaultScope(scope),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
+                        .size(ControlSize::Sm)
+                        .compact()
+                        .motion(motion)
+                        .on_change(move |idx, window, cx| {
+                            let scope = if idx == 0 {
+                                ExportScopeConfig::All
+                            } else {
+                                ExportScopeConfig::Viewport
+                            };
+                            sink_scope(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    RecorderMessage::SetDefaultScope(scope),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .motion(motion),
                 ),
         );
 
@@ -415,13 +392,18 @@ pub fn render_settings_tab(
                     .gap(px(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .text_size(px(12.0))
                             .font_family("monospace")
                             .text_color(ct.text)
+                            .whitespace_nowrap()
+                            .truncate()
                             .child(pol.host_pattern.clone()),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
@@ -459,8 +441,7 @@ pub fn render_settings_tab(
             ct,
         ))
         .child(
-            Card::new(ct)
-                .gap(8.0)
+            SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
                     ToggleRow::new(
@@ -469,7 +450,6 @@ pub fn render_settings_tab(
                         cfg.auto_log_all,
                         ct,
                     )
-                    .subtitle(view.t("recorder.toggle.auto_log_all_desc").into_owned())
                     .motion(motion)
                     .on_toggle(dispatch(sink, RecorderMessage::ToggleAutoLogAll)),
                 )
@@ -485,49 +465,47 @@ pub fn render_settings_tab(
                     .on_toggle(dispatch(sink, RecorderMessage::ToggleAutoLogTimestamps)),
                 )
                 .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(ct.text)
-                                .child(view.t("recorder.field.log_format").into_owned()),
+                    SettingRow::new(
+                        "recorder-log-format-row",
+                        view.t("recorder.field.log_format").into_owned(),
+                        ct,
+                    )
+                    .control(
+                        SegmentedControl::new(
+                            "recorder-log-format-seg",
+                            vec![
+                                SegmentedItem::new(view.t("recorder.format.plain").into_owned()),
+                                SegmentedItem::new(view.t("recorder.format.ansi").into_owned()),
+                            ],
+                            fmt_idx,
+                            ct,
                         )
-                        .child(
-                            SegmentedControl::new(
-                                "recorder-log-format-seg",
-                                vec![
-                                    SegmentedItem::new(
-                                        view.t("recorder.format.plain").into_owned(),
-                                    ),
-                                    SegmentedItem::new(view.t("recorder.format.ansi").into_owned()),
-                                ],
-                                fmt_idx,
-                                ct,
-                            )
-                            .motion(motion)
-                            .on_change(move |idx, window, cx| {
-                                let fmt = if idx == 0 {
-                                    AutoLogFormat::PlainText
-                                } else {
-                                    AutoLogFormat::RawAnsi
-                                };
-                                sink_fmt(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        RecorderMessage::SetAutoLogFormat(fmt),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                )
-                .child(Divider::horizontal(ct))
+                        .size(ControlSize::Sm)
+                        .compact()
+                        .motion(motion)
+                        .on_change(move |idx, window, cx| {
+                            let fmt = if idx == 0 {
+                                AutoLogFormat::PlainText
+                            } else {
+                                AutoLogFormat::RawAnsi
+                            };
+                            sink_fmt(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    RecorderMessage::SetAutoLogFormat(fmt),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .motion(motion),
+                ),
+        )
+        .child(
+            Card::new(ct)
+                .gap(8.0)
+                .motion(motion)
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -590,23 +568,28 @@ pub fn render_settings_tab(
                     .gap(px(6.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .text_size(px(11.5))
                             .font_family("monospace")
                             .text_color(ct.text)
+                            .whitespace_nowrap()
                             .truncate()
                             .child(pat.clone()),
                     )
                     .child(
-                        IconButton::new(
-                            SharedString::from(format!("recorder-regex-del-{idx}")),
-                            IconName::Trash,
-                            ct,
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .icon_size(13.0)
-                        .box_size(22.0)
-                        .motion(motion)
-                        .on_click(dispatch(sink, RecorderMessage::RemoveCustomRegex(idx))),
+                        div().flex_shrink_0().child(
+                            IconButton::new(
+                                SharedString::from(format!("recorder-regex-del-{idx}")),
+                                IconName::Trash,
+                                ct,
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .icon_size(13.0)
+                            .box_size(22.0)
+                            .motion(motion)
+                            .on_click(dispatch(sink, RecorderMessage::RemoveCustomRegex(idx))),
+                        ),
                     ),
             );
         }
@@ -631,15 +614,6 @@ pub fn render_settings_tab(
                     .subtitle(view.t("recorder.toggle.redact_secrets_desc").into_owned())
                     .motion(motion)
                     .on_toggle(dispatch(sink, RecorderMessage::ToggleRedactSecrets)),
-                )
-                .child(
-                    Badge::new(view.t("recorder.badge.builtin_rules").into_owned(), ct)
-                        .tone(if cfg.redact_secrets {
-                            Tone::Success
-                        } else {
-                            Tone::Warning
-                        })
-                        .size(ControlSize::Xs),
                 )
                 .child(custom_list)
                 .child(
@@ -679,7 +653,7 @@ pub fn render_settings_tab(
         (Some(2.0), "recorder.idle.2s"),
         (Some(5.0), "recorder.idle.5s"),
     ];
-    let mut idle_chips = div().flex().items_center().gap(px(4.0));
+    let mut idle_chips = div().flex().flex_wrap().items_center().gap(px(4.0));
     for (idx, &(val, key)) in idle_presets.iter().enumerate() {
         let active = match (cfg.idle_time_limit_secs, val) {
             (None, None) => true,
@@ -705,23 +679,16 @@ pub fn render_settings_tab(
             ct,
         ))
         .child(
-            Card::new(ct)
-                .gap(8.0)
+            SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(ct.text)
-                                .child(view.t("recorder.field.idle_limit").into_owned()),
-                        )
-                        .child(idle_chips),
+                    SettingRow::new(
+                        "recorder-idle-limit-row",
+                        view.t("recorder.field.idle_limit").into_owned(),
+                        ct,
+                    )
+                    .control(idle_chips)
+                    .motion(motion),
                 )
                 .child(
                     ToggleRow::new(
