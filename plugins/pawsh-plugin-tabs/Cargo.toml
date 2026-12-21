@@ -1,0 +1,23 @@
+[package]
+name = "pawsh-plugin-tabs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Chrome-like tab groups, right-click context menus, per-session watermarks, unfocused update hints, left tree sidebar, and spring drag-and-drop tab animations for Pawsh"
+
+[dependencies]
+gpui.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

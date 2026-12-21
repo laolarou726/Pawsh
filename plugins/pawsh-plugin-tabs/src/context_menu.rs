@@ -1,0 +1,1087 @@
+//! Z4 right-click context menus (Tab & Group) and Z5 modals (Rename / Custom Hex Color /
+//! Per-Session Watermark Configurator) for `pawsh.tabs`.
+
+use crate::PLUGIN_ID;
+use crate::config::TAB_COLOR_PRESETS;
+use crate::state::{
+    ContextMenuState, RenameDialogState, RenameTarget, TabsMessage, TabsState, WatermarkDialogState,
+    WatermarkField, strip_running_command_from_title,
+};
+use gpui::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div, px, transparent_black,
+};
+use pawsh_core::{SessionWatermark, format_hex_color, parse_hex_color};
+use pawsh_plugin_api::HostAction;
+use pawsh_ui::components::{
+    Button, ButtonVariant, ControlSize, Divider, Modal, Popover, SectionHeader, SegmentedControl,
+    SegmentedItem, SegmentedPillStyle, Slider, TextInput, ToggleRow, TooltipView,
+};
+use pawsh_ui::motion::PopoverEdge;
+use pawsh_ui::{
+    HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView, render_icon,
+    render_icon_path, resolve_color_tag, rgb_to_hsla,
+};
+use std::rc::Rc;
+
+const MENU_WIDTH_PX: f32 = 248.0;
+const TAB_MENU_EST_HEIGHT_PX: f32 = 430.0;
+const GROUP_MENU_EST_HEIGHT_PX: f32 = 250.0;
+
+const WATERMARK_OPACITY_PRESETS: [f32; 4] = [0.04, 0.06, 0.12, 0.20];
+const WATERMARK_SCALE_PRESETS: [f32; 4] = [0.75, 1.0, 1.4, 1.8];
+
+fn dispatch_msg(
+    sink: &HostActionSink,
+    msg: TabsMessage,
+) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
+    let sink = Rc::clone(sink);
+    move |window, cx| {
+        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+    }
+}
+
+/// Renders the anchored Z4 Tab or Group right-click context menu clamped strictly inside viewport.
+pub fn render_context_menu_popover(
+    state: &TabsState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let menu = state.context_menu.as_ref()?;
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+
+    let vw = f32::from(view.viewport_size.width).max(320.0);
+    let vh = f32::from(view.viewport_size.height).max(240.0);
+
+    match menu {
+        ContextMenuState::Tab {
+            tab_id,
+            session_id,
+            anchor_x,
+            anchor_y,
+        } => {
+            let tab = view.tabs.iter().find(|t| t.id == *tab_id)?;
+            let is_pinned = state.is_pinned(*tab_id);
+            let current_group_id = state.tab_group.get(tab_id).copied();
+            let current_wm = session_id
+                .and_then(|sid| state.resolve_watermark(*tab_id, sid))
+                .or_else(|| state.tab_watermarks.get(tab_id).map(SessionWatermark::clamped));
+            let wm_enabled = current_wm.as_ref().is_some_and(|w| w.enabled);
+
+            let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX - 8.0).max(8.0));
+            let top = anchor_y.clamp(40.0, (vh - TAB_MENU_EST_HEIGHT_PX - 8.0).max(40.0));
+
+            let mut pop = Popover::new("tabs-context-menu-popover", ct)
+                .edge(PopoverEdge::Top)
+                .width(MENU_WIDTH_PX)
+                .max_height((vh - 56.0).max(200.0))
+                .padding(6.0)
+                .motion(motion);
+
+            // 1. Rename + optional Reset Auto Title
+            let clean_rename_title =
+                strip_running_command_from_title(&tab.title, tab.running_command.as_deref());
+            pop = pop.child(menu_row(
+                "tabs-ctx-rename",
+                IconName::Edit.asset_path(),
+                view.t("tabs.menu.rename").into_owned(),
+                false,
+                ct,
+                dispatch_msg(
+                    sink,
+                    TabsMessage::OpenRenameTab {
+                        tab_id: *tab_id,
+                        current_title: clean_rename_title,
+                        has_custom_title: tab.has_custom_title,
+                    },
+                ),
+            ));
+            if tab.has_custom_title {
+                pop = pop.child(menu_row(
+                    "tabs-ctx-reset-title",
+                    IconName::RotateCcw.asset_path(),
+                    view.t("tabs.menu.reset_title").into_owned(),
+                    false,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::ResetTabTitle(*tab_id)),
+                ));
+            }
+
+            // 2. Pin / Unpin
+            pop = pop.child(menu_row(
+                "tabs-ctx-pin",
+                crate::ICON_TAB_PIN,
+                if is_pinned {
+                    view.t("tabs.menu.unpin").into_owned()
+                } else {
+                    view.t("tabs.menu.pin").into_owned()
+                },
+                false,
+                ct,
+                dispatch_msg(sink, TabsMessage::TogglePinTab(*tab_id)),
+            ));
+
+            // 3. Tab Color Swatches + Custom Hex + Clear
+            pop = pop
+                .child(Divider::horizontal(ct))
+                .child(render_color_picker_row(
+                    view.t("tabs.menu.color").into_owned(),
+                    tab.color_tag.as_deref(),
+                    true,
+                    view,
+                    sink,
+                    {
+                        let tid = *tab_id;
+                        move |color| TabsMessage::SetTabColor { tab_id: tid, color }
+                    },
+                    Some(TabsMessage::OpenCustomTabColor {
+                        tab_id: *tab_id,
+                        current_color: tab.color_tag.clone(),
+                    }),
+                ));
+
+            // 4. Per-session Watermark toggle + configure
+            if !tab.is_plugin_view {
+                pop = pop
+                    .child(Divider::horizontal(ct))
+                    .child(menu_row(
+                        "tabs-ctx-wm-toggle",
+                        crate::ICON_TAB_WATERMARK,
+                        if wm_enabled {
+                            view.t("tabs.menu.watermark_disable").into_owned()
+                        } else {
+                            view.t("tabs.menu.watermark_enable").into_owned()
+                        },
+                        false,
+                        ct,
+                        dispatch_msg(
+                            sink,
+                            TabsMessage::QuickToggleWatermark {
+                                tab_id: *tab_id,
+                                session_id: *session_id,
+                                fallback_title: tab.title.clone(),
+                            },
+                        ),
+                    ))
+                    .child(menu_row(
+                        "tabs-ctx-wm-config",
+                        IconName::Sliders.asset_path(),
+                        view.t("tabs.menu.watermark_configure").into_owned(),
+                        false,
+                        ct,
+                        dispatch_msg(
+                            sink,
+                            TabsMessage::OpenWatermarkModal {
+                                tab_id: *tab_id,
+                                session_id: *session_id,
+                                fallback_title: tab.title.clone(),
+                            },
+                        ),
+                    ));
+            }
+
+            // 5. Chrome-like Tab & Group Operations
+            pop = pop.child(Divider::horizontal(ct));
+            if !tab.is_plugin_view {
+                pop = pop.child(menu_row(
+                    "tabs-ctx-duplicate",
+                    IconName::Copy.asset_path(),
+                    view.t("tabs.menu.duplicate").into_owned(),
+                    false,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::DuplicateTab(*tab_id)),
+                ));
+            }
+
+            pop = pop.child(menu_row(
+                "tabs-ctx-new-group",
+                IconName::Layers.asset_path(),
+                view.t("tabs.menu.new_group").into_owned(),
+                false,
+                ct,
+                dispatch_msg(sink, TabsMessage::CreateGroupWithTab(*tab_id)),
+            ));
+
+            // Quick assign to existing groups
+            if !state.groups.is_empty() {
+                let mut grp_pills = div()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.0));
+                for g in &state.groups {
+                    let gid = g.id;
+                    let is_member = current_group_id == Some(gid);
+                    let gcolor = resolve_color_tag(Some(g.color.as_str()), theme)
+                        .unwrap_or(theme.accent);
+                    let assign_sink = Rc::clone(sink);
+                    let tid = *tab_id;
+                    let label = if g.name.trim().is_empty() {
+                        let n = gid.to_string();
+                        view.t_args("tabs.group.default_name", &[("n", n.as_str())])
+                    } else {
+                        g.name.clone()
+                    };
+                    grp_pills = grp_pills.child(
+                        div()
+                            .id(("tabs-ctx-join-grp", gid as usize))
+                            .px(px(7.0))
+                            .py(px(2.5))
+                            .rounded_full()
+                            .bg(gcolor.alpha(if is_member { 0.30 } else { 0.14 }))
+                            .border_1()
+                            .border_color(gcolor.alpha(if is_member { 0.85 } else { 0.40 }))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(gcolor.alpha(0.32)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, window, cx| {
+                                assign_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        TabsMessage::AssignTabToGroup {
+                                            tab_id: tid,
+                                            group_id: gid,
+                                        },
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(gcolor),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(84.0))
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ct.text)
+                                    .truncate()
+                                    .child(label),
+                            ),
+                    );
+                }
+                pop = pop.child(grp_pills);
+            }
+
+            if current_group_id.is_some() {
+                pop = pop.child(menu_row(
+                    "tabs-ctx-ungroup",
+                    IconName::ChevronLeft.asset_path(),
+                    view.t("tabs.menu.remove_from_group").into_owned(),
+                    false,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::RemoveTabFromGroup(*tab_id)),
+                ));
+            }
+
+            // 6. Close actions
+            let can_close_others = !state
+                .close_other_tabs(*tab_id, &state.known_tab_order)
+                .is_empty();
+            let can_close_right = !state
+                .close_tabs_to_right(*tab_id, &state.known_tab_order)
+                .is_empty();
+            pop = pop.child(Divider::horizontal(ct));
+
+            let close_sink = Rc::clone(sink);
+            let close_tid = *tab_id;
+            pop = pop.child(menu_row(
+                "tabs-ctx-close",
+                IconName::Close.asset_path(),
+                view.t("tabs.menu.close").into_owned(),
+                true,
+                ct,
+                move |window, cx| {
+                    close_sink(
+                        HostAction::plugin_message(PLUGIN_ID, TabsMessage::DismissContextMenu),
+                        window,
+                        cx,
+                    );
+                    close_sink(HostAction::CloseTab(close_tid), window, cx);
+                },
+            ));
+
+            if can_close_others {
+                pop = pop.child(menu_row(
+                    "tabs-ctx-close-others",
+                    IconName::Trash.asset_path(),
+                    view.t("tabs.menu.close_others").into_owned(),
+                    true,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::CloseOtherTabs(*tab_id)),
+                ));
+            }
+            if can_close_right {
+                pop = pop.child(menu_row(
+                    "tabs-ctx-close-right",
+                    IconName::ChevronRight.asset_path(),
+                    view.t("tabs.menu.close_right").into_owned(),
+                    true,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::CloseTabsToRight(*tab_id)),
+                ));
+            }
+
+            Some(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(left))
+                    .child(pop)
+                    .into_any_element(),
+            )
+        }
+        ContextMenuState::Group {
+            group_id,
+            anchor_x,
+            anchor_y,
+        } => {
+            let group = state.group_by_id(*group_id)?;
+            let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX - 8.0).max(8.0));
+            let top = anchor_y.clamp(40.0, (vh - GROUP_MENU_EST_HEIGHT_PX - 8.0).max(40.0));
+
+            let mut pop = Popover::new("tabs-group-menu-popover", ct)
+                .edge(PopoverEdge::Top)
+                .width(MENU_WIDTH_PX)
+                .padding(6.0)
+                .motion(motion);
+
+            pop = pop
+                .child(menu_row(
+                    "tabs-gctx-rename",
+                    IconName::Edit.asset_path(),
+                    view.t("tabs.group.rename").into_owned(),
+                    false,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::OpenRenameGroup(*group_id)),
+                ))
+                .child(menu_row(
+                    "tabs-gctx-collapse",
+                    if group.collapsed {
+                        IconName::ChevronDown.asset_path()
+                    } else {
+                        IconName::ChevronUp.asset_path()
+                    },
+                    if group.collapsed {
+                        view.t("tabs.group.expand").into_owned()
+                    } else {
+                        view.t("tabs.group.collapse").into_owned()
+                    },
+                    false,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::ToggleGroupCollapsed(*group_id)),
+                ))
+                .child(Divider::horizontal(ct))
+                .child(render_color_picker_row(
+                    view.t("tabs.group.color").into_owned(),
+                    Some(group.color.as_str()),
+                    false,
+                    view,
+                    sink,
+                    {
+                        let gid = *group_id;
+                        move |color| TabsMessage::SetGroupColor {
+                            group_id: gid,
+                            color: color.unwrap_or_else(|| "#3B82F6".to_string()),
+                        }
+                    },
+                    Some(TabsMessage::OpenCustomGroupColor(*group_id)),
+                ))
+                .child(Divider::horizontal(ct))
+                .child(menu_row(
+                    "tabs-gctx-ungroup",
+                    IconName::Layers.asset_path(),
+                    view.t("tabs.group.ungroup_all").into_owned(),
+                    false,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::UngroupAll(*group_id)),
+                ))
+                .child(menu_row(
+                    "tabs-gctx-close",
+                    IconName::Trash.asset_path(),
+                    view.t("tabs.group.close_group").into_owned(),
+                    true,
+                    ct,
+                    dispatch_msg(sink, TabsMessage::CloseGroup(*group_id)),
+                ));
+
+            Some(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(left))
+                    .child(pop)
+                    .into_any_element(),
+            )
+        }
+    }
+}
+
+/// Renders the Z5 Rename / Custom Hex Color modal dialog.
+pub fn render_rename_modal(
+    dialog: &RenameDialogState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+
+    let (title_key, placeholder_key, icon) = match dialog.target {
+        RenameTarget::Tab(_) => ("tabs.rename.tab_title", "tabs.rename.placeholder", IconName::Edit),
+        RenameTarget::Group(_) => {
+            ("tabs.rename.group_title", "tabs.rename.placeholder", IconName::Layers)
+        }
+        RenameTarget::TabCustomColor(_) | RenameTarget::GroupCustomColor(_) => (
+            "tabs.rename.custom_hex_title",
+            "tabs.rename.custom_hex_placeholder",
+            IconName::Palette,
+        ),
+    };
+
+    let sel_sink = Rc::clone(sink);
+    let input = TextInput::new("tabs-rename-modal-input", dialog.input.text().to_string(), ct)
+        .selection(dialog.input.selection_anchor(), dialog.input.cursor())
+        .placeholder(view.t(placeholder_key).into_owned())
+        .focused(true)
+        .motion(motion)
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    TabsMessage::SetRenameSelection { anchor, cursor },
+                ),
+                window,
+                cx,
+            );
+        });
+
+    let mut footer = div().flex().items_center().gap(px(8.0));
+    if matches!(dialog.target, RenameTarget::Tab(_)) && dialog.has_custom_title {
+        footer = footer.child(
+            Button::new(
+                "tabs-rename-reset",
+                view.t("tabs.rename.reset").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .icon(IconName::RotateCcw)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, TabsMessage::ResetRenameTabTitle)),
+        );
+    }
+    footer = footer
+        .child(
+            Button::new(
+                "tabs-rename-cancel",
+                view.t("tabs.rename.cancel").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, TabsMessage::CancelRenameModal)),
+        )
+        .child(
+            Button::new(
+                "tabs-rename-save",
+                view.t("tabs.rename.save").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Check)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, TabsMessage::CommitRenameModal)),
+        );
+
+    let mut body = div().flex().flex_col().gap(px(10.0)).child(input);
+
+    // Live color swatch preview when editing a custom hex color
+    if matches!(
+        dialog.target,
+        RenameTarget::TabCustomColor(_) | RenameTarget::GroupCustomColor(_)
+    ) {
+        let parsed = parse_hex_color(dialog.input.text().trim()).ok();
+        let preview_color = parsed.map_or(ct.border_subtle, |rgb| rgb_to_hsla(rgb, 1.0));
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .rounded(px(5.0))
+                        .bg(preview_color)
+                        .border_1()
+                        .border_color(ct.border_overlay),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(ct.text_muted)
+                        .child(
+                            parsed.map_or_else(|| "#RRGGBB".to_string(), format_hex_color),
+                        ),
+                ),
+        );
+    }
+
+    Modal::new("tabs-rename-modal", ct)
+        .width(380.0)
+        .title(view.t(title_key).into_owned())
+        .icon(icon)
+        .close_icon(IconName::Close)
+        .motion(motion)
+        .on_dismiss(dispatch_msg(sink, TabsMessage::CancelRenameModal))
+        .footer(footer)
+        .child(body)
+        .into_any_element()
+}
+
+/// Renders the Z5 Session Watermark configurator modal.
+pub fn render_watermark_modal(
+    dialog: &WatermarkDialogState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+
+    let text_focus_sink = Rc::clone(sink);
+    let text_sel_sink = Rc::clone(sink);
+    let text_input = TextInput::new(
+        "tabs-wm-text-input",
+        dialog.text_input.text().to_string(),
+        ct,
+    )
+    .selection(dialog.text_input.selection_anchor(), dialog.text_input.cursor())
+    .placeholder(view.t("tabs.watermark.text_placeholder").into_owned())
+    .focused(dialog.focused_field == WatermarkField::Text)
+    .motion(motion)
+    .on_focus(move |window, cx| {
+        text_focus_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                TabsMessage::FocusWatermarkField(WatermarkField::Text),
+            ),
+            window,
+            cx,
+        );
+    })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        text_sel_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                TabsMessage::SetWatermarkSelection {
+                    field: WatermarkField::Text,
+                    anchor,
+                    cursor,
+                },
+            ),
+            window,
+            cx,
+        );
+    });
+
+    let hex_focus_sink = Rc::clone(sink);
+    let hex_sel_sink = Rc::clone(sink);
+    let hex_input = TextInput::new(
+        "tabs-wm-color-hex-input",
+        dialog.color_hex_input.text().to_string(),
+        ct,
+    )
+    .selection(
+        dialog.color_hex_input.selection_anchor(),
+        dialog.color_hex_input.cursor(),
+    )
+    .placeholder(view.t("tabs.rename.custom_hex_placeholder").into_owned())
+    .focused(dialog.focused_field == WatermarkField::ColorHex)
+    .motion(motion)
+    .on_focus(move |window, cx| {
+        hex_focus_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                TabsMessage::FocusWatermarkField(WatermarkField::ColorHex),
+            ),
+            window,
+            cx,
+        );
+    })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        hex_sel_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                TabsMessage::SetWatermarkSelection {
+                    field: WatermarkField::ColorHex,
+                    anchor,
+                    cursor,
+                },
+            ),
+            window,
+            cx,
+        );
+    });
+
+    // Opacity slider + presets
+    let op_norm = (dialog.opacity / SessionWatermark::MAX_OPACITY).clamp(0.0, 1.0);
+    let op_pct = format!("{}%", (dialog.opacity * 100.0).round() as u32);
+    let op_slider_sink = Rc::clone(sink);
+    let op_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
+        let opacity = t.clamp(0.0, 1.0) * SessionWatermark::MAX_OPACITY;
+        op_slider_sink(
+            HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetWatermarkModalOpacity(opacity)),
+            window,
+            cx,
+        );
+    });
+
+    let op_preset_idx = nearest_index(&WATERMARK_OPACITY_PRESETS, dialog.opacity);
+    let op_preset_sink = Rc::clone(sink);
+    let op_presets = SegmentedControl::new(
+        "tabs-wm-op-presets",
+        vec![
+            SegmentedItem::new(view.t("tabs.watermark.opacity_subtle").into_owned()),
+            SegmentedItem::new(view.t("tabs.watermark.opacity_default").into_owned()),
+            SegmentedItem::new(view.t("tabs.watermark.opacity_clear").into_owned()),
+            SegmentedItem::new(view.t("tabs.watermark.opacity_bold").into_owned()),
+        ],
+        op_preset_idx,
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        if let Some(&op) = WATERMARK_OPACITY_PRESETS.get(idx) {
+            op_preset_sink(
+                HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetWatermarkModalOpacity(op)),
+                window,
+                cx,
+            );
+        }
+    });
+
+    // Font scale segmented selector
+    let scale_idx = nearest_index(&WATERMARK_SCALE_PRESETS, dialog.font_scale);
+    let scale_sink = Rc::clone(sink);
+    let scale_seg = SegmentedControl::new(
+        "tabs-wm-scale-seg",
+        vec![
+            SegmentedItem::new("0.75×"),
+            SegmentedItem::new("1.0×"),
+            SegmentedItem::new("1.4×"),
+            SegmentedItem::new("1.8×"),
+        ],
+        scale_idx,
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        if let Some(&scale) = WATERMARK_SCALE_PRESETS.get(idx) {
+            scale_sink(
+                HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetWatermarkModalScale(scale)),
+                window,
+                cx,
+            );
+        }
+    });
+
+    // Live terminal preview strip
+    let wm_preview = dialog.to_watermark();
+    let preview_fg = wm_preview.color.map_or_else(
+        || theme.term_fg.alpha((wm_preview.opacity * 2.2).clamp(0.06, 0.65)),
+        |rgb| rgb_to_hsla(rgb, (wm_preview.opacity * 2.4).clamp(0.08, 0.72)),
+    );
+    let preview_label = if !wm_preview.enabled {
+        "—".to_string()
+    } else if wm_preview.text.is_empty() {
+        "WATERMARK".to_string()
+    } else {
+        wm_preview.text.clone()
+    };
+
+    let preview_box = div()
+        .w_full()
+        .h(px(64.0))
+        .rounded(px(ct.radius_sm))
+        .bg(theme.term_bg)
+        .border_1()
+        .border_color(ct.border_subtle)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .text_size(px((20.0 * wm_preview.font_scale).clamp(14.0, 36.0)))
+                .font_weight(FontWeight::BOLD)
+                .text_color(preview_fg)
+                .truncate()
+                .child(preview_label),
+        );
+
+    let footer = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            Button::new(
+                "tabs-wm-clear-override",
+                view.t("tabs.watermark.clear_override").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .icon(IconName::RotateCcw)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, TabsMessage::ClearWatermarkOverride)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Button::new(
+                        "tabs-wm-cancel",
+                        view.t("tabs.rename.cancel").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, TabsMessage::CancelWatermarkModal)),
+                )
+                .child(
+                    Button::new(
+                        "tabs-wm-save",
+                        view.t("tabs.rename.save").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Check)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, TabsMessage::CommitWatermarkModal)),
+                ),
+        );
+
+    Modal::new("tabs-watermark-modal", ct)
+        .width(440.0)
+        .title(view.t("tabs.watermark.modal_title").into_owned())
+        .subtitle(view.t("tabs.watermark.modal_subtitle").into_owned())
+        .icon(IconName::Type)
+        .close_icon(IconName::Close)
+        .motion(motion)
+        .on_dismiss(dispatch_msg(sink, TabsMessage::CancelWatermarkModal))
+        .footer(footer)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    ToggleRow::new(
+                        "tabs-wm-enabled-toggle",
+                        view.t("tabs.watermark.enabled_label").into_owned(),
+                        dialog.enabled,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        TabsMessage::SetWatermarkModalEnabled(!dialog.enabled),
+                    )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            SectionHeader::new(
+                                view.t("tabs.watermark.text_label").into_owned(),
+                                ct,
+                            ),
+                        )
+                        .child(text_input),
+                )
+                .child(render_color_picker_row(
+                    view.t("tabs.watermark.color_label").into_owned(),
+                    dialog.selected_color.as_deref(),
+                    true,
+                    view,
+                    sink,
+                    TabsMessage::SetWatermarkModalColor,
+                    None,
+                ))
+                .child(hex_input)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            SectionHeader::new(
+                                view.t("tabs.watermark.opacity_label").into_owned(),
+                                ct,
+                            )
+                            .trailing(op_pct),
+                        )
+                        .child(Slider::new("tabs-wm-op-slider", op_norm, ct, op_pick).motion(motion))
+                        .child(op_presets),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            SectionHeader::new(
+                                view.t("tabs.watermark.scale_label").into_owned(),
+                                ct,
+                            ),
+                        )
+                        .child(scale_seg),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            SectionHeader::new(
+                                view.t("tabs.watermark.preview_label").into_owned(),
+                                ct,
+                            ),
+                        )
+                        .child(preview_box),
+                ),
+        )
+        .into_any_element()
+}
+
+fn menu_row(
+    id: &'static str,
+    icon_path: &'static str,
+    label: String,
+    danger: bool,
+    ct: &pawsh_ui::ComponentTheme,
+    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let fg = if danger { ct.danger } else { ct.text };
+    let icon_fg = if danger { ct.danger } else { ct.text_muted };
+    let hover_bg = if danger {
+        ct.danger.alpha(0.14)
+    } else {
+        ct.control_hover
+    };
+
+    div()
+        .id(id)
+        .w_full()
+        .h(px(28.0))
+        .px(px(8.0))
+        .rounded(px(ct.radius_sm))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(render_icon_path(icon_path, ICON_SM, icon_fg))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .truncate()
+                .child(label),
+        )
+        .into_any_element()
+}
+
+fn render_color_picker_row(
+    title: String,
+    active_hex: Option<&str>,
+    allow_clear: bool,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+    make_msg: impl Fn(Option<String>) -> TabsMessage,
+    custom_hex_msg: Option<TabsMessage>,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+
+    let mut swatches = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap(px(5.0));
+
+    for (idx, preset) in TAB_COLOR_PRESETS.iter().enumerate() {
+        let color = resolve_color_tag(Some(preset.hex), theme).unwrap_or(theme.accent);
+        let selected = active_hex
+            .is_some_and(|c| c.eq_ignore_ascii_case(preset.hex) || c.eq_ignore_ascii_case(preset.id));
+        let msg = make_msg(Some(preset.hex.to_string()));
+        let click_sink = Rc::clone(sink);
+        let tip = view.t(preset.label_key).into_owned();
+        swatches = swatches.child(
+            div()
+                .id(("tabs-color-swatch", idx))
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded_full()
+                .bg(color)
+                .border_2()
+                .border_color(if selected {
+                    ct.text
+                } else {
+                    transparent_black()
+                })
+                .cursor_pointer()
+                .tooltip(TooltipView::for_text(tip, ct, motion))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    click_sink(
+                        HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    if allow_clear {
+        let clear_msg = make_msg(None);
+        let clear_sink = Rc::clone(sink);
+        let hover_bg = ct.control_hover;
+        swatches = swatches.child(
+            div()
+                .id("tabs-color-swatch-clear")
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded_full()
+                .bg(ct.pill_bg)
+                .border_1()
+                .border_color(if active_hex.is_none() {
+                    ct.accent
+                } else {
+                    ct.border_subtle
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(TooltipView::for_text(
+                    view.t("tabs.menu.clear_color").into_owned(),
+                    ct,
+                    motion,
+                ))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    clear_sink(
+                        HostAction::plugin_message(PLUGIN_ID, clear_msg.clone()),
+                        window,
+                        cx,
+                    );
+                })
+                .child(render_icon(IconName::Close, 10.0, ct.text_muted)),
+        );
+    }
+
+    if let Some(custom_msg) = custom_hex_msg {
+        let custom_sink = Rc::clone(sink);
+        let hover_bg = ct.control_hover;
+        swatches = swatches.child(
+            div()
+                .id("tabs-color-swatch-custom")
+                .h(px(18.0))
+                .px(px(5.0))
+                .rounded_full()
+                .bg(ct.pill_bg)
+                .border_1()
+                .border_color(ct.border_subtle)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(TooltipView::for_text(
+                    view.t("tabs.menu.custom_color").into_owned(),
+                    ct,
+                    motion,
+                ))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    custom_sink(
+                        HostAction::plugin_message(PLUGIN_ID, custom_msg.clone()),
+                        window,
+                        cx,
+                    );
+                })
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text_muted)
+                        .child("#"),
+                ),
+        );
+    }
+
+    div()
+        .px(px(8.0))
+        .py(px(4.0))
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(
+            div()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.text_muted)
+                .child(title),
+        )
+        .child(swatches)
+        .into_any_element()
+}
+
+fn nearest_index(presets: &[f32], value: f32) -> usize {
+    presets
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            (*a - value)
+                .abs()
+                .total_cmp(&(*b - value).abs())
+        })
+        .map_or(1, |(idx, _)| idx)
+}

@@ -1,0 +1,1399 @@
+//! Chrome-like Tab Management plugin (`pawsh.tabs`) for Pawsh.
+//!
+//! Combines:
+//! 1. Right-click tab & group context menus (Rename, Tab Color, Session Watermark, Pin/Unpin,
+//!    Duplicate, Group operations, Close Others / Close Right).
+//! 2. Edge-triggered unfocused tab update hints (via `HookFlags::ON_OUTPUT_BURST`) rolled up onto
+//!    collapsed group chips and sidebar tree rows.
+//! 3. Colored collapsible Chrome-like tab groups + standalone Left Tabs Tree Sidebar +
+//!    `TabOrganizationProvider` service for decoupled SSH sidebar tree view integration.
+//! 4. GPUI 0.3 drag-and-drop tab & group reordering with zero-relayout FLIP spring animations.
+
+pub mod animation;
+pub mod config;
+pub mod context_menu;
+pub mod i18n;
+pub mod service;
+pub mod settings;
+pub mod sidebar;
+pub mod state;
+pub mod tab_strip;
+
+pub use config::{TAB_COLOR_PRESETS, TabColorPreset, TabsConfig, UpdateHintStyle};
+pub use service::TabsOrganizationService;
+pub use state::{
+    ContextMenuState, DragDropIndicator, GroupDropTarget, RenameDialogState, RenameTarget,
+    TabDragPayload, TabGroup, TabsMessage, TabsState, WatermarkDialogState, WatermarkField,
+};
+
+use animation::TabMotionState;
+use gpui::{
+    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
+    Styled, Task, Window, div,
+};
+use parking_lot::RwLock;
+use pawsh_core::{
+    PluginId, SessionId, SessionWatermark, TabId, format_hex_color, parse_hex_color, t_static,
+};
+use pawsh_plugin_api::{
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
+    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
+};
+use pawsh_ui::components::{
+    ButtonVariant, DrawerContainer, DrawerDock, IconButton, IconSource, TextEditOutcome,
+    TextEditState,
+};
+use pawsh_ui::{
+    HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView,
+};
+use std::any::Any;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+pub const PLUGIN_ID: &str = "pawsh.tabs";
+pub const TAB_SETTINGS_SLUG: &str = "tabs";
+
+pub const OVERLAY_CONTEXT_MENU: &str = "pawsh.tabs.context_menu";
+pub const OVERLAY_GROUP_MENU: &str = "pawsh.tabs.group_menu";
+pub const OVERLAY_RENAME_MODAL: &str = "pawsh.tabs.rename_modal";
+pub const OVERLAY_WATERMARK_MODAL: &str = "pawsh.tabs.watermark_modal";
+
+pub const CMD_TOGGLE_SIDEBAR: &str = "tabs.toggle_sidebar";
+pub const CMD_PIN_ACTIVE: &str = "tabs.pin_active";
+pub const CMD_RENAME_ACTIVE: &str = "tabs.rename_active";
+pub const CMD_NEW_GROUP_ACTIVE: &str = "tabs.new_group_active";
+pub const CMD_TOGGLE_WATERMARK_ACTIVE: &str = "tabs.toggle_watermark_active";
+pub const CMD_OPEN_SETTINGS: &str = "tabs.open_settings";
+
+pub const ICON_TAB_PIN: &str = "icons/pawsh-tabs-pin.svg";
+pub const ICON_TAB_TREE: &str = "icons/pawsh-tabs-tree.svg";
+pub const ICON_TAB_WATERMARK: &str = "icons/pawsh-tabs-watermark.svg";
+
+const SVG_TAB_PIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>"##;
+const SVG_TAB_TREE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6"/><path d="M3 12h4"/><path d="M3 19h4"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M7 5v14"/><rect x="11" y="3" width="10" height="4" rx="1"/></svg>"##;
+const SVG_TAB_WATERMARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15l10-6"/><path d="M9 9h.01"/><path d="M15 15h.01"/></svg>"##;
+
+const CAPABILITIES: PluginCapabilities = PluginCapabilities::TITLEBAR_UI
+    .union(PluginCapabilities::SIDEBAR_UI)
+    .union(PluginCapabilities::OVERLAY_UI)
+    .union(PluginCapabilities::SETTINGS_UI)
+    .union(PluginCapabilities::SESSION_HOOKS)
+    .union(PluginCapabilities::COMMANDS)
+    .union(PluginCapabilities::KEYBINDINGS)
+    .union(PluginCapabilities::CONFIG_STORAGE)
+    .union(PluginCapabilities::SERVICES);
+
+/// Constructs the paired zero-UI (`PawshPlugin`) and GPUI 0.3 (`UiPlugin`) instances for `pawsh.tabs`.
+pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
+    let shared = Arc::new(RwLock::new(TabsState::default()));
+    (
+        Box::new(TabsPlugin {
+            shared: Arc::clone(&shared),
+        }),
+        Box::new(TabsUiPlugin {
+            shared,
+            motion_state: TabMotionState::new(),
+            drag_clear_task: None,
+            drag_watcher_active: Arc::new(AtomicBool::new(false)),
+        }),
+    )
+}
+
+/// Zero-UI lifecycle plugin registering i18n bundles, SVG icons, commands, keybindings,
+/// lifecycle hooks, and the cross-plugin [`TabOrganizationProvider`] service.
+pub struct TabsPlugin {
+    shared: Arc<RwLock<TabsState>>,
+}
+
+impl PawshPlugin for TabsPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: PluginId::from(PLUGIN_ID),
+            name: "Enhanced Tabs & Groups",
+            version: env!("CARGO_PKG_VERSION"),
+            description: "Tab context menus (rename, color, per-session watermark, pin), unfocused update hints, Chrome-like tab groups, left tree sidebar, and spring drag-and-drop tab reordering.",
+            author: "Pawsh",
+            category: PluginCategory::Navigation,
+            capabilities: CAPABILITIES,
+            optional_dependencies: &[],
+            enabled_by_default: true,
+        }
+    }
+
+    fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
+        ctx.register_translations(i18n::BUNDLES);
+        ctx.register_svg_asset(ICON_TAB_PIN, SVG_TAB_PIN);
+        ctx.register_svg_asset(ICON_TAB_TREE, SVG_TAB_TREE);
+        ctx.register_svg_asset(ICON_TAB_WATERMARK, SVG_TAB_WATERMARK);
+        Ok(())
+    }
+
+    fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        self.shared.write().activate_with(ctx.raw_config());
+        ctx.subscribe_hooks(
+            HookFlags::ON_OUTPUT_BURST
+                | HookFlags::ON_ACTIVE_TAB_CHANGED
+                | HookFlags::ON_TAB_LIFECYCLE
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_LOCALE_CHANGED,
+        )?;
+
+        let provider: Arc<dyn TabOrganizationProvider> =
+            Arc::new(TabsOrganizationService::new(Arc::clone(&self.shared)));
+        ctx.register_service::<Arc<dyn TabOrganizationProvider>>(Arc::new(provider))?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_TOGGLE_SIDEBAR, PLUGIN_ID, "Toggle Tabs Tree Sidebar")
+                .with_description("Show or hide the collapsible Tabs & Groups tree sidebar")
+                .with_category("Navigation")
+                .with_icon(ICON_TAB_TREE)
+                .with_keybinding(KeybindingSpec::new("cmd-alt-b", "ctrl-alt-b"))
+                .with_shortcut_hints("⌘⌥B", "Ctrl+Alt+B"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_PIN_ACTIVE, PLUGIN_ID, "Pin or Unpin Active Tab")
+                .with_description("Pin the focused tab to the left zone or unpin it")
+                .with_category("Navigation")
+                .with_icon(ICON_TAB_PIN)
+                .with_keybinding(KeybindingSpec::new("alt-shift-p", "alt-shift-p"))
+                .with_shortcut_hints("⌥⇧P", "Alt+Shift+P"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_RENAME_ACTIVE, PLUGIN_ID, "Rename Active Tab")
+                .with_description("Set a custom display title for the focused tab")
+                .with_category("Navigation")
+                .with_icon(IconName::Edit.asset_path()),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_NEW_GROUP_ACTIVE, PLUGIN_ID, "Add Active Tab to New Group")
+                .with_description("Create a colored Chrome-like tab group for the focused tab")
+                .with_category("Navigation")
+                .with_icon(IconName::Layers.asset_path()),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_TOGGLE_WATERMARK_ACTIVE,
+                PLUGIN_ID,
+                "Toggle Session Watermark",
+            )
+            .with_description("Enable or disable the subtle background watermark for the focused session")
+            .with_category("Appearance")
+            .with_icon(ICON_TAB_WATERMARK),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Tabs Settings")
+                .with_description("Configure tab update hints, animations, and default watermarks")
+                .with_category("Navigation")
+                .with_icon(IconName::Sliders.asset_path()),
+        )?;
+
+        Ok(())
+    }
+
+    fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
+        self.shared.write().deactivate();
+        Ok(())
+    }
+
+    fn on_config_changed(&mut self, config: &toml::Value) {
+        self.shared.write().config = TabsConfig::from_toml(Some(config));
+    }
+
+    fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+        match event {
+            HostEvent::LocaleChanged(_) => vec![HostAction::NotifyPluginUi],
+            _ => Vec::new(),
+        }
+    }
+}
+
+struct DragWatcherGuard(Arc<AtomicBool>);
+
+impl Drop for DragWatcherGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// GPUI 0.3 UI companion plugin for `pawsh.tabs`.
+pub struct TabsUiPlugin {
+    shared: Arc<RwLock<TabsState>>,
+    motion_state: TabMotionState,
+    drag_clear_task: Option<Task<()>>,
+    drag_watcher_active: Arc<AtomicBool>,
+}
+
+impl TabsUiPlugin {
+    fn ensure_drag_cancel_watcher(&mut self, window: &Window, cx: &App) {
+        if self
+            .drag_watcher_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        let guard = DragWatcherGuard(Arc::clone(&self.drag_watcher_active));
+        self.drag_clear_task = Some(window.spawn(cx, async move |cx| {
+            let _guard = guard;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                if shared.read().drag_indicator.is_none() {
+                    break;
+                }
+                let stop = cx
+                    .update(|window, cx| {
+                        if cx.has_active_drag() {
+                            false
+                        } else {
+                            let mut st = shared.write();
+                            if st.drag_indicator.take().is_some() {
+                                window.refresh();
+                            }
+                            true
+                        }
+                    })
+                    .unwrap_or(true);
+                if stop {
+                    break;
+                }
+            }
+        }));
+    }
+    fn save_config_actions(cfg: &TabsConfig) -> Vec<HostAction> {
+        vec![
+            HostAction::SavePluginConfig {
+                plugin_id: PluginId::from(PLUGIN_ID),
+                config: cfg.to_toml(),
+            },
+            HostAction::NotifyPluginUi,
+        ]
+    }
+
+    /// Pure message processor callable from GPUI `handle_message` and headless unit tests.
+    pub fn process_message(&self, msg: TabsMessage) -> Vec<HostAction> {
+        let mut st = self.shared.write();
+        match msg {
+            TabsMessage::ToggleSidebar => {
+                st.sidebar_open = !st.sidebar_open;
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::SetAllGroupsCollapsed(collapsed) => {
+                st.set_all_groups_collapsed(collapsed);
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::CreateGroupForActiveTab => {
+                let Some(active) = st.active_tab else {
+                    return Vec::new();
+                };
+                let order = st.known_tab_order.clone();
+                let (_, next_order) = st.create_group_with_tab(active, None, None, &order);
+                vec![HostAction::ReorderTabs(next_order), HostAction::NotifyPluginUi]
+            }
+            TabsMessage::OpenTabContextMenu {
+                tab_id,
+                session_id,
+                anchor_x,
+                anchor_y,
+            } => {
+                st.context_menu = Some(ContextMenuState::Tab {
+                    tab_id,
+                    session_id,
+                    anchor_x,
+                    anchor_y,
+                });
+                vec![
+                    HostAction::OpenPopover(OverlayId::new(OVERLAY_CONTEXT_MENU)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::OpenGroupContextMenu {
+                group_id,
+                anchor_x,
+                anchor_y,
+            } => {
+                st.context_menu = Some(ContextMenuState::Group {
+                    group_id,
+                    anchor_x,
+                    anchor_y,
+                });
+                vec![
+                    HostAction::OpenPopover(OverlayId::new(OVERLAY_GROUP_MENU)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::DismissContextMenu => {
+                st.context_menu = None;
+                vec![HostAction::ClosePopover, HostAction::NotifyPluginUi]
+            }
+            TabsMessage::TogglePinTab(tab_id) => {
+                st.context_menu = None;
+                let order = st.known_tab_order.clone();
+                let next_order = st.toggle_pin_tab(tab_id, &order);
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::ReorderTabs(next_order),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::SetTabColor { tab_id, color } => {
+                st.context_menu = None;
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::SetTabColor { tab_id, color },
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::ResetTabTitle(tab_id) => {
+                st.context_menu = None;
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::SetTabTitle {
+                        tab_id,
+                        title: None,
+                    },
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::DuplicateTab(tab_id) => {
+                st.context_menu = None;
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::DuplicateTab(tab_id),
+                ]
+            }
+            TabsMessage::CloseOtherTabs(tab_id) => {
+                st.context_menu = None;
+                let to_close = st.close_other_tabs(tab_id, &st.known_tab_order);
+                vec![HostAction::ClosePopover, HostAction::CloseTabs(to_close)]
+            }
+            TabsMessage::CloseTabsToRight(tab_id) => {
+                st.context_menu = None;
+                let to_close = st.close_tabs_to_right(tab_id, &st.known_tab_order);
+                vec![HostAction::ClosePopover, HostAction::CloseTabs(to_close)]
+            }
+            TabsMessage::CreateGroupWithTab(tab_id) => {
+                st.context_menu = None;
+                let order = st.known_tab_order.clone();
+                let (_, next_order) = st.create_group_with_tab(tab_id, None, None, &order);
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::ReorderTabs(next_order),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::AssignTabToGroup { tab_id, group_id } => {
+                st.context_menu = None;
+                let order = st.known_tab_order.clone();
+                let next_order = st.assign_tab_to_group(tab_id, group_id, &order);
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::ReorderTabs(next_order),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::RemoveTabFromGroup(tab_id) => {
+                st.context_menu = None;
+                let order = st.known_tab_order.clone();
+                let next_order = st.ungroup_tab(tab_id, &order);
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::ReorderTabs(next_order),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::ToggleGroupCollapsed(group_id) => {
+                st.context_menu = None;
+                st.toggle_group_collapsed(group_id);
+                vec![HostAction::ClosePopover, HostAction::NotifyPluginUi]
+            }
+            TabsMessage::SetGroupColor { group_id, color } => {
+                st.context_menu = None;
+                if let Some(group) = st.group_by_id_mut(group_id) {
+                    group.color = color;
+                }
+                vec![HostAction::ClosePopover, HostAction::NotifyPluginUi]
+            }
+            TabsMessage::UngroupAll(group_id) => {
+                st.context_menu = None;
+                st.ungroup_all(group_id);
+                vec![HostAction::ClosePopover, HostAction::NotifyPluginUi]
+            }
+            TabsMessage::CloseGroup(group_id) => {
+                st.context_menu = None;
+                let to_close = st.close_group_tabs(group_id, &st.known_tab_order);
+                vec![HostAction::ClosePopover, HostAction::CloseTabs(to_close)]
+            }
+            TabsMessage::OpenRenameTab {
+                tab_id,
+                current_title,
+                has_custom_title,
+            } => {
+                st.context_menu = None;
+                let mut input = TextEditState::new(current_title);
+                input.select_all();
+                st.rename_dialog = Some(RenameDialogState {
+                    target: RenameTarget::Tab(tab_id),
+                    input,
+                    has_custom_title,
+                });
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RENAME_MODAL)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::OpenRenameGroup(group_id) => {
+                st.context_menu = None;
+                let name = st
+                    .group_by_id(group_id)
+                    .map_or_else(|| format!("Group {group_id}"), |g| g.name.clone());
+                let mut input = TextEditState::new(name);
+                input.select_all();
+                st.rename_dialog = Some(RenameDialogState {
+                    target: RenameTarget::Group(group_id),
+                    input,
+                    has_custom_title: false,
+                });
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RENAME_MODAL)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::OpenCustomTabColor {
+                tab_id,
+                current_color,
+            } => {
+                st.context_menu = None;
+                let mut input = TextEditState::new(current_color.unwrap_or_else(|| "#3B82F6".to_string()));
+                input.select_all();
+                st.rename_dialog = Some(RenameDialogState {
+                    target: RenameTarget::TabCustomColor(tab_id),
+                    input,
+                    has_custom_title: false,
+                });
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RENAME_MODAL)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::OpenCustomGroupColor(group_id) => {
+                st.context_menu = None;
+                let hex = st
+                    .group_by_id(group_id)
+                    .map_or_else(|| "#3B82F6".to_string(), |g| g.color.clone());
+                let mut input = TextEditState::new(hex);
+                input.select_all();
+                st.rename_dialog = Some(RenameDialogState {
+                    target: RenameTarget::GroupCustomColor(group_id),
+                    input,
+                    has_custom_title: false,
+                });
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RENAME_MODAL)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::SetRenameSelection { anchor, cursor } => {
+                if let Some(dialog) = st.rename_dialog.as_mut() {
+                    dialog.input.set_selection(anchor, cursor);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::CommitRenameModal => Self::commit_rename_locked(&mut st),
+            TabsMessage::ResetRenameTabTitle => {
+                if let Some(dialog) = st.rename_dialog.take()
+                    && let RenameTarget::Tab(tab_id) = dialog.target
+                {
+                    return vec![
+                        HostAction::SetTabTitle {
+                            tab_id,
+                            title: None,
+                        },
+                        HostAction::CloseOverlay,
+                        HostAction::NotifyPluginUi,
+                    ];
+                }
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            TabsMessage::CancelRenameModal => {
+                st.rename_dialog = None;
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            TabsMessage::QuickToggleWatermark {
+                tab_id,
+                session_id,
+                fallback_title,
+            } => {
+                st.context_menu = None;
+                st.quick_toggle_watermark(tab_id, session_id, &fallback_title);
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::RefreshSessionVisuals,
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::OpenWatermarkModal {
+                tab_id,
+                session_id,
+                fallback_title,
+            } => {
+                st.context_menu = None;
+                let existing = session_id
+                    .and_then(|sid| st.resolve_watermark(tab_id, sid))
+                    .or_else(|| st.tab_watermarks.get(&tab_id).map(SessionWatermark::clamped));
+                let (enabled, text, selected_color, opacity, font_scale) = match existing {
+                    Some(wm) => (
+                        wm.enabled,
+                        if wm.text.is_empty() {
+                            fallback_title
+                        } else {
+                            wm.text
+                        },
+                        wm.color.map(format_hex_color),
+                        wm.opacity,
+                        wm.font_scale,
+                    ),
+                    None => (
+                        true,
+                        fallback_title,
+                        st.config.default_watermark_color.clone(),
+                        st.config.default_watermark_opacity,
+                        st.config.default_watermark_scale,
+                    ),
+                };
+                let mut text_input = TextEditState::new(text);
+                text_input.select_all();
+                let color_hex_input = TextEditState::new(selected_color.clone().unwrap_or_default());
+                st.watermark_dialog = Some(WatermarkDialogState {
+                    tab_id,
+                    session_id,
+                    enabled,
+                    text_input,
+                    color_hex_input,
+                    selected_color,
+                    opacity,
+                    font_scale,
+                    focused_field: WatermarkField::Text,
+                });
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_WATERMARK_MODAL)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::SetWatermarkModalEnabled(enabled) => {
+                if let Some(dialog) = st.watermark_dialog.as_mut() {
+                    dialog.enabled = enabled;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::SetWatermarkModalColor(color) => {
+                if let Some(dialog) = st.watermark_dialog.as_mut() {
+                    dialog.selected_color.clone_from(&color);
+                    dialog.color_hex_input = TextEditState::new(color.unwrap_or_default());
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::SetWatermarkModalOpacity(opacity) => {
+                if let Some(dialog) = st.watermark_dialog.as_mut() {
+                    dialog.opacity = opacity.clamp(0.0, SessionWatermark::MAX_OPACITY);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::SetWatermarkModalScale(scale) => {
+                if let Some(dialog) = st.watermark_dialog.as_mut() {
+                    dialog.font_scale = scale.clamp(
+                        SessionWatermark::MIN_FONT_SCALE,
+                        SessionWatermark::MAX_FONT_SCALE,
+                    );
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::FocusWatermarkField(field) => {
+                if let Some(dialog) = st.watermark_dialog.as_mut() {
+                    dialog.focused_field = field;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::SetWatermarkSelection {
+                field,
+                anchor,
+                cursor,
+            } => {
+                if let Some(dialog) = st.watermark_dialog.as_mut() {
+                    dialog.focused_field = field;
+                    dialog.active_input_mut().set_selection(anchor, cursor);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::CommitWatermarkModal => Self::commit_watermark_locked(&mut st),
+            TabsMessage::ClearWatermarkOverride => {
+                if let Some(dialog) = st.watermark_dialog.take() {
+                    st.clear_watermark(dialog.tab_id, dialog.session_id);
+                }
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::RefreshSessionVisuals,
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::CancelWatermarkModal => {
+                st.watermark_dialog = None;
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            TabsMessage::SetDragIndicator(indicator) => {
+                if st.drag_indicator == indicator {
+                    return Vec::new();
+                }
+                st.drag_indicator = indicator;
+                vec![HostAction::NotifyPluginUi]
+            }
+            TabsMessage::DropOnTab {
+                payload,
+                target_tab_id,
+                place_after,
+            } => {
+                let effective_after = match st.drag_indicator {
+                    Some(DragDropIndicator::BeforeTab(tid)) if tid == target_tab_id => false,
+                    Some(DragDropIndicator::AfterTab(tid)) if tid == target_tab_id => true,
+                    _ => place_after,
+                };
+                st.drag_indicator = None;
+                let order = st.known_tab_order.clone();
+                let next_order = match payload {
+                    TabDragPayload::Tab { tab_id, .. } => {
+                        st.drop_tab_relative(tab_id, target_tab_id, effective_after, &order)
+                    }
+                    TabDragPayload::Group { group_id, .. } => st.drop_group_relative(
+                        group_id,
+                        GroupDropTarget::Tab(target_tab_id),
+                        effective_after,
+                        &order,
+                    ),
+                };
+                vec![HostAction::ReorderTabs(next_order), HostAction::NotifyPluginUi]
+            }
+            TabsMessage::DropOnGroup {
+                payload,
+                target_group_id,
+                place_after,
+            } => {
+                let effective_after = match st.drag_indicator {
+                    Some(DragDropIndicator::BeforeGroup(gid)) if gid == target_group_id => false,
+                    Some(DragDropIndicator::AfterGroup(gid)) if gid == target_group_id => true,
+                    _ => place_after,
+                };
+                st.drag_indicator = None;
+                let order = st.known_tab_order.clone();
+                let next_order = match payload {
+                    TabDragPayload::Tab { tab_id, .. } => {
+                        st.drop_tab_into_group(tab_id, target_group_id, &order)
+                    }
+                    TabDragPayload::Group { group_id, .. } => st.drop_group_relative(
+                        group_id,
+                        GroupDropTarget::Group(target_group_id),
+                        effective_after,
+                        &order,
+                    ),
+                };
+                vec![HostAction::ReorderTabs(next_order), HostAction::NotifyPluginUi]
+            }
+            TabsMessage::SetUpdateHintStyle(style) => {
+                st.config.update_hint_style = style;
+                if !style.is_enabled() {
+                    st.unread_tabs.clear();
+                    st.unread_sessions.clear();
+                }
+                Self::save_config_actions(&st.config)
+            }
+            TabsMessage::SetAnimateTabs(animate) => {
+                st.config.animate_tabs = animate;
+                Self::save_config_actions(&st.config)
+            }
+            TabsMessage::SetCompactPinnedTabs(compact) => {
+                st.config.compact_pinned_tabs = compact;
+                Self::save_config_actions(&st.config)
+            }
+            TabsMessage::SetShowSidebarButton(show) => {
+                st.config.show_sidebar_button = show;
+                Self::save_config_actions(&st.config)
+            }
+            TabsMessage::SetSidebarOpenByDefault(open_default) => {
+                st.config.sidebar_open_by_default = open_default;
+                Self::save_config_actions(&st.config)
+            }
+            TabsMessage::SetDefaultWatermarkOpacity(opacity) => {
+                st.config.default_watermark_opacity = opacity;
+                st.config = st.config.clamped();
+                Self::save_config_actions(&st.config)
+            }
+            TabsMessage::SetDefaultWatermarkScale(scale) => {
+                st.config.default_watermark_scale = scale;
+                st.config = st.config.clamped();
+                Self::save_config_actions(&st.config)
+            }
+            TabsMessage::SetDefaultWatermarkColor(color) => {
+                st.config.default_watermark_color = color;
+                st.config = st.config.clamped();
+                Self::save_config_actions(&st.config)
+            }
+            TabsMessage::ResetDefaults => {
+                st.config = TabsConfig::default();
+                Self::save_config_actions(&st.config)
+            }
+        }
+    }
+
+    fn commit_rename_locked(st: &mut TabsState) -> Vec<HostAction> {
+        let Some(dialog) = st.rename_dialog.take() else {
+            return vec![HostAction::CloseOverlay];
+        };
+        let text = dialog.input.text().trim().to_string();
+        match dialog.target {
+            RenameTarget::Tab(tab_id) => vec![
+                HostAction::SetTabTitle {
+                    tab_id,
+                    title: (!text.is_empty()).then_some(text),
+                },
+                HostAction::CloseOverlay,
+                HostAction::NotifyPluginUi,
+            ],
+            RenameTarget::Group(group_id) => {
+                if let Some(group) = st.group_by_id_mut(group_id) {
+                    group.name = if text.is_empty() {
+                        format!("Group {group_id}")
+                    } else {
+                        text
+                    };
+                }
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            RenameTarget::TabCustomColor(tab_id) => {
+                let normalized = parse_hex_color(&text).ok().map(format_hex_color);
+                if let Some(hex) = normalized {
+                    vec![
+                        HostAction::SetTabColor {
+                            tab_id,
+                            color: Some(hex),
+                        },
+                        HostAction::CloseOverlay,
+                        HostAction::NotifyPluginUi,
+                    ]
+                } else {
+                    vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+                }
+            }
+            RenameTarget::GroupCustomColor(group_id) => {
+                if let Ok(rgb) = parse_hex_color(&text)
+                    && let Some(group) = st.group_by_id_mut(group_id)
+                {
+                    group.color = format_hex_color(rgb);
+                }
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+        }
+    }
+
+    fn commit_watermark_locked(st: &mut TabsState) -> Vec<HostAction> {
+        let Some(dialog) = st.watermark_dialog.take() else {
+            return vec![HostAction::CloseOverlay];
+        };
+        let wm = dialog.to_watermark();
+        st.set_watermark(dialog.tab_id, dialog.session_id, &wm);
+        vec![
+            HostAction::CloseOverlay,
+            HostAction::RefreshSessionVisuals,
+            HostAction::NotifyPluginUi,
+        ]
+    }
+
+    fn active_modal_input<'a>(
+        st: &'a TabsState,
+        active_overlay: Option<&OverlayId>,
+    ) -> Option<&'a TextEditState> {
+        match active_overlay.map(OverlayId::as_str) {
+            Some(OVERLAY_RENAME_MODAL) => st.rename_dialog.as_ref().map(|d| &d.input),
+            Some(OVERLAY_WATERMARK_MODAL) => st.watermark_dialog.as_ref().map(WatermarkDialogState::active_input),
+            _ => None,
+        }
+    }
+
+    fn active_modal_input_mut<'a>(
+        st: &'a mut TabsState,
+        active_overlay: Option<&OverlayId>,
+    ) -> Option<&'a mut TextEditState> {
+        match active_overlay.map(OverlayId::as_str) {
+            Some(OVERLAY_RENAME_MODAL) => st.rename_dialog.as_mut().map(|d| &mut d.input),
+            Some(OVERLAY_WATERMARK_MODAL) => {
+                st.watermark_dialog.as_mut().map(WatermarkDialogState::active_input_mut)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl UiPlugin for TabsUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        CAPABILITIES
+    }
+
+    fn priority(&self) -> i32 {
+        35
+    }
+
+    fn on_activate(
+        &mut self,
+        config: Option<&toml::Value>,
+        _config_root: &Path,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        let mut st = self.shared.write();
+        st.activate_with(config);
+        self.motion_state.sidebar_presence.set_immediate(st.sidebar_open);
+        vec![HostAction::RefreshSessionVisuals]
+    }
+
+    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        let had_overlay = {
+            let st = self.shared.read();
+            st.rename_dialog.is_some() || st.watermark_dialog.is_some()
+        };
+        let had_popover = self.shared.read().context_menu.is_some();
+        self.shared.write().deactivate();
+        self.motion_state.reset();
+        self.drag_clear_task = None;
+        let mut actions = vec![HostAction::RefreshSessionVisuals];
+        if had_popover {
+            actions.push(HostAction::ClosePopover);
+        }
+        if had_overlay {
+            actions.push(HostAction::CloseOverlay);
+        }
+        actions
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        let Ok(tab_msg) = msg.downcast::<TabsMessage>() else {
+            return Vec::new();
+        };
+        let arm_watcher = matches!(&*tab_msg, TabsMessage::SetDragIndicator(Some(_)));
+        let clear_watcher = matches!(
+            &*tab_msg,
+            TabsMessage::SetDragIndicator(None)
+                | TabsMessage::DropOnTab { .. }
+                | TabsMessage::DropOnGroup { .. }
+        );
+        let actions = self.process_message(*tab_msg);
+        if clear_watcher {
+            self.drag_clear_task = None;
+        } else if arm_watcher {
+            self.ensure_drag_cancel_watcher(window, cx);
+        }
+        actions
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        match event {
+            HostEvent::SessionBackgroundActivity { session_id } => {
+                if self.shared.write().mark_session_activity(*session_id) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::ActiveTabChanged(tab_id) => {
+                let mut st = self.shared.write();
+                st.active_tab = Some(*tab_id);
+                st.drag_indicator = None;
+                let cleared = st.clear_tab_unread(*tab_id);
+                let had_menu = st.context_menu.take().is_some();
+                if cleared || had_menu {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::TabOpened { tab_id, session_id } => {
+                self.shared.write().on_tab_opened(*tab_id, *session_id);
+                Vec::new()
+            }
+            HostEvent::TabClosed { tab_id } => {
+                self.shared.write().on_tab_closed(*tab_id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            HostEvent::SessionClosed { session_id } => {
+                self.shared.write().on_session_closed(*session_id);
+                Vec::new()
+            }
+            HostEvent::LocaleChanged(_) => vec![HostAction::NotifyPluginUi],
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        self.shared
+            .write()
+            .sync_from_workspace(view.tabs, view.active_tab, view.all_sessions);
+
+        match command_id.as_str() {
+            CMD_TOGGLE_SIDEBAR => self.process_message(TabsMessage::ToggleSidebar),
+            CMD_PIN_ACTIVE => self.process_message(TabsMessage::TogglePinTab(view.active_tab)),
+            CMD_RENAME_ACTIVE => {
+                if let Some(tab) = view.tabs.iter().find(|t| t.id == view.active_tab) {
+                    let clean_title = state::strip_running_command_from_title(
+                        &tab.title,
+                        tab.running_command.as_deref(),
+                    );
+                    self.process_message(TabsMessage::OpenRenameTab {
+                        tab_id: tab.id,
+                        current_title: clean_title,
+                        has_custom_title: tab.has_custom_title,
+                    })
+                } else {
+                    Vec::new()
+                }
+            }
+            CMD_NEW_GROUP_ACTIVE => self.process_message(TabsMessage::CreateGroupForActiveTab),
+            CMD_TOGGLE_WATERMARK_ACTIVE => {
+                if let Some(tab) = view.tabs.iter().find(|t| t.id == view.active_tab)
+                    && !tab.is_plugin_view
+                {
+                    self.process_message(TabsMessage::QuickToggleWatermark {
+                        tab_id: tab.id,
+                        session_id: tab.focused_session_id,
+                        fallback_title: tab.title.clone(),
+                    })
+                } else {
+                    Vec::new()
+                }
+            }
+            CMD_OPEN_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_SETTINGS_SLUG.to_string())],
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        let overlay_id = view.active_overlay.map(OverlayId::as_str);
+        if !matches!(
+            overlay_id,
+            Some(OVERLAY_RENAME_MODAL | OVERLAY_WATERMARK_MODAL)
+        ) {
+            return None;
+        }
+
+        let mut st = self.shared.write();
+        let key = keystroke.key.as_str();
+        let mods = &keystroke.modifiers;
+        let has_cmd = mods.control || mods.platform;
+
+        if !has_cmd && !mods.alt && !mods.function && key == "escape" {
+            st.rename_dialog = None;
+            st.watermark_dialog = None;
+            return Some(vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]);
+        }
+
+        if !has_cmd && !mods.alt && !mods.function && key == "enter" {
+            return Some(match overlay_id {
+                Some(OVERLAY_RENAME_MODAL) => Self::commit_rename_locked(&mut st),
+                Some(OVERLAY_WATERMARK_MODAL) => Self::commit_watermark_locked(&mut st),
+                _ => vec![HostAction::CloseOverlay],
+            });
+        }
+
+        if !has_cmd && !mods.alt && !mods.function && key == "tab" && overlay_id == Some(OVERLAY_WATERMARK_MODAL) {
+            if let Some(dialog) = st.watermark_dialog.as_mut() {
+                dialog.focused_field = match dialog.focused_field {
+                    WatermarkField::Text => WatermarkField::ColorHex,
+                    WatermarkField::ColorHex => WatermarkField::Text,
+                };
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        let edit = Self::active_modal_input_mut(&mut st, view.active_overlay)?;
+        match edit.handle_keystroke(keystroke, cx, false) {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            TextEditOutcome::Ignored => {
+                if !has_cmd
+                    && !mods.alt
+                    && !mods.function
+                    && key == "space"
+                    && edit.insert_str(" ")
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                None
+            }
+        }
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        let st = self.shared.read();
+        let edit = Self::active_modal_input(&st, view.active_overlay)?;
+        Some(edit.selected_text().unwrap_or("").to_string())
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        let mut st = self.shared.write();
+        let edit = Self::active_modal_input_mut(&mut st, view.active_overlay)?;
+        let sanitized: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .collect();
+        edit.insert_single_line(&sanitized);
+        Some(vec![HostAction::NotifyPluginUi])
+    }
+
+    fn render_titlebar_slot(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if slot != TitlebarSlot::Left {
+            return Vec::new();
+        }
+        let st = self.shared.read();
+        if !st.config.show_sidebar_button {
+            return Vec::new();
+        }
+        let sidebar_open = st.sidebar_open;
+        let ct = &view.theme.components;
+        let motion = view.effective_motion();
+        let toggle_sink = Rc::clone(sink);
+
+        let button = div()
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                IconButton::new(
+                    "tabs-titlebar-toggle-tree-sidebar",
+                    IconSource::from(ICON_TAB_TREE),
+                    ct,
+                )
+                .variant(ButtonVariant::Ghost)
+                .box_size(26.0)
+                .icon_size(ICON_TOOLBAR)
+                .active(sidebar_open)
+                .tooltip_with_shortcut(
+                    view.t("tabs.sidebar.toggle_tooltip").into_owned(),
+                    if cfg!(target_os = "macos") {
+                        "⌘⌥B"
+                    } else {
+                        "Ctrl+Alt+B"
+                    },
+                )
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    toggle_sink(
+                        HostAction::plugin_message(PLUGIN_ID, TabsMessage::ToggleSidebar),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .into_any_element();
+
+        vec![button]
+    }
+
+    fn provides_tab_strip(&self) -> bool {
+        true
+    }
+
+    fn render_tab_strip(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        tab_badges: &mut [Vec<AnyElement>],
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        self.shared
+            .write()
+            .sync_from_workspace(view.tabs, view.active_tab, view.all_sessions);
+        let st = self.shared.read();
+        Some(tab_strip::render_enhanced_tab_strip(
+            &st,
+            &mut self.motion_state,
+            view,
+            tab_badges,
+            window,
+            sink,
+        ))
+    }
+
+    fn render_sidebar(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> Option<SidebarRenderOutput> {
+        let target_open = self.shared.read().sidebar_open;
+        self.motion_state.sidebar_presence.sync_policy(view.motion);
+        if self.motion_state.sidebar_presence.target_open() != target_open {
+            self.motion_state.sidebar_presence.set_open(target_open);
+        }
+
+        let _ = self
+            .motion_state
+            .sidebar_presence
+            .tick(window, view.motion, view.reduce_motion);
+        if !self.motion_state.sidebar_presence.is_visible() {
+            return None;
+        }
+
+        self.shared
+            .write()
+            .sync_from_workspace(view.tabs, view.active_tab, view.all_sessions);
+        let st = self.shared.read();
+        let vw = f32::from(view.viewport_size.width);
+        let max_w = if vw.is_finite() && vw > 0.0 {
+            (vw * 0.36).clamp(196.0, 340.0)
+        } else {
+            340.0
+        };
+        let target_width = st
+            .config
+            .sidebar_width
+            .clamp(196.0_f32.min(max_w), max_w);
+
+        let panel = sidebar::render_tabs_sidebar(&st, view, sink);
+        let is_animating = self.motion_state.sidebar_presence.is_animating();
+        let progress = self.motion_state.sidebar_presence.clamped_value();
+        let motion = view.effective_motion();
+        let mut drawer_theme = view.theme.components;
+        drawer_theme.surface = view.theme.sidebar_bg;
+
+        let element = DrawerContainer::new(DrawerDock::Left, target_width, progress, &drawer_theme)
+            .motion(motion)
+            .child(panel)
+            .into_any_element();
+
+        Some(SidebarRenderOutput {
+            element,
+            is_animating,
+        })
+    }
+
+    fn render_overlay(
+        &self,
+        overlay_id: &OverlayId,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        let st = self.shared.read();
+        match overlay_id.as_str() {
+            OVERLAY_CONTEXT_MENU | OVERLAY_GROUP_MENU => {
+                context_menu::render_context_menu_popover(&st, view, sink)
+            }
+            OVERLAY_RENAME_MODAL => st
+                .rename_dialog
+                .as_ref()
+                .map(|dialog| context_menu::render_rename_modal(dialog, view, sink)),
+            OVERLAY_WATERMARK_MODAL => st
+                .watermark_dialog
+                .as_ref()
+                .map(|dialog| context_menu::render_watermark_modal(dialog, view, sink)),
+            _ => None,
+        }
+    }
+
+    fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+        vec![SettingsTabDescriptor {
+            id: TAB_SETTINGS_SLUG.to_string(),
+            owner: PluginId::from(PLUGIN_ID),
+            label: t_static("tabs.settings.tab_label").into_owned(),
+            icon_path: Some(IconName::Layers.asset_path().to_string()),
+            priority: 42,
+        }]
+    }
+
+    fn render_settings_tab(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_SETTINGS_SLUG {
+            return None;
+        }
+        let st = self.shared.read();
+        Some(settings::render_settings_tab(&st, view, sink))
+    }
+
+    fn resolve_session_watermark(
+        &self,
+        tab_id: TabId,
+        session_id: SessionId,
+    ) -> Option<SessionWatermark> {
+        self.shared.read().resolve_watermark(tab_id, session_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_plugin_api::{PluginHost, PluginsConfig};
+    use std::path::PathBuf;
+
+    #[test]
+    fn plugin_activates_registers_service_hooks_and_purges_cleanly() {
+        let mut host = PluginHost::new();
+        let (plugin, ui) = create_plugin();
+        assert_eq!(plugin.manifest().capabilities, ui.capabilities());
+        assert!(ui.provides_tab_strip());
+        host.register(plugin).expect("register succeeds");
+
+        let cfg = PluginsConfig::default();
+        host.activate_configured(&cfg, &PathBuf::from("/tmp/pawsh-tabs-test"));
+        assert!(host.is_active(&PluginId::from(PLUGIN_ID)));
+        assert!(host.hook_mask().is_active(HookFlags::ON_OUTPUT_BURST));
+        assert!(host.hook_mask().is_active(HookFlags::ON_TAB_LIFECYCLE));
+        assert!(
+            host.services()
+                .get::<Arc<dyn TabOrganizationProvider>>()
+                .is_some()
+        );
+        let cmd = host
+            .commands()
+            .get(&CommandId::from(CMD_TOGGLE_SIDEBAR))
+            .expect("toggle_sidebar command registered");
+        assert_eq!(cmd.keybindings.len(), 1);
+        assert_eq!(cmd.keybindings[0].macos, Some("cmd-alt-b"));
+        assert_eq!(cmd.keybindings[0].other, Some("ctrl-alt-b"));
+
+        host.deactivate_plugin(&PluginId::from(PLUGIN_ID))
+            .expect("deactivate succeeds");
+        assert!(!host.hook_mask().is_active(HookFlags::ON_OUTPUT_BURST));
+        assert!(
+            host.services()
+                .get::<Arc<dyn TabOrganizationProvider>>()
+                .is_none()
+        );
+    }
+
+    struct EmptyView;
+    impl gpui::Render for EmptyView {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn cancelled_drag_watcher_clears_indicator_without_panicking_across_repeated_drags(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let shared = Arc::new(RwLock::new(TabsState::default()));
+        let mut ui = TabsUiPlugin {
+            shared: Arc::clone(&shared),
+            motion_state: TabMotionState::new(),
+            drag_clear_task: None,
+            drag_watcher_active: Arc::new(AtomicBool::new(false)),
+        };
+
+        let win = cx.open_window(gpui::size(gpui::px(400.0), gpui::px(240.0)), |_, _| {
+            EmptyView
+        });
+        let tab1 = TabId::new();
+        let tab2 = TabId::new();
+
+        // First cancelled drag outside paint/prepaint must not panic and must clear indicator.
+        win.update(cx, |_, window, cx| {
+            let _ = ui.handle_message(
+                Box::new(TabsMessage::SetDragIndicator(Some(
+                    DragDropIndicator::BeforeTab(tab1),
+                ))),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            shared.read().drag_indicator,
+            Some(DragDropIndicator::BeforeTab(tab1))
+        );
+        assert!(ui.drag_watcher_active.load(Ordering::Acquire));
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(shared.read().drag_indicator, None);
+        assert!(!ui.drag_watcher_active.load(Ordering::Acquire));
+
+        // Second cancelled drag must spawn a fresh watcher (regression check for one-shot bug).
+        win.update(cx, |_, window, cx| {
+            let _ = ui.handle_message(
+                Box::new(TabsMessage::SetDragIndicator(Some(
+                    DragDropIndicator::AfterTab(tab2),
+                ))),
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            shared.read().drag_indicator,
+            Some(DragDropIndicator::AfterTab(tab2))
+        );
+        assert!(ui.drag_watcher_active.load(Ordering::Acquire));
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(shared.read().drag_indicator, None);
+        assert!(!ui.drag_watcher_active.load(Ordering::Acquire));
+    }
+}
