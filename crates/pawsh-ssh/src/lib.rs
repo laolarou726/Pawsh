@@ -85,7 +85,7 @@ pub use telemetry::{
     build_probe_command, collect_once, parse_telemetry_line,
 };
 pub use transport::{
-    DEFAULT_CONNECT_TIMEOUT, SshTransport,
+    DEFAULT_CONNECT_TIMEOUT, SshExecTransport, SshTransport,
     gssapi::{GssapiProvider, KRB5_MECH_OID_DER, UnsupportedGssapiProvider},
     jump::{
         JumpHop, JumpHostResolver, MAX_JUMP_HOPS, NoopJumpHostResolver, ProfileJumpHostResolver,

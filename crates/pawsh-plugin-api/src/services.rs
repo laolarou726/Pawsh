@@ -13,7 +13,8 @@ use parking_lot::RwLock;
 use pawsh_config::{KeybindingConflict, KeybindingsConfig};
 use pawsh_core::{
     MinimapSnapshot, PaneId, PluginId, SearchMatchSnapshot, SearchQuery, SessionId,
-    SessionScrollMetrics, TabId, TerminalSize, TransportError, WindowId,
+    SessionScrollMetrics, SessionTarget, SessionTransport, TabId, TerminalSize, TransportError,
+    WindowId,
 };
 use serde::{Deserialize, Serialize};
 use std::any::{Any, TypeId};
@@ -123,6 +124,22 @@ pub trait RemoteCommandRunner: Send + Sync {
         command: &'a str,
         timeout: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>>;
+
+    /// Constructs a live streaming [`SessionTransport`] executing `command` on an independent
+    /// multiplexed channel over an already-authenticated remote session `host_session_id`
+    /// (zero re-authentication and zero impact on `host_session_id`'s interactive shell).
+    fn create_exec_transport(
+        &self,
+        _new_session_id: SessionId,
+        _host_session_id: SessionId,
+        _target: SessionTarget,
+        _command: String,
+        _allocate_pty: bool,
+    ) -> Result<Box<dyn SessionTransport>, TransportError> {
+        Err(TransportError::Unsupported(
+            "remote exec transport is not supported by this runner".to_string(),
+        ))
+    }
 }
 
 /// Read-only descriptor of an open terminal pane across all Pawsh windows (for multi-window broadcast).
