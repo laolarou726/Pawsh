@@ -8,6 +8,50 @@
 
 ## [Unreleased]
 
+### 亮点
+
+将 Pawsh 内置可切换插件由 22 个扩展至 **31 个**，并引入**纯 Rust 沙箱化 WASM / Lua 外部插件运行时**（`crates/pawsh-plugin-runtime`）；同时全面落地 Kitty/Sixel/iTerm2 内联终端图形、现代终端协议、带鉴权的单实例 `pawsh cli` IPC 远程控制、多协议原生传输（串口、Docker/Podman/Kubernetes、Mosh、Telnet/原始 TCP、`tmux -CC` 与无头复用器）、零知识 Argon2id+HKDF+AEAD 加密凭据与团队保险库同步、原生平台无障碍树以及全平台右键菜单与包管理器分发。
+
+### 新增
+
+- **9 个全新内置可切换插件（22 → 共 31 个）**：
+  - **命令片段库（`pawsh.snippets`）**：文件夹层级命令模板库，支持内置上下文变量（`{{host}}`、`{{user}}`、`{{cwd}}`、`{{session}}`、`{{date}}`、`{{time}}`）、交互式 `{{var|提示|默认值}}` 弹窗、模糊搜索、插入/执行/广播模式及云同步集成。
+  - **输出触发器（`pawsh.triggers`）**：微秒级无锁 Aho-Corasick + `RegexSet` Expect 自动化引擎，支持带冷却/限流/连续次数/单次防环护栏的 `SendText`、`Notify`、`HighlightBadge`、`OverrideEnvPreset` 与 `ToggleSessionLogging`。
+  - **会话录制与导出（`pawsh.recorder`）**：一键导出 `.txt`/`.ans`/`.html` 记录、按主机流式自动日志与落盘前敏感信息脱敏，以及 Asciinema v2（`.cast`）录制与内置 GPU 回放查看器（进度拖动、0.5×–4× 倍速与标记跳转）。
+  - **串口终端（`pawsh.serial`）**：纯 Rust 跨平台 `COM` / `/dev/tty*` 自动发现与串口传输，支持波特率/校验/流控、实时 DTR/RTS 切换与 Hex+ASCII 视图。
+  - **容器与 Kubernetes（`pawsh.containers`）**：后台自动发现 Docker（`docker://`）、Podman（`podman://`）与 Kubernetes Pod（`k8s://`），支持交互式 `exec` 与实时 `logs` 流。
+  - **Mosh 漫游连接（`pawsh.mosh`）**：Mobile Shell（`mosh://`）UDP 漫游传输封装，支持 Windows WSL 回退、配置管理与内置本地预测回显引擎。
+  - **Telnet 与原始 TCP（`pawsh.telnet`）**：纯 Rust RFC 854 Telnet（`telnet://`，支持 IAC/NAWS/TTYPE/SGA/ECHO/BINARY 协商）与原始 TCP（`tcp://`）传输，带本地回显切换与 Hex 视图。
+  - **终端复用器（`pawsh.mux`）**：iTerm2 风格 `tmux -CC` 控制模式原生窗格映射（`tmux-cc://`）与纯 Rust 无头持久化 `pawsh-mux-server` 客户端/服务端复用引擎（`mux://`）。
+  - **可选 BYOK AI 助手（`pawsh.ai` — 默认关闭）**：零开销按需启用的 AI 助手，支持 OpenAI、Anthropic、Google Gemini、OpenAI 兼容自定义端点与本地 Ollama，密钥仅存于系统凭据库，严格遵循永不自动执行预览与 `PROD`/`STAGING` 二次确认护栏。
+- **沙箱化 WASM & Lua 外部插件运行时（`crates/pawsh-plugin-runtime`）**：纯 Rust 燃料计量 WebAssembly 1.0 MVP 虚拟机与 Lua AST 解释器，从 `<config_dir>/plugins/external/` 加载第三方插件，提供权限校验、内存与调用深度上限、故障隔离及基于 mtime+SHA-256 的自动热重载（`external-plugins` Cargo feature）。
+- **内联终端图形与精准矢量几何图形**：纯 Rust 解析 Kitty 图形协议（`APC G`）、Sixel（`DCS q`）与 iTerm2 内联图像（`OSC 1337;File=...`），内置纯 Rust PNG 解码器、按会话有界 LRU 淘汰及滚动裁剪 GPUI `RenderImage` 合成；新增单元格精准矢量绘制的盒绘图、块元素、阴影、盲文与 Powerline 字形。
+- **现代终端协议、字体连字与键盘模式**：新增 OSC 8 与自动识别 URL/路径可点击超链接、Kitty 键盘协议（`CSI u`）+ `modifyOtherKeys`、VT 查询（OSC 10/11/12、CSI 14t/16t/18t、受策略控制的 OSC 52 剪贴板读取）、DEC Mode 2026 同步输出、OSC 9;4 进度条（联动 Windows 任务栏 `ITaskbarList3` 进度）、OSC 9/99/777 通知、编程字体连字与 OpenType 特性标签、Vi/复制模式（`Cmd/Ctrl+Shift+Space`）及快速选择提示模式（`Cmd/Ctrl+Shift+O`）。
+- **单实例 IPC 与 `pawsh cli` 远程控制**：新增鉴权本地 IPC 服务端/客户端，支持 `pawsh cli` 全部子命令（`new-window`、`new-tab`、`split-pane`、`send-text`、`get-text`、`list-sessions`、`focus-session`、`set-theme`），并支持 `--cwd` / `--working-directory` / 位置目录 `[DIR]` 启动及 `--reuse-instance` / `--new-instance`。
+- **工作区效率、个性化定制与视觉特效**：新增 `[keybindings]` 用户自定义快捷键覆盖与交互式**偏好设置 → 快捷键**编辑器、可选 `workspace.json` 工作区恢复与重新打开已关闭标签页、跨窗口实时标签拖出与合并、外部 `config.toml` 与 `themes/*.toml` 文件热重载、空间分屏方向导航/缩放/均分/交换/拆分标签、Quake 下拉速显窗 / 窗口置顶 / 系统托盘 / 提示音铃声、自定义壁纸与 GPU 着色器预设（`Subtle CRT`、`Soft Bloom`、`Cursor Trail`），以及 5 款纯 Rust 社区主题导入器（`.itermcolors`、Alacritty TOML、Kitty `.conf`、Base16 YAML、Windows Terminal JSON）。
+- **企业级 SSH、SFTP 与远程智能补全升级**：新增 `ProxyCommand`、条件 `Match`、OpenSSH 证书与 `@cert-authority`/`@revoked`、X11 转发、`SetEnv`/`SendEnv`、内置 SSH 密钥管理器与 `ssh-copy-id`、6 款竞品主机导入器（Termius、Tabby、MobaXterm、Xshell、PuTTY、FinalShell）、SFTP 跟随终端目录 / 远程预览与编辑自动回传 / 断点续传 / 冲突解决弹窗 / 拖出下载 / 递归远程搜索 / 主机书签，以及远程 SSH 目录与历史智能补全。
+- **零知识加密凭据与团队保险库同步（`pawsh.cloud_sync`）**：基于 Argon2id + HKDF-SHA256 + AES-256-GCM / ChaCha20-Poly1305 Vault v2 加密同步 SSH 凭据、密钥对、命令片段与触发器，新增字段级冲突对比合并界面、有界加密历史版本回滚以及共享团队保险库（`ReadOnly` / `ReadWrite`）。
+- **原生平台无障碍树（`pawsh-ui`、`pawsh-components`）**：新增语义化 `A11yTree`、确定性 `FocusTrapManager` 与键盘焦点遍历/陷阱、`TerminalA11yAdapter` 节流实时播报、组件库无障碍扩展构建器，以及 Windows UIA、macOS NSAccessibility 与 Linux AT-SPI 纯 Rust 原生桥接。
+- **系统右键菜单与包管理器分发**：新增 Windows Inno Setup 双语资源管理器右键菜单（`pawsh.iss`）、macOS 访达快速操作（`install-finder-service.sh`）、Linux Nautilus/Dolphin/Thunar 统一安装脚本（`install-context-menu.sh`），以及 Homebrew Cask、Winget、Scoop、AUR 与 Flatpak 自动化发布清单。
+
+### 改进
+
+- 将 Workspace 扩展至 41 个纯 Rust Crate（10 个 `crates/*` 核心/基础/应用 Crate + 31 个第 3 层插件 Crate），严格保持 5 层无环依赖、零新增 C/OpenSSL/libssh2/CMake 依赖以及 `--no-default-features` / `--no-plugins` 零开销微内核隔离。
+- 在 `pawsh.command_palette` 中接入 `SnippetProvider` 模糊检索命令片段，并在启用 `pawsh.ai` 时于 `pawsh.command_blocks` 的失败 OSC 133 命令块上按需提供“AI 诊断修复”快捷按钮。
+- 接入非阻塞 `SessionObserverBridge`（`ObserverHub` ↔ `TerminalOutputObserverRegistry`），为已启用的观察器插件实时分发终端输出流，无活跃观察器时零订阅开销。
+- 将 `README.md`、`README_CN.md` 与 `docs/architecture.md` 同步更新至覆盖全部 31 个内置插件及外部 WASM/Lua 运行时的完整中英双语一致版本。
+
+### 修复
+
+- 彻底解决核心与全部 31 个内置插件在 Windows/Linux 平台的默认快捷键冲突（`pawsh.sftp` → `Ctrl+Alt+E`、`pawsh.broadcast` → `Ctrl+Alt+B`、`pawsh.tabs` 侧边栏 → `Alt+Shift+B`、`core.reopen_closed_tab` → `Alt+Shift+T`、`pawsh.containers` → `Ctrl+Alt+D`），并通过跨平台零冲突集成测试校验。
+- 修复 Win32 系统托盘 `NOTIFYICONDATAW` V1 结构体尺寸兼容性，并修正 `KeyEvent` 命令行跟踪器同步、Vi 模式 Shift 标点输入以及粘贴防护弹窗的内联编辑行为。
+
+### 安全
+
+- 新增多行粘贴安全确认弹窗与 `PROD`/`STAGING` 高危命令拦截护栏（`ON_COMMAND_INTERCEPT`），有效防止在受保护环境中误执行破坏性命令。
+- 新增受策略控制的 OSC 52 剪贴板读取开关（`禁用`/`询问`/`允许`）、超链接 URI 协议白名单与直接 argv 安全启动（零 Shell 拼接），以及 `pawsh.containers` 和 `pawsh.mosh` 的严格参数注入校验。
+- 在 `pawsh.recorder` 落盘前强制执行敏感凭据脱敏（AWS 密钥、Bearer/JWT、GitHub/GitLab PAT、键值密文与多行 PEM 私钥）；为内联图形解码器加入防解压炸弹像素/字节上限；为本地 IPC 强制启用 `0600`/同用户权限与常量时间 256 位令牌校验；为 `pawsh-plugin-runtime` 强制实施燃料/内存/权限沙箱，并确保 `pawsh.ai` 仅按需启用且 API Key 严格存放于系统凭据库。
+
 ## [0.5.0] - 2026-12-21
 
 ### 亮点

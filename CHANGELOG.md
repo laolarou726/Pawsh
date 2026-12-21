@@ -8,6 +8,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Highlights
+
+Expands Pawsh from 22 to **31 built-in toggleable plugins** plus a **pure-Rust sandboxed WASM / Lua external plugin runtime** (`crates/pawsh-plugin-runtime`), while adding Kitty/Sixel/iTerm2 inline terminal graphics, modern terminal protocols, authenticated single-instance `pawsh cli` IPC remote control, multi-protocol transports (Serial, Docker/Podman/Kubernetes, Mosh, Telnet/Raw TCP, `tmux -CC` & headless Mux), zero-knowledge Argon2id+HKDF+AEAD Credential & Team Vault sync, native platform accessibility trees, and OS/package-manager distribution.
+
+### Added
+
+- **9 New Built-in Toggleable Plugins (22 → 31 Total)**:
+  - **Command Snippets (`pawsh.snippets`)**: Folder-organized command templates with context variables (`{{host}}`, `{{user}}`, `{{cwd}}`, `{{session}}`, `{{date}}`, `{{time}}`), interactive `{{var|prompt|default}}` modal, fuzzy search, Insert/Execute/Broadcast modes, and cloud-sync integration.
+  - **Output Triggers (`pawsh.triggers`)**: Microsecond lock-free Aho-Corasick + `RegexSet` expect-style automation supporting `SendText` (with cooldown, rate-limit, consecutive-send, and one-shot anti-loop guardrails), `Notify`, `HighlightBadge`, `OverrideEnvPreset`, and `ToggleSessionLogging`.
+  - **Session Recorder (`pawsh.recorder`)**: One-click `.txt`/`.ans`/`.html` transcript export, per-host streaming auto-logging with pre-write secret redaction, and Asciinema v2 (`.cast`) recording with a built-in GPU Replay Viewer (seek bar, `0.5×–4×` speed, markers).
+  - **Serial Port (`pawsh.serial`)**: Pure-Rust cross-platform `COM` / `/dev/tty*` discovery and serial transport with baud/parity/flow control, live DTR/RTS toggles, and Hex+ASCII view.
+  - **Containers & Kubernetes (`pawsh.containers`)**: Background discovery and interactive `exec` / streaming `logs` transports for Docker (`docker://`), Podman (`podman://`), and Kubernetes pods (`k8s://`).
+  - **Mosh (`pawsh.mosh`)**: Mobile Shell (`mosh://`) UDP roaming wrapper with Windows WSL fallback, profile manager, and built-in local predictive echo engine.
+  - **Telnet & Raw TCP (`pawsh.telnet`)**: Pure-Rust RFC 854 Telnet (`telnet://`, IAC/NAWS/TTYPE/SGA/ECHO/BINARY) and Raw TCP (`tcp://`) transports with Local Echo toggle and Hex view.
+  - **Terminal Multiplexer (`pawsh.mux`)**: Native iTerm2-style `tmux -CC` control-mode layout mapping (`tmux-cc://`) and pure-Rust headless persistent `pawsh-mux-server` client/server engine (`mux://`).
+  - **Optional BYOK AI Assistant (`pawsh.ai` — Disabled by Default)**: Zero-overhead opt-in AI assistant supporting OpenAI, Anthropic, Google Gemini, OpenAI-compatible custom endpoints, and local Ollama, with OS Credential Store keys and strict never-auto-execute preview & `PROD`/`STAGING` confirmation guardrails.
+- **Sandboxed WASM & Lua External Plugin Runtime (`crates/pawsh-plugin-runtime`)**: Pure-Rust fuel-metered WebAssembly 1.0 MVP VM and Lua AST interpreter loading `<config_dir>/plugins/external/` with capability enforcement, memory/call-depth caps, fault isolation, and pure-std mtime+SHA-256 live hot-reload (`external-plugins` Cargo feature).
+- **Inline Terminal Graphics & Exact Vector Geometry**: Pure-Rust Kitty Graphics (`APC G`), Sixel (`DCS q`), and iTerm2 (`OSC 1337;File=...`) parsers with self-contained pure-Rust PNG decoding, bounded per-session LRU eviction, and scrollback-clipped GPUI `RenderImage` compositing, plus cell-aligned vector Box Drawing, Block Elements, Shades, Braille, and Powerline geometry.
+- **Modern Terminal Protocols, Ligatures & Keyboard Modes**: OSC 8 + auto-detected URL/file-path clickable hyperlinks, Kitty Keyboard Protocol (`CSI u`) + `modifyOtherKeys`, VT queries (OSC 10/11/12, CSI 14t/16t/18t, policy-gated OSC 52 read), DEC Mode 2026 synchronized output, OSC 9;4 progress bar (with Windows taskbar `ITaskbarList3` progress), OSC 9/99/777 notifications, font ligatures & OpenType feature tags, Vi/Copy Mode (`Cmd/Ctrl+Shift+Space`), and Quick Select / Hints Mode (`Cmd/Ctrl+Shift+O`).
+- **Single-Instance IPC & `pawsh cli` Remote Control**: Authenticated local IPC server/client powering `pawsh cli` (`new-window`, `new-tab`, `split-pane`, `send-text`, `get-text`, `list-sessions`, `focus-session`, `set-theme`) plus `--cwd` / `--working-directory` / positional `[DIR]` launch and `--reuse-instance` / `--new-instance`.
+- **Ergonomics, Customization & Visual Effects**: `[keybindings]` user chord overrides & interactive **Preferences → Keybindings** editor, opt-in `workspace.json` session restoration & Reopen Closed Tab, cross-window live tab tear-off & merge, external `config.toml` & `themes/*.toml` live hot-reload, spatial split-pane navigation/resize/equalize/swap/break-to-tab, Quake drop-down visor / Always-on-Top / System Tray / Audio Bell, custom background wallpapers & GPU shader presets (`Subtle CRT`, `Soft Bloom`, `Cursor Trail`), and 5 pure-Rust community theme importers (`.itermcolors`, Alacritty TOML, Kitty `.conf`, Base16 YAML, Windows Terminal JSON).
+- **Enterprise SSH, SFTP & Remote IntelliSense Upgrades**: `ProxyCommand`, conditional `Match`, OpenSSH certificates + `@cert-authority`/`@revoked`, X11 forwarding, `SetEnv`/`SendEnv`, built-in SSH Key Manager + `ssh-copy-id`, 6 competitor host importers (Termius, Tabby, MobaXterm, Xshell, PuTTY, FinalShell), SFTP Follow Terminal CWD / remote preview & edit auto-upload / resumable transfers / conflict resolution modal / drag-out download / recursive remote search / host bookmarks, and remote SSH directory & history IntelliSense.
+- **Zero-Knowledge Encrypted Credential & Team Vault Sync (`pawsh.cloud_sync`)**: Argon2id + HKDF-SHA256 + AES-256-GCM / ChaCha20-Poly1305 Vault v2 envelopes for SSH credentials, key pairs, snippets & triggers, field-level conflict diff & merge UI, bounded encrypted revision history & rollback, and Shared Team Vaults (`ReadOnly` / `ReadWrite`).
+- **Platform Accessibility Tree (`pawsh-ui`, `pawsh-components`)**: Semantic `A11yTree`, deterministic `FocusTrapManager` & roving keyboard traversal, `TerminalA11yAdapter` with throttled live announcements, additive accessible component builders, and pure-Rust native Windows UIA, macOS NSAccessibility, and Linux AT-SPI bridges.
+- **OS Context Menus & Package Manager Distribution**: Bilingual Windows Explorer context menu (`pawsh.iss`), macOS Finder Quick Action (`install-finder-service.sh`), Linux Nautilus/Dolphin/Thunar installer (`install-context-menu.sh`), and automated release manifests for Homebrew Cask, Winget, Scoop, AUR, and Flatpak.
+
+### Changed
+
+- Expanded workspace to 41 pure-Rust crates (10 `crates/*` crates + 31 Layer-3 plugins) while preserving strict 5-layer acyclicity, zero new C/OpenSSL/libssh2/CMake dependencies, and zero-overhead `--no-default-features` / `--no-plugins` microkernel isolation.
+- Integrated `SnippetProvider` fuzzy search into `pawsh.command_palette` and added an optional "Explain & Fix" action pill on failed OSC 133 blocks in `pawsh.command_blocks` when `pawsh.ai` is enabled.
+- Wired non-blocking `SessionObserverBridge` (`ObserverHub` ↔ `TerminalOutputObserverRegistry`) to stream live output to active observer plugins with zero subscriptions when unused.
+- Synchronized `README.md`, `README_CN.md`, and `docs/architecture.md` to full bilingual parity across all 31 built-in plugins and the external WASM/Lua runtime.
+
+### Fixed
+
+- Resolved all default Windows/Linux keyboard shortcut collisions across Core and all 31 built-in plugins (`pawsh.sftp` → `Ctrl+Alt+E`, `pawsh.broadcast` → `Ctrl+Alt+B`, `pawsh.tabs` sidebar → `Alt+Shift+B`, `core.reopen_closed_tab` → `Alt+Shift+T`, `pawsh.containers` → `Ctrl+Alt+D`), verified by automated cross-platform zero-conflict tests.
+- Enforced Win32 `NOTIFYICONDATAW` V1 struct sizing for System Tray compatibility and fixed `KeyEvent` command-line tracker sync, Vi mode shifted punctuation handling, and inline paste-guard editing.
+
+### Security
+
+- Added multi-line paste safety confirmation modal and `PROD`/`STAGING` dangerous-command interception guard (`ON_COMMAND_INTERCEPT`) to prevent accidental destructive execution.
+- Added policy-gated OSC 52 clipboard read (`Disabled` / `Prompt` / `Allow`), strict URI scheme allowlist + direct-argv hyperlink opening (zero shell interpolation), and direct-argv injection validation across `pawsh.containers` and `pawsh.mosh`.
+- Enforced pre-write secret redaction in `pawsh.recorder` (AWS keys, Bearer/JWT tokens, GitHub/GitLab PATs, key/value secrets, multi-line PEM private keys), decompression-bomb bounds in inline graphics decoders, authenticated `0600`/user-scoped local IPC with constant-time 256-bit token verification, fuel/memory/capability sandboxing in `pawsh-plugin-runtime`, and opt-in OS-Keychain-only API key handling in `pawsh.ai`.
+
 ## [0.5.0] - 2026-12-21
 
 ### Highlights
