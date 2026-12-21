@@ -3,12 +3,12 @@
 use crate::PLUGIN_ID;
 use crate::config::MinimapConfig;
 use crate::state::MinimapMessage;
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::ScrollbarMode;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Button, ButtonVariant, Chip, ControlSize, Divider, NumericStepper, SectionHeader,
-    SegmentedControl, SegmentedItem, ToggleRow,
+    SegmentedControl, SegmentedItem, SettingsGroup, ToggleRow,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -103,29 +103,10 @@ pub fn render_settings_tab(
         .gap(px(14.0))
         .child(
             div()
+                .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(view.t("minimap.settings.title").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .child(view.t("minimap.settings.subtitle").into_owned()),
-                        ),
-                )
+                .justify_end()
                 .child(
                     Button::new(
                         "minimap-settings-reset",
@@ -156,13 +137,7 @@ pub fn render_settings_tab(
                     view.t("minimap.settings.mode_section").into_owned(),
                     comp,
                 ))
-                .child(mode_segmented)
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(view.t("minimap.settings.mode_caption").into_owned()),
-                ),
+                .child(mode_segmented),
         )
         .child(Divider::horizontal(comp))
         .child(
@@ -225,10 +200,8 @@ pub fn render_settings_tab(
                 .child(opacity_chips),
         )
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
+            SettingsGroup::new(comp)
+                .motion(motion)
                 .child(
                     ToggleRow::new(
                         "minimap-toggle-reserve-space",
@@ -256,7 +229,6 @@ pub fn render_settings_tab(
                         config.show_search_markers,
                         comp,
                     )
-                    .subtitle(view.t("minimap.settings.search_markers_desc").into_owned())
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_markers(

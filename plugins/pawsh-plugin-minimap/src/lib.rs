@@ -14,7 +14,8 @@ pub mod state;
 
 pub use config::MinimapConfig;
 pub use element::{
-    MinimapElement, compute_viewport_slider, extract_mask_runs, y_to_display_offset,
+    MinimapElement, compute_viewport_slider, extract_mask_runs, resolve_minimap_run_color,
+    y_to_display_offset,
 };
 pub use state::{MinimapMessage, MinimapState};
 
@@ -318,6 +319,7 @@ impl UiPlugin for MinimapUiPlugin {
             minimap,
             search_matches,
             Arc::clone(view.theme),
+            view.terminal_settings.bold_as_bright,
             drag_flag,
             Rc::clone(sink),
         );

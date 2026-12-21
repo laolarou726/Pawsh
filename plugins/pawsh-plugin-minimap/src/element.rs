@@ -7,7 +7,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, outline, point, px,
     relative, size,
 };
-use pawsh_core::{MinimapSnapshot, SearchMatchSnapshot, SessionId};
+use pawsh_core::{MinimapRun, MinimapSnapshot, SearchMatchSnapshot, SessionId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::{HostActionSink, ResolvedTheme, rgb_to_hsla};
 use std::panic::Location;
@@ -33,6 +33,7 @@ pub struct MinimapElement {
     minimap: Arc<MinimapSnapshot>,
     search_matches: Option<Arc<SearchMatchSnapshot>>,
     theme: Arc<ResolvedTheme>,
+    bold_as_bright: bool,
     dragging: Arc<AtomicBool>,
     sink: HostActionSink,
 }
@@ -51,6 +52,7 @@ impl MinimapElement {
         minimap: Arc<MinimapSnapshot>,
         search_matches: Option<Arc<SearchMatchSnapshot>>,
         theme: Arc<ResolvedTheme>,
+        bold_as_bright: bool,
         dragging: Arc<AtomicBool>,
         sink: HostActionSink,
     ) -> Self {
@@ -67,6 +69,7 @@ impl MinimapElement {
             minimap,
             search_matches,
             theme,
+            bold_as_bright,
             dragging,
             sink,
         }
@@ -264,34 +267,63 @@ impl Element for MinimapElement {
             let slider_border = rgb_to_hsla(self.theme.palette.colors.accent, border_alpha * alpha);
             window.paint_quad(outline(slider_bounds, slider_border, BorderStyle::Solid));
 
-            // 3) Batched GPU quads for strided text density & dominant syntax colors
+            // 3) Batched GPU quads for strided text density & theme-resolved console font colors
             let buckets = &self.minimap.buckets;
             if !buckets.is_empty() {
                 let bucket_count = buckets.len() as f32;
                 let row_step = track_h / bucket_count;
                 let bar_h = row_step.clamp(1.0, 2.0);
-                let mut default_bar_color = self.theme.text_muted;
-                default_bar_color.a = 0.42 * alpha;
+                let mut fallback_bar_color = self.theme.term_fg;
+                fallback_bar_color.a = (0.46 * alpha).clamp(0.08, 1.0);
 
-                let mut runs = [(0u8, 0u8); MAX_RUNS_PER_ROW];
+                let mut fallback_runs = [(0u8, 0u8); MAX_RUNS_PER_ROW];
 
                 for (idx, bucket) in buckets.iter().enumerate() {
-                    if !bucket.has_content || bucket.occupancy_mask == 0 {
+                    if !bucket.has_content {
                         continue;
                     }
                     let row_y = track_top + idx as f32 * row_step;
-                    let color = bucket
-                        .dominant_color
-                        .map_or(default_bar_color, |rgb| rgb_to_hsla(rgb, 0.62 * alpha));
-                    let run_count = extract_mask_runs(bucket.occupancy_mask, &mut runs);
-                    for &(start_bit, end_bit) in &runs[..run_count] {
-                        let x0 = inner_x + (f32::from(start_bit) / 64.0) * inner_w;
-                        let x1 = inner_x + (f32::from(end_bit) / 64.0) * inner_w;
-                        let w = (x1 - x0).max(1.5);
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(x0), px(row_y)), size(px(w), px(bar_h))),
-                            color,
-                        ));
+                    let colored_runs = bucket.runs();
+                    if !colored_runs.is_empty() {
+                        let max_right = inner_x + inner_w;
+                        for (run_idx, &run) in colored_runs.iter().enumerate() {
+                            if run.end_bin <= run.start_bin {
+                                continue;
+                            }
+                            let x0 = inner_x + (f32::from(run.start_bin) / 64.0) * inner_w;
+                            let x1 = inner_x + (f32::from(run.end_bin) / 64.0) * inner_w;
+                            let touches_next = colored_runs
+                                .get(run_idx + 1)
+                                .is_some_and(|next| next.start_bin == run.end_bin);
+                            let min_w = if touches_next { 1.0 } else { 1.5 };
+                            let w = (x1 - x0).max(min_w).min((max_right - x0).max(1.0));
+                            let color = resolve_minimap_run_color(
+                                run,
+                                &self.theme,
+                                self.bold_as_bright,
+                                alpha,
+                            );
+                            window.paint_quad(fill(
+                                Bounds::new(point(px(x0), px(row_y)), size(px(w), px(bar_h))),
+                                color,
+                            ));
+                        }
+                    } else if bucket.occupancy_mask != 0 {
+                        let color = bucket
+                            .dominant_color
+                            .map_or(fallback_bar_color, |rgb| {
+                                rgb_to_hsla(rgb, (0.88 * alpha).clamp(0.08, 1.0))
+                            });
+                        let run_count = extract_mask_runs(bucket.occupancy_mask, &mut fallback_runs);
+                        for &(start_bit, end_bit) in &fallback_runs[..run_count] {
+                            let x0 = inner_x + (f32::from(start_bit) / 64.0) * inner_w;
+                            let x1 = inner_x + (f32::from(end_bit) / 64.0) * inner_w;
+                            let w = (x1 - x0).max(1.5);
+                            window.paint_quad(fill(
+                                Bounds::new(point(px(x0), px(row_y)), size(px(w), px(bar_h))),
+                                color,
+                            ));
+                        }
                     }
                 }
             }
@@ -354,6 +386,39 @@ impl Element for MinimapElement {
             }
         });
     }
+}
+
+/// Resolves a [`MinimapRun`]'s symbolic console color and style flags against the active
+/// [`ResolvedTheme`] so theme switches and Color Studio edits update minimap colors in O(1).
+#[inline]
+pub fn resolve_minimap_run_color(
+    run: MinimapRun,
+    theme: &ResolvedTheme,
+    bold_as_bright: bool,
+    opacity: f32,
+) -> Hsla {
+    let is_bg_only = run.is_bg_only();
+    let is_bold = run.is_bold();
+    let is_dim = run.is_dim();
+
+    let mut color = theme.resolve_packed_color(
+        run.color,
+        !is_bg_only,
+        is_bold && !is_bg_only,
+        bold_as_bright && !is_bg_only,
+    );
+    let base_alpha = if is_bg_only {
+        0.55
+    } else if run.color.is_default_fg() {
+        if is_bold { 0.65 } else { 0.46 }
+    } else if is_bold {
+        0.96
+    } else {
+        0.88
+    };
+    let dim_scale = if is_dim { 0.62 } else { 1.0 };
+    color.a = (base_alpha * dim_scale * opacity).clamp(0.08, 1.0);
+    color
 }
 
 /// Computes the vertical `(slider_y, slider_h)` of the visible viewport band inside the minimap.
@@ -469,5 +534,85 @@ mod tests {
         // Exact center -> ~500
         let mid = y_to_display_offset(px(206.0), bounds, 1000, 40);
         assert!((495..=505).contains(&mid), "unexpected mid offset {mid}");
+    }
+
+    #[test]
+    fn resolve_minimap_run_color_adapts_to_theme_bold_dim_and_rgb() {
+        use pawsh_core::{MINIMAP_RUN_BG_ONLY, MINIMAP_RUN_BOLD, MINIMAP_RUN_DIM, PackedColor, RgbColor};
+
+        let dark = ResolvedTheme::core_default();
+        let light = ResolvedTheme::core_light_default();
+
+        // DefaultFg uses theme.term_fg on both dark and light themes.
+        let def_run = MinimapRun::new(0, 10, PackedColor::DEFAULT_FG, 0);
+        let def_dark = resolve_minimap_run_color(def_run, &dark, true, 1.0);
+        assert_eq!((def_dark.h, def_dark.s, def_dark.l), (dark.term_fg.h, dark.term_fg.s, dark.term_fg.l));
+        assert!((def_dark.a - 0.46).abs() < 1e-4);
+
+        let def_light = resolve_minimap_run_color(def_run, &light, true, 1.0);
+        assert_eq!((def_light.h, def_light.s, def_light.l), (light.term_fg.h, light.term_fg.s, light.term_fg.l));
+
+        let def_bold = resolve_minimap_run_color(
+            MinimapRun::new(0, 10, PackedColor::DEFAULT_FG, MINIMAP_RUN_BOLD),
+            &dark,
+            true,
+            1.0,
+        );
+        assert!(def_bold.a > def_dark.a);
+
+        let def_dim = resolve_minimap_run_color(
+            MinimapRun::new(0, 10, PackedColor::DEFAULT_FG, MINIMAP_RUN_DIM),
+            &dark,
+            true,
+            1.0,
+        );
+        assert!(def_dim.a < def_dark.a);
+
+        // ANSI Indexed(1) promotes to bright ansi[9] when BOLD + bold_as_bright == true.
+        let red_normal = resolve_minimap_run_color(
+            MinimapRun::new(0, 8, PackedColor::indexed(1), 0),
+            &dark,
+            true,
+            1.0,
+        );
+        assert_eq!((red_normal.h, red_normal.s, red_normal.l), (dark.ansi[1].h, dark.ansi[1].s, dark.ansi[1].l));
+        assert!((red_normal.a - 0.88).abs() < 1e-4);
+
+        let red_bold_bright = resolve_minimap_run_color(
+            MinimapRun::new(0, 8, PackedColor::indexed(1), MINIMAP_RUN_BOLD),
+            &dark,
+            true,
+            1.0,
+        );
+        assert_eq!((red_bold_bright.h, red_bold_bright.s, red_bold_bright.l), (dark.ansi[9].h, dark.ansi[9].s, dark.ansi[9].l));
+        assert!((red_bold_bright.a - 0.96).abs() < 1e-4);
+
+        let red_bold_nobright = resolve_minimap_run_color(
+            MinimapRun::new(0, 8, PackedColor::indexed(1), MINIMAP_RUN_BOLD),
+            &dark,
+            false,
+            1.0,
+        );
+        assert_eq!((red_bold_nobright.h, red_bold_nobright.s, red_bold_nobright.l), (dark.ansi[1].h, dark.ansi[1].s, dark.ansi[1].l));
+
+        // 24-bit RGB with DIM and BG_ONLY alpha attenuation.
+        let rgb = RgbColor::new(10, 200, 50);
+        let expected_rgb = rgb_to_hsla(rgb, 1.0);
+        let rgb_dim = resolve_minimap_run_color(
+            MinimapRun::new(0, 8, PackedColor::rgb(rgb), MINIMAP_RUN_DIM),
+            &dark,
+            true,
+            1.0,
+        );
+        assert_eq!((rgb_dim.h, rgb_dim.s, rgb_dim.l), (expected_rgb.h, expected_rgb.s, expected_rgb.l));
+        assert!((rgb_dim.a - 0.88 * 0.62).abs() < 1e-4);
+
+        let rgb_bg = resolve_minimap_run_color(
+            MinimapRun::new(0, 8, PackedColor::rgb(rgb), MINIMAP_RUN_BG_ONLY),
+            &dark,
+            true,
+            0.8,
+        );
+        assert!((rgb_bg.a - 0.55 * 0.8).abs() < 1e-4);
     }
 }
