@@ -1,0 +1,24 @@
+[package]
+name = "pawsh-plugin-shortcuts-hud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Hold-a-key interactive keyboard shortcuts quick reference overlay HUD for Pawsh"
+
+[dependencies]
+gpui.workspace = true
+parking_lot.workspace = true
+pawsh-config.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true
