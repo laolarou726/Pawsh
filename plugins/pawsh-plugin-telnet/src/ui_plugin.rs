@@ -1,0 +1,1816 @@
+//! GPUI 0.3 [`UiPlugin`] companion for `pawsh.telnet`:
+//! - Frosted Z5 Telnet & Raw TCP Connection + Saved Hosts modal (`pawsh.telnet.connect`)
+//! - Live bottom accessory bar (protocol badge, Local Echo cycle, Line Ending cycle,
+//!   Telnet BRK/AYT controls, Hex View toggle & validated Hex Send input bar)
+//! - Status bar negotiated-capability indicators (`NAWS`, `SGA`, `R-ECHO`, `HEX`)
+//! - Preferences tab (`telnet`) for terminal type, timeout, keepalive, echo & EOL defaults
+
+use crate::config::{
+    DEFAULT_TELNET_PORT, DEFAULT_TERM_TYPE, LineEnding, LocalEchoMode, TCP_TRANSPORT_ID,
+    TELNET_TRANSPORT_ID, TelnetPluginConfig, TelnetProfile, TransportMode,
+};
+use crate::hex::{HexParseError, parse_hex_send};
+use crate::plugin::{TelnetSharedState, telnet_capabilities};
+use crate::transport::{TelnetPluginEvent, TelnetTransportControl};
+use crate::{
+    CMD_CONNECT, CMD_CONNECT_RAW_TCP, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_LOCAL_ECHO, ICON_TELNET_PATH,
+    OVERLAY_TELNET_CONNECT, PLUGIN_ID, TAB_TELNET,
+};
+use gpui::{
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, Styled, Window, div, px,
+};
+use parking_lot::RwLock;
+use pawsh_core::{PluginId, SessionId};
+use pawsh_plugin_api::{
+    CommandId, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsTabDescriptor,
+    StatusAlign, TerminalBarDock,
+};
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, IconButton,
+    ListRow, Modal, SectionHeader, SegmentedControl, SegmentedItem, TextEditOutcome, TextEditState,
+    TextInput, Tone,
+};
+use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use std::any::Any;
+use std::rc::Rc;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Identifies which text input inside `pawsh.telnet` owns keyboard focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TelnetInputFocus {
+    DraftName,
+    DraftHost,
+    DraftPort,
+    DraftTermType,
+    DraftTimeout,
+    DraftKeepalive,
+    HexSend,
+}
+
+/// Editable draft state backing the Telnet / Raw TCP Connection dialog.
+#[derive(Clone, Debug)]
+pub struct TelnetDraftState {
+    pub editing_id: Option<String>,
+    pub mode: TransportMode,
+    pub name: TextEditState,
+    pub host: TextEditState,
+    pub port: TextEditState,
+    pub term_type: TextEditState,
+    pub timeout_secs: TextEditState,
+    pub keepalive_secs: TextEditState,
+    pub local_echo: LocalEchoMode,
+    pub line_ending: LineEnding,
+    pub hex_view: bool,
+    pub validation_error: Option<&'static str>,
+}
+
+impl TelnetDraftState {
+    pub fn from_defaults(cfg: &TelnetPluginConfig, mode: TransportMode) -> Self {
+        let default_port = match mode {
+            TransportMode::Telnet => DEFAULT_TELNET_PORT.to_string(),
+            TransportMode::RawTcp => "6379".to_string(),
+        };
+        let keepalive = match mode {
+            TransportMode::Telnet => cfg.default_keepalive_secs.to_string(),
+            TransportMode::RawTcp => "0".to_string(),
+        };
+        Self {
+            editing_id: None,
+            mode,
+            name: TextEditState::default(),
+            host: TextEditState::default(),
+            port: TextEditState::new(default_port),
+            term_type: TextEditState::new(cfg.default_term_type.clone()),
+            timeout_secs: TextEditState::new(cfg.default_connect_timeout_secs.to_string()),
+            keepalive_secs: TextEditState::new(keepalive),
+            local_echo: cfg.default_local_echo,
+            line_ending: cfg.default_line_ending,
+            hex_view: false,
+            validation_error: None,
+        }
+    }
+
+    pub fn load_profile(&mut self, profile: &TelnetProfile) {
+        self.editing_id = Some(profile.id.clone());
+        self.mode = profile.mode;
+        self.name.set_text(profile.name.clone());
+        self.host.set_text(profile.host.clone());
+        self.port.set_text(profile.port.to_string());
+        self.term_type.set_text(profile.term_type.clone());
+        self.timeout_secs
+            .set_text(profile.connect_timeout_secs.to_string());
+        self.keepalive_secs
+            .set_text(profile.keepalive_secs.to_string());
+        self.local_echo = profile.local_echo;
+        self.line_ending = profile.line_ending;
+        self.hex_view = profile.hex_view;
+        self.validation_error = None;
+    }
+
+    pub fn build_profile(&mut self) -> Result<TelnetProfile, &'static str> {
+        let host = self.host.text().trim().to_string();
+        if host.is_empty() {
+            self.validation_error = Some("telnet.dialog.err_host_required");
+            return Err("telnet.dialog.err_host_required");
+        }
+        if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            self.validation_error = Some("telnet.dialog.err_host_invalid");
+            return Err("telnet.dialog.err_host_invalid");
+        }
+        let port = self
+            .port
+            .text()
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p > 0)
+            .ok_or("telnet.dialog.err_port_invalid")
+            .inspect_err(|err| {
+                self.validation_error = Some(*err);
+            })?;
+
+        let term_type = {
+            let t = self.term_type.text().trim();
+            if t.is_empty() {
+                DEFAULT_TERM_TYPE.to_string()
+            } else {
+                t.to_string()
+            }
+        };
+        let timeout = self
+            .timeout_secs
+            .text()
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(10)
+            .clamp(1, 300);
+        let keepalive = self
+            .keepalive_secs
+            .text()
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0)
+            .min(3600);
+
+        self.validation_error = None;
+        Ok(TelnetProfile {
+            id: self
+                .editing_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            name: self.name.text().trim().to_string(),
+            host,
+            port,
+            mode: self.mode,
+            term_type,
+            local_echo: self.local_echo,
+            line_ending: self.line_ending,
+            hex_view: self.hex_view,
+            connect_timeout_secs: timeout,
+            keepalive_secs: if self.mode == TransportMode::Telnet {
+                keepalive
+            } else {
+                0
+            },
+            favorite: false,
+            color_tag: None,
+        })
+    }
+}
+
+/// Plugin-private UI messages routed through [`HostAction::PluginMessage`].
+#[derive(Clone, Debug)]
+pub enum TelnetUiMsg {
+    OpenDialog(TransportMode),
+    CloseDialog,
+    FocusInput(Option<TelnetInputFocus>),
+    SetSelection {
+        focus: TelnetInputFocus,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    SetDraftMode(TransportMode),
+    SetDraftLocalEcho(LocalEchoMode),
+    SetDraftLineEnding(LineEnding),
+    ToggleDraftHexView,
+    SaveDraft,
+    ConnectDraft,
+    ConnectHost(TelnetProfile),
+    EditHost(TelnetProfile),
+    DeleteHost(String),
+    SendControl {
+        session_id: SessionId,
+        control: TelnetTransportControl,
+    },
+    SubmitHexSend {
+        session_id: SessionId,
+    },
+    ClearHexSend,
+    // Settings actions
+    SetDefaultTermType(String),
+    SetDefaultLocalEcho(LocalEchoMode),
+    SetDefaultLineEnding(LineEnding),
+    SetDefaultTimeout(u64),
+    SetDefaultKeepalive(u64),
+}
+
+/// GPUI foreground-thread UI plugin companion to [`crate::TelnetPlugin`].
+pub struct TelnetUiPlugin {
+    shared: Arc<RwLock<TelnetSharedState>>,
+    draft: TelnetDraftState,
+    hex_send_input: TextEditState,
+    hex_send_error: Option<HexParseError>,
+    hex_last_sent: Option<usize>,
+    focused_input: Option<TelnetInputFocus>,
+}
+
+impl TelnetUiPlugin {
+    pub fn new(shared: Arc<RwLock<TelnetSharedState>>) -> Self {
+        let draft = TelnetDraftState::from_defaults(&shared.read().config, TransportMode::Telnet);
+        Self {
+            shared,
+            draft,
+            hex_send_input: TextEditState::default(),
+            hex_send_error: None,
+            hex_last_sent: None,
+            focused_input: None,
+        }
+    }
+
+    fn persist_config_action(&self) -> HostAction {
+        let cfg = self.shared.read().config.clone();
+        HostAction::SavePluginConfig {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            config: cfg.to_toml_value(),
+        }
+    }
+
+    fn focused_edit_mut(&mut self) -> Option<&mut TextEditState> {
+        match self.focused_input? {
+            TelnetInputFocus::DraftName => Some(&mut self.draft.name),
+            TelnetInputFocus::DraftHost => Some(&mut self.draft.host),
+            TelnetInputFocus::DraftPort => Some(&mut self.draft.port),
+            TelnetInputFocus::DraftTermType => Some(&mut self.draft.term_type),
+            TelnetInputFocus::DraftTimeout => Some(&mut self.draft.timeout_secs),
+            TelnetInputFocus::DraftKeepalive => Some(&mut self.draft.keepalive_secs),
+            TelnetInputFocus::HexSend => Some(&mut self.hex_send_input),
+        }
+    }
+
+    fn focused_edit(&self) -> Option<&TextEditState> {
+        match self.focused_input? {
+            TelnetInputFocus::DraftName => Some(&self.draft.name),
+            TelnetInputFocus::DraftHost => Some(&self.draft.host),
+            TelnetInputFocus::DraftPort => Some(&self.draft.port),
+            TelnetInputFocus::DraftTermType => Some(&self.draft.term_type),
+            TelnetInputFocus::DraftTimeout => Some(&self.draft.timeout_secs),
+            TelnetInputFocus::DraftKeepalive => Some(&self.draft.keepalive_secs),
+            TelnetInputFocus::HexSend => Some(&self.hex_send_input),
+        }
+    }
+
+    fn active_session(view: &WorkspaceRenderView<'_>) -> Option<(SessionId, TransportMode)> {
+        let session = view.active_session?;
+        match session.target.transport_id.as_str() {
+            TELNET_TRANSPORT_ID => Some((session.id, TransportMode::Telnet)),
+            TCP_TRANSPORT_ID => Some((session.id, TransportMode::RawTcp)),
+            _ => None,
+        }
+    }
+
+    fn handle_ui_msg(&mut self, msg: TelnetUiMsg) -> Vec<HostAction> {
+        match msg {
+            TelnetUiMsg::OpenDialog(mode) => {
+                let cfg = self.shared.read().config.clone();
+                self.draft = TelnetDraftState::from_defaults(&cfg, mode);
+                self.focused_input = Some(TelnetInputFocus::DraftHost);
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_TELNET_CONNECT)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TelnetUiMsg::CloseDialog => {
+                self.focused_input = None;
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::FocusInput(focus) => {
+                self.focused_input = focus;
+                vec![HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetSelection {
+                focus,
+                anchor,
+                cursor,
+            } => {
+                self.focused_input = Some(focus);
+                if let Some(edit) = self.focused_edit_mut() {
+                    edit.set_selection(anchor, cursor);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetDraftMode(mode) => {
+                let prev = self.draft.mode;
+                self.draft.mode = mode;
+                if prev != mode {
+                    if mode == TransportMode::Telnet && self.draft.port.text() == "6379" {
+                        self.draft.port.set_text(DEFAULT_TELNET_PORT.to_string());
+                    } else if mode == TransportMode::RawTcp && self.draft.port.text() == "23" {
+                        self.draft.port.set_text("6379");
+                    }
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetDraftLocalEcho(echo) => {
+                self.draft.local_echo = echo;
+                vec![HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetDraftLineEnding(eol) => {
+                self.draft.line_ending = eol;
+                vec![HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::ToggleDraftHexView => {
+                self.draft.hex_view = !self.draft.hex_view;
+                vec![HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SaveDraft => match self.draft.build_profile() {
+                Ok(host) => {
+                    self.shared.write().upsert_host(host);
+                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                }
+                Err(_) => vec![HostAction::NotifyPluginUi],
+            },
+            TelnetUiMsg::ConnectDraft => match self.draft.build_profile() {
+                Ok(host) => {
+                    self.focused_input = None;
+                    vec![
+                        HostAction::CloseOverlay,
+                        HostAction::OpenTab(host.to_session_target()),
+                        HostAction::NotifyPluginUi,
+                    ]
+                }
+                Err(_) => vec![HostAction::NotifyPluginUi],
+            },
+            TelnetUiMsg::ConnectHost(host) => {
+                self.focused_input = None;
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::OpenTab(host.to_session_target()),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TelnetUiMsg::EditHost(host) => {
+                self.draft.load_profile(&host);
+                self.focused_input = Some(TelnetInputFocus::DraftHost);
+                vec![HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::DeleteHost(id) => {
+                if self.shared.write().delete_host(&id) {
+                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                } else {
+                    vec![HostAction::NotifyPluginUi]
+                }
+            }
+            TelnetUiMsg::SendControl {
+                session_id,
+                control,
+            } => vec![
+                HostAction::SendTransportControl {
+                    session_id,
+                    control: control.into_transport_control(),
+                },
+                HostAction::NotifyPluginUi,
+            ],
+            TelnetUiMsg::SubmitHexSend { session_id } => {
+                match parse_hex_send(self.hex_send_input.text()) {
+                    Ok(bytes) => {
+                        let count = bytes.len();
+                        self.hex_send_error = None;
+                        self.hex_last_sent = Some(count);
+                        vec![
+                            HostAction::SendTransportControl {
+                                session_id,
+                                control: TelnetTransportControl::SendRawHexBytes(bytes)
+                                    .into_transport_control(),
+                            },
+                            HostAction::NotifyPluginUi,
+                        ]
+                    }
+                    Err(err) => {
+                        self.hex_send_error = Some(err);
+                        self.hex_last_sent = None;
+                        vec![HostAction::NotifyPluginUi]
+                    }
+                }
+            }
+            TelnetUiMsg::ClearHexSend => {
+                self.hex_send_input.clear();
+                self.hex_send_error = None;
+                self.hex_last_sent = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetDefaultTermType(tt) => {
+                self.shared.write().config.default_term_type = tt;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetDefaultLocalEcho(echo) => {
+                self.shared.write().config.default_local_echo = echo;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetDefaultLineEnding(eol) => {
+                self.shared.write().config.default_line_ending = eol;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetDefaultTimeout(secs) => {
+                self.shared.write().config.default_connect_timeout_secs = secs.clamp(1, 300);
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            TelnetUiMsg::SetDefaultKeepalive(secs) => {
+                self.shared.write().config.default_keepalive_secs = secs.min(3600);
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+        }
+    }
+
+    fn render_connect_modal(
+        &self,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> AnyElement {
+        let ct = &view.theme.components;
+        let motion = view.effective_motion();
+        let saved_hosts = self.shared.read().config.hosts.clone();
+
+        let vw = f32::from(view.viewport_size.width);
+        let vh = f32::from(view.viewport_size.height);
+        let card_w = if vw.is_finite() && vw > 0.0 {
+            (vw - 32.0).clamp(360.0, 540.0)
+        } else {
+            520.0
+        };
+        let modal_max_h = if vh.is_finite() && vh > 0.0 {
+            (vh - 40.0).max(280.0)
+        } else {
+            660.0
+        };
+
+        let dismiss_sink = Rc::clone(sink);
+        let cancel_sink = Rc::clone(sink);
+        let save_sink = Rc::clone(sink);
+        let connect_sink = Rc::clone(sink);
+        let mode_sink = Rc::clone(sink);
+        let echo_sink = Rc::clone(sink);
+        let eol_sink = Rc::clone(sink);
+        let hex_sink = Rc::clone(sink);
+
+        let mode_seg = SegmentedControl::new(
+            "telnet-draft-mode",
+            vec![
+                SegmentedItem::new(view.t("telnet.dialog.mode_telnet").into_owned()),
+                SegmentedItem::new(view.t("telnet.dialog.mode_raw_tcp").into_owned()),
+            ],
+            self.draft.mode.index(),
+            ct,
+        )
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            mode_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    TelnetUiMsg::SetDraftMode(TransportMode::from_index(idx)),
+                ),
+                w,
+                cx,
+            );
+        });
+
+        let echo_seg = SegmentedControl::new(
+            "telnet-draft-echo",
+            vec![
+                SegmentedItem::new(view.t("telnet.dialog.echo_auto").into_owned()),
+                SegmentedItem::new(view.t("telnet.dialog.echo_on").into_owned()),
+                SegmentedItem::new(view.t("telnet.dialog.echo_off").into_owned()),
+            ],
+            self.draft.local_echo.index(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            echo_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    TelnetUiMsg::SetDraftLocalEcho(LocalEchoMode::from_index(idx)),
+                ),
+                w,
+                cx,
+            );
+        });
+
+        let eol_seg = SegmentedControl::new(
+            "telnet-draft-eol",
+            LineEnding::ALL
+                .iter()
+                .map(|e| SegmentedItem::new(e.label()))
+                .collect(),
+            self.draft.line_ending.index(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            eol_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    TelnetUiMsg::SetDraftLineEnding(LineEnding::from_index(idx)),
+                ),
+                w,
+                cx,
+            );
+        });
+
+        let mut saved_col = div().w_full().flex().flex_col().gap(px(4.0));
+        if saved_hosts.is_empty() {
+            saved_col = saved_col.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(ct.text_muted)
+                    .child(view.t("telnet.dialog.no_saved").into_owned()),
+            );
+        } else {
+            for (idx, host) in saved_hosts.into_iter().enumerate() {
+                let h_conn = host.clone();
+                let h_edit = host.clone();
+                let h_del = host.id.clone();
+                let c_sink = Rc::clone(sink);
+                let e_sink = Rc::clone(sink);
+                let d_sink = Rc::clone(sink);
+                let badge = match host.mode {
+                    TransportMode::Telnet => view.t("telnet.qc.badge_telnet").into_owned(),
+                    TransportMode::RawTcp => view.t("telnet.qc.badge_raw_tcp").into_owned(),
+                };
+                saved_col = saved_col.child(
+                    ListRow::new(("telnet-saved-row", idx), host.display_name(), ct)
+                        .subtitle(host.display_subtitle())
+                        .icon(ICON_TELNET_PATH)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            c_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TelnetUiMsg::ConnectHost(h_conn.clone()),
+                                ),
+                                w,
+                                cx,
+                            );
+                        })
+                        .trailing(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(Badge::new(badge, ct).tone(Tone::Neutral))
+                                .child(
+                                    IconButton::new(("telnet-edit-btn", idx), IconName::Edit, ct)
+                                        .variant(ButtonVariant::Ghost)
+                                        .box_size(22.0)
+                                        .icon_size(13.0)
+                                        .tooltip(view.t("telnet.dialog.btn_edit").into_owned())
+                                        .motion(motion)
+                                        .on_click(move |w, cx| {
+                                            e_sink(
+                                                HostAction::plugin_message(
+                                                    PLUGIN_ID,
+                                                    TelnetUiMsg::EditHost(h_edit.clone()),
+                                                ),
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                )
+                                .child(
+                                    IconButton::new(("telnet-del-btn", idx), IconName::Trash, ct)
+                                        .variant(ButtonVariant::Ghost)
+                                        .box_size(22.0)
+                                        .icon_size(13.0)
+                                        .tooltip(view.t("telnet.dialog.btn_delete").into_owned())
+                                        .motion(motion)
+                                        .on_click(move |w, cx| {
+                                            d_sink(
+                                                HostAction::plugin_message(
+                                                    PLUGIN_ID,
+                                                    TelnetUiMsg::DeleteHost(h_del.clone()),
+                                                ),
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        let mut modal = Modal::new("telnet-connect-modal", ct)
+            .width(card_w)
+            .max_height(modal_max_h)
+            .scrollable(true)
+            .icon(ICON_TELNET_PATH)
+            .title(view.t("telnet.dialog.title").into_owned())
+            .subtitle(view.t("telnet.dialog.subtitle").into_owned())
+            .close_icon(IconName::Close)
+            .close_tooltip(view.t("telnet.tooltip.close").into_owned())
+            .motion(motion)
+            .on_dismiss(move |w, cx| {
+                dismiss_sink(
+                    HostAction::plugin_message(PLUGIN_ID, TelnetUiMsg::CloseDialog),
+                    w,
+                    cx,
+                );
+            })
+            .footer(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(ct.text_muted)
+                            .child(view.t("telnet.dialog.footer_hint").into_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                Button::new(
+                                    "telnet-modal-cancel",
+                                    view.t("telnet.dialog.btn_cancel").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    cancel_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            TelnetUiMsg::CloseDialog,
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                Button::new(
+                                    "telnet-modal-save",
+                                    view.t("telnet.dialog.btn_save").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Secondary)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    save_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            TelnetUiMsg::SaveDraft,
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                Button::new(
+                                    "telnet-modal-connect",
+                                    view.t("telnet.dialog.btn_connect").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .size(ControlSize::Sm)
+                                .icon(IconName::Zap)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    connect_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            TelnetUiMsg::ConnectDraft,
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+            )
+            .child(mode_seg)
+            .child(SectionHeader::new(
+                view.t("telnet.dialog.sec_target").into_owned(),
+                ct,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
+                        "telnet-input-host",
+                        &view.t("telnet.dialog.field_host"),
+                        &self.draft.host,
+                        &view.t("telnet.dialog.placeholder_host"),
+                        TelnetInputFocus::DraftHost,
+                        self.focused_input,
+                        true,
+                        matches!(
+                            self.draft.validation_error,
+                            Some(
+                                "telnet.dialog.err_host_required"
+                                    | "telnet.dialog.err_host_invalid"
+                            )
+                        ),
+                        view,
+                        sink,
+                    )))
+                    .child(
+                        div()
+                            .w(px(100.0))
+                            .flex_shrink_0()
+                            .child(render_labeled_input(
+                                "telnet-input-port",
+                                &view.t("telnet.dialog.field_port"),
+                                &self.draft.port,
+                                "23",
+                                TelnetInputFocus::DraftPort,
+                                self.focused_input,
+                                true,
+                                self.draft.validation_error
+                                    == Some("telnet.dialog.err_port_invalid"),
+                                view,
+                                sink,
+                            )),
+                    ),
+            )
+            .child(render_labeled_input(
+                "telnet-input-name",
+                &view.t("telnet.dialog.field_name"),
+                &self.draft.name,
+                &view.t("telnet.dialog.placeholder_name"),
+                TelnetInputFocus::DraftName,
+                self.focused_input,
+                false,
+                false,
+                view,
+                sink,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(labeled_box(
+                        &view.t("telnet.dialog.field_local_echo"),
+                        echo_seg.into_any_element(),
+                        ct,
+                    ))
+                    .child(labeled_box(
+                        &view.t("telnet.dialog.field_eol"),
+                        eol_seg.into_any_element(),
+                        ct,
+                    )),
+            );
+
+        if self.draft.mode == TransportMode::Telnet {
+            modal = modal.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
+                        "telnet-input-ttype",
+                        &view.t("telnet.dialog.field_term_type"),
+                        &self.draft.term_type,
+                        DEFAULT_TERM_TYPE,
+                        TelnetInputFocus::DraftTermType,
+                        self.focused_input,
+                        true,
+                        false,
+                        view,
+                        sink,
+                    )))
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .flex_shrink_0()
+                            .child(render_labeled_input(
+                                "telnet-input-timeout",
+                                &view.t("telnet.dialog.field_timeout"),
+                                &self.draft.timeout_secs,
+                                "10",
+                                TelnetInputFocus::DraftTimeout,
+                                self.focused_input,
+                                true,
+                                false,
+                                view,
+                                sink,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(px(96.0))
+                            .flex_shrink_0()
+                            .child(render_labeled_input(
+                                "telnet-input-keepalive",
+                                &view.t("telnet.dialog.field_keepalive"),
+                                &self.draft.keepalive_secs,
+                                "30",
+                                TelnetInputFocus::DraftKeepalive,
+                                self.focused_input,
+                                true,
+                                false,
+                                view,
+                                sink,
+                            )),
+                    ),
+            );
+        } else {
+            modal = modal.child(div().w(px(120.0)).child(render_labeled_input(
+                "telnet-input-timeout-raw",
+                &view.t("telnet.dialog.field_timeout"),
+                &self.draft.timeout_secs,
+                "10",
+                TelnetInputFocus::DraftTimeout,
+                self.focused_input,
+                true,
+                false,
+                view,
+                sink,
+            )));
+        }
+
+        modal = modal.child(
+            Checkbox::new("telnet-draft-hex", self.draft.hex_view, IconName::Check, ct)
+                .label(view.t("telnet.dialog.hex_view").into_owned())
+                .motion(motion)
+                .on_toggle(move |w, cx| {
+                    hex_sink(
+                        HostAction::plugin_message(PLUGIN_ID, TelnetUiMsg::ToggleDraftHexView),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+
+        if let Some(err_key) = self.draft.validation_error {
+            modal = modal.child(
+                Banner::new("telnet-draft-err", view.t(err_key).into_owned(), ct)
+                    .tone(Tone::Danger)
+                    .motion(motion),
+            );
+        }
+
+        modal = modal
+            .child(Divider::horizontal(ct))
+            .child(SectionHeader::new(
+                view.t("telnet.dialog.sec_saved").into_owned(),
+                ct,
+            ))
+            .child(saved_col);
+
+        modal.into_any_element()
+    }
+}
+
+impl UiPlugin for TelnetUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        telnet_capabilities()
+    }
+
+    fn priority(&self) -> i32 {
+        56
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        if let Ok(telnet_msg) = msg.downcast::<TelnetUiMsg>() {
+            return self.handle_ui_msg(*telnet_msg);
+        }
+        Vec::new()
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        if let HostEvent::SessionTransportEvent(ev) = event
+            && let Some(TelnetPluginEvent::StatusUpdated(status)) =
+                TelnetPluginEvent::from_plugin_event(ev)
+        {
+            self.shared
+                .write()
+                .live_sessions
+                .insert(ev.session_id, status);
+            return vec![HostAction::NotifyPluginUi];
+        }
+        Vec::new()
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        match command_id.as_str() {
+            CMD_CONNECT => self.handle_ui_msg(TelnetUiMsg::OpenDialog(TransportMode::Telnet)),
+            CMD_CONNECT_RAW_TCP => {
+                self.handle_ui_msg(TelnetUiMsg::OpenDialog(TransportMode::RawTcp))
+            }
+            CMD_TOGGLE_LOCAL_ECHO => {
+                if let Some((session_id, _)) = Self::active_session(view) {
+                    self.handle_ui_msg(TelnetUiMsg::SendControl {
+                        session_id,
+                        control: TelnetTransportControl::CycleLocalEcho,
+                    })
+                } else {
+                    Vec::new()
+                }
+            }
+            CMD_TOGGLE_HEX_MODE => {
+                if let Some((session_id, _)) = Self::active_session(view) {
+                    self.handle_ui_msg(TelnetUiMsg::SendControl {
+                        session_id,
+                        control: TelnetTransportControl::ToggleHexView,
+                    })
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        let modal_open = view
+            .active_overlay
+            .is_some_and(|id| id.as_str() == OVERLAY_TELNET_CONNECT);
+
+        if modal_open {
+            match keystroke.key.as_str() {
+                "escape" => return Some(self.handle_ui_msg(TelnetUiMsg::CloseDialog)),
+                "enter" => return Some(self.handle_ui_msg(TelnetUiMsg::ConnectDraft)),
+                "tab" => {
+                    self.focused_input = Some(match self.focused_input {
+                        Some(TelnetInputFocus::DraftHost) => TelnetInputFocus::DraftPort,
+                        Some(TelnetInputFocus::DraftPort) => TelnetInputFocus::DraftName,
+                        Some(TelnetInputFocus::DraftName)
+                            if self.draft.mode == TransportMode::Telnet =>
+                        {
+                            TelnetInputFocus::DraftTermType
+                        }
+                        Some(TelnetInputFocus::DraftTermType) => TelnetInputFocus::DraftTimeout,
+                        Some(TelnetInputFocus::DraftTimeout)
+                            if self.draft.mode == TransportMode::Telnet =>
+                        {
+                            TelnetInputFocus::DraftKeepalive
+                        }
+                        _ => TelnetInputFocus::DraftHost,
+                    });
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                _ => {
+                    if let Some(edit) = self.focused_edit_mut() {
+                        let outcome = edit.handle_keystroke(keystroke, cx, false);
+                        if outcome != TextEditOutcome::Ignored {
+                            self.draft.validation_error = None;
+                            return Some(vec![HostAction::NotifyPluginUi]);
+                        }
+                    }
+                    return Some(Vec::new());
+                }
+            }
+        }
+
+        if self.focused_input == Some(TelnetInputFocus::HexSend)
+            && let Some((session_id, _)) = Self::active_session(view)
+        {
+            match keystroke.key.as_str() {
+                "escape" => {
+                    self.focused_input = None;
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                "enter" => {
+                    return Some(self.handle_ui_msg(TelnetUiMsg::SubmitHexSend { session_id }));
+                }
+                _ => {
+                    let outcome = self.hex_send_input.handle_keystroke(keystroke, cx, false);
+                    if outcome != TextEditOutcome::Ignored {
+                        self.hex_send_error = None;
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                }
+            }
+        }
+
+        None
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        let modal_open = view
+            .active_overlay
+            .is_some_and(|id| id.as_str() == OVERLAY_TELNET_CONNECT);
+        let hex_focused = self.focused_input == Some(TelnetInputFocus::HexSend)
+            && Self::active_session(view).is_some();
+        if !modal_open && !hex_focused {
+            return None;
+        }
+        let edit = self.focused_edit_mut()?;
+        if edit.insert_single_line(text) {
+            self.draft.validation_error = None;
+            self.hex_send_error = None;
+            Some(vec![HostAction::NotifyPluginUi])
+        } else {
+            Some(Vec::new())
+        }
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        let modal_open = view
+            .active_overlay
+            .is_some_and(|id| id.as_str() == OVERLAY_TELNET_CONNECT);
+        let hex_focused = self.focused_input == Some(TelnetInputFocus::HexSend)
+            && Self::active_session(view).is_some();
+        if !modal_open && !hex_focused {
+            return None;
+        }
+        let edit = self.focused_edit()?;
+        Some(edit.copy_text(false).unwrap_or_default())
+    }
+
+    fn render_overlay(
+        &self,
+        overlay_id: &OverlayId,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if overlay_id.as_str() != OVERLAY_TELNET_CONNECT {
+            return None;
+        }
+        Some(self.render_connect_modal(view, sink))
+    }
+
+    fn render_terminal_bar(
+        &self,
+        dock: TerminalBarDock,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if dock != TerminalBarDock::Bottom {
+            return Vec::new();
+        }
+        let Some((session_id, mode)) = Self::active_session(view) else {
+            return Vec::new();
+        };
+
+        let status = self.shared.read().live_sessions.get(&session_id).cloned();
+        let ct = &view.theme.components;
+        let motion = view.effective_motion();
+
+        let (local_echo, eol, hex_on) = status
+            .as_ref()
+            .map_or((LocalEchoMode::Auto, LineEnding::CrLf, false), |s| {
+                (s.local_echo, s.line_ending, s.hex_view)
+            });
+
+        let echo_label = match local_echo {
+            LocalEchoMode::Auto => view.t("telnet.bar.echo_auto").into_owned(),
+            LocalEchoMode::On => view.t("telnet.bar.echo_on").into_owned(),
+            LocalEchoMode::Off => view.t("telnet.bar.echo_off").into_owned(),
+        };
+
+        let echo_sink = Rc::clone(sink);
+        let eol_sink = Rc::clone(sink);
+        let hex_sink = Rc::clone(sink);
+
+        let mut row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                Badge::new(
+                    view.t(if mode == TransportMode::Telnet {
+                        "telnet.bar.mode_telnet"
+                    } else {
+                        "telnet.bar.mode_raw_tcp"
+                    })
+                    .into_owned(),
+                    ct,
+                )
+                .tone(Tone::Accent),
+            )
+            .child(
+                Chip::new("telnet-bar-echo", echo_label, ct)
+                    .active(local_echo == LocalEchoMode::On)
+                    .size(ControlSize::Xs)
+                    .bordered(true)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        echo_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SendControl {
+                                    session_id,
+                                    control: TelnetTransportControl::CycleLocalEcho,
+                                },
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            )
+            .child(
+                Chip::new("telnet-bar-eol", eol.label(), ct)
+                    .size(ControlSize::Xs)
+                    .bordered(true)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        eol_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SendControl {
+                                    session_id,
+                                    control: TelnetTransportControl::CycleLineEnding,
+                                },
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            )
+            .child(
+                Chip::new(
+                    "telnet-bar-hex",
+                    view.t("telnet.bar.hex_view").into_owned(),
+                    ct,
+                )
+                .active(hex_on)
+                .tone(if hex_on { Tone::Warning } else { Tone::Neutral })
+                .size(ControlSize::Xs)
+                .bordered(true)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    hex_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TelnetUiMsg::SendControl {
+                                session_id,
+                                control: TelnetTransportControl::ToggleHexView,
+                            },
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
+            );
+
+        if mode == TransportMode::Telnet {
+            let brk_sink = Rc::clone(sink);
+            let ayt_sink = Rc::clone(sink);
+            row = row
+                .child(
+                    Button::new(
+                        "telnet-bar-brk",
+                        view.t("telnet.bar.send_break").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        brk_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SendControl {
+                                    session_id,
+                                    control: TelnetTransportControl::SendBreak,
+                                },
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    Button::new(
+                        "telnet-bar-ayt",
+                        view.t("telnet.bar.send_ayt").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        ayt_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SendControl {
+                                    session_id,
+                                    control: TelnetTransportControl::SendAyt,
+                                },
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+                );
+        }
+
+        // Show inline Hex Send bar in Raw TCP mode OR whenever Hex View is enabled
+        if mode == TransportMode::RawTcp || hex_on {
+            let focus_sink = Rc::clone(sink);
+            let sel_sink = Rc::clone(sink);
+            let clear_sink = Rc::clone(sink);
+            let send_sink = Rc::clone(sink);
+            row = row
+                .child(
+                    div().flex_1().min_w(px(140.0)).child(
+                        TextInput::from_state("telnet-hex-send-input", &self.hex_send_input, ct)
+                            .size(ControlSize::Xs)
+                            .monospace(true)
+                            .focused(self.focused_input == Some(TelnetInputFocus::HexSend))
+                            .invalid(self.hex_send_error.is_some())
+                            .placeholder(view.t("telnet.bar.hex_placeholder").into_owned())
+                            .clear_icon(IconName::Close)
+                            .motion(motion)
+                            .on_focus(move |w, cx| {
+                                focus_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        TelnetUiMsg::FocusInput(Some(TelnetInputFocus::HexSend)),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .on_selection_change(move |anchor, cursor, w, cx| {
+                                sel_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        TelnetUiMsg::SetSelection {
+                                            focus: TelnetInputFocus::HexSend,
+                                            anchor,
+                                            cursor,
+                                        },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .on_clear(move |w, cx| {
+                                clear_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        TelnetUiMsg::ClearHexSend,
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                    ),
+                )
+                .child(
+                    Button::new(
+                        "telnet-bar-send-hex",
+                        view.t("telnet.bar.send_hex").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        send_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SubmitHexSend { session_id },
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+                );
+        }
+
+        let mut bar = div()
+            .id("telnet-live-toolbar")
+            .w_full()
+            .px(px(10.0))
+            .py(px(6.0))
+            .bg(ct.surface)
+            .border_t_1()
+            .border_color(ct.border_divider)
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(row);
+
+        if let Some(ref err) = self.hex_send_error {
+            bar = bar.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(ct.danger)
+                    .child(view.t(err.i18n_key()).into_owned()),
+            );
+        } else if let Some(count) = self.hex_last_sent {
+            let count_s = count.to_string();
+            bar = bar.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(ct.text_muted)
+                    .child(view.t_args("telnet.bar.hex_sent", &[("count", &count_s)])),
+            );
+        }
+
+        vec![bar.into_any_element()]
+    }
+
+    fn render_status_segments(
+        &self,
+        align: StatusAlign,
+        view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if align != StatusAlign::Left {
+            return Vec::new();
+        }
+        let Some((session_id, _)) = Self::active_session(view) else {
+            return Vec::new();
+        };
+        let Some(status) = self.shared.read().live_sessions.get(&session_id).cloned() else {
+            return Vec::new();
+        };
+
+        let ct = &view.theme.components;
+        let mut segments = Vec::new();
+        segments.push(
+            Badge::new(
+                format!(
+                    "{} · {}",
+                    if status.mode == TransportMode::Telnet {
+                        "TELNET"
+                    } else {
+                        "TCP"
+                    },
+                    status.endpoint
+                ),
+                ct,
+            )
+            .tone(Tone::Accent)
+            .into_any_element(),
+        );
+
+        if status.mode == TransportMode::Telnet {
+            if status.negotiated.naws_enabled {
+                segments.push(
+                    Badge::new(view.t("telnet.status.naws").into_owned(), ct)
+                        .tone(Tone::Success)
+                        .into_any_element(),
+                );
+            }
+            if status.negotiated.remote_sga || status.negotiated.local_sga {
+                segments.push(
+                    Badge::new(view.t("telnet.status.sga").into_owned(), ct)
+                        .tone(Tone::Neutral)
+                        .into_any_element(),
+                );
+            }
+            if status.negotiated.remote_echo {
+                segments.push(
+                    Badge::new(view.t("telnet.status.remote_echo").into_owned(), ct)
+                        .tone(Tone::Neutral)
+                        .into_any_element(),
+                );
+            }
+        }
+        if status.hex_view {
+            segments.push(
+                Badge::new(view.t("telnet.status.hex").into_owned(), ct)
+                    .tone(Tone::Warning)
+                    .into_any_element(),
+            );
+        }
+
+        segments
+    }
+
+    fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+        let label = {
+            let localized = pawsh_core::t("telnet.settings.tab_label");
+            if localized.as_ref() == "telnet.settings.tab_label" {
+                "Telnet / TCP".to_string()
+            } else {
+                localized.into_owned()
+            }
+        };
+        vec![SettingsTabDescriptor {
+            id: TAB_TELNET.to_string(),
+            owner: PluginId::from(PLUGIN_ID),
+            label,
+            icon_path: Some(ICON_TELNET_PATH.to_string()),
+            priority: 47,
+        }]
+    }
+
+    fn render_settings_tab(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_TELNET {
+            return None;
+        }
+        let cfg = self.shared.read().config.clone();
+        let ct = &view.theme.components;
+        let motion = view.effective_motion();
+
+        let mut term_row = div().w_full().flex().flex_wrap().gap(px(6.0));
+        for (idx, tt) in ["xterm-256color", "xterm", "vt100", "vt220", "ansi"]
+            .into_iter()
+            .enumerate()
+        {
+            let t_sink = Rc::clone(sink);
+            term_row = term_row.child(
+                Chip::new(("telnet-set-tt", idx), tt, ct)
+                    .active(cfg.default_term_type == tt)
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        t_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SetDefaultTermType(tt.to_string()),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+
+        let mut timeout_row = div().w_full().flex().flex_wrap().gap(px(6.0));
+        for secs in [5u64, 10, 15, 30, 60] {
+            let to_sink = Rc::clone(sink);
+            timeout_row = timeout_row.child(
+                Chip::new(("telnet-set-to", secs as usize), format!("{secs}s"), ct)
+                    .active(cfg.default_connect_timeout_secs == secs)
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        to_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SetDefaultTimeout(secs),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+
+        let mut ka_row = div().w_full().flex().flex_wrap().gap(px(6.0));
+        for secs in [0u64, 15, 30, 60, 120] {
+            let ka_sink = Rc::clone(sink);
+            let label = if secs == 0 {
+                view.t("telnet.settings.keepalive_off").into_owned()
+            } else {
+                format!("{secs}s")
+            };
+            ka_row = ka_row.child(
+                Chip::new(("telnet-set-ka", secs as usize), label, ct)
+                    .active(cfg.default_keepalive_secs == secs)
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        ka_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::SetDefaultKeepalive(secs),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+
+        let echo_sink = Rc::clone(sink);
+        let eol_sink = Rc::clone(sink);
+        let open_t_sink = Rc::clone(sink);
+        let open_r_sink = Rc::clone(sink);
+
+        let page = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(SectionHeader::new(
+                view.t("telnet.settings.sec_defaults").into_owned(),
+                ct,
+            ))
+            .child(
+                Card::new(ct).motion(motion).child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(labeled_box(
+                            &view.t("telnet.settings.term_type"),
+                            term_row.into_any_element(),
+                            ct,
+                        ))
+                        .child(labeled_box(
+                            &view.t("telnet.settings.local_echo"),
+                            SegmentedControl::new(
+                                "telnet-set-echo",
+                                vec![
+                                    SegmentedItem::new(
+                                        view.t("telnet.dialog.echo_auto").into_owned(),
+                                    ),
+                                    SegmentedItem::new(
+                                        view.t("telnet.dialog.echo_on").into_owned(),
+                                    ),
+                                    SegmentedItem::new(
+                                        view.t("telnet.dialog.echo_off").into_owned(),
+                                    ),
+                                ],
+                                cfg.default_local_echo.index(),
+                                ct,
+                            )
+                            .size(ControlSize::Xs)
+                            .motion(motion)
+                            .on_change(move |idx, w, cx| {
+                                echo_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        TelnetUiMsg::SetDefaultLocalEcho(
+                                            LocalEchoMode::from_index(idx),
+                                        ),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
+                            ct,
+                        ))
+                        .child(labeled_box(
+                            &view.t("telnet.settings.line_ending"),
+                            SegmentedControl::new(
+                                "telnet-set-eol",
+                                LineEnding::ALL
+                                    .iter()
+                                    .map(|e| SegmentedItem::new(e.label()))
+                                    .collect(),
+                                cfg.default_line_ending.index(),
+                                ct,
+                            )
+                            .size(ControlSize::Xs)
+                            .motion(motion)
+                            .on_change(move |idx, w, cx| {
+                                eol_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        TelnetUiMsg::SetDefaultLineEnding(LineEnding::from_index(
+                                            idx,
+                                        )),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
+                            ct,
+                        ))
+                        .child(labeled_box(
+                            &view.t("telnet.settings.timeout"),
+                            timeout_row.into_any_element(),
+                            ct,
+                        ))
+                        .child(labeled_box(
+                            &view.t("telnet.settings.keepalive"),
+                            ka_row.into_any_element(),
+                            ct,
+                        )),
+                ),
+            )
+            .child(SectionHeader::new(
+                view.t("telnet.settings.sec_actions").into_owned(),
+                ct,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new(
+                            "telnet-settings-open-telnet",
+                            view.t("telnet.settings.open_telnet").into_owned(),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Sm)
+                        .icon(ICON_TELNET_PATH)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            open_t_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TelnetUiMsg::OpenDialog(TransportMode::Telnet),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        Button::new(
+                            "telnet-settings-open-tcp",
+                            view.t("telnet.settings.open_raw_tcp").into_owned(),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Zap)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            open_r_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TelnetUiMsg::OpenDialog(TransportMode::RawTcp),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    ),
+            );
+
+        Some(page.into_any_element())
+    }
+}
+
+fn labeled_box(label: &str, child: AnyElement, ct: &pawsh_ui::ComponentTheme) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text_muted)
+                .child(label.to_string()),
+        )
+        .child(child)
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_labeled_input(
+    id: &'static str,
+    label: &str,
+    state: &TextEditState,
+    placeholder: &str,
+    focus: TelnetInputFocus,
+    active_focus: Option<TelnetInputFocus>,
+    monospace: bool,
+    invalid: bool,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
+    labeled_box(
+        label,
+        TextInput::from_state(id, state, ct)
+            .size(ControlSize::Sm)
+            .monospace(monospace)
+            .focused(active_focus == Some(focus))
+            .invalid(invalid)
+            .placeholder(placeholder.to_string())
+            .motion(motion)
+            .on_focus(move |w, cx| {
+                focus_sink(
+                    HostAction::plugin_message(PLUGIN_ID, TelnetUiMsg::FocusInput(Some(focus))),
+                    w,
+                    cx,
+                );
+            })
+            .on_selection_change(move |anchor, cursor, w, cx| {
+                sel_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        TelnetUiMsg::SetSelection {
+                            focus,
+                            anchor,
+                            cursor,
+                        },
+                    ),
+                    w,
+                    cx,
+                );
+            })
+            .into_any_element(),
+        ct,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telnet_draft_validation_mode_switching_and_hex_send_work() {
+        let (_domain, mut ui) = crate::create_plugin_pair();
+
+        // Empty host fails validation
+        let actions = ui.handle_ui_msg(TelnetUiMsg::ConnectDraft);
+        assert_eq!(
+            ui.draft.validation_error,
+            Some("telnet.dialog.err_host_required")
+        );
+        assert!(!actions.iter().any(|a| matches!(a, HostAction::OpenTab(_))));
+
+        // Switch mode to Raw TCP -> default port switches 23 -> 6379
+        ui.handle_ui_msg(TelnetUiMsg::SetDraftMode(TransportMode::RawTcp));
+        assert_eq!(ui.draft.port.text(), "6379");
+
+        ui.draft.host.set_text("127.0.0.1");
+        let save_actions = ui.handle_ui_msg(TelnetUiMsg::SaveDraft);
+        assert!(
+            save_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(ui.shared.read().config.hosts.len(), 1);
+
+        let conn_actions = ui.handle_ui_msg(TelnetUiMsg::ConnectDraft);
+        assert!(
+            conn_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::OpenTab(t) if t.transport_id == TCP_TRANSPORT_ID))
+        );
+
+        // Hex send validation
+        let sid = SessionId::new();
+        ui.hex_send_input.set_text("50 49 4E 47 0D 0A");
+        let ok_actions = ui.handle_ui_msg(TelnetUiMsg::SubmitHexSend { session_id: sid });
+        assert!(ui.hex_send_error.is_none());
+        assert_eq!(ui.hex_last_sent, Some(6));
+        assert!(
+            ok_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SendTransportControl { .. }))
+        );
+    }
+}

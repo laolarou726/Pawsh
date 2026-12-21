@@ -1,0 +1,152 @@
+//! [`QuickConnectProvider`] exposing saved Telnet / Raw TCP hosts and direct
+//! `telnet://`, `tcp://`, `telnet host [port]`, `tcp host port`, `nc host port` parsing.
+
+use crate::ICON_TELNET_PATH;
+use crate::config::{TELNET_TRANSPORT_ID, TelnetProfile, TransportMode, parse_telnet_or_tcp_uri};
+use crate::plugin::TelnetSharedState;
+use parking_lot::RwLock;
+use pawsh_plugin_api::{QuickConnectEntry, QuickConnectProvider};
+use std::sync::Arc;
+
+/// Zero-coupling Quick Connect provider for `pawsh.telnet`.
+pub struct TelnetQuickConnectProvider {
+    shared: Arc<RwLock<TelnetSharedState>>,
+}
+
+impl TelnetQuickConnectProvider {
+    pub fn new(shared: Arc<RwLock<TelnetSharedState>>) -> Self {
+        Self { shared }
+    }
+}
+
+impl QuickConnectProvider for TelnetQuickConnectProvider {
+    fn provider_id(&self) -> &'static str {
+        TELNET_TRANSPORT_ID
+    }
+
+    fn parse_direct_target(&self, query: &str) -> Option<QuickConnectEntry> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || trimmed.starts_with('>') {
+            return None;
+        }
+        let profile = parse_telnet_or_tcp_uri(trimmed).ok()?;
+        let endpoint = profile.endpoint_string();
+        let (title_key, badge_key) = match profile.mode {
+            TransportMode::Telnet => ("telnet.qc.connect_telnet", "telnet.qc.badge_telnet"),
+            TransportMode::RawTcp => ("telnet.qc.connect_tcp", "telnet.qc.badge_raw_tcp"),
+        };
+
+        Some(QuickConnectEntry {
+            id: format!("telnet:direct:{}:{endpoint}", profile.mode.scheme()),
+            provider_id: TELNET_TRANSPORT_ID.to_string(),
+            title: pawsh_core::t_args(title_key, &[("endpoint", &endpoint)]),
+            subtitle: profile.display_subtitle(),
+            badge: Some(pawsh_core::t(badge_key).into_owned()),
+            icon_path: Some(ICON_TELNET_PATH.to_string()),
+            color_tag: None,
+            favorite: false,
+            is_direct: true,
+            target: profile.to_session_target(),
+        })
+    }
+
+    fn search_entries(&self, query: &str) -> Vec<QuickConnectEntry> {
+        let trimmed = query.trim();
+        if trimmed.starts_with('>') {
+            return Vec::new();
+        }
+        let q = trimmed.to_ascii_lowercase();
+
+        let state = self.shared.read();
+        if !state.active {
+            return Vec::new();
+        }
+
+        let mut matches: Vec<&TelnetProfile> = state
+            .config
+            .hosts
+            .iter()
+            .filter(|h| {
+                q.is_empty()
+                    || h.name.to_ascii_lowercase().contains(&q)
+                    || h.host.to_ascii_lowercase().contains(&q)
+                    || h.port.to_string().contains(&q)
+                    || h.mode.scheme().contains(&q)
+            })
+            .collect();
+
+        matches.sort_by(|a, b| {
+            (!a.favorite)
+                .cmp(&(!b.favorite))
+                .then_with(|| a.display_name().cmp(&b.display_name()))
+        });
+
+        matches
+            .into_iter()
+            .map(|host| {
+                let badge_key = match host.mode {
+                    TransportMode::Telnet => "telnet.qc.badge_telnet",
+                    TransportMode::RawTcp => "telnet.qc.badge_raw_tcp",
+                };
+                QuickConnectEntry {
+                    id: format!("telnet:host:{}", host.id),
+                    provider_id: TELNET_TRANSPORT_ID.to_string(),
+                    title: host.display_name(),
+                    subtitle: host.display_subtitle(),
+                    badge: Some(pawsh_core::t(badge_key).into_owned()),
+                    icon_path: Some(ICON_TELNET_PATH.to_string()),
+                    color_tag: host.color_tag.clone(),
+                    favorite: host.favorite,
+                    is_direct: false,
+                    target: host.to_session_target(),
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_connect_parses_telnet_and_tcp_targets_and_searches_saved_hosts() {
+        let shared = Arc::new(RwLock::new(TelnetSharedState::default()));
+        {
+            let mut st = shared.write();
+            st.active = true;
+            let mut sw = TelnetProfile::telnet("10.0.0.1", 23);
+            sw.name = "Core Switch".to_string();
+            sw.favorite = true;
+            let mut redis = TelnetProfile::raw_tcp("127.0.0.1", 6379);
+            redis.name = "Local Redis".to_string();
+            st.config.hosts.push(sw);
+            st.config.hosts.push(redis);
+        }
+
+        let provider = TelnetQuickConnectProvider::new(Arc::clone(&shared));
+        let d1 = provider
+            .parse_direct_target("telnet://192.168.10.1:2323")
+            .unwrap();
+        assert!(d1.is_direct);
+        assert_eq!(d1.target.transport_id, "telnet");
+
+        let d2 = provider
+            .parse_direct_target("tcp://127.0.0.1:6379")
+            .unwrap();
+        assert_eq!(d2.target.transport_id, "tcp");
+
+        let d3 = provider.parse_direct_target("nc 10.0.0.2 80").unwrap();
+        assert_eq!(d3.target.transport_id, "tcp");
+
+        assert!(provider.parse_direct_target(">split").is_none());
+
+        let all = provider.search_entries("");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].title, "Core Switch");
+
+        let redis_hits = provider.search_entries("6379");
+        assert_eq!(redis_hits.len(), 1);
+        assert_eq!(redis_hits[0].title, "Local Redis");
+    }
+}

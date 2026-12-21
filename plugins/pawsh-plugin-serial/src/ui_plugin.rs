@@ -1,0 +1,2141 @@
+//! GPUI 0.3 [`UiPlugin`] companion for `pawsh.serial`:
+//! - Frosted Z5 Serial Connection & Profiles modal (`pawsh.serial.panel`)
+//! - Live Serial session bottom accessory bar (Hex View, DTR/RTS toggles, Local Echo, Break,
+//!   and validated Hex Send input bar)
+//! - Status bar indicators (`COM3 · 115200 8N1`, `HEX`, `DTR`, `RTS`)
+//! - Preferences tab (`serial`) for default baud/framing/signal preferences
+
+use crate::config::{
+    DataBits, FlowControl, LineEnding, Parity, SERIAL_TRANSPORT_ID, STANDARD_BAUD_RATES,
+    SerialProfile, StopBits, normalize_port_name, validate_baud_rate,
+};
+use crate::hex::{HexParseError, parse_hex_send};
+use crate::plugin::{SerialSharedState, serial_capabilities};
+use crate::transport::{SerialPluginEvent, SerialTransportControl};
+use crate::{
+    CMD_OPEN_PANEL, CMD_REFRESH_PORTS, CMD_TOGGLE_DTR, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_RTS,
+    ICON_SERIAL_PATH, OVERLAY_SERIAL_PANEL, PLUGIN_ID, TAB_SERIAL,
+};
+use gpui::{
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, Styled, Window, div, px,
+};
+use parking_lot::RwLock;
+use pawsh_core::{PluginId, SessionId};
+use pawsh_plugin_api::{
+    CommandId, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsTabDescriptor,
+    StatusAlign, TerminalBarDock,
+};
+use pawsh_ui::components::{
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, IconButton,
+    ListRow, Modal, SectionHeader, SegmentedControl, SegmentedItem, TextEditOutcome, TextEditState,
+    TextInput, ToggleRow, Tone,
+};
+use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use std::any::Any;
+use std::rc::Rc;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Identifies which text input inside `pawsh.serial` owns keyboard focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SerialInputFocus {
+    DraftName,
+    DraftPort,
+    DraftBaud,
+    HexSend,
+}
+
+/// Editable draft state backing the Serial Connection modal.
+#[derive(Clone, Debug)]
+pub struct SerialDraftState {
+    pub editing_id: Option<String>,
+    pub name: TextEditState,
+    pub port: TextEditState,
+    pub baud: TextEditState,
+    pub data_bits: DataBits,
+    pub stop_bits: StopBits,
+    pub parity: Parity,
+    pub flow_control: FlowControl,
+    pub line_ending: LineEnding,
+    pub dtr_on_open: bool,
+    pub rts_on_open: bool,
+    pub hex_view: bool,
+    pub local_echo: bool,
+    pub validation_error: Option<&'static str>,
+}
+
+impl Default for SerialDraftState {
+    fn default() -> Self {
+        Self {
+            editing_id: None,
+            name: TextEditState::default(),
+            port: TextEditState::default(),
+            baud: TextEditState::new("115200"),
+            data_bits: DataBits::Eight,
+            stop_bits: StopBits::One,
+            parity: Parity::None,
+            flow_control: FlowControl::None,
+            line_ending: LineEnding::CrLf,
+            dtr_on_open: true,
+            rts_on_open: true,
+            hex_view: false,
+            local_echo: false,
+            validation_error: None,
+        }
+    }
+}
+
+impl SerialDraftState {
+    pub fn from_defaults(cfg: &crate::config::SerialPluginConfig) -> Self {
+        Self {
+            editing_id: None,
+            name: TextEditState::default(),
+            port: TextEditState::default(),
+            baud: TextEditState::new(cfg.default_baud_rate.to_string()),
+            data_bits: cfg.default_data_bits,
+            stop_bits: cfg.default_stop_bits,
+            parity: cfg.default_parity,
+            flow_control: cfg.default_flow_control,
+            line_ending: cfg.default_line_ending,
+            dtr_on_open: cfg.default_dtr_on_open,
+            rts_on_open: cfg.default_rts_on_open,
+            hex_view: cfg.default_hex_view,
+            local_echo: cfg.default_local_echo,
+            validation_error: None,
+        }
+    }
+
+    pub fn load_profile(&mut self, profile: &SerialProfile) {
+        self.editing_id = Some(profile.id.clone());
+        self.name.set_text(profile.name.clone());
+        self.port.set_text(profile.port.clone());
+        self.baud.set_text(profile.baud_rate.to_string());
+        self.data_bits = profile.data_bits;
+        self.stop_bits = profile.stop_bits;
+        self.parity = profile.parity;
+        self.flow_control = profile.flow_control;
+        self.line_ending = profile.line_ending;
+        self.dtr_on_open = profile.dtr_on_open;
+        self.rts_on_open = profile.rts_on_open;
+        self.hex_view = profile.hex_view;
+        self.local_echo = profile.local_echo;
+        self.validation_error = None;
+    }
+
+    pub fn build_profile(&mut self) -> Result<SerialProfile, &'static str> {
+        let port = normalize_port_name(self.port.text());
+        if port.is_empty() {
+            self.validation_error = Some("serial.panel.err_port_required");
+            return Err("serial.panel.err_port_required");
+        }
+        let baud = self
+            .baud
+            .text()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .and_then(|b| validate_baud_rate(b).ok())
+            .ok_or("serial.panel.err_baud_invalid")
+            .inspect_err(|err| {
+                self.validation_error = Some(*err);
+            })?;
+
+        self.validation_error = None;
+        Ok(SerialProfile {
+            id: self
+                .editing_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            name: self.name.text().trim().to_string(),
+            port,
+            baud_rate: baud,
+            data_bits: self.data_bits,
+            stop_bits: self.stop_bits,
+            parity: self.parity,
+            flow_control: self.flow_control,
+            dtr_on_open: self.dtr_on_open,
+            rts_on_open: self.rts_on_open,
+            hex_view: self.hex_view,
+            local_echo: self.local_echo,
+            line_ending: self.line_ending,
+            favorite: false,
+            color_tag: None,
+        })
+    }
+}
+
+/// Plugin-private UI messages dispatched via [`HostAction::PluginMessage`].
+#[derive(Clone, Debug)]
+pub enum SerialUiMsg {
+    OpenPanel,
+    ClosePanel,
+    RefreshPorts,
+    PickDiscoveredPort(String),
+    FocusInput(Option<SerialInputFocus>),
+    SetSelection {
+        focus: SerialInputFocus,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    SetDraftBaud(u32),
+    SetDraftDataBits(DataBits),
+    SetDraftStopBits(StopBits),
+    SetDraftParity(Parity),
+    SetDraftFlow(FlowControl),
+    SetDraftLineEnding(LineEnding),
+    ToggleDraftDtr,
+    ToggleDraftRts,
+    ToggleDraftHexView,
+    ToggleDraftLocalEcho,
+    SaveDraft,
+    ConnectDraft,
+    ConnectProfile(SerialProfile),
+    EditProfile(SerialProfile),
+    DeleteProfile(String),
+    // Live session toolbar actions
+    SendControl {
+        session_id: SessionId,
+        control: SerialTransportControl,
+    },
+    SubmitHexSend {
+        session_id: SessionId,
+    },
+    ClearHexSend,
+    // Settings tab actions
+    SetDefaultBaud(u32),
+    SetDefaultDataBits(DataBits),
+    SetDefaultParity(Parity),
+    SetDefaultStopBits(StopBits),
+    SetDefaultFlow(FlowControl),
+    SetDefaultDtr(bool),
+    SetDefaultRts(bool),
+    SetDefaultHexView(bool),
+}
+
+/// GPUI foreground-thread UI plugin companion to [`crate::SerialPlugin`].
+pub struct SerialUiPlugin {
+    shared: Arc<RwLock<SerialSharedState>>,
+    draft: SerialDraftState,
+    hex_send_input: TextEditState,
+    hex_send_error: Option<HexParseError>,
+    hex_last_sent: Option<usize>,
+    focused_input: Option<SerialInputFocus>,
+}
+
+impl SerialUiPlugin {
+    pub fn new(shared: Arc<RwLock<SerialSharedState>>) -> Self {
+        let draft = SerialDraftState::from_defaults(&shared.read().config);
+        Self {
+            shared,
+            draft,
+            hex_send_input: TextEditState::default(),
+            hex_send_error: None,
+            hex_last_sent: None,
+            focused_input: None,
+        }
+    }
+
+    fn persist_config_action(&self) -> HostAction {
+        let cfg = self.shared.read().config.clone();
+        HostAction::SavePluginConfig {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            config: cfg.to_toml_value(),
+        }
+    }
+
+    fn focused_edit_mut(&mut self) -> Option<&mut TextEditState> {
+        match self.focused_input? {
+            SerialInputFocus::DraftName => Some(&mut self.draft.name),
+            SerialInputFocus::DraftPort => Some(&mut self.draft.port),
+            SerialInputFocus::DraftBaud => Some(&mut self.draft.baud),
+            SerialInputFocus::HexSend => Some(&mut self.hex_send_input),
+        }
+    }
+
+    fn focused_edit(&self) -> Option<&TextEditState> {
+        match self.focused_input? {
+            SerialInputFocus::DraftName => Some(&self.draft.name),
+            SerialInputFocus::DraftPort => Some(&self.draft.port),
+            SerialInputFocus::DraftBaud => Some(&self.draft.baud),
+            SerialInputFocus::HexSend => Some(&self.hex_send_input),
+        }
+    }
+
+    fn handle_ui_msg(&mut self, msg: SerialUiMsg) -> Vec<HostAction> {
+        match msg {
+            SerialUiMsg::OpenPanel => {
+                {
+                    let mut st = self.shared.write();
+                    st.refresh_ports();
+                    self.draft = SerialDraftState::from_defaults(&st.config);
+                    if let Some(first) = st.discovered_ports.first() {
+                        self.draft.port.set_text(first.port.clone());
+                    }
+                }
+                self.focused_input = Some(SerialInputFocus::DraftPort);
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_SERIAL_PANEL)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            SerialUiMsg::ClosePanel => {
+                self.focused_input = None;
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::RefreshPorts => {
+                self.shared.write().refresh_ports();
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::PickDiscoveredPort(port) => {
+                self.draft.port.set_text(port);
+                self.draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::FocusInput(focus) => {
+                self.focused_input = focus;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetSelection {
+                focus,
+                anchor,
+                cursor,
+            } => {
+                self.focused_input = Some(focus);
+                if let Some(edit) = self.focused_edit_mut() {
+                    edit.set_selection(anchor, cursor);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDraftBaud(baud) => {
+                self.draft.baud.set_text(baud.to_string());
+                self.draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDraftDataBits(db) => {
+                self.draft.data_bits = db;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDraftStopBits(sb) => {
+                self.draft.stop_bits = sb;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDraftParity(parity) => {
+                self.draft.parity = parity;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDraftFlow(flow) => {
+                self.draft.flow_control = flow;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDraftLineEnding(eol) => {
+                self.draft.line_ending = eol;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::ToggleDraftDtr => {
+                self.draft.dtr_on_open = !self.draft.dtr_on_open;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::ToggleDraftRts => {
+                self.draft.rts_on_open = !self.draft.rts_on_open;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::ToggleDraftHexView => {
+                self.draft.hex_view = !self.draft.hex_view;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::ToggleDraftLocalEcho => {
+                self.draft.local_echo = !self.draft.local_echo;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SaveDraft => match self.draft.build_profile() {
+                Ok(profile) => {
+                    self.shared.write().upsert_profile(profile);
+                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                }
+                Err(_) => vec![HostAction::NotifyPluginUi],
+            },
+            SerialUiMsg::ConnectDraft => match self.draft.build_profile() {
+                Ok(profile) => {
+                    self.focused_input = None;
+                    vec![
+                        HostAction::CloseOverlay,
+                        HostAction::OpenTab(profile.to_session_target()),
+                        HostAction::NotifyPluginUi,
+                    ]
+                }
+                Err(_) => vec![HostAction::NotifyPluginUi],
+            },
+            SerialUiMsg::ConnectProfile(profile) => {
+                self.focused_input = None;
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::OpenTab(profile.to_session_target()),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            SerialUiMsg::EditProfile(profile) => {
+                self.draft.load_profile(&profile);
+                self.focused_input = Some(SerialInputFocus::DraftName);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::DeleteProfile(id) => {
+                if self.shared.write().delete_profile(&id) {
+                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                } else {
+                    vec![HostAction::NotifyPluginUi]
+                }
+            }
+            SerialUiMsg::SendControl {
+                session_id,
+                control,
+            } => vec![
+                HostAction::SendTransportControl {
+                    session_id,
+                    control: control.into_transport_control(),
+                },
+                HostAction::NotifyPluginUi,
+            ],
+            SerialUiMsg::SubmitHexSend { session_id } => {
+                match parse_hex_send(self.hex_send_input.text()) {
+                    Ok(bytes) => {
+                        let count = bytes.len();
+                        self.hex_send_error = None;
+                        self.hex_last_sent = Some(count);
+                        vec![
+                            HostAction::SendTransportControl {
+                                session_id,
+                                control: SerialTransportControl::SendRawHexBytes(bytes)
+                                    .into_transport_control(),
+                            },
+                            HostAction::NotifyPluginUi,
+                        ]
+                    }
+                    Err(err) => {
+                        self.hex_send_error = Some(err);
+                        self.hex_last_sent = None;
+                        vec![HostAction::NotifyPluginUi]
+                    }
+                }
+            }
+            SerialUiMsg::ClearHexSend => {
+                self.hex_send_input.clear();
+                self.hex_send_error = None;
+                self.hex_last_sent = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDefaultBaud(baud) => {
+                self.shared.write().config.default_baud_rate = baud;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDefaultDataBits(db) => {
+                self.shared.write().config.default_data_bits = db;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDefaultParity(p) => {
+                self.shared.write().config.default_parity = p;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDefaultStopBits(sb) => {
+                self.shared.write().config.default_stop_bits = sb;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDefaultFlow(flow) => {
+                self.shared.write().config.default_flow_control = flow;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDefaultDtr(v) => {
+                self.shared.write().config.default_dtr_on_open = v;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDefaultRts(v) => {
+                self.shared.write().config.default_rts_on_open = v;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetDefaultHexView(v) => {
+                self.shared.write().config.default_hex_view = v;
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+        }
+    }
+
+    fn active_serial_session_id(view: &WorkspaceRenderView<'_>) -> Option<SessionId> {
+        view.active_session
+            .filter(|s| s.target.transport_id == SERIAL_TRANSPORT_ID)
+            .map(|s| s.id)
+    }
+
+    fn render_panel_modal(
+        &self,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> AnyElement {
+        let ct = &view.theme.components;
+        let motion = view.effective_motion();
+        let (discovered, saved) = {
+            let st = self.shared.read();
+            (st.discovered_ports.clone(), st.config.profiles.clone())
+        };
+
+        let vw = f32::from(view.viewport_size.width);
+        let vh = f32::from(view.viewport_size.height);
+        let card_w = if vw.is_finite() && vw > 0.0 {
+            (vw - 32.0).clamp(360.0, 560.0)
+        } else {
+            540.0
+        };
+        let modal_max_h = if vh.is_finite() && vh > 0.0 {
+            (vh - 40.0).max(280.0)
+        } else {
+            680.0
+        };
+
+        let dismiss_sink = Rc::clone(sink);
+        let cancel_sink = Rc::clone(sink);
+        let save_sink = Rc::clone(sink);
+        let connect_sink = Rc::clone(sink);
+        let refresh_sink = Rc::clone(sink);
+
+        // Discovered OS ports row
+        let mut ports_wrap = div().w_full().flex().flex_wrap().gap(px(6.0));
+        if discovered.is_empty() {
+            ports_wrap = ports_wrap.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(ct.text_muted)
+                    .child(view.t("serial.panel.no_ports").into_owned()),
+            );
+        } else {
+            for (idx, item) in discovered.iter().enumerate() {
+                let port_name = item.port.clone();
+                let is_selected = self
+                    .draft
+                    .port
+                    .text()
+                    .trim()
+                    .eq_ignore_ascii_case(&port_name);
+                let label = if let Some(ref desc) = item.description {
+                    format!("{port_name} ({desc})")
+                } else {
+                    port_name.clone()
+                };
+                let pick_sink = Rc::clone(sink);
+                ports_wrap = ports_wrap.child(
+                    Chip::new(("serial-disc-port", idx), label, ct)
+                        .active(is_selected)
+                        .bordered(true)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            pick_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::PickDiscoveredPort(port_name.clone()),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                );
+            }
+        }
+
+        // Baud rate preset chips
+        let current_baud = self.draft.baud.text().trim().parse::<u32>().ok();
+        let mut baud_chips = div().w_full().flex().flex_wrap().gap(px(5.0));
+        for &rate in STANDARD_BAUD_RATES {
+            let pick_sink = Rc::clone(sink);
+            baud_chips = baud_chips.child(
+                Chip::new(("serial-baud-preset", rate as usize), rate.to_string(), ct)
+                    .active(current_baud == Some(rate))
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        pick_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::SetDraftBaud(rate)),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+
+        // Framing controls
+        let db_sink = Rc::clone(sink);
+        let data_bits_seg = SegmentedControl::new(
+            "serial-draft-databits",
+            DataBits::ALL
+                .iter()
+                .map(|d| SegmentedItem::new(d.label()))
+                .collect(),
+            self.draft.data_bits.index(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            db_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SerialUiMsg::SetDraftDataBits(DataBits::from_index(idx)),
+                ),
+                w,
+                cx,
+            );
+        });
+
+        let sb_sink = Rc::clone(sink);
+        let stop_bits_seg = SegmentedControl::new(
+            "serial-draft-stopbits",
+            StopBits::ALL
+                .iter()
+                .map(|s| SegmentedItem::new(s.label()))
+                .collect(),
+            self.draft.stop_bits.index(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            sb_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SerialUiMsg::SetDraftStopBits(StopBits::from_index(idx)),
+                ),
+                w,
+                cx,
+            );
+        });
+
+        let parity_sink = Rc::clone(sink);
+        let parity_seg = SegmentedControl::new(
+            "serial-draft-parity",
+            vec![
+                SegmentedItem::new(view.t("serial.panel.parity_none").into_owned()),
+                SegmentedItem::new(view.t("serial.panel.parity_odd").into_owned()),
+                SegmentedItem::new(view.t("serial.panel.parity_even").into_owned()),
+            ],
+            self.draft.parity.index(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            parity_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SerialUiMsg::SetDraftParity(Parity::from_index(idx)),
+                ),
+                w,
+                cx,
+            );
+        });
+
+        let flow_sink = Rc::clone(sink);
+        let flow_seg = SegmentedControl::new(
+            "serial-draft-flow",
+            vec![
+                SegmentedItem::new(view.t("serial.panel.flow_none").into_owned()),
+                SegmentedItem::new(view.t("serial.panel.flow_hardware").into_owned()),
+                SegmentedItem::new(view.t("serial.panel.flow_software").into_owned()),
+            ],
+            self.draft.flow_control.index(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            flow_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SerialUiMsg::SetDraftFlow(FlowControl::from_index(idx)),
+                ),
+                w,
+                cx,
+            );
+        });
+
+        let eol_sink = Rc::clone(sink);
+        let eol_seg = SegmentedControl::new(
+            "serial-draft-eol",
+            LineEnding::ALL
+                .iter()
+                .map(|e| SegmentedItem::new(e.label()))
+                .collect(),
+            self.draft.line_ending.index(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .motion(motion)
+        .on_change(move |idx, w, cx| {
+            eol_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SerialUiMsg::SetDraftLineEnding(LineEnding::from_index(idx)),
+                ),
+                w,
+                cx,
+            );
+        });
+
+        // Saved profiles section
+        let mut saved_col = div().w_full().flex().flex_col().gap(px(4.0));
+        if saved.is_empty() {
+            saved_col = saved_col.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(ct.text_muted)
+                    .child(view.t("serial.panel.no_saved").into_owned()),
+            );
+        } else {
+            for (idx, prof) in saved.into_iter().enumerate() {
+                let p_conn = prof.clone();
+                let p_edit = prof.clone();
+                let p_del = prof.id.clone();
+                let c_sink = Rc::clone(sink);
+                let e_sink = Rc::clone(sink);
+                let d_sink = Rc::clone(sink);
+                saved_col = saved_col.child(
+                    ListRow::new(("serial-saved-row", idx), prof.display_name(), ct)
+                        .subtitle(prof.display_subtitle())
+                        .icon(ICON_SERIAL_PATH)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            c_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::ConnectProfile(p_conn.clone()),
+                                ),
+                                w,
+                                cx,
+                            );
+                        })
+                        .trailing(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    IconButton::new(("serial-edit-btn", idx), IconName::Edit, ct)
+                                        .variant(ButtonVariant::Ghost)
+                                        .box_size(22.0)
+                                        .icon_size(13.0)
+                                        .tooltip(view.t("serial.panel.btn_edit").into_owned())
+                                        .motion(motion)
+                                        .on_click(move |w, cx| {
+                                            e_sink(
+                                                HostAction::plugin_message(
+                                                    PLUGIN_ID,
+                                                    SerialUiMsg::EditProfile(p_edit.clone()),
+                                                ),
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                )
+                                .child(
+                                    IconButton::new(("serial-del-btn", idx), IconName::Trash, ct)
+                                        .variant(ButtonVariant::Ghost)
+                                        .box_size(22.0)
+                                        .icon_size(13.0)
+                                        .tooltip(view.t("serial.panel.btn_delete").into_owned())
+                                        .motion(motion)
+                                        .on_click(move |w, cx| {
+                                            d_sink(
+                                                HostAction::plugin_message(
+                                                    PLUGIN_ID,
+                                                    SerialUiMsg::DeleteProfile(p_del.clone()),
+                                                ),
+                                                w,
+                                                cx,
+                                            );
+                                        }),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        let dtr_sink = Rc::clone(sink);
+        let rts_sink = Rc::clone(sink);
+        let hex_sink = Rc::clone(sink);
+        let echo_sink = Rc::clone(sink);
+
+        let mut modal = Modal::new("serial-connection-modal", ct)
+            .width(card_w)
+            .max_height(modal_max_h)
+            .scrollable(true)
+            .icon(ICON_SERIAL_PATH)
+            .title(view.t("serial.panel.title").into_owned())
+            .subtitle(view.t("serial.panel.subtitle").into_owned())
+            .close_icon(IconName::Close)
+            .close_tooltip(view.t("serial.tooltip.close").into_owned())
+            .motion(motion)
+            .on_dismiss(move |w, cx| {
+                dismiss_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::ClosePanel),
+                    w,
+                    cx,
+                );
+            })
+            .footer(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(ct.text_muted)
+                            .child(view.t("serial.panel.footer_hint").into_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                Button::new(
+                                    "serial-modal-cancel",
+                                    view.t("serial.panel.btn_cancel").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    cancel_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            SerialUiMsg::ClosePanel,
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                Button::new(
+                                    "serial-modal-save",
+                                    view.t("serial.panel.btn_save").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Secondary)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    save_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            SerialUiMsg::SaveDraft,
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                Button::new(
+                                    "serial-modal-connect",
+                                    view.t("serial.panel.btn_connect").into_owned(),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .size(ControlSize::Sm)
+                                .icon(IconName::Zap)
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    connect_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            SerialUiMsg::ConnectDraft,
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+            )
+            // Discovered ports header + refresh
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(SectionHeader::new(
+                        view.t("serial.panel.sec_discovered").into_owned(),
+                        ct,
+                    ))
+                    .child(
+                        Button::new(
+                            "serial-refresh-ports",
+                            view.t("serial.panel.refresh").into_owned(),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::RefreshCw)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            refresh_sink(
+                                HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::RefreshPorts),
+                                w,
+                                cx,
+                            );
+                        }),
+                    ),
+            )
+            .child(ports_wrap)
+            .child(Divider::horizontal(ct))
+            .child(SectionHeader::new(
+                view.t("serial.panel.sec_connection").into_owned(),
+                ct,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(render_labeled_input(
+                        "serial-input-port",
+                        &view.t("serial.panel.field_port"),
+                        &self.draft.port,
+                        &view.t("serial.panel.placeholder_port"),
+                        SerialInputFocus::DraftPort,
+                        self.focused_input,
+                        true,
+                        self.draft.validation_error == Some("serial.panel.err_port_required"),
+                        view,
+                        sink,
+                    )))
+                    .child(
+                        div()
+                            .w(px(130.0))
+                            .flex_shrink_0()
+                            .child(render_labeled_input(
+                                "serial-input-baud",
+                                &view.t("serial.panel.field_baud"),
+                                &self.draft.baud,
+                                &view.t("serial.panel.placeholder_baud"),
+                                SerialInputFocus::DraftBaud,
+                                self.focused_input,
+                                true,
+                                self.draft.validation_error
+                                    == Some("serial.panel.err_baud_invalid"),
+                                view,
+                                sink,
+                            )),
+                    ),
+            )
+            .child(baud_chips)
+            .child(render_labeled_input(
+                "serial-input-name",
+                &view.t("serial.panel.field_name"),
+                &self.draft.name,
+                &view.t("serial.panel.placeholder_name"),
+                SerialInputFocus::DraftName,
+                self.focused_input,
+                false,
+                false,
+                view,
+                sink,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(labeled_box(
+                        &view.t("serial.panel.field_data_bits"),
+                        data_bits_seg.into_any_element(),
+                        ct,
+                    ))
+                    .child(labeled_box(
+                        &view.t("serial.panel.field_stop_bits"),
+                        stop_bits_seg.into_any_element(),
+                        ct,
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(labeled_box(
+                        &view.t("serial.panel.field_parity"),
+                        parity_seg.into_any_element(),
+                        ct,
+                    ))
+                    .child(labeled_box(
+                        &view.t("serial.panel.field_line_ending"),
+                        eol_seg.into_any_element(),
+                        ct,
+                    )),
+            )
+            .child(labeled_box(
+                &view.t("serial.panel.field_flow"),
+                flow_seg.into_any_element(),
+                ct,
+            ))
+            .child(Divider::horizontal(ct))
+            .child(SectionHeader::new(
+                view.t("serial.panel.sec_signals").into_owned(),
+                ct,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .gap(px(16.0))
+                            .child(
+                                Checkbox::new(
+                                    "serial-draft-dtr",
+                                    self.draft.dtr_on_open,
+                                    IconName::Check,
+                                    ct,
+                                )
+                                .label(view.t("serial.panel.dtr_on_open").into_owned())
+                                .motion(motion)
+                                .on_toggle(move |w, cx| {
+                                    dtr_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            SerialUiMsg::ToggleDraftDtr,
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                Checkbox::new(
+                                    "serial-draft-rts",
+                                    self.draft.rts_on_open,
+                                    IconName::Check,
+                                    ct,
+                                )
+                                .label(view.t("serial.panel.rts_on_open").into_owned())
+                                .motion(motion)
+                                .on_toggle(move |w, cx| {
+                                    rts_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            SerialUiMsg::ToggleDraftRts,
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    )
+                    .child(
+                        Checkbox::new("serial-draft-hex", self.draft.hex_view, IconName::Check, ct)
+                            .label(view.t("serial.panel.hex_view").into_owned())
+                            .motion(motion)
+                            .on_toggle(move |w, cx| {
+                                hex_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::ToggleDraftHexView,
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        Checkbox::new(
+                            "serial-draft-echo",
+                            self.draft.local_echo,
+                            IconName::Check,
+                            ct,
+                        )
+                        .label(view.t("serial.panel.local_echo").into_owned())
+                        .motion(motion)
+                        .on_toggle(move |w, cx| {
+                            echo_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::ToggleDraftLocalEcho,
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    ),
+            );
+
+        if let Some(err_key) = self.draft.validation_error {
+            modal = modal.child(
+                Banner::new("serial-draft-err", view.t(err_key).into_owned(), ct)
+                    .tone(Tone::Danger)
+                    .motion(motion),
+            );
+        }
+
+        modal = modal
+            .child(Divider::horizontal(ct))
+            .child(SectionHeader::new(
+                view.t("serial.panel.sec_saved").into_owned(),
+                ct,
+            ))
+            .child(saved_col);
+
+        modal.into_any_element()
+    }
+}
+
+impl UiPlugin for SerialUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        serial_capabilities()
+    }
+
+    fn priority(&self) -> i32 {
+        55
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        if let Ok(serial_msg) = msg.downcast::<SerialUiMsg>() {
+            return self.handle_ui_msg(*serial_msg);
+        }
+        Vec::new()
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        if let HostEvent::SessionTransportEvent(ev) = event
+            && let Some(SerialPluginEvent::StatusUpdated(status)) =
+                SerialPluginEvent::from_plugin_event(ev)
+        {
+            self.shared
+                .write()
+                .live_sessions
+                .insert(ev.session_id, status);
+            return vec![HostAction::NotifyPluginUi];
+        }
+        Vec::new()
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        match command_id.as_str() {
+            CMD_OPEN_PANEL => self.handle_ui_msg(SerialUiMsg::OpenPanel),
+            CMD_REFRESH_PORTS => self.handle_ui_msg(SerialUiMsg::RefreshPorts),
+            CMD_TOGGLE_HEX_MODE => {
+                if let Some(session_id) = Self::active_serial_session_id(view) {
+                    self.handle_ui_msg(SerialUiMsg::SendControl {
+                        session_id,
+                        control: SerialTransportControl::ToggleHexView,
+                    })
+                } else {
+                    let next = !self.shared.read().config.default_hex_view;
+                    self.handle_ui_msg(SerialUiMsg::SetDefaultHexView(next))
+                }
+            }
+            CMD_TOGGLE_DTR => {
+                if let Some(session_id) = Self::active_serial_session_id(view) {
+                    self.handle_ui_msg(SerialUiMsg::SendControl {
+                        session_id,
+                        control: SerialTransportControl::ToggleDtr,
+                    })
+                } else {
+                    Vec::new()
+                }
+            }
+            CMD_TOGGLE_RTS => {
+                if let Some(session_id) = Self::active_serial_session_id(view) {
+                    self.handle_ui_msg(SerialUiMsg::SendControl {
+                        session_id,
+                        control: SerialTransportControl::ToggleRts,
+                    })
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        let modal_open = view
+            .active_overlay
+            .is_some_and(|id| id.as_str() == OVERLAY_SERIAL_PANEL);
+
+        if modal_open {
+            match keystroke.key.as_str() {
+                "escape" => return Some(self.handle_ui_msg(SerialUiMsg::ClosePanel)),
+                "enter" => return Some(self.handle_ui_msg(SerialUiMsg::ConnectDraft)),
+                "tab" => {
+                    self.focused_input = Some(match self.focused_input {
+                        Some(SerialInputFocus::DraftPort) => SerialInputFocus::DraftBaud,
+                        Some(SerialInputFocus::DraftBaud) => SerialInputFocus::DraftName,
+                        _ => SerialInputFocus::DraftPort,
+                    });
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                _ => {
+                    if let Some(edit) = self.focused_edit_mut() {
+                        let outcome = edit.handle_keystroke(keystroke, cx, false);
+                        if outcome != TextEditOutcome::Ignored {
+                            self.draft.validation_error = None;
+                            return Some(vec![HostAction::NotifyPluginUi]);
+                        }
+                    }
+                    return Some(Vec::new());
+                }
+            }
+        }
+
+        // Bottom Hex Send bar keyboard handling when focused
+        if self.focused_input == Some(SerialInputFocus::HexSend)
+            && let Some(session_id) = Self::active_serial_session_id(view)
+        {
+            match keystroke.key.as_str() {
+                "escape" => {
+                    self.focused_input = None;
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                "enter" => {
+                    return Some(self.handle_ui_msg(SerialUiMsg::SubmitHexSend { session_id }));
+                }
+                _ => {
+                    let outcome = self.hex_send_input.handle_keystroke(keystroke, cx, false);
+                    if outcome != TextEditOutcome::Ignored {
+                        self.hex_send_error = None;
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                }
+            }
+        }
+
+        None
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        let modal_open = view
+            .active_overlay
+            .is_some_and(|id| id.as_str() == OVERLAY_SERIAL_PANEL);
+        let hex_focused = self.focused_input == Some(SerialInputFocus::HexSend)
+            && Self::active_serial_session_id(view).is_some();
+
+        if !modal_open && !hex_focused {
+            return None;
+        }
+        let edit = self.focused_edit_mut()?;
+        if edit.insert_single_line(text) {
+            self.draft.validation_error = None;
+            self.hex_send_error = None;
+            Some(vec![HostAction::NotifyPluginUi])
+        } else {
+            Some(Vec::new())
+        }
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        let modal_open = view
+            .active_overlay
+            .is_some_and(|id| id.as_str() == OVERLAY_SERIAL_PANEL);
+        let hex_focused = self.focused_input == Some(SerialInputFocus::HexSend)
+            && Self::active_serial_session_id(view).is_some();
+        if !modal_open && !hex_focused {
+            return None;
+        }
+        let edit = self.focused_edit()?;
+        Some(edit.copy_text(false).unwrap_or_default())
+    }
+
+    fn render_overlay(
+        &self,
+        overlay_id: &OverlayId,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if overlay_id.as_str() != OVERLAY_SERIAL_PANEL {
+            return None;
+        }
+        Some(self.render_panel_modal(view, sink))
+    }
+
+    fn render_terminal_bar(
+        &self,
+        dock: TerminalBarDock,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if dock != TerminalBarDock::Bottom {
+            return Vec::new();
+        }
+        let Some(session_id) = Self::active_serial_session_id(view) else {
+            return Vec::new();
+        };
+
+        let status = self.shared.read().live_sessions.get(&session_id).cloned();
+        let ct = &view.theme.components;
+        let motion = view.effective_motion();
+
+        let (hex_on, dtr_on, rts_on, echo_on, eol) = status
+            .as_ref()
+            .map_or((false, true, true, false, LineEnding::CrLf), |s| {
+                (s.hex_view, s.dtr, s.rts, s.local_echo, s.line_ending)
+            });
+
+        let hex_sink = Rc::clone(sink);
+        let dtr_sink = Rc::clone(sink);
+        let rts_sink = Rc::clone(sink);
+        let echo_sink = Rc::clone(sink);
+        let eol_sink = Rc::clone(sink);
+        let brk_sink = Rc::clone(sink);
+        let send_sink = Rc::clone(sink);
+        let focus_sink = Rc::clone(sink);
+        let sel_sink = Rc::clone(sink);
+        let clear_sink = Rc::clone(sink);
+
+        let mut bar = div()
+            .id("serial-live-toolbar")
+            .w_full()
+            .px(px(10.0))
+            .py(px(6.0))
+            .bg(ct.surface)
+            .border_t_1()
+            .border_color(ct.border_divider)
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        Chip::new(
+                            "serial-bar-hex",
+                            view.t("serial.bar.hex_view").into_owned(),
+                            ct,
+                        )
+                        .active(hex_on)
+                        .tone(if hex_on { Tone::Accent } else { Tone::Neutral })
+                        .size(ControlSize::Xs)
+                        .bordered(true)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            hex_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::SendControl {
+                                        session_id,
+                                        control: SerialTransportControl::ToggleHexView,
+                                    },
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        Chip::new("serial-bar-dtr", view.t("serial.bar.dtr").into_owned(), ct)
+                            .active(dtr_on)
+                            .tone(if dtr_on { Tone::Success } else { Tone::Neutral })
+                            .size(ControlSize::Xs)
+                            .bordered(true)
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                dtr_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SendControl {
+                                            session_id,
+                                            control: SerialTransportControl::ToggleDtr,
+                                        },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        Chip::new("serial-bar-rts", view.t("serial.bar.rts").into_owned(), ct)
+                            .active(rts_on)
+                            .tone(if rts_on { Tone::Success } else { Tone::Neutral })
+                            .size(ControlSize::Xs)
+                            .bordered(true)
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                rts_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SendControl {
+                                            session_id,
+                                            control: SerialTransportControl::ToggleRts,
+                                        },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        Chip::new(
+                            "serial-bar-echo",
+                            view.t("serial.bar.echo").into_owned(),
+                            ct,
+                        )
+                        .active(echo_on)
+                        .size(ControlSize::Xs)
+                        .bordered(true)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            echo_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::SendControl {
+                                        session_id,
+                                        control: SerialTransportControl::ToggleLocalEcho,
+                                    },
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        Chip::new("serial-bar-eol", eol.label(), ct)
+                            .size(ControlSize::Xs)
+                            .bordered(true)
+                            .motion(motion)
+                            .on_click(move |w, cx| {
+                                eol_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SendControl {
+                                            session_id,
+                                            control: SerialTransportControl::SetLineEnding(
+                                                eol.next(),
+                                            ),
+                                        },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        Button::new(
+                            "serial-bar-break",
+                            view.t("serial.bar.break").into_owned(),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            brk_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::SendControl {
+                                        session_id,
+                                        control: SerialTransportControl::SendBreak,
+                                    },
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(140.0)).child(
+                            TextInput::from_state(
+                                "serial-hex-send-input",
+                                &self.hex_send_input,
+                                ct,
+                            )
+                            .size(ControlSize::Xs)
+                            .monospace(true)
+                            .focused(self.focused_input == Some(SerialInputFocus::HexSend))
+                            .invalid(self.hex_send_error.is_some())
+                            .placeholder(view.t("serial.bar.hex_placeholder").into_owned())
+                            .clear_icon(IconName::Close)
+                            .motion(motion)
+                            .on_focus(move |w, cx| {
+                                focus_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::FocusInput(Some(SerialInputFocus::HexSend)),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .on_selection_change(move |anchor, cursor, w, cx| {
+                                sel_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SetSelection {
+                                            focus: SerialInputFocus::HexSend,
+                                            anchor,
+                                            cursor,
+                                        },
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .on_clear(move |w, cx| {
+                                clear_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::ClearHexSend,
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                        ),
+                    )
+                    .child(
+                        Button::new(
+                            "serial-bar-send-hex",
+                            view.t("serial.bar.send_hex").into_owned(),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            send_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::SubmitHexSend { session_id },
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    ),
+            );
+
+        if let Some(ref err) = self.hex_send_error {
+            bar = bar.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(ct.danger)
+                    .child(view.t(err.i18n_key()).into_owned()),
+            );
+        } else if let Some(count) = self.hex_last_sent {
+            let count_s = count.to_string();
+            bar = bar.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(ct.text_muted)
+                    .child(view.t_args("serial.bar.hex_sent", &[("count", &count_s)])),
+            );
+        }
+
+        vec![bar.into_any_element()]
+    }
+
+    fn render_status_segments(
+        &self,
+        align: StatusAlign,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if align != StatusAlign::Left {
+            return Vec::new();
+        }
+        let Some(session_id) = Self::active_serial_session_id(view) else {
+            return Vec::new();
+        };
+        let Some(status) = self.shared.read().live_sessions.get(&session_id).cloned() else {
+            return Vec::new();
+        };
+
+        let ct = &view.theme.components;
+        let motion = view.effective_motion();
+        let mut segments = Vec::new();
+
+        segments.push(
+            Badge::new(
+                format!("{} · {} {}", status.port, status.baud_rate, status.framing),
+                ct,
+            )
+            .tone(Tone::Accent)
+            .into_any_element(),
+        );
+
+        if status.hex_view {
+            let hex_sink = Rc::clone(sink);
+            segments.push(
+                Chip::new(
+                    "serial-status-hex",
+                    view.t("serial.status.hex_badge").into_owned(),
+                    ct,
+                )
+                .active(true)
+                .tone(Tone::Warning)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    hex_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SerialUiMsg::SendControl {
+                                session_id,
+                                control: SerialTransportControl::ToggleHexView,
+                            },
+                        ),
+                        w,
+                        cx,
+                    );
+                })
+                .into_any_element(),
+            );
+        }
+
+        let dtr_sink = Rc::clone(sink);
+        segments.push(
+            Chip::new(
+                "serial-status-dtr",
+                view.t(if status.dtr {
+                    "serial.status.dtr_on"
+                } else {
+                    "serial.status.dtr_off"
+                })
+                .into_owned(),
+                ct,
+            )
+            .active(status.dtr)
+            .tone(if status.dtr {
+                Tone::Success
+            } else {
+                Tone::Neutral
+            })
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(move |w, cx| {
+                dtr_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SerialUiMsg::SendControl {
+                            session_id,
+                            control: SerialTransportControl::ToggleDtr,
+                        },
+                    ),
+                    w,
+                    cx,
+                );
+            })
+            .into_any_element(),
+        );
+
+        let rts_sink = Rc::clone(sink);
+        segments.push(
+            Chip::new(
+                "serial-status-rts",
+                view.t(if status.rts {
+                    "serial.status.rts_on"
+                } else {
+                    "serial.status.rts_off"
+                })
+                .into_owned(),
+                ct,
+            )
+            .active(status.rts)
+            .tone(if status.rts {
+                Tone::Success
+            } else {
+                Tone::Neutral
+            })
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(move |w, cx| {
+                rts_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SerialUiMsg::SendControl {
+                            session_id,
+                            control: SerialTransportControl::ToggleRts,
+                        },
+                    ),
+                    w,
+                    cx,
+                );
+            })
+            .into_any_element(),
+        );
+
+        segments
+    }
+
+    fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+        let label = {
+            let localized = pawsh_core::t("serial.settings.tab_label");
+            if localized.as_ref() == "serial.settings.tab_label" {
+                "Serial".to_string()
+            } else {
+                localized.into_owned()
+            }
+        };
+        vec![SettingsTabDescriptor {
+            id: TAB_SERIAL.to_string(),
+            owner: PluginId::from(PLUGIN_ID),
+            label,
+            icon_path: Some(ICON_SERIAL_PATH.to_string()),
+            priority: 46,
+        }]
+    }
+
+    fn render_settings_tab(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_SERIAL {
+            return None;
+        }
+        let cfg = self.shared.read().config.clone();
+        let ct = &view.theme.components;
+        let motion = view.effective_motion();
+
+        let mut baud_row = div().w_full().flex().flex_wrap().gap(px(5.0));
+        for &rate in STANDARD_BAUD_RATES {
+            let b_sink = Rc::clone(sink);
+            baud_row = baud_row.child(
+                Chip::new(("serial-set-baud", rate as usize), rate.to_string(), ct)
+                    .active(cfg.default_baud_rate == rate)
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        b_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SerialUiMsg::SetDefaultBaud(rate),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+
+        let db_sink = Rc::clone(sink);
+        let p_sink = Rc::clone(sink);
+        let sb_sink = Rc::clone(sink);
+        let fl_sink = Rc::clone(sink);
+        let dtr_sink = Rc::clone(sink);
+        let rts_sink = Rc::clone(sink);
+        let hex_sink = Rc::clone(sink);
+        let open_sink = Rc::clone(sink);
+
+        let page = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(SectionHeader::new(
+                view.t("serial.settings.sec_defaults").into_owned(),
+                ct,
+            ))
+            .child(
+                Card::new(ct).motion(motion).child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(labeled_box(
+                            &view.t("serial.settings.default_baud"),
+                            baud_row.into_any_element(),
+                            ct,
+                        ))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(
+                                    div().flex_1().child(
+                                        SegmentedControl::new(
+                                            "serial-set-db",
+                                            DataBits::ALL
+                                                .iter()
+                                                .map(|d| SegmentedItem::new(d.label()))
+                                                .collect(),
+                                            cfg.default_data_bits.index(),
+                                            ct,
+                                        )
+                                        .size(ControlSize::Xs)
+                                        .motion(motion)
+                                        .on_change(
+                                            move |idx, w, cx| {
+                                                db_sink(
+                                                    HostAction::plugin_message(
+                                                        PLUGIN_ID,
+                                                        SerialUiMsg::SetDefaultDataBits(
+                                                            DataBits::from_index(idx),
+                                                        ),
+                                                    ),
+                                                    w,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().child(
+                                        SegmentedControl::new(
+                                            "serial-set-parity",
+                                            vec![
+                                                SegmentedItem::new(
+                                                    view.t("serial.panel.parity_none").into_owned(),
+                                                ),
+                                                SegmentedItem::new(
+                                                    view.t("serial.panel.parity_odd").into_owned(),
+                                                ),
+                                                SegmentedItem::new(
+                                                    view.t("serial.panel.parity_even").into_owned(),
+                                                ),
+                                            ],
+                                            cfg.default_parity.index(),
+                                            ct,
+                                        )
+                                        .size(ControlSize::Xs)
+                                        .motion(motion)
+                                        .on_change(
+                                            move |idx, w, cx| {
+                                                p_sink(
+                                                    HostAction::plugin_message(
+                                                        PLUGIN_ID,
+                                                        SerialUiMsg::SetDefaultParity(
+                                                            Parity::from_index(idx),
+                                                        ),
+                                                    ),
+                                                    w,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    ),
+                                )
+                                .child(
+                                    div().w(px(90.0)).child(
+                                        SegmentedControl::new(
+                                            "serial-set-sb",
+                                            StopBits::ALL
+                                                .iter()
+                                                .map(|s| SegmentedItem::new(s.label()))
+                                                .collect(),
+                                            cfg.default_stop_bits.index(),
+                                            ct,
+                                        )
+                                        .size(ControlSize::Xs)
+                                        .motion(motion)
+                                        .on_change(
+                                            move |idx, w, cx| {
+                                                sb_sink(
+                                                    HostAction::plugin_message(
+                                                        PLUGIN_ID,
+                                                        SerialUiMsg::SetDefaultStopBits(
+                                                            StopBits::from_index(idx),
+                                                        ),
+                                                    ),
+                                                    w,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    ),
+                                ),
+                        )
+                        .child(labeled_box(
+                            &view.t("serial.settings.default_flow"),
+                            SegmentedControl::new(
+                                "serial-set-flow",
+                                vec![
+                                    SegmentedItem::new(
+                                        view.t("serial.panel.flow_none").into_owned(),
+                                    ),
+                                    SegmentedItem::new(
+                                        view.t("serial.panel.flow_hardware").into_owned(),
+                                    ),
+                                    SegmentedItem::new(
+                                        view.t("serial.panel.flow_software").into_owned(),
+                                    ),
+                                ],
+                                cfg.default_flow_control.index(),
+                                ct,
+                            )
+                            .size(ControlSize::Xs)
+                            .motion(motion)
+                            .on_change(move |idx, w, cx| {
+                                fl_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SetDefaultFlow(FlowControl::from_index(idx)),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
+                            ct,
+                        )),
+                ),
+            )
+            .child(
+                ToggleRow::new(
+                    "serial-set-dtr",
+                    view.t("serial.settings.default_dtr_title").into_owned(),
+                    cfg.default_dtr_on_open,
+                    ct,
+                )
+                .subtitle(view.t("serial.settings.default_dtr_desc").into_owned())
+                .motion(motion)
+                .on_toggle(move |w, cx| {
+                    dtr_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SerialUiMsg::SetDefaultDtr(!cfg.default_dtr_on_open),
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
+            )
+            .child(
+                ToggleRow::new(
+                    "serial-set-rts",
+                    view.t("serial.settings.default_rts_title").into_owned(),
+                    cfg.default_rts_on_open,
+                    ct,
+                )
+                .subtitle(view.t("serial.settings.default_rts_desc").into_owned())
+                .motion(motion)
+                .on_toggle(move |w, cx| {
+                    rts_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SerialUiMsg::SetDefaultRts(!cfg.default_rts_on_open),
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
+            )
+            .child(
+                ToggleRow::new(
+                    "serial-set-hex",
+                    view.t("serial.settings.default_hex_title").into_owned(),
+                    cfg.default_hex_view,
+                    ct,
+                )
+                .subtitle(view.t("serial.settings.default_hex_desc").into_owned())
+                .motion(motion)
+                .on_toggle(move |w, cx| {
+                    hex_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SerialUiMsg::SetDefaultHexView(!cfg.default_hex_view),
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
+            )
+            .child(SectionHeader::new(
+                view.t("serial.settings.sec_actions").into_owned(),
+                ct,
+            ))
+            .child(
+                Button::new(
+                    "serial-settings-open-panel",
+                    view.t("serial.settings.open_panel").into_owned(),
+                    ct,
+                )
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .icon(ICON_SERIAL_PATH)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    open_sink(
+                        HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::OpenPanel),
+                        w,
+                        cx,
+                    );
+                }),
+            );
+
+        Some(page.into_any_element())
+    }
+}
+
+fn labeled_box(label: &str, child: AnyElement, ct: &pawsh_ui::ComponentTheme) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text_muted)
+                .child(label.to_string()),
+        )
+        .child(child)
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_labeled_input(
+    id: &'static str,
+    label: &str,
+    state: &TextEditState,
+    placeholder: &str,
+    focus: SerialInputFocus,
+    active_focus: Option<SerialInputFocus>,
+    monospace: bool,
+    invalid: bool,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
+    labeled_box(
+        label,
+        TextInput::from_state(id, state, ct)
+            .size(ControlSize::Sm)
+            .monospace(monospace)
+            .focused(active_focus == Some(focus))
+            .invalid(invalid)
+            .placeholder(placeholder.to_string())
+            .motion(motion)
+            .on_focus(move |w, cx| {
+                focus_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::FocusInput(Some(focus))),
+                    w,
+                    cx,
+                );
+            })
+            .on_selection_change(move |anchor, cursor, w, cx| {
+                sel_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SerialUiMsg::SetSelection {
+                            focus,
+                            anchor,
+                            cursor,
+                        },
+                    ),
+                    w,
+                    cx,
+                );
+            })
+            .into_any_element(),
+        ct,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serial_draft_validation_save_and_hex_send_messages_work() {
+        let (_domain, mut ui) = crate::create_plugin_pair();
+
+        // Empty port fails validation
+        let actions = ui.handle_ui_msg(SerialUiMsg::ConnectDraft);
+        assert_eq!(
+            ui.draft.validation_error,
+            Some("serial.panel.err_port_required")
+        );
+        assert!(!actions.iter().any(|a| matches!(a, HostAction::OpenTab(_))));
+
+        // Set valid port & baud, save profile, then connect
+        ui.handle_ui_msg(SerialUiMsg::PickDiscoveredPort("COM4".to_string()));
+        ui.handle_ui_msg(SerialUiMsg::SetDraftBaud(230_400));
+        ui.handle_ui_msg(SerialUiMsg::ToggleDraftHexView);
+        let save_actions = ui.handle_ui_msg(SerialUiMsg::SaveDraft);
+        assert!(
+            save_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(ui.shared.read().config.profiles.len(), 1);
+
+        let conn_actions = ui.handle_ui_msg(SerialUiMsg::ConnectDraft);
+        assert!(
+            conn_actions.iter().any(
+                |a| matches!(a, HostAction::OpenTab(t) if t.transport_id == SERIAL_TRANSPORT_ID)
+            )
+        );
+
+        // Valid & invalid Hex Send submission
+        let sid = SessionId::new();
+        ui.hex_send_input.set_text("AA 55 01");
+        let send_ok = ui.handle_ui_msg(SerialUiMsg::SubmitHexSend { session_id: sid });
+        assert!(ui.hex_send_error.is_none());
+        assert_eq!(ui.hex_last_sent, Some(3));
+        assert!(
+            send_ok
+                .iter()
+                .any(|a| matches!(a, HostAction::SendTransportControl { .. }))
+        );
+
+        ui.hex_send_input.set_text("ZZ");
+        let send_err = ui.handle_ui_msg(SerialUiMsg::SubmitHexSend { session_id: sid });
+        assert!(ui.hex_send_error.is_some());
+        assert!(
+            !send_err
+                .iter()
+                .any(|a| matches!(a, HostAction::SendTransportControl { .. }))
+        );
+    }
+}
