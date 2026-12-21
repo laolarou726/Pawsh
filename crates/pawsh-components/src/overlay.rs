@@ -10,6 +10,11 @@
 //! - [`CollapsibleSection`]: GPU-rotated chevron (`0° ↔ 90°`) + smooth body fade reveal.
 //! - [`ListRow`]: interactive row for command palettes, session lists, and menus.
 
+use crate::a11y::{
+    A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingKeyHandler,
+    RovingOrientation, apply_focus_ring, focus_ring_style, is_activation_key, is_escape_key,
+    roving_direction_for_key,
+};
 use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind};
 use crate::button::{Button, ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};
@@ -18,9 +23,9 @@ use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, element_group_name, resolve_motion,
 };
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Context, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, point, px, transparent_black,
+    AnyElement, AnyView, App, AppContext, Context, ElementId, FocusHandle, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, point, px, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, PopoverEdge, PrepaintMotionElement,
@@ -48,6 +53,9 @@ pub struct Modal {
     motion: Option<MotionPolicy>,
     on_dismiss: Option<ClickHandler>,
     children: Vec<AnyElement>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
+    dismiss_on_escape: bool,
 }
 
 impl Modal {
@@ -69,6 +77,9 @@ impl Modal {
             motion: None,
             on_dismiss: None,
             children: Vec::new(),
+            a11y: A11yProps::new().role(ComponentA11yRole::Dialog).modal(true),
+            focus_handle: None,
+            dismiss_on_escape: true,
         }
     }
 
@@ -139,6 +150,53 @@ impl Modal {
         self.on_dismiss = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.a11y.description = Some(description.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn dismiss_on_escape(mut self, dismiss: bool) -> Self {
+        self.dismiss_on_escape = dismiss;
+        self
+    }
+}
+
+impl FocusableControl for Modal {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label.clone_from(&self.title);
+        }
+        if props.description.is_none() {
+            props.description.clone_from(&self.subtitle);
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::Dialog);
+        }
+        props.modal = true;
+        props
+    }
 }
 
 impl ParentElement for Modal {
@@ -148,7 +206,7 @@ impl ParentElement for Modal {
 }
 
 impl RenderOnce for Modal {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if let Some((PresencePhase::Hidden, _)) = self.presence {
             return div().into_any_element();
         }
@@ -156,6 +214,16 @@ impl RenderOnce for Modal {
         let policy = resolve_motion(self.motion, cx);
         let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
         let dismiss_for_header = self.on_dismiss.clone();
+        let dismiss_for_escape = self.on_dismiss.clone();
+        let show_focus_ring = self.a11y.focus_ring
+            || self
+                .focus_handle
+                .as_ref()
+                .is_some_and(|fh| fh.is_focused(window));
+        let mut card_shadows = self.theme.modal_shadow(&policy);
+        if show_focus_ring {
+            card_shadows.extend(focus_ring_style(&self.theme, self.theme.modal_bg).shadows);
+        }
 
         let mut card = div()
             .id("modal-card")
@@ -169,9 +237,21 @@ impl RenderOnce for Modal {
             .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.modal_bg))
             .border_1()
             .border_color(self.theme.border_overlay)
-            .shadow(self.theme.modal_shadow(&policy))
+            .shadow(card_shadows)
             .flex()
             .flex_col()
+            .when_some(self.focus_handle, |d, fh| {
+                let allow_esc = self.dismiss_on_escape && !exiting;
+                d.track_focus(&fh)
+                    .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if allow_esc && is_escape_key(&ev.keystroke) {
+                            cx.stop_propagation();
+                            if let Some(ref cb) = dismiss_for_escape {
+                                cb(window, cx);
+                            }
+                        }
+                    })
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 AcrylicBackdrop::new(
@@ -253,7 +333,9 @@ impl RenderOnce for Modal {
                     .disabled(exiting)
                     .motion(policy);
                 if let Some(tip) = self.close_tooltip {
-                    close_btn = close_btn.tooltip(tip);
+                    close_btn = close_btn.a11y_label(tip.clone()).tooltip(tip);
+                } else {
+                    close_btn = close_btn.a11y_label("Close");
                 }
                 if let Some(cb) = dismiss_for_header {
                     close_btn = close_btn.on_click(move |w, cx| cb(w, cx));
@@ -1138,6 +1220,9 @@ pub struct ListRow {
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_click: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
+    on_roving_key: Option<RovingKeyHandler>,
 }
 
 impl ListRow {
@@ -1159,6 +1244,9 @@ impl ListRow {
             theme: *theme,
             motion: None,
             on_click: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::ListItem),
+            focus_handle: None,
+            on_roving_key: None,
         }
     }
 
@@ -1206,10 +1294,63 @@ impl ListRow {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn a11y_selected(mut self, selected: bool) -> Self {
+        self.a11y.selected = Some(selected);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn on_roving_key(
+        mut self,
+        handler: impl Fn(RovingDirection, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_roving_key = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl FocusableControl for ListRow {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label = Some(self.title.clone());
+        }
+        if props.description.is_none() {
+            props.description.clone_from(&self.subtitle);
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::ListItem);
+        }
+        if props.selected.is_none() {
+            props.selected = Some(self.selected);
+        }
+        props.disabled = self.disabled;
+        props
+    }
 }
 
 impl RenderOnce for ListRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let selected = self.selected;
@@ -1221,6 +1362,13 @@ impl RenderOnce for ListRow {
         let status_color = self.status_color;
         let trailing = self.trailing;
         let on_click = self.on_click;
+        let focus_handle = self.focus_handle;
+        let on_roving_key = self.on_roving_key;
+        let show_focus_ring = !disabled
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
         let allow_detent = !disabled && !policy.effective_reduced_motion();
         let target = if selected && !disabled { 1.0 } else { 0.0 };
 
@@ -1301,6 +1449,7 @@ impl RenderOnce for ListRow {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
+                        .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                         .when_some(status_color, |d, color| {
                             d.child(
                                 div()
@@ -1318,8 +1467,29 @@ impl RenderOnce for ListRow {
                         });
 
                     if !disabled {
+                        let key_click = on_click.clone();
+                        let key_roving = on_roving_key;
                         row = row
                             .cursor_pointer()
+                            .when_some(focus_handle, |d, fh| {
+                                d.track_focus(&fh).on_key_down(
+                                    move |ev: &KeyDownEvent, window, cx| {
+                                        if is_activation_key(&ev.keystroke) {
+                                            cx.stop_propagation();
+                                            if let Some(ref handler) = key_click {
+                                                handler(window, cx);
+                                            }
+                                        } else if let Some(dir) = roving_direction_for_key(
+                                            &ev.keystroke,
+                                            RovingOrientation::Vertical,
+                                        ) && let Some(ref handler) = key_roving
+                                        {
+                                            cx.stop_propagation();
+                                            handler(dir, window, cx);
+                                        }
+                                    },
+                                )
+                            })
                             .active(move |s| {
                                 let styled = s.bg(active_bg);
                                 if allow_detent {

@@ -1,0 +1,320 @@
+//! Pure-Rust macOS accessibility bridge using Objective-C runtime & AppKit FFI
+//! (`NSAccessibilityPostNotificationWithUserInfo` / `NSAccessibilityPostNotification`)
+//! to deliver focus, value, selection, and prioritized VoiceOver announcements.
+
+use crate::a11y::platform::protocol::{
+    MACOS_ANNOUNCEMENT_KEY, MACOS_ANNOUNCEMENT_REQUESTED, MACOS_FOCUSED_UI_ELEMENT_CHANGED,
+    MACOS_PRIORITY_KEY, MACOS_SELECTED_TEXT_CHANGED, MACOS_VALUE_CHANGED,
+    macos_announcement_priority,
+};
+use crate::a11y::platform::{NativeWindowHandle, PlatformA11yBackend, PlatformA11yBridge};
+use crate::a11y::terminal_adapter::A11yAnnouncement;
+use crate::a11y::tree::{A11yLivePoliteness, A11yNode, A11yNodeId, A11yTreeUpdate};
+use std::ffi::{CString, c_char, c_void};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+type ObjcId = *mut c_void;
+type ObjcSel = *mut c_void;
+
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const c_char) -> ObjcId;
+    fn sel_registerName(name: *const c_char) -> ObjcSel;
+    fn objc_msgSend();
+    fn objc_autoreleasePoolPush() -> *mut c_void;
+    fn objc_autoreleasePoolPop(pool: *mut c_void);
+}
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    fn NSAccessibilityPostNotification(element: ObjcId, notification: ObjcId);
+    fn NSAccessibilityPostNotificationWithUserInfo(
+        element: ObjcId,
+        notification: ObjcId,
+        user_info: ObjcId,
+    );
+}
+
+/// RAII Objective-C autorelease pool guard preventing temporary Foundation object leaks.
+struct AutoreleasePool(*mut c_void);
+
+impl AutoreleasePool {
+    fn push() -> Self {
+        // SAFETY: Always paired with `objc_autoreleasePoolPop` in `Drop`.
+        Self(unsafe { objc_autoreleasePoolPush() })
+    }
+}
+
+impl Drop for AutoreleasePool {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: Pops the matching autorelease pool pushed on the same thread.
+            unsafe {
+                objc_autoreleasePoolPop(self.0);
+            }
+        }
+    }
+}
+
+unsafe fn msg_send_0_id(target: ObjcId, sel: ObjcSel) -> ObjcId {
+    let raw_send: unsafe extern "C" fn() = objc_msgSend;
+    // SAFETY: Caller guarantees `target` and `sel` match an Objective-C method returning `id`.
+    unsafe {
+        let f = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(ObjcId, ObjcSel) -> ObjcId,
+        >(raw_send);
+        f(target, sel)
+    }
+}
+
+unsafe fn msg_send_0_bool(target: ObjcId, sel: ObjcSel) -> bool {
+    let raw_send: unsafe extern "C" fn() = objc_msgSend;
+    // SAFETY: Caller guarantees `target` and `sel` match an Objective-C method returning `BOOL`.
+    unsafe {
+        let f = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(ObjcId, ObjcSel) -> i8,
+        >(raw_send);
+        f(target, sel) != 0
+    }
+}
+
+unsafe fn msg_send_1_ptr(target: ObjcId, sel: ObjcSel, arg: *const c_char) -> ObjcId {
+    let raw_send: unsafe extern "C" fn() = objc_msgSend;
+    // SAFETY: Caller guarantees `target` and `sel` match a single `const char *` method returning `id`.
+    unsafe {
+        let f = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(ObjcId, ObjcSel, *const c_char) -> ObjcId,
+        >(raw_send);
+        f(target, sel, arg)
+    }
+}
+
+unsafe fn msg_send_1_isize(target: ObjcId, sel: ObjcSel, arg: isize) -> ObjcId {
+    let raw_send: unsafe extern "C" fn() = objc_msgSend;
+    // SAFETY: Caller guarantees `target` and `sel` match a single `NSInteger` method returning `id`.
+    unsafe {
+        let f = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(ObjcId, ObjcSel, isize) -> ObjcId,
+        >(raw_send);
+        f(target, sel, arg)
+    }
+}
+
+unsafe fn msg_send_dict_for_keys(
+    cls: ObjcId,
+    sel: ObjcSel,
+    objects: *const ObjcId,
+    keys: *const ObjcId,
+    count: usize,
+) -> ObjcId {
+    let raw_send: unsafe extern "C" fn() = objc_msgSend;
+    // SAFETY: Caller guarantees `objects` and `keys` hold `count` valid Objective-C object pointers.
+    unsafe {
+        let f = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(ObjcId, ObjcSel, *const ObjcId, *const ObjcId, usize) -> ObjcId,
+        >(raw_send);
+        f(cls, sel, objects, keys, count)
+    }
+}
+
+unsafe fn ns_string(text: &str) -> ObjcId {
+    let Ok(cstr) = CString::new(text.replace('\0', " ")) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: `NSString` and `stringWithUTF8String:` are standard Foundation symbols.
+    unsafe {
+        let cls = objc_getClass(c"NSString".as_ptr());
+        if cls.is_null() {
+            return std::ptr::null_mut();
+        }
+        let sel = sel_registerName(c"stringWithUTF8String:".as_ptr());
+        msg_send_1_ptr(cls, sel, cstr.as_ptr())
+    }
+}
+
+unsafe fn ns_number_isize(val: isize) -> ObjcId {
+    // SAFETY: `NSNumber` and `numberWithInteger:` are standard Foundation symbols.
+    unsafe {
+        let cls = objc_getClass(c"NSNumber".as_ptr());
+        if cls.is_null() {
+            return std::ptr::null_mut();
+        }
+        let sel = sel_registerName(c"numberWithInteger:".as_ptr());
+        msg_send_1_isize(cls, sel, val)
+    }
+}
+
+unsafe fn voiceover_is_enabled() -> bool {
+    let _pool = AutoreleasePool::push();
+    // SAFETY: Queries `[[NSWorkspace sharedWorkspace] isVoiceOverEnabled]` (macOS 10.13+).
+    unsafe {
+        let cls = objc_getClass(c"NSWorkspace".as_ptr());
+        if cls.is_null() {
+            return false;
+        }
+        let shared_sel = sel_registerName(c"sharedWorkspace".as_ptr());
+        let workspace = msg_send_0_id(cls, shared_sel);
+        if workspace.is_null() {
+            return false;
+        }
+        let vo_sel = sel_registerName(c"isVoiceOverEnabled".as_ptr());
+        let responds_sel = sel_registerName(c"respondsToSelector:".as_ptr());
+        let raw_send: unsafe extern "C" fn() = objc_msgSend;
+        let responds_fn = std::mem::transmute::<
+            unsafe extern "C" fn(),
+            unsafe extern "C" fn(ObjcId, ObjcSel, ObjcSel) -> i8,
+        >(raw_send);
+        if responds_fn(workspace, responds_sel, vo_sel) == 0 {
+            return false;
+        }
+        msg_send_0_bool(workspace, vo_sel)
+    }
+}
+
+/// macOS AppKit / VoiceOver accessibility bridge.
+#[derive(Debug, Default)]
+pub struct MacOsA11yBridge {
+    ns_view: AtomicUsize,
+}
+
+impl MacOsA11yBridge {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            ns_view: AtomicUsize::new(0),
+        }
+    }
+
+    unsafe fn target_element(&self) -> ObjcId {
+        let raw = self.ns_view.load(Ordering::Acquire);
+        if raw != 0 {
+            let view = raw as ObjcId;
+            // Prefer the owning `NSWindow` when available so VoiceOver reliably delivers
+            // `AXAnnouncementRequested` notifications.
+            // SAFETY: `view` is a live `NSView*` attached via `NativeWindowHandle::AppKit`.
+            let win_sel = unsafe { sel_registerName(c"window".as_ptr()) };
+            let win = unsafe { msg_send_0_id(view, win_sel) };
+            return if win.is_null() { view } else { win };
+        }
+        // Fallback to `[NSApplication sharedApplication]` when no specific NSView is attached.
+        // SAFETY: Standard AppKit singleton lookup.
+        unsafe {
+            let cls = objc_getClass(c"NSApplication".as_ptr());
+            if cls.is_null() {
+                return std::ptr::null_mut();
+            }
+            let sel = sel_registerName(c"sharedApplication".as_ptr());
+            msg_send_0_id(cls, sel)
+        }
+    }
+
+    fn post_simple(&self, notification_name: &str) {
+        if !self.is_active() {
+            return;
+        }
+        let _pool = AutoreleasePool::push();
+        // SAFETY: All Objective-C objects are created inside `AutoreleasePool` and validated non-null.
+        unsafe {
+            let element = self.target_element();
+            let notif = ns_string(notification_name);
+            if !element.is_null() && !notif.is_null() {
+                NSAccessibilityPostNotification(element, notif);
+            }
+        }
+    }
+}
+
+impl PlatformA11yBridge for MacOsA11yBridge {
+    fn backend(&self) -> PlatformA11yBackend {
+        PlatformA11yBackend::MacOsNsAccessibility
+    }
+
+    fn is_active(&self) -> bool {
+        // SAFETY: Safe query against `NSWorkspace.sharedWorkspace.isVoiceOverEnabled`.
+        unsafe { voiceover_is_enabled() }
+    }
+
+    fn attach_window(&self, handle: NativeWindowHandle) {
+        if let NativeWindowHandle::AppKit(ptr) = handle {
+            self.ns_view.store(ptr, Ordering::Release);
+        } else {
+            self.ns_view.store(0, Ordering::Release);
+        }
+    }
+
+    fn push_tree_update(&self, update: &A11yTreeUpdate) {
+        if !self.is_active() || update.is_empty() {
+            return;
+        }
+        if update.focus_changed {
+            self.post_simple(MACOS_FOCUSED_UI_ELEMENT_CHANGED);
+        }
+    }
+
+    fn notify_focus_changed(&self, _node: &A11yNode) {
+        self.post_simple(MACOS_FOCUSED_UI_ELEMENT_CHANGED);
+    }
+
+    fn notify_value_changed(&self, _node_id: A11yNodeId, _value: &str) {
+        self.post_simple(MACOS_VALUE_CHANGED);
+    }
+
+    fn notify_name_changed(&self, _node_id: A11yNodeId, _name: &str) {
+        self.post_simple(MACOS_VALUE_CHANGED);
+    }
+
+    fn notify_text_selection_changed(
+        &self,
+        _node_id: A11yNodeId,
+        _start_utf16: usize,
+        _end_utf16: usize,
+    ) {
+        self.post_simple(MACOS_SELECTED_TEXT_CHANGED);
+    }
+
+    fn announce(&self, announcement: &A11yAnnouncement) {
+        if announcement.politeness == A11yLivePoliteness::Off || !self.is_active() {
+            return;
+        }
+        let _pool = AutoreleasePool::push();
+        // SAFETY: Builds autoreleased `NSString`, `NSNumber`, and `NSDictionary` and posts
+        // `NSAccessibilityAnnouncementRequestedNotification` with priority metadata to VoiceOver.
+        unsafe {
+            let element = self.target_element();
+            if element.is_null() {
+                return;
+            }
+            let notif = ns_string(MACOS_ANNOUNCEMENT_REQUESTED);
+            let key_msg = ns_string(MACOS_ANNOUNCEMENT_KEY);
+            let key_pri = ns_string(MACOS_PRIORITY_KEY);
+            let val_msg = ns_string(&announcement.message);
+            let val_pri =
+                ns_number_isize(macos_announcement_priority(announcement.politeness) as isize);
+            let dict_cls = objc_getClass(c"NSDictionary".as_ptr());
+
+            if notif.is_null()
+                || key_msg.is_null()
+                || key_pri.is_null()
+                || val_msg.is_null()
+                || val_pri.is_null()
+                || dict_cls.is_null()
+            {
+                return;
+            }
+
+            let objects = [val_msg, val_pri];
+            let keys = [key_msg, key_pri];
+            let sel = sel_registerName(c"dictionaryWithObjects:forKeys:count:".as_ptr());
+            let user_info =
+                msg_send_dict_for_keys(dict_cls, sel, objects.as_ptr(), keys.as_ptr(), 2);
+            if !user_info.is_null() {
+                NSAccessibilityPostNotificationWithUserInfo(element, notif, user_info);
+            }
+        }
+    }
+}

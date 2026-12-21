@@ -4,13 +4,16 @@
 //! (with `.motion(policy)` override), tactile hover & press detent feedback (`.active()`),
 //! optional GPUI tooltips, and smooth retargetable selection/rotation transitions.
 
+use crate::a11y::{
+    A11yProps, ComponentA11yRole, FocusableControl, apply_focus_ring, is_activation_key,
+};
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion};
 use gpui::{
-    App, AppContext, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    transparent_black,
+    App, AppContext, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_hover_motion,
@@ -184,6 +187,8 @@ pub struct Button {
     tooltip: Option<(SharedString, Option<SharedString>)>,
     motion: Option<MotionPolicy>,
     on_click: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl Button {
@@ -207,6 +212,8 @@ impl Button {
             tooltip: None,
             motion: None,
             on_click: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::Button),
+            focus_handle: None,
         }
     }
 
@@ -268,10 +275,65 @@ impl Button {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.a11y.description = Some(description.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn a11y_selected(mut self, selected: bool) -> Self {
+        self.a11y.selected = Some(selected);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for Button {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label = Some(self.label.clone());
+        }
+        if props.description.is_none()
+            && let Some((ref tip, ref shortcut)) = self.tooltip
+        {
+            props.description = Some(tip.clone());
+            if props.shortcut.is_none() {
+                props.shortcut.clone_from(shortcut);
+            }
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::Button);
+        }
+        if props.selected.is_none() && self.selected {
+            props.selected = Some(true);
+        }
+        props.disabled = self.disabled;
+        props
+    }
 }
 
 impl RenderOnce for Button {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let palette =
             resolve_button_palette(self.variant, self.selected, self.disabled, &self.theme);
@@ -298,6 +360,12 @@ impl RenderOnce for Button {
         let theme = self.theme;
         let motion_override = self.motion;
         let on_click = self.on_click;
+        let focus_handle = self.focus_handle;
+        let show_focus_ring = !disabled
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
 
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
             let bg = lerp_hsla(palette.bg, palette.hover_bg, hover_t);
@@ -319,7 +387,8 @@ impl RenderOnce for Button {
                 .text_color(fg)
                 .when(full_width, |d| d.w_full().min_w(px(0.0)).overflow_hidden())
                 .when(!full_width, Styled::flex_shrink_0)
-                .when(palette.has_border, |d| d.border_1().border_color(border));
+                .when(palette.has_border, |d| d.border_1().border_color(border))
+                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
 
             if let Some(ic) = icon {
                 el = el.child(render_svg_icon(ic, icon_px, fg));
@@ -347,8 +416,20 @@ impl RenderOnce for Button {
 
             if !disabled {
                 let active_bg = palette.active_bg;
+                let key_click = on_click.clone();
                 el = el
                     .cursor_pointer()
+                    .when_some(focus_handle, |d, fh| {
+                        d.track_focus(&fh)
+                            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                                if is_activation_key(&ev.keystroke) {
+                                    cx.stop_propagation();
+                                    if let Some(ref handler) = key_click {
+                                        handler(window, cx);
+                                    }
+                                }
+                            })
+                    })
                     .active(move |s| {
                         let styled = s.bg(active_bg);
                         if allow_detent {
@@ -386,6 +467,8 @@ pub struct IconButton {
     tooltip: Option<(SharedString, Option<SharedString>)>,
     motion: Option<MotionPolicy>,
     on_click: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl IconButton {
@@ -411,6 +494,8 @@ impl IconButton {
             tooltip: None,
             motion: None,
             on_click: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::IconButton),
+            focus_handle: None,
         }
     }
 
@@ -492,10 +577,57 @@ impl IconButton {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn a11y_selected(mut self, selected: bool) -> Self {
+        self.a11y.selected = Some(selected);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for IconButton {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none()
+            && let Some((ref tip, ref shortcut)) = self.tooltip
+        {
+            props.label = Some(tip.clone());
+            if props.shortcut.is_none() {
+                props.shortcut.clone_from(shortcut);
+            }
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::IconButton);
+        }
+        if props.selected.is_none() && self.active {
+            props.selected = Some(true);
+        }
+        props.disabled = self.disabled;
+        props
+    }
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let palette = resolve_button_palette(self.variant, self.active, self.disabled, &self.theme);
         let allow_detent = !self.disabled && !policy.effective_reduced_motion();
@@ -531,6 +663,12 @@ impl RenderOnce for IconButton {
         let theme = self.theme;
         let motion_override = self.motion;
         let on_click = self.on_click;
+        let focus_handle = self.focus_handle;
+        let show_focus_ring = !disabled
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
 
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
             let bg = lerp_hsla(palette.bg, hover_bg, hover_t);
@@ -548,7 +686,8 @@ impl RenderOnce for IconButton {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(palette.has_border, |d| d.border_1().border_color(border));
+                .when(palette.has_border, |d| d.border_1().border_color(border))
+                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
 
             if animate_rotation {
                 el = el.child(
@@ -578,8 +717,20 @@ impl RenderOnce for IconButton {
             }
 
             if !disabled {
+                let key_click = on_click.clone();
                 el = el
                     .cursor_pointer()
+                    .when_some(focus_handle, |d, fh| {
+                        d.track_focus(&fh)
+                            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                                if is_activation_key(&ev.keystroke) {
+                                    cx.stop_propagation();
+                                    if let Some(ref handler) = key_click {
+                                        handler(window, cx);
+                                    }
+                                }
+                            })
+                    })
                     .active(move |s| {
                         let styled = s.bg(active_bg);
                         if allow_detent {
@@ -831,6 +982,8 @@ pub struct Chip {
     tooltip: Option<(SharedString, Option<SharedString>)>,
     motion: Option<MotionPolicy>,
     on_click: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl Chip {
@@ -854,6 +1007,8 @@ impl Chip {
             tooltip: None,
             motion: None,
             on_click: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::Button),
+            focus_handle: None,
         }
     }
 
@@ -916,10 +1071,52 @@ impl Chip {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn a11y_selected(mut self, selected: bool) -> Self {
+        self.a11y.selected = Some(selected);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for Chip {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label = Some(self.label.clone());
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::Button);
+        }
+        if props.selected.is_none() {
+            props.selected = Some(self.active);
+        }
+        props.disabled = self.disabled;
+        props
+    }
 }
 
 impl RenderOnce for Chip {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let active = self.active;
@@ -930,8 +1127,14 @@ impl RenderOnce for Chip {
         let max_width = self.max_width;
         let tooltip = self.tooltip;
         let on_click = self.on_click;
+        let focus_handle = self.focus_handle;
         let motion_override = self.motion;
         let interactive = !disabled && on_click.is_some();
+        let show_focus_ring = !disabled
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
         let allow_detent = interactive && !policy.effective_reduced_motion();
 
         let (active_bg, active_fg, active_border) = theme.tone_colors(self.tone);
@@ -1003,7 +1206,8 @@ impl RenderOnce for Chip {
                             })
                             .text_color(final_fg)
                             .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
-                            .when(bordered, |d| d.border_1().border_color(border));
+                            .when(bordered, |d| d.border_1().border_color(border))
+                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
 
                         if let Some(ic) = icon {
                             el = el.child(render_svg_icon(ic, icon_px, final_fg));
@@ -1032,8 +1236,21 @@ impl RenderOnce for Chip {
                         }
 
                         if interactive {
+                            let key_click = on_click.clone();
                             el = el
                                 .cursor_pointer()
+                                .when_some(focus_handle, |d, fh| {
+                                    d.track_focus(&fh).on_key_down(
+                                        move |ev: &KeyDownEvent, window, cx| {
+                                            if is_activation_key(&ev.keystroke) {
+                                                cx.stop_propagation();
+                                                if let Some(ref handler) = key_click {
+                                                    handler(window, cx);
+                                                }
+                                            }
+                                        },
+                                    )
+                                })
                                 .active(move |s| {
                                     let styled = s.bg(pressed_bg);
                                     if allow_detent {

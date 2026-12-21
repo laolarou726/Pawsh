@@ -6,6 +6,7 @@
 //! per-component `.motion(policy)` overrides), degrading cleanly across `Ultra`, `Balanced`,
 //! `LowEnd`, `Minimal`, and `Off` / OS reduced-motion profiles.
 
+pub mod a11y;
 pub mod acrylic;
 pub mod button;
 pub mod icon;
@@ -18,6 +19,13 @@ pub mod surface;
 pub mod toggle;
 pub mod tokens;
 
+pub use a11y::{
+    A11yProps, ComponentA11yRole, FocusRingStyle, FocusableControl, MIN_FOCUS_RING_CONTRAST,
+    RovingDirection, RovingKeyHandler, RovingOrientation, apply_focus_ring,
+    apply_focus_ring_on_surface, default_clear_label, default_close_label, focus_ring_style,
+    hsla_contrast_ratio, is_activation_key, is_escape_key, resolve_focus_ring_color,
+    roving_direction_for_key, step_roving_index,
+};
 pub use acrylic::{
     AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, WindowBackdropBlurMap,
     acrylic_noise_image, build_blurred_backdrop_image, build_blurred_backdrop_image_padded,
@@ -1080,5 +1088,256 @@ mod tests {
                 policy.preset
             );
         }
+    }
+
+    #[test]
+    fn additive_a11y_builder_apis_and_focusable_control_metadata() {
+        let theme = ComponentTheme::dark_default();
+
+        let btn = Button::new("b1", "Connect", &theme)
+            .a11y_label("Connect to production host")
+            .a11y_role(ComponentA11yRole::Button)
+            .a11y_selected(true)
+            .focus_ring(true);
+        let props = btn.a11y_props();
+        assert_eq!(props.label.as_deref(), Some("Connect to production host"));
+        assert_eq!(props.role, Some(ComponentA11yRole::Button));
+        assert_eq!(props.selected, Some(true));
+        assert!(props.focus_ring);
+        assert!(btn.is_focusable());
+        assert_eq!(btn.tab_index(), 0);
+
+        let disabled_btn = Button::new("b2", "Locked", &theme).disabled(true);
+        assert!(!disabled_btn.is_focusable());
+        assert_eq!(disabled_btn.tab_index(), -1);
+
+        let modal = Modal::new("m1", &theme)
+            .title("Confirm Paste")
+            .subtitle("12 lines")
+            .focus_ring(true);
+        let modal_props = modal.a11y_props();
+        assert_eq!(modal_props.label.as_deref(), Some("Confirm Paste"));
+        assert_eq!(modal_props.role, Some(ComponentA11yRole::Dialog));
+        assert!(modal_props.modal);
+        assert!(modal_props.focus_ring);
+
+        let tab = TabPill::new("t1", "prod-api", true, &theme)
+            .a11y_label("Production API tab")
+            .a11y_selected(true);
+        let tab_props = tab.a11y_props();
+        assert_eq!(tab_props.role, Some(ComponentA11yRole::Tab));
+        assert_eq!(tab_props.selected, Some(true));
+        assert_eq!(tab.tab_index(), 0);
+
+        let inactive_tab = TabPill::new("t2", "staging", false, &theme);
+        assert_eq!(inactive_tab.tab_index(), -1);
+
+        let row = ListRow::new("r1", "ubuntu@10.0.0.1", &theme)
+            .subtitle("SSH · 22")
+            .a11y_selected(true);
+        let row_props = row.a11y_props();
+        assert_eq!(row_props.role, Some(ComponentA11yRole::ListItem));
+        assert_eq!(row_props.selected, Some(true));
+
+        let input = TextInput::new("i1", "echo hi", &theme)
+            .placeholder("Command")
+            .a11y_label("Command filter")
+            .focus_ring(true);
+        let input_props = input.a11y_props();
+        assert_eq!(input_props.role, Some(ComponentA11yRole::TextField));
+        assert_eq!(input_props.label.as_deref(), Some("Command filter"));
+        assert!(input_props.focus_ring);
+
+        let search = SearchInput::new("s1", "err", "icons/search.svg", &theme)
+            .placeholder("Search terminal");
+        assert_eq!(
+            search.a11y_props().role,
+            Some(ComponentA11yRole::SearchField)
+        );
+
+        let secret = SecretInput::new(
+            "p1",
+            "hunter2",
+            false,
+            "icons/eye.svg",
+            "icons/eye-off.svg",
+            &theme,
+        )
+        .a11y_label("SSH passphrase");
+        assert_eq!(
+            secret.a11y_props().role,
+            Some(ComponentA11yRole::PasswordField)
+        );
+
+        let chk = Checkbox::new("c1", true, "icons/check.svg", &theme).label("Remember host");
+        assert_eq!(chk.a11y_props().checked, Some(true));
+        assert_eq!(chk.a11y_props().role, Some(ComponentA11yRole::Checkbox));
+    }
+
+    #[gpui::test]
+    fn components_handle_keyboard_activation_escape_and_roving_arrows(cx: &mut TestAppContext) {
+        use gpui::{FocusHandle, KeyDownEvent, Keystroke, Modifiers, PlatformInput};
+
+        struct KeyboardA11yHarness {
+            btn_focus: FocusHandle,
+            modal_focus: FocusHandle,
+            seg_focus: FocusHandle,
+            tab_focus: FocusHandle,
+            list_focus: FocusHandle,
+            btn_clicks: Rc<Cell<usize>>,
+            modal_dismisses: Rc<Cell<usize>>,
+            seg_index: Rc<Cell<usize>>,
+            tab_roving: Rc<Cell<Option<RovingDirection>>>,
+            list_roving: Rc<Cell<Option<RovingDirection>>>,
+        }
+
+        impl Render for KeyboardA11yHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let p = MotionPolicy::instant();
+                let btn_clicks = Rc::clone(&self.btn_clicks);
+                let modal_dismisses = Rc::clone(&self.modal_dismisses);
+                let seg_index = Rc::clone(&self.seg_index);
+                let tab_roving = Rc::clone(&self.tab_roving);
+                let list_roving = Rc::clone(&self.list_roving);
+
+                div()
+                    .size_full()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("kb-btn", "Run", &theme)
+                            .motion(p)
+                            .focus_handle(self.btn_focus.clone())
+                            .on_click(move |_, _| btn_clicks.set(btn_clicks.get() + 1)),
+                    )
+                    .child(
+                        SegmentedControl::new(
+                            "kb-seg",
+                            vec![
+                                SegmentedItem::new("One"),
+                                SegmentedItem::new("Two").disabled(true),
+                                SegmentedItem::new("Three"),
+                            ],
+                            self.seg_index.get(),
+                            &theme,
+                        )
+                        .motion(p)
+                        .focus_handle(self.seg_focus.clone())
+                        .on_change(move |idx, _, _| seg_index.set(idx)),
+                    )
+                    .child(
+                        TabPill::new("kb-tab", "Tab 1", true, &theme)
+                            .motion(p)
+                            .focus_handle(self.tab_focus.clone())
+                            .on_roving_key(move |dir, _, _| tab_roving.set(Some(dir))),
+                    )
+                    .child(
+                        ListRow::new("kb-row", "Host A", &theme)
+                            .motion(p)
+                            .focus_handle(self.list_focus.clone())
+                            .on_roving_key(move |dir, _, _| list_roving.set(Some(dir))),
+                    )
+                    .child(
+                        Modal::new("kb-modal", &theme)
+                            .title("Dialog")
+                            .motion(p)
+                            .focus_handle(self.modal_focus.clone())
+                            .on_dismiss(move |_, _| modal_dismisses.set(modal_dismisses.get() + 1))
+                            .child(div().child("Body")),
+                    )
+            }
+        }
+
+        let btn_clicks = Rc::new(Cell::new(0));
+        let modal_dismisses = Rc::new(Cell::new(0));
+        let seg_index = Rc::new(Cell::new(0));
+        let tab_roving = Rc::new(Cell::new(None));
+        let list_roving = Rc::new(Cell::new(None));
+
+        let win = cx.open_window(size(px(640.0), px(480.0)), {
+            let (bc, md, si, tr, lr) = (
+                Rc::clone(&btn_clicks),
+                Rc::clone(&modal_dismisses),
+                Rc::clone(&seg_index),
+                Rc::clone(&tab_roving),
+                Rc::clone(&list_roving),
+            );
+            move |_, cx| KeyboardA11yHarness {
+                btn_focus: cx.focus_handle(),
+                modal_focus: cx.focus_handle(),
+                seg_focus: cx.focus_handle(),
+                tab_focus: cx.focus_handle(),
+                list_focus: cx.focus_handle(),
+                btn_clicks: bc,
+                modal_dismisses: md,
+                seg_index: si,
+                tab_roving: tr,
+                list_roving: lr,
+            }
+        });
+        cx.run_until_parked();
+
+        let press = |cx: &mut TestAppContext, key: &str| {
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: Keystroke {
+                            modifiers: Modifiers::default(),
+                            key: key.to_string(),
+                            key_char: None,
+                        },
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+
+        let focus_and_draw =
+            |cx: &mut TestAppContext, get_handle: fn(&KeyboardA11yHarness) -> FocusHandle| {
+                let handle = win.read_with(cx, |v, _| get_handle(v)).unwrap();
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.focus(&handle, cx);
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            };
+
+        // Button: Enter and Space both activate on_click
+        focus_and_draw(cx, |v| v.btn_focus.clone());
+        press(cx, "enter");
+        press(cx, "space");
+        assert_eq!(btn_clicks.get(), 2);
+
+        // SegmentedControl: Right arrow skips disabled index 1 and lands on 2
+        focus_and_draw(cx, |v| v.seg_focus.clone());
+        press(cx, "right");
+        assert_eq!(seg_index.get(), 2);
+
+        // TabPill: Right arrow triggers horizontal roving callback
+        focus_and_draw(cx, |v| v.tab_focus.clone());
+        press(cx, "right");
+        assert_eq!(tab_roving.get(), Some(RovingDirection::Next));
+
+        // ListRow: Down arrow triggers vertical roving callback
+        focus_and_draw(cx, |v| v.list_focus.clone());
+        press(cx, "down");
+        assert_eq!(list_roving.get(), Some(RovingDirection::Next));
+
+        // Modal: Escape triggers on_dismiss
+        focus_and_draw(cx, |v| v.modal_focus.clone());
+        press(cx, "escape");
+        assert_eq!(modal_dismisses.get(), 1);
     }
 }

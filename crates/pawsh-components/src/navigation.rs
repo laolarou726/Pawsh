@@ -7,13 +7,18 @@
 //! - [`StepDots`]: morphing `6px ↔ 20px` active step indicator pills (ideal for OOBE footers)
 //! - [`BreadcrumbBar`]: clickable path segments with icon separators
 
+use crate::a11y::{
+    A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingKeyHandler,
+    RovingOrientation, apply_focus_ring, focus_ring_style, is_activation_key,
+    roving_direction_for_key,
+};
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::tokens::{ClickHandler, ComponentTheme, WhenExt, element_group_name, resolve_motion};
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
-    transparent_black,
+    AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px, relative, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
@@ -44,6 +49,9 @@ pub struct TabPill {
     motion: Option<MotionPolicy>,
     on_select: Option<ClickHandler>,
     on_close: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
+    on_roving_key: Option<RovingKeyHandler>,
 }
 
 impl TabPill {
@@ -70,6 +78,9 @@ impl TabPill {
             motion: None,
             on_select: None,
             on_close: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::Tab),
+            focus_handle: None,
+            on_roving_key: None,
         }
     }
 
@@ -143,10 +154,60 @@ impl TabPill {
         self.on_close = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn a11y_selected(mut self, selected: bool) -> Self {
+        self.a11y.selected = Some(selected);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn on_roving_key(
+        mut self,
+        handler: impl Fn(RovingDirection, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_roving_key = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl FocusableControl for TabPill {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label = Some(self.title.clone());
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::Tab);
+        }
+        if props.selected.is_none() {
+            props.selected = Some(self.active);
+        }
+        props.tab_index = Some(if self.active { 0 } else { -1 });
+        props
+    }
 }
 
 impl RenderOnce for TabPill {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let active = self.active;
@@ -161,6 +222,12 @@ impl RenderOnce for TabPill {
         let height = self.height;
         let on_select = self.on_select;
         let on_close = self.on_close;
+        let focus_handle = self.focus_handle;
+        let on_roving_key = self.on_roving_key;
+        let show_focus_ring = self.a11y.focus_ring
+            || focus_handle
+                .as_ref()
+                .is_some_and(|fh| fh.is_focused(window));
         let allow_detent = !policy.effective_reduced_motion();
         let target = if active { 1.0 } else { 0.0 };
         let enter_id = self.id.clone();
@@ -203,7 +270,38 @@ impl RenderOnce for TabPill {
                         .items_center()
                         .gap(px(6.0))
                         .cursor_pointer()
-                        .when(active, |d| d.shadow(theme.control_shadow()))
+                        .when(show_focus_ring, |d| {
+                            let mut shadows = if active {
+                                theme.control_shadow()
+                            } else {
+                                Vec::new()
+                            };
+                            shadows.extend(focus_ring_style(&theme, theme.surface).shadows);
+                            d.shadow(shadows)
+                        })
+                        .when(!show_focus_ring && active, |d| {
+                            d.shadow(theme.control_shadow())
+                        })
+                        .when_some(focus_handle, |d, fh| {
+                            let key_select = on_select.clone();
+                            let key_roving = on_roving_key;
+                            d.track_focus(&fh)
+                                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                                    if is_activation_key(&ev.keystroke) {
+                                        cx.stop_propagation();
+                                        if let Some(ref handler) = key_select {
+                                            handler(window, cx);
+                                        }
+                                    } else if let Some(dir) = roving_direction_for_key(
+                                        &ev.keystroke,
+                                        RovingOrientation::Horizontal,
+                                    ) && let Some(ref handler) = key_roving
+                                    {
+                                        cx.stop_propagation();
+                                        handler(dir, window, cx);
+                                    }
+                                })
+                        })
                         .active(move |s| {
                             if allow_detent {
                                 s.relative().top(px(0.5))
@@ -371,6 +469,9 @@ pub struct NavRailItem {
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_click: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
+    on_roving_key: Option<RovingKeyHandler>,
 }
 
 impl NavRailItem {
@@ -390,6 +491,9 @@ impl NavRailItem {
             theme: *theme,
             motion: None,
             on_click: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::ListItem),
+            focus_handle: None,
+            on_roving_key: None,
         }
     }
 
@@ -417,10 +521,60 @@ impl NavRailItem {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn a11y_selected(mut self, selected: bool) -> Self {
+        self.a11y.selected = Some(selected);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn on_roving_key(
+        mut self,
+        handler: impl Fn(RovingDirection, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_roving_key = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl FocusableControl for NavRailItem {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label = Some(self.label.clone());
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::ListItem);
+        }
+        if props.selected.is_none() {
+            props.selected = Some(self.active);
+        }
+        props.disabled = self.disabled;
+        props
+    }
 }
 
 impl RenderOnce for NavRailItem {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let active = self.active;
@@ -429,6 +583,13 @@ impl RenderOnce for NavRailItem {
         let icon = self.icon;
         let badge = self.badge;
         let on_click = self.on_click;
+        let focus_handle = self.focus_handle;
+        let on_roving_key = self.on_roving_key;
+        let show_focus_ring = !disabled
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
         let allow_detent = !disabled && !policy.effective_reduced_motion();
         let target = if active && !disabled { 1.0 } else { 0.0 };
 
@@ -484,7 +645,8 @@ impl RenderOnce for NavRailItem {
                             .text_color(fg)
                             .flex()
                             .items_center()
-                            .gap(px(8.0));
+                            .gap(px(8.0))
+                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
 
                         // Animated left active accent bar
                         if clamped > 0.02 {
@@ -536,8 +698,29 @@ impl RenderOnce for NavRailItem {
                         }
 
                         if !disabled {
+                            let key_click = on_click.clone();
+                            let key_roving = on_roving_key;
                             el = el
                                 .cursor_pointer()
+                                .when_some(focus_handle, |d, fh| {
+                                    d.track_focus(&fh).on_key_down(
+                                        move |ev: &KeyDownEvent, window, cx| {
+                                            if is_activation_key(&ev.keystroke) {
+                                                cx.stop_propagation();
+                                                if let Some(ref handler) = key_click {
+                                                    handler(window, cx);
+                                                }
+                                            } else if let Some(dir) = roving_direction_for_key(
+                                                &ev.keystroke,
+                                                RovingOrientation::Vertical,
+                                            ) && let Some(ref handler) = key_roving
+                                            {
+                                                cx.stop_propagation();
+                                                handler(dir, window, cx);
+                                            }
+                                        },
+                                    )
+                                })
                                 .active(move |s| {
                                     if allow_detent {
                                         s.relative().top(px(0.5))

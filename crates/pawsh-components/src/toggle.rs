@@ -5,11 +5,15 @@
 //! degrade to lightweight eased interpolation or instant zero-frame snaps on `LowEnd`/`Off`,
 //! and require zero parent animation fields.
 
+use crate::a11y::{
+    A11yProps, ComponentA11yRole, FocusableControl, apply_focus_ring, is_activation_key,
+};
 use crate::icon::{Icon, IconSource};
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
 use gpui::{
-    App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgba, transparent_black,
+    App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    rgba, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_f32, lerp_hsla,
@@ -29,6 +33,8 @@ pub struct Switch {
     interactive: bool,
     motion: Option<MotionPolicy>,
     on_toggle: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl Switch {
@@ -43,6 +49,8 @@ impl Switch {
             interactive: true,
             motion: None,
             on_toggle: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::Switch),
+            focus_handle: None,
         }
     }
 
@@ -71,15 +79,53 @@ impl Switch {
         self.on_toggle = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for Switch {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::Switch);
+        }
+        props.checked = Some(self.checked);
+        props.disabled = self.disabled || !self.interactive;
+        props
+    }
 }
 
 impl RenderOnce for Switch {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let disabled = self.disabled;
         let interactive = self.interactive && !disabled;
         let on_toggle = self.on_toggle;
+        let focus_handle = self.focus_handle;
+        let show_focus_ring = interactive
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
         let allow_stretch = policy.allows_springs();
 
         // Track & knob dimensions aligned to ControlSize.
@@ -147,10 +193,25 @@ impl RenderOnce for Switch {
                             .bg(cur_bg)
                             .border_1()
                             .border_color(track_border)
+                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                             .when(interactive, |d| {
-                                d.cursor_pointer().when_some(on_toggle, |el, handler| {
-                                    el.on_click(move |_, window, cx| handler(window, cx))
-                                })
+                                let key_toggle = on_toggle.clone();
+                                d.cursor_pointer()
+                                    .when_some(focus_handle, |el, fh| {
+                                        el.track_focus(&fh).on_key_down(
+                                            move |ev: &KeyDownEvent, window, cx| {
+                                                if is_activation_key(&ev.keystroke) {
+                                                    cx.stop_propagation();
+                                                    if let Some(ref handler) = key_toggle {
+                                                        handler(window, cx);
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    })
+                                    .when_some(on_toggle, |el, handler| {
+                                        el.on_click(move |_, window, cx| handler(window, cx))
+                                    })
                             })
                             .child(
                                 div()
@@ -185,6 +246,8 @@ pub struct ToggleRow {
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_toggle: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl ToggleRow {
@@ -206,6 +269,8 @@ impl ToggleRow {
             theme: *theme,
             motion: None,
             on_toggle: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::Switch),
+            focus_handle: None,
         }
     }
 
@@ -241,11 +306,56 @@ impl ToggleRow {
         self.on_toggle = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for ToggleRow {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label = Some(self.title.clone());
+        }
+        if props.description.is_none() {
+            props.description.clone_from(&self.subtitle);
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::Switch);
+        }
+        props.checked = Some(self.checked);
+        props.disabled = self.disabled;
+        props
+    }
 }
 
 impl RenderOnce for ToggleRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
+        let focus_handle = self.focus_handle;
+        let show_focus_ring = !self.disabled
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
         let hover_bg = self.theme.control_hover;
         let active_bg = self.theme.control_active;
         let title_color = if self.disabled {
@@ -331,12 +441,25 @@ impl RenderOnce for ToggleRow {
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
+                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                 .child(text_col)
                 .child(switch);
 
             if !disabled {
+                let key_toggle = on_toggle.clone();
                 row = row
                     .cursor_pointer()
+                    .when_some(focus_handle, |d, fh| {
+                        d.track_focus(&fh)
+                            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                                if is_activation_key(&ev.keystroke) {
+                                    cx.stop_propagation();
+                                    if let Some(ref handler) = key_toggle {
+                                        handler(window, cx);
+                                    }
+                                }
+                            })
+                    })
                     .active(move |s| s.bg(active_bg))
                     .when_some(on_toggle, |d, handler| {
                         d.on_click(move |_, window, cx| handler(window, cx))
@@ -359,6 +482,8 @@ pub struct Checkbox {
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_toggle: Option<ClickHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl Checkbox {
@@ -378,6 +503,8 @@ impl Checkbox {
             theme: *theme,
             motion: None,
             on_toggle: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::Checkbox),
+            focus_handle: None,
         }
     }
 
@@ -400,16 +527,57 @@ impl Checkbox {
         self.on_toggle = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for Checkbox {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label.clone_from(&self.label);
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::Checkbox);
+        }
+        props.checked = Some(self.checked);
+        props.disabled = self.disabled;
+        props
+    }
 }
 
 impl RenderOnce for Checkbox {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let disabled = self.disabled;
         let check_icon = self.check_icon;
         let label = self.label;
         let on_toggle = self.on_toggle;
+        let focus_handle = self.focus_handle;
+        let show_focus_ring = !disabled
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
         let allow_detent = !disabled && !policy.effective_reduced_motion();
 
         let off_bg = transparent_black();
@@ -477,6 +645,8 @@ impl RenderOnce for Checkbox {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
+                        .rounded(px(theme.radius_xs))
+                        .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                         .child(box_el)
                         .when_some(label, |d, text| {
                             d.child(
@@ -490,8 +660,21 @@ impl RenderOnce for Checkbox {
                         });
 
                     if !disabled {
+                        let key_toggle = on_toggle.clone();
                         row = row
                             .cursor_pointer()
+                            .when_some(focus_handle, |d, fh| {
+                                d.track_focus(&fh).on_key_down(
+                                    move |ev: &KeyDownEvent, window, cx| {
+                                        if is_activation_key(&ev.keystroke) {
+                                            cx.stop_propagation();
+                                            if let Some(ref handler) = key_toggle {
+                                                handler(window, cx);
+                                            }
+                                        }
+                                    },
+                                )
+                            })
                             .active(move |s| {
                                 if allow_detent {
                                     s.relative().top(px(0.5))

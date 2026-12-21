@@ -5,6 +5,7 @@
 //! active-only UI plugin extension registry.
 //! Has zero compile-time coupling to `pawsh-ssh` or any plugin crate.
 
+pub mod a11y;
 pub mod assets;
 pub mod extension;
 pub mod icons;
@@ -17,6 +18,15 @@ pub mod window_chrome;
 
 pub use pawsh_components as components;
 
+pub use a11y::{
+    A11Y_BUNDLE_EN, A11Y_BUNDLE_ZH_CN, A11Y_BUNDLES, A11yAnnouncement, A11yBounds, A11yController,
+    A11yIdGenerator, A11yLivePoliteness, A11yNode, A11yNodeId, A11yRole, A11yState, A11yTree,
+    A11yTreeError, A11yTreeUpdate, AnnouncementQueueConfig, FocusDirection, FocusEntry,
+    FocusKeyEvent, FocusMoveOutcome, FocusScopeId, FocusTrapManager, NativeWindowHandle,
+    NoopA11yBridge, PlatformA11yBackend, PlatformA11yBridge, PlatformA11yEvent, RovingKey,
+    TerminalA11yAdapter, TerminalA11yModeState, TerminalCursorA11ySummary, TerminalTextIndex,
+    TestA11yBridge, a11y_format, a11y_text, create_platform_bridge,
+};
 pub use assets::PawshAssets;
 pub use extension::{
     ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, HostActionSink,
@@ -34,11 +44,14 @@ pub use motion::{
     TransitionPreset,
 };
 pub use pawsh_components::{
-    AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, CardRow, ComponentTheme, ControlSize,
-    Elevation, IconSource, TextEditOutcome, TextEditState, TextSelectionHandler, Tone,
-    WindowBackdropBlurMap, acrylic_noise_image, build_blurred_backdrop_image,
+    A11yProps, AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, CardRow, ComponentA11yRole,
+    ComponentTheme, ControlSize, Elevation, FocusRingStyle, FocusableControl, IconSource,
+    MIN_FOCUS_RING_CONTRAST, RovingDirection, RovingKeyHandler, RovingOrientation, TextEditOutcome,
+    TextEditState, TextSelectionHandler, Tone, WindowBackdropBlurMap, acrylic_noise_image,
+    apply_focus_ring, apply_focus_ring_on_surface, build_blurred_backdrop_image,
     build_blurred_backdrop_image_padded, build_vibrant_backdrop_image_padded, contrast_fg_for,
-    hsla_relative_luminance,
+    focus_ring_style, hsla_contrast_ratio, hsla_relative_luminance, is_activation_key,
+    is_escape_key, resolve_focus_ring_color, roving_direction_for_key, step_roving_index,
 };
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, detect_system_accent, parse_gnome_accent_name,

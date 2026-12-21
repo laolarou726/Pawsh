@@ -11,6 +11,7 @@
 //!   Shift+click extend, double-click word select, triple-click select-all, window-tracked
 //!   drag-select with horizontal auto-scroll, and selection highlight painting.
 
+use crate::a11y::{A11yProps, ComponentA11yRole, FocusableControl, focus_ring_style};
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{IconSource, render_svg_icon};
 use crate::tokens::{
@@ -18,10 +19,11 @@ use crate::tokens::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, ContentMask, Corners, CursorStyle, DispatchPhase,
-    Element, ElementId, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    InteractiveElement, IntoElement, Keystroke, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, ShapedLine, SharedString,
-    Style, Styled, Task, TextAlign, TextRun, Window, div, fill, point, px, relative, size,
+    Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, InteractiveElement, IntoElement, Keystroke, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, ShapedLine,
+    SharedString, Style, Styled, Task, TextAlign, TextRun, Window, div, fill, point, px, relative,
+    size,
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset,
@@ -1367,6 +1369,8 @@ pub struct TextInput {
     on_focus: Option<ClickHandler>,
     on_clear: Option<ClickHandler>,
     on_selection_change: Option<TextSelectionHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl TextInput {
@@ -1396,6 +1400,8 @@ impl TextInput {
             on_focus: None,
             on_clear: None,
             on_selection_change: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::TextField),
+            focus_handle: None,
         }
     }
 
@@ -1508,13 +1514,63 @@ impl TextInput {
         self.on_selection_change = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.a11y.description = Some(description.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for TextInput {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label.clone_from(&self.placeholder);
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::TextField);
+        }
+        props.disabled = self.disabled;
+        props.focus_ring = props.focus_ring || self.focused;
+        props
+    }
 }
 
 impl RenderOnce for TextInput {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
-        let focused = self.focused && !self.disabled;
+        let focus_handle = self.focus_handle;
+        let focused = !self.disabled
+            && (self.focused
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
+        let show_high_contrast_ring = !self.disabled
+            && (self.a11y.focus_ring
+                || focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
         let disabled = self.disabled;
         let invalid = self.invalid;
         let monospace = self.monospace;
@@ -1633,9 +1689,16 @@ impl RenderOnce for TextInput {
                             .flex()
                             .items_center()
                             .gap(px(7.0))
-                            .when(policy.allows_animated_shadows() && clamped > 0.01, |d| {
-                                d.shadow(theme.focus_halo_shadow_color(halo_color, clamped))
+                            .when(show_high_contrast_ring, |d| {
+                                d.shadow(focus_ring_style(&theme, theme.surface).shadows)
                             })
+                            .when(
+                                !show_high_contrast_ring
+                                    && policy.allows_animated_shadows()
+                                    && clamped > 0.01,
+                                |d| d.shadow(theme.focus_halo_shadow_color(halo_color, clamped)),
+                            )
+                            .when_some(focus_handle, |d, fh| d.track_focus(&fh))
                             .when_some(leading_icon, |d, ic| {
                                 d.child(render_svg_icon(ic, icon_px, icon_color))
                             })
@@ -1723,6 +1786,8 @@ pub struct SearchInput {
     on_focus: Option<ClickHandler>,
     on_clear: Option<ClickHandler>,
     on_selection_change: Option<TextSelectionHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl SearchInput {
@@ -1749,6 +1814,8 @@ impl SearchInput {
             on_focus: None,
             on_clear: None,
             on_selection_change: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::SearchField),
+            focus_handle: None,
         }
     }
 
@@ -1821,6 +1888,41 @@ impl SearchInput {
         self.on_selection_change = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for SearchInput {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label.clone_from(&self.placeholder);
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::SearchField);
+        }
+        props.disabled = self.disabled;
+        props.focus_ring = props.focus_ring || self.focused;
+        props
+    }
 }
 
 impl RenderOnce for SearchInput {
@@ -1829,7 +1931,17 @@ impl RenderOnce for SearchInput {
             .leading_icon(self.search_icon)
             .focused(self.focused)
             .disabled(self.disabled)
-            .size(self.size);
+            .size(self.size)
+            .focus_ring(self.a11y.focus_ring);
+        if let Some(label) = self.a11y.label {
+            input = input.a11y_label(label);
+        }
+        if let Some(role) = self.a11y.role {
+            input = input.a11y_role(role);
+        }
+        if let Some(fh) = self.focus_handle {
+            input = input.focus_handle(fh);
+        }
 
         if let Some((anchor, cursor)) = self.selection {
             input = input.selection(anchor, cursor);
@@ -1896,6 +2008,8 @@ pub struct SecretInput {
     on_focus: Option<ClickHandler>,
     on_toggle_reveal: Option<ClickHandler>,
     on_selection_change: Option<TextSelectionHandler>,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl SecretInput {
@@ -1926,6 +2040,8 @@ impl SecretInput {
             on_focus: None,
             on_toggle_reveal: None,
             on_selection_change: None,
+            a11y: A11yProps::new().role(ComponentA11yRole::PasswordField),
+            focus_handle: None,
         }
     }
 
@@ -2002,6 +2118,41 @@ impl SecretInput {
         self.on_selection_change = Some(Rc::new(handler));
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn a11y_role(mut self, role: ComponentA11yRole) -> Self {
+        self.a11y.role = Some(role);
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for SecretInput {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        if props.label.is_none() {
+            props.label.clone_from(&self.placeholder);
+        }
+        if props.role.is_none() {
+            props.role = Some(ComponentA11yRole::PasswordField);
+        }
+        props.disabled = self.disabled;
+        props.focus_ring = props.focus_ring || self.focused;
+        props
+    }
 }
 
 impl RenderOnce for SecretInput {
@@ -2052,7 +2203,17 @@ impl RenderOnce for SecretInput {
             .disabled(self.disabled)
             .invalid(self.invalid)
             .size(self.size)
+            .focus_ring(self.a11y.focus_ring)
             .trailing(reveal_btn);
+        if let Some(label) = self.a11y.label {
+            input = input.a11y_label(label);
+        }
+        if let Some(role) = self.a11y.role {
+            input = input.a11y_role(role);
+        }
+        if let Some(fh) = self.focus_handle {
+            input = input.focus_handle(fh);
+        }
 
         if let Some((anchor, cursor)) = mapped_selection {
             input = input.selection(anchor, cursor);
