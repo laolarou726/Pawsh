@@ -82,6 +82,7 @@ impl HistoryStore {
             || trimmed.len() > MAX_COMMAND_LEN
             || trimmed.starts_with('#')
             || trimmed.chars().any(|c| c.is_control() && c != '\t')
+            || is_junk_or_sensitive_command(trimmed)
         {
             return;
         }
@@ -182,6 +183,55 @@ impl HistoryStore {
             self.index.insert(entry.command.clone(), idx);
         }
     }
+}
+
+fn is_junk_or_sensitive_command(trimmed: &str) -> bool {
+    const JUNK_SUBSTRINGS: &[&str] = &[
+        "[y/n]",
+        "(y/n)",
+        "(yes/no)",
+        "[yes/no]",
+        "password:",
+        "password for ",
+        "passphrase",
+        "authorization: bearer ",
+    ];
+    const SECRET_KEYS: &[&str] = &[
+        "password=",
+        "passwd=",
+        "api_key=",
+        "secret=",
+        "access_token=",
+        "auth_token=",
+        "private_key=",
+    ];
+
+    if matches!(trimmed, "y" | "Y" | "n" | "N" | "q" | "Q") || trimmed.ends_with("^C") {
+        return true;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if JUNK_SUBSTRINGS.iter().any(|pat| lower.contains(pat)) {
+        return true;
+    }
+
+    for key in SECRET_KEYS {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(key) {
+            let pos = search_from + rel;
+            let after = &trimmed[pos + key.len()..];
+            let val = after
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(['\'', '"']);
+            if !val.is_empty() && !val.starts_with('$') {
+                return true;
+            }
+            search_from = pos + key.len();
+        }
+    }
+    false
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -488,5 +538,31 @@ mod tests {
             store.record(&format!("cmd-{i}"));
         }
         assert!(store.len() <= 64);
+    }
+
+    #[test]
+    fn history_store_rejects_junk_interactive_and_sensitive_commands() {
+        let mut store = HistoryStore::new(64);
+        for rejected in [
+            "y",
+            "n",
+            "q",
+            "Do you want to continue? [Y/n]",
+            "Proceed (yes/no)?",
+            "[sudo] password for ubuntu:",
+            "Enter passphrase for key:",
+            "ls /nix/store/abc-cli^C",
+            "API_KEY=sk-123456 curl https://example.com",
+            "DB_PASSWORD=\"hunter2\" psql",
+            "curl -H 'Authorization: Bearer tok_secret' https://example.com",
+        ] {
+            store.record(rejected);
+        }
+        assert!(store.is_empty(), "recorded: {:?}", store.entries());
+
+        store.record("git status");
+        store.record("cargo test");
+        store.record("API_KEY=$MY_KEY curl https://example.com");
+        assert_eq!(store.len(), 3);
     }
 }

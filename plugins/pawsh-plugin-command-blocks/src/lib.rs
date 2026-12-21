@@ -16,7 +16,8 @@ pub use shell_config::{
 };
 pub use state::{
     AutoConfigFeedback, AutoConfigFeedbackKind, CommandBlocksConfig, CommandBlocksMessage,
-    CommandBlocksState, ShellKind, format_duration_ms, format_utc_hms,
+    CommandBlocksState, ShellKind, current_unix_ms, format_duration_ms, format_exit_code,
+    format_hms_in_tz, format_local_hms, format_running_duration_ms, format_utc_hms,
 };
 
 use gpui::{AnyElement, App, Window};
@@ -472,13 +473,72 @@ mod tests {
         assert_eq!(format_duration_ms(0), "0ms");
         assert_eq!(format_duration_ms(12), "12ms");
         assert_eq!(format_duration_ms(2_420), "2.4s");
+        assert_eq!(format_duration_ms(9_960), "10s");
         assert_eq!(format_duration_ms(14_900), "15s");
+        assert_eq!(format_duration_ms(59_600), "1m 00s");
         assert_eq!(format_duration_ms(65_000), "1m 05s");
         assert_eq!(format_duration_ms(3_720_000), "1h 02m");
 
-        // 2024-01-01T13:05:09Z -> 13:05:09
+        // Live running elapsed duration stays on whole-second granularity across all scales.
+        assert_eq!(format_running_duration_ms(0), "0s");
+        assert_eq!(format_running_duration_ms(999), "0s");
+        assert_eq!(format_running_duration_ms(1_000), "1s");
+        assert_eq!(format_running_duration_ms(59_999), "59s");
+        assert_eq!(format_running_duration_ms(60_000), "1m 00s");
+        assert_eq!(format_running_duration_ms(124_500), "2m 04s");
+        assert_eq!(format_running_duration_ms(3_600_000), "1h 00m 00s");
+        assert_eq!(format_running_duration_ms(3_725_000), "1h 02m 05s");
+
+        // 1970-01-01T13:05:09Z -> 13:05:09 UTC
         let unix_ms = (13 * 3600 + 5 * 60 + 9) * 1_000;
         assert_eq!(format_utc_hms(unix_ms), "13:05:09");
+
+        // Timezone conversion (including UTC+8 and midnight wrap-around in both directions).
+        let tz_utc_plus_8 = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
+        let tz_utc_minus_5 = jiff::tz::TimeZone::fixed(jiff::tz::offset(-5));
+        // 15:03:55 UTC -> 23:03:55 in UTC+8, 10:03:55 in UTC-5.
+        let sample_ms = (15 * 3600 + 3 * 60 + 55) * 1_000;
+        assert_eq!(format_hms_in_tz(sample_ms, &tz_utc_plus_8), "23:03:55");
+        assert_eq!(format_hms_in_tz(sample_ms, &tz_utc_minus_5), "10:03:55");
+        // Wrap forward past midnight: 22:30:10 UTC -> 06:30:10 UTC+8.
+        let late_utc_ms = (22 * 3600 + 30 * 60 + 10) * 1_000;
+        assert_eq!(format_hms_in_tz(late_utc_ms, &tz_utc_plus_8), "06:30:10");
+        // Wrap backward past midnight: 01:15:20 UTC -> 20:15:20 UTC-5.
+        let early_utc_ms = (86_400 + 3600 + 15 * 60 + 20) * 1_000;
+        assert_eq!(format_hms_in_tz(early_utc_ms, &tz_utc_minus_5), "20:15:20");
+
+        // Host local formatter agrees with system timezone and out-of-range falls back safely.
+        let now_ms = current_unix_ms();
+        let expected_local = format_hms_in_tz(now_ms, &jiff::tz::TimeZone::system());
+        assert_eq!(format_local_hms(now_ms), expected_local);
+        assert_eq!(format_local_hms(u64::MAX), format_utc_hms(u64::MAX));
+
+        // Exit code formatting keeps POSIX/small codes decimal and Windows HRESULT/NTSTATUS hex.
+        assert_eq!(format_exit_code(0), "0");
+        assert_eq!(format_exit_code(1), "1");
+        assert_eq!(format_exit_code(127), "127");
+        assert_eq!(format_exit_code(3010), "3010");
+        assert_eq!(format_exit_code(-1), "-1");
+        assert_eq!(format_exit_code(-15), "-15");
+        assert_eq!(format_exit_code(-65_535), "-65535");
+        assert_eq!(format_exit_code(-65_536), "0xFFFF0000");
+        assert_eq!(format_exit_code(-1_978_335_188), "0x8A15002C");
+        assert_eq!(format_exit_code(-1_073_741_510), "0xC000013A");
+        assert_eq!(format_exit_code(-1_073_741_819), "0xC0000005");
+
+        // Running ticker aligns 15ms past the next second boundary without drift.
+        assert_eq!(
+            overlay::next_elapsed_tick_delay(0),
+            std::time::Duration::from_millis(1_015)
+        );
+        assert_eq!(
+            overlay::next_elapsed_tick_delay(1_015),
+            std::time::Duration::from_millis(1_000)
+        );
+        assert_eq!(
+            overlay::next_elapsed_tick_delay(2_990),
+            std::time::Duration::from_millis(25)
+        );
     }
 
     #[test]

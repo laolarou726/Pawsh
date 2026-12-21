@@ -28,6 +28,7 @@ use pawsh_plugin_api::{
     PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
     SettingsTabDescriptor,
 };
+use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
@@ -71,6 +72,26 @@ pub enum EditField {
     BgHex,
 }
 
+impl EditField {
+    fn next(self) -> Self {
+        match self {
+            Self::Name => Self::Pattern,
+            Self::Pattern => Self::FgHex,
+            Self::FgHex => Self::BgHex,
+            Self::BgHex => Self::Name,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Name => Self::BgHex,
+            Self::Pattern => Self::Name,
+            Self::FgHex => Self::Pattern,
+            Self::BgHex => Self::FgHex,
+        }
+    }
+}
+
 /// Ephemeral UI state owned by [`HighlighterUiPlugin`].
 #[derive(Clone, Debug, Default)]
 pub struct HighlighterUiState {
@@ -78,12 +99,52 @@ pub struct HighlighterUiState {
     pub focused_field: Option<EditField>,
     pub fg_hex_input: String,
     pub bg_hex_input: String,
+    pub name_edit: TextEditState,
+    pub pattern_edit: TextEditState,
+    pub fg_hex_edit: TextEditState,
+    pub bg_hex_edit: TextEditState,
 }
 
 impl HighlighterUiState {
-    fn sync_hex_from_rule(&mut self, rule: Option<&HighlightRule>) {
+    fn sync_from_rule(&mut self, rule: Option<&HighlightRule>) {
+        self.name_edit = TextEditState::new(rule.map_or_default(|r| r.name.clone()));
+        self.pattern_edit = TextEditState::new(rule.map_or_default(|r| r.pattern.clone()));
         self.fg_hex_input = rule.and_then(|r| r.fg).map_or_default(RgbColor::to_hex);
         self.bg_hex_input = rule.and_then(|r| r.bg).map_or_default(RgbColor::to_hex);
+        self.fg_hex_edit = TextEditState::new(self.fg_hex_input.clone());
+        self.bg_hex_edit = TextEditState::new(self.bg_hex_input.clone());
+    }
+
+    pub fn edit_for(&self, field: EditField) -> &TextEditState {
+        match field {
+            EditField::Name => &self.name_edit,
+            EditField::Pattern => &self.pattern_edit,
+            EditField::FgHex => &self.fg_hex_edit,
+            EditField::BgHex => &self.bg_hex_edit,
+        }
+    }
+
+    pub fn edit_for_mut(&mut self, field: EditField) -> &mut TextEditState {
+        match field {
+            EditField::Name => &mut self.name_edit,
+            EditField::Pattern => &mut self.pattern_edit,
+            EditField::FgHex => &mut self.fg_hex_edit,
+            EditField::BgHex => &mut self.bg_hex_edit,
+        }
+    }
+}
+
+fn is_hex_input_char(ch: char) -> bool {
+    ch == '#' || ch.is_ascii_hexdigit()
+}
+
+fn clamp_hex_edit(edit: &mut TextEditState) {
+    if edit.len() > 7 {
+        let cursor = edit.cursor().min(7);
+        let anchor = edit.selection_anchor().map(|a| a.min(7));
+        let truncated = edit.text()[..7].to_string();
+        edit.set_text(truncated);
+        edit.set_selection(anchor, cursor);
     }
 }
 
@@ -97,17 +158,38 @@ pub enum HighlighterMessage {
     DeleteRule(String),
     SelectRule(Option<String>),
     FocusField(Option<EditField>),
+    SetFieldSelection {
+        field: EditField,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearField(EditField),
     ToggleRuleEnabled(String),
-    SetRuleKind { id: String, kind: RuleKind },
+    SetRuleKind {
+        id: String,
+        kind: RuleKind,
+    },
     ToggleRuleCaseInsensitive(String),
     ToggleRuleWholeWord(String),
     ToggleRuleBold(String),
     ToggleRuleItalic(String),
     ToggleRuleUnderline(String),
-    SetRuleFg { id: String, color: Option<RgbColor> },
-    SetRuleBg { id: String, color: Option<RgbColor> },
-    SetRulePriority { id: String, priority: u16 },
-    AdjustRulePriority { id: String, delta: i32 },
+    SetRuleFg {
+        id: String,
+        color: Option<RgbColor>,
+    },
+    SetRuleBg {
+        id: String,
+        color: Option<RgbColor>,
+    },
+    SetRulePriority {
+        id: String,
+        priority: u16,
+    },
+    AdjustRulePriority {
+        id: String,
+        delta: i32,
+    },
 }
 
 /// Creates a paired `(Box<dyn PawshPlugin>, Box<dyn UiPlugin>)` for `pawsh.highlighter`
@@ -234,12 +316,36 @@ impl HighlighterUiPlugin {
                     .selected_rule_id
                     .as_deref()
                     .and_then(|sid| guard.config.rules.iter().find(|r| r.id == sid));
-                self.ui.sync_hex_from_rule(selected);
+                self.ui.sync_from_rule(selected);
                 vec![HostAction::NotifyPluginUi]
             }
             HighlighterMessage::FocusField(field) => {
                 self.ui.focused_field = field;
+                if let (Some(rule_id), Some(f)) = (self.ui.selected_rule_id.clone(), field) {
+                    self.sync_field_from_rule(&rule_id, f);
+                }
                 vec![HostAction::NotifyPluginUi]
+            }
+            HighlighterMessage::SetFieldSelection {
+                field,
+                anchor,
+                cursor,
+            } => {
+                self.ui.focused_field = Some(field);
+                if let Some(rule_id) = self.ui.selected_rule_id.clone() {
+                    self.sync_field_from_rule(&rule_id, field);
+                }
+                self.ui.edit_for_mut(field).set_selection(anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
+            HighlighterMessage::ClearField(field) => {
+                self.ui.focused_field = Some(field);
+                self.ui.edit_for_mut(field).clear();
+                if let Some(rule_id) = self.ui.selected_rule_id.clone() {
+                    self.commit_edit_field(&rule_id, field)
+                } else {
+                    vec![HostAction::NotifyPluginUi]
+                }
             }
             HighlighterMessage::SetMasterEnabled(enabled) => {
                 let mut guard = self.shared.write();
@@ -262,6 +368,7 @@ impl HighlighterUiPlugin {
                 drop(guard);
                 self.ui.selected_rule_id = None;
                 self.ui.focused_field = None;
+                self.ui.sync_from_rule(None);
                 self.persist_and_refresh(&cfg)
             }
             HighlighterMessage::AddRule => {
@@ -273,7 +380,7 @@ impl HighlighterUiPlugin {
                     pattern: "TODO".to_string(),
                     ..HighlightRule::default()
                 };
-                self.ui.sync_hex_from_rule(Some(&rule));
+                self.ui.sync_from_rule(Some(&rule));
                 self.ui.selected_rule_id = Some(new_id);
                 self.ui.focused_field = Some(EditField::Pattern);
                 let mut guard = self.shared.write();
@@ -290,6 +397,7 @@ impl HighlighterUiPlugin {
                 if self.ui.selected_rule_id.as_deref() == Some(id.as_str()) {
                     self.ui.selected_rule_id = None;
                     self.ui.focused_field = None;
+                    self.ui.sync_from_rule(None);
                 }
                 self.persist_and_refresh(&cfg)
             }
@@ -313,11 +421,15 @@ impl HighlighterUiPlugin {
                 self.mutate_rule(&id, |r| r.underline = !r.underline)
             }
             HighlighterMessage::SetRuleFg { id, color } => {
-                self.ui.fg_hex_input = color.map_or_default(RgbColor::to_hex);
+                let hex = color.map_or_default(RgbColor::to_hex);
+                self.ui.fg_hex_input.clone_from(&hex);
+                self.ui.fg_hex_edit = TextEditState::new(hex);
                 self.mutate_rule(&id, |r| r.fg = color)
             }
             HighlighterMessage::SetRuleBg { id, color } => {
-                self.ui.bg_hex_input = color.map_or_default(RgbColor::to_hex);
+                let hex = color.map_or_default(RgbColor::to_hex);
+                self.ui.bg_hex_input.clone_from(&hex);
+                self.ui.bg_hex_edit = TextEditState::new(hex);
                 self.mutate_rule(&id, |r| r.bg = color)
             }
             HighlighterMessage::SetRulePriority { id, priority } => {
@@ -341,48 +453,63 @@ impl HighlighterUiPlugin {
         self.persist_and_refresh(&cfg)
     }
 
-    fn apply_text_edit(
-        &mut self,
-        field: EditField,
-        insert: Option<&str>,
-        backspace: bool,
-    ) -> Vec<HostAction> {
-        let Some(rule_id) = self.ui.selected_rule_id.clone() else {
-            return Vec::new();
-        };
+    fn sync_field_from_rule(&mut self, rule_id: &str, field: EditField) {
         match field {
-            EditField::Name => self.mutate_rule(&rule_id, |r| {
-                if backspace {
-                    r.name.pop();
-                } else if let Some(text) = insert {
-                    r.name.push_str(text);
+            EditField::Name => {
+                let current = self
+                    .shared
+                    .read()
+                    .config
+                    .rules
+                    .iter()
+                    .find(|r| r.id == rule_id)
+                    .map(|r| r.name.clone());
+                if let Some(name) = current {
+                    self.ui.name_edit.sync_text(&name);
                 }
-            }),
-            EditField::Pattern => self.mutate_rule(&rule_id, |r| {
-                if backspace {
-                    r.pattern.pop();
-                } else if let Some(text) = insert {
-                    r.pattern.push_str(text);
+            }
+            EditField::Pattern => {
+                let current = self
+                    .shared
+                    .read()
+                    .config
+                    .rules
+                    .iter()
+                    .find(|r| r.id == rule_id)
+                    .map(|r| r.pattern.clone());
+                if let Some(pattern) = current {
+                    self.ui.pattern_edit.sync_text(&pattern);
                 }
-            }),
+            }
+            EditField::FgHex => {
+                self.ui.fg_hex_edit.sync_text(&self.ui.fg_hex_input);
+            }
+            EditField::BgHex => {
+                self.ui.bg_hex_edit.sync_text(&self.ui.bg_hex_input);
+            }
+        }
+    }
+
+    fn commit_edit_field(&mut self, rule_id: &str, field: EditField) -> Vec<HostAction> {
+        match field {
+            EditField::Name => {
+                let text = self.ui.name_edit.text().to_string();
+                self.mutate_rule(rule_id, |r| r.name = text)
+            }
+            EditField::Pattern => {
+                let text = self.ui.pattern_edit.text().to_string();
+                self.mutate_rule(rule_id, |r| r.pattern = text)
+            }
             EditField::FgHex | EditField::BgHex => {
-                let buf = if field == EditField::FgHex {
-                    &mut self.ui.fg_hex_input
+                clamp_hex_edit(self.ui.edit_for_mut(field));
+                let raw = self.ui.edit_for(field).text().to_string();
+                if field == EditField::FgHex {
+                    self.ui.fg_hex_input.clone_from(&raw);
                 } else {
-                    &mut self.ui.bg_hex_input
-                };
-                if backspace {
-                    buf.pop();
-                } else if let Some(text) = insert {
-                    for ch in text.chars() {
-                        if (ch == '#' || ch.is_ascii_hexdigit()) && buf.len() < 7 {
-                            buf.push(ch);
-                        }
-                    }
+                    self.ui.bg_hex_input.clone_from(&raw);
                 }
-                let raw = buf.clone();
                 if raw.trim().is_empty() {
-                    return self.mutate_rule(&rule_id, |r| {
+                    return self.mutate_rule(rule_id, |r| {
                         if field == EditField::FgHex {
                             r.fg = None;
                         } else {
@@ -391,7 +518,7 @@ impl HighlighterUiPlugin {
                     });
                 }
                 if let Ok(parsed) = RgbColor::from_hex(&raw) {
-                    return self.mutate_rule(&rule_id, |r| {
+                    return self.mutate_rule(rule_id, |r| {
                         if field == EditField::FgHex {
                             r.fg = Some(parsed);
                         } else {
@@ -402,6 +529,61 @@ impl HighlighterUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
         }
+    }
+
+    fn insert_text_into_field(&mut self, field: EditField, text: &str) -> Option<Vec<HostAction>> {
+        let rule_id = self.ui.selected_rule_id.clone()?;
+        self.sync_field_from_rule(&rule_id, field);
+        let changed = match field {
+            EditField::Name | EditField::Pattern => {
+                self.ui.edit_for_mut(field).insert_single_line(text)
+            }
+            EditField::FgHex | EditField::BgHex => {
+                let edit = self.ui.edit_for_mut(field);
+                let inserted = edit.insert_filtered(text, is_hex_input_char);
+                clamp_hex_edit(edit);
+                inserted
+            }
+        };
+        if !changed {
+            return None;
+        }
+        Some(self.commit_edit_field(&rule_id, field))
+    }
+
+    #[cfg(test)]
+    fn apply_text_edit(
+        &mut self,
+        field: EditField,
+        insert: Option<&str>,
+        backspace: bool,
+    ) -> Vec<HostAction> {
+        let Some(rule_id) = self.ui.selected_rule_id.clone() else {
+            return Vec::new();
+        };
+        self.sync_field_from_rule(&rule_id, field);
+        let edit = self.ui.edit_for_mut(field);
+        if backspace {
+            edit.backspace();
+        } else if let Some(text) = insert {
+            match field {
+                EditField::Name | EditField::Pattern => {
+                    edit.insert_single_line(text);
+                }
+                EditField::FgHex | EditField::BgHex => {
+                    edit.insert_filtered(text, is_hex_input_char);
+                    clamp_hex_edit(edit);
+                }
+            }
+        }
+        self.commit_edit_field(&rule_id, field)
+    }
+
+    fn tab_is_interactive(view: &WorkspaceRenderView<'_>) -> bool {
+        view.settings_open
+            && view.active_settings_tab == Some(TAB_HIGHLIGHTER)
+            && view.active_overlay.is_none()
+            && view.active_popover.is_none()
     }
 }
 
@@ -517,7 +699,7 @@ impl UiPlugin for HighlighterUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         if !view.settings_open || view.active_settings_tab != Some(TAB_HIGHLIGHTER) {
             self.ui.focused_field = None;
@@ -527,27 +709,70 @@ impl UiPlugin for HighlighterUiPlugin {
             return None;
         }
         let field = self.ui.focused_field?;
-        if keystroke.modifiers.control
-            || keystroke.modifiers.platform
-            || keystroke.modifiers.function
-        {
+        let rule_id = self.ui.selected_rule_id.clone()?;
+        self.sync_field_from_rule(&rule_id, field);
+
+        let has_cmd = keystroke.modifiers.control || keystroke.modifiers.platform;
+        if !has_cmd && !keystroke.modifiers.alt && !keystroke.modifiers.function {
+            match keystroke.key.as_str() {
+                "escape" | "enter" => {
+                    self.ui.focused_field = None;
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                "tab" => {
+                    let next = if keystroke.modifiers.shift {
+                        field.prev()
+                    } else {
+                        field.next()
+                    };
+                    self.ui.focused_field = Some(next);
+                    self.sync_field_from_rule(&rule_id, next);
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                _ => {}
+            }
+        }
+
+        let outcome = match field {
+            EditField::Name | EditField::Pattern => self
+                .ui
+                .edit_for_mut(field)
+                .handle_keystroke(keystroke, cx, false),
+            EditField::FgHex | EditField::BgHex => {
+                let edit = self.ui.edit_for_mut(field);
+                let out =
+                    edit.handle_keystroke_with_filter(keystroke, cx, false, is_hex_input_char);
+                if out == TextEditOutcome::TextChanged {
+                    clamp_hex_edit(edit);
+                }
+                out
+            }
+        };
+
+        match outcome {
+            TextEditOutcome::TextChanged => Some(self.commit_edit_field(&rule_id, field)),
+            TextEditOutcome::SelectionChanged => Some(vec![HostAction::NotifyPluginUi]),
+            TextEditOutcome::Ignored => {
+                if !has_cmd
+                    && !keystroke.modifiers.alt
+                    && !keystroke.modifiers.function
+                    && keystroke.key == "space"
+                    && matches!(field, EditField::Name | EditField::Pattern)
+                    && self.ui.edit_for_mut(field).insert_str(" ")
+                {
+                    return Some(self.commit_edit_field(&rule_id, field));
+                }
+                None
+            }
+        }
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if !Self::tab_is_interactive(view) {
             return None;
         }
-        match keystroke.key.as_str() {
-            "escape" | "enter" => {
-                self.ui.focused_field = None;
-                Some(vec![HostAction::NotifyPluginUi])
-            }
-            "backspace" => Some(self.apply_text_edit(field, None, true)),
-            _ => {
-                let text = keystroke.key_char.as_deref()?;
-                if text.chars().all(|c| !c.is_control()) && !text.is_empty() {
-                    Some(self.apply_text_edit(field, Some(text), false))
-                } else {
-                    None
-                }
-            }
-        }
+        let field = self.ui.focused_field?;
+        self.ui.edit_for(field).copy_text(false)
     }
 
     fn handle_paste(
@@ -555,19 +780,23 @@ impl UiPlugin for HighlighterUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !view.settings_open
-            || view.active_settings_tab != Some(TAB_HIGHLIGHTER)
-            || view.active_overlay.is_some()
-            || view.active_popover.is_some()
-        {
+        if !Self::tab_is_interactive(view) {
             return None;
         }
         let field = self.ui.focused_field?;
-        let single_line: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
-        if single_line.is_empty() {
+        self.insert_text_into_field(field, text)
+    }
+
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if !Self::tab_is_interactive(view) {
             return None;
         }
-        Some(self.apply_text_edit(field, Some(&single_line), false))
+        let field = self.ui.focused_field?;
+        self.insert_text_into_field(field, text)
     }
 }
 
@@ -712,5 +941,74 @@ mod tests {
         ui.apply_message(HighlighterMessage::DeleteRule(added_id));
         assert!(ui.ui.selected_rule_id.is_none());
         assert!(ui.ui.focused_field.is_none());
+    }
+
+    #[test]
+    fn text_edit_selection_copy_clear_and_hex_clamp_work() {
+        let shared = Arc::new(RwLock::new(SharedHighlighterState {
+            active: true,
+            config: HighlighterConfig::default(),
+        }));
+        let engine = Arc::new(HighlighterEngine::new(true, &default_preset_rules()));
+        let mut ui = HighlighterUiPlugin {
+            shared,
+            engine,
+            ui: HighlighterUiState::default(),
+        };
+        ui.apply_message(HighlighterMessage::AddRule);
+        let added_id = ui.ui.selected_rule_id.clone().unwrap();
+
+        // Select "TO" in "TODO" and replace via insert_text_into_field (IME/paste)
+        ui.apply_message(HighlighterMessage::SetFieldSelection {
+            field: EditField::Pattern,
+            anchor: Some(0),
+            cursor: 2,
+        });
+        assert_eq!(
+            ui.ui
+                .edit_for(EditField::Pattern)
+                .copy_text(false)
+                .as_deref(),
+            Some("TO")
+        );
+        ui.insert_text_into_field(EditField::Pattern, "FIXME_");
+        {
+            let guard = ui.shared.read();
+            let rule = guard
+                .config
+                .rules
+                .iter()
+                .find(|r| r.id == added_id)
+                .unwrap();
+            assert_eq!(rule.pattern, "FIXME_DO");
+        }
+
+        // Hex input filters non-hex chars and clamps to 7 chars
+        ui.apply_message(HighlighterMessage::ClearField(EditField::FgHex));
+        ui.insert_text_into_field(EditField::FgHex, "#11GG223344");
+        assert_eq!(ui.ui.fg_hex_input, "#112233");
+        {
+            let guard = ui.shared.read();
+            let rule = guard
+                .config
+                .rules
+                .iter()
+                .find(|r| r.id == added_id)
+                .unwrap();
+            assert_eq!(rule.fg, Some(RgbColor::new(0x11, 0x22, 0x33)));
+        }
+
+        // ClearField clears Name cleanly
+        ui.apply_message(HighlighterMessage::ClearField(EditField::Name));
+        {
+            let guard = ui.shared.read();
+            let rule = guard
+                .config
+                .rules
+                .iter()
+                .find(|r| r.id == added_id)
+                .unwrap();
+            assert_eq!(rule.name, "");
+        }
     }
 }

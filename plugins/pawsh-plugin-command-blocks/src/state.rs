@@ -8,6 +8,7 @@ use crate::shell_config::{
 use pawsh_core::{CommandBlockId, Osc133Marker, SessionId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const fn default_true() -> bool {
     true
@@ -130,13 +131,17 @@ end"
   $global:__pawshOsc133Loaded = $true
   $global:__pawshOriginalPrompt = $function:prompt
   $global:__pawshPromptReady = $false
+  $global:__pawshLastError = if ($global:Error.Count -gt 0) { $global:Error[0] } else { $null }
   function global:prompt {
     $ok = $?
     $lastCode = $global:LASTEXITCODE
+    $curErr = if ($global:Error.Count -gt 0) { $global:Error[0] } else { $null }
+    $isNewPsErr = ($null -ne $curErr) -and (-not [object]::ReferenceEquals($curErr, $global:__pawshLastError)) -and ($curErr.FullyQualifiedErrorId -notlike 'NativeCommand*')
+    $global:__pawshLastError = $curErr
     $e = [char]27; $bel = [char]7
     $osc = ""
     if ($global:__pawshPromptReady) {
-      $ec = if ($ok) { 0 } elseif ($null -ne $lastCode -and $lastCode -ne 0) { $lastCode } else { 1 }
+      $ec = if ($ok) { 0 } elseif ($isNewPsErr) { 1 } elseif ($null -ne $lastCode -and $lastCode -ne 0) { $lastCode } else { 1 }
       $osc += "$e]133;D;$ec$bel"
     }
     $global:__pawshPromptReady = $true
@@ -386,19 +391,41 @@ pub(crate) const fn default_platform_shell() -> ShellKind {
     }
 }
 
-/// Formats command runtime cleanly (`0ms`, `12ms`, `2.4s`, `1m 05s`, `1h 02m`).
+/// Formats a process exit code for display.
+///
+/// Standard POSIX/Win32 decimal codes (`0`, `1`, `127`, `-1`, `3010`) stay decimal, while
+/// large negative 32-bit Windows HRESULT / NTSTATUS values (`code <= -0x10000`, e.g.
+/// `-1978335188` -> `0x8A15002C`, `-1073741510` -> `0xC000013A`) format as uppercase hex.
+pub fn format_exit_code(code: i32) -> String {
+    if code <= -0x1_0000 {
+        format!("0x{:08X}", code as u32)
+    } else {
+        code.to_string()
+    }
+}
+
+/// Returns the current system wall-clock timestamp in Unix epoch milliseconds.
+#[inline]
+pub fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)
+}
+
+/// Formats finished command runtime cleanly (`0ms`, `12ms`, `2.4s`, `15s`, `1m 05s`, `1h 02m`).
 pub fn format_duration_ms(ms: u64) -> String {
     if ms < 1_000 {
         format!("{ms}ms")
-    } else if ms < 60_000 {
-        let secs = ms as f64 / 1_000.0;
-        if secs < 10.0 {
-            format!("{secs:.1}s")
-        } else {
-            format!("{secs:.0}s")
-        }
+    } else if ms < 9_950 {
+        let tenths = (ms + 50) / 100;
+        let secs = tenths / 10;
+        let frac = tenths % 10;
+        format!("{secs}.{frac}s")
+    } else if ms < 59_500 {
+        let secs = (ms + 500) / 1_000;
+        format!("{secs}s")
     } else if ms < 3_600_000 {
-        let total_secs = ms / 1_000;
+        let total_secs = if ms < 60_000 { 60 } else { ms / 1_000 };
         let mins = total_secs / 60;
         let secs = total_secs % 60;
         format!("{mins}m {secs:02}s")
@@ -410,7 +437,42 @@ pub fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-/// Formats a Unix millisecond timestamp as compact UTC `HH:MM:SS` with zero extra crate dependencies.
+/// Formats live elapsed execution time for an actively running command in whole seconds
+/// (`0s`, `5s`, `1m 05s`, `1h 02m 05s`).
+pub fn format_running_duration_ms(ms: u64) -> String {
+    let total_secs = ms / 1_000;
+    if total_secs < 60 {
+        format!("{total_secs}s")
+    } else if total_secs < 3_600 {
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        format!("{mins}m {secs:02}s")
+    } else {
+        let hours = total_secs / 3_600;
+        let mins = (total_secs % 3_600) / 60;
+        let secs = total_secs % 60;
+        format!("{hours}h {mins:02}m {secs:02}s")
+    }
+}
+
+/// Formats a Unix millisecond timestamp as `HH:MM:SS` in the specified [`jiff::tz::TimeZone`].
+pub fn format_hms_in_tz(unix_ms: u64, tz: &jiff::tz::TimeZone) -> String {
+    let Some(dt) = i64::try_from(unix_ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .map(|ts| tz.to_datetime(ts))
+    else {
+        return format_utc_hms(unix_ms);
+    };
+    format!("{:02}:{:02}:{:02}", dt.hour(), dt.minute(), dt.second())
+}
+
+/// Formats a Unix millisecond timestamp as `HH:MM:SS` in the host's local system timezone.
+pub fn format_local_hms(unix_ms: u64) -> String {
+    format_hms_in_tz(unix_ms, &jiff::tz::TimeZone::system())
+}
+
+/// Formats a Unix millisecond timestamp as compact UTC `HH:MM:SS`.
 pub fn format_utc_hms(unix_ms: u64) -> String {
     let day_secs = (unix_ms / 1_000) % 86_400;
     let hours = day_secs / 3_600;

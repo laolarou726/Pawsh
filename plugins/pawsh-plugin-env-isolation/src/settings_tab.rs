@@ -12,7 +12,7 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
     IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, Slider,
-    StatusDot, SwatchPill, Switch, TextInput, ToggleRow, Tone,
+    StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::{
@@ -56,8 +56,10 @@ pub fn render_settings_tab(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
     let cfg = &state.config;
+    let layers_disabled = !cfg.enabled;
+    let watermark_disabled = !cfg.enabled || !cfg.enable_watermark;
 
     // Watermark intensity slider + segmented tier presets
     let min_scale = EnvIsolationConfig::MIN_WATERMARK_SCALE;
@@ -83,7 +85,7 @@ pub fn render_settings_tab(
         view.t("env_isolation.settings.opacity.strong").into_owned(),
     ]
     .into_iter()
-    .map(|label| SegmentedItem::new(label).disabled(!cfg.enable_watermark))
+    .map(|label| SegmentedItem::new(label).disabled(watermark_disabled))
     .collect();
 
     let tier_sink = Rc::clone(sink);
@@ -95,6 +97,7 @@ pub fn render_settings_tab(
     )
     .size(ControlSize::Xs)
     .pill_style(SegmentedPillStyle::Elevated)
+    .disabled(watermark_disabled)
     .motion(motion)
     .on_change(move |idx, window, cx| {
         if let Some(&scale) = WATERMARK_TIER_SCALES.get(idx) {
@@ -124,9 +127,11 @@ pub fn render_settings_tab(
                 .trailing(pct_label),
             )
             .child(
-                Slider::new("env-watermark-opacity-slider", norm, ct, on_pick)
-                    .disabled(!cfg.enable_watermark)
-                    .motion(motion),
+                div().w_full().flex().flex_row().items_center().child(
+                    Slider::new("env-watermark-opacity-slider", norm, ct, on_pick)
+                        .disabled(watermark_disabled)
+                        .motion(motion),
+                ),
             )
             .child(tier_selector),
     );
@@ -263,6 +268,7 @@ pub fn render_settings_tab(
             view.t("env_isolation.settings.titlebar_tint.subtitle")
                 .into_owned(),
         )
+        .disabled(layers_disabled)
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -280,6 +286,7 @@ pub fn render_settings_tab(
             view.t("env_isolation.settings.border.subtitle")
                 .into_owned(),
         )
+        .disabled(layers_disabled)
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -298,6 +305,7 @@ pub fn render_settings_tab(
             view.t("env_isolation.settings.watermark.subtitle")
                 .into_owned(),
         )
+        .disabled(layers_disabled)
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -317,6 +325,7 @@ pub fn render_settings_tab(
             view.t("env_isolation.settings.tab_accent.subtitle")
                 .into_owned(),
         )
+        .disabled(layers_disabled)
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -335,6 +344,7 @@ pub fn render_settings_tab(
             view.t("env_isolation.settings.pane_badge.subtitle")
                 .into_owned(),
         )
+        .disabled(layers_disabled)
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -355,7 +365,7 @@ fn render_rule_card(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
     let accent_rgb = rule
         .style
         .border_color
@@ -374,13 +384,15 @@ fn render_rule_card(
     let mut title_cluster = div()
         .flex_1()
         .min_w(px(0.0))
+        .overflow_hidden()
         .flex()
+        .flex_row()
         .items_center()
-        .flex_wrap()
         .gap(px(6.0))
         .child(StatusDot::new(accent_hsla).size(9.0))
         .child(
             div()
+                .flex_1()
                 .min_w(px(0.0))
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -389,13 +401,19 @@ fn render_rule_card(
                 } else {
                     ct.disabled_text()
                 })
+                .whitespace_nowrap()
                 .truncate()
                 .child(rule.name.clone()),
-        )
-        .child(
+        );
+
+    if !rule.style.label.trim().is_empty() {
+        title_cluster = title_cluster.child(
             div()
                 .flex_shrink_0()
+                .max_w(px(108.0))
+                .overflow_hidden()
                 .whitespace_nowrap()
+                .truncate()
                 .px(px(6.0))
                 .py(px(1.5))
                 .rounded(px(ct.radius_xs))
@@ -407,6 +425,7 @@ fn render_rule_card(
                 .text_color(badge_fg)
                 .child(rule.style.label.clone()),
         );
+    }
 
     if rule.style.require_broadcast_confirm {
         title_cluster = title_cluster.child(
@@ -417,6 +436,7 @@ fn render_rule_card(
             )
             .tone(Tone::Danger)
             .icon(IconName::ShieldAlert)
+            .max_width(110.0)
             .size(ControlSize::Xs),
         );
     }
@@ -518,7 +538,12 @@ fn render_rule_card(
                 .min_w(px(0.0))
                 .overflow_hidden()
                 .text_size(px(10.5))
-                .text_color(ct.text_muted)
+                .text_color(if rule.enabled {
+                    ct.text_muted
+                } else {
+                    ct.disabled_text()
+                })
+                .whitespace_nowrap()
                 .truncate()
                 .child(pattern_summary),
         );
@@ -552,7 +577,7 @@ fn render_inline_editor(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
 
     let mut swatches_row = div().flex().items_center().flex_wrap().gap(px(5.0));
     for swatch in COLOR_SWATCHES {
@@ -571,6 +596,7 @@ fn render_inline_editor(
                 selected,
                 ct,
             )
+            .size(ControlSize::Sm)
             .label(swatch.label)
             .check_icon(IconName::Check)
             .motion(motion)
@@ -584,31 +610,43 @@ fn render_inline_editor(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(render_text_field(
-            format!("env-edit-name-{}", rule.id),
-            view.t("env_isolation.settings.rule.field_name")
-                .into_owned(),
-            &editor.name_buf,
-            editor.focused_field == EditField::Name,
-            EditField::Name,
-            view,
-            sink,
-        ))
-        .child(render_text_field(
-            format!("env-edit-badge-{}", rule.id),
-            view.t("env_isolation.settings.rule.field_badge")
-                .into_owned(),
-            &editor.badge_buf,
-            editor.focused_field == EditField::BadgeLabel,
-            EditField::BadgeLabel,
-            view,
-            sink,
-        ))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(px(8.0))
+                .child(
+                    div().flex_1().min_w(px(0.0)).child(render_text_field(
+                        format!("env-edit-name-{}", rule.id),
+                        view.t("env_isolation.settings.rule.field_name")
+                            .into_owned(),
+                        &editor.name_edit,
+                        editor.focused_field == EditField::Name,
+                        EditField::Name,
+                        view,
+                        sink,
+                    )),
+                )
+                .child(
+                    div().flex_1().min_w(px(0.0)).child(render_text_field(
+                        format!("env-edit-badge-{}", rule.id),
+                        view.t("env_isolation.settings.rule.field_badge")
+                            .into_owned(),
+                        &editor.badge_edit,
+                        editor.focused_field == EditField::BadgeLabel,
+                        EditField::BadgeLabel,
+                        view,
+                        sink,
+                    )),
+                ),
+        )
         .child(render_text_field(
             format!("env-edit-tags-{}", rule.id),
             view.t("env_isolation.settings.rule.field_tags")
                 .into_owned(),
-            &editor.tags_buf,
+            &editor.tags_edit,
             editor.focused_field == EditField::TagAliases,
             EditField::TagAliases,
             view,
@@ -618,7 +656,7 @@ fn render_inline_editor(
             format!("env-edit-patterns-{}", rule.id),
             view.t("env_isolation.settings.rule.field_patterns")
                 .into_owned(),
-            &editor.patterns_buf,
+            &editor.patterns_edit,
             editor.focused_field == EditField::HostPatterns,
             EditField::HostPatterns,
             view,
@@ -665,15 +703,16 @@ fn render_inline_editor(
 fn render_text_field(
     id: String,
     label: String,
-    value: &str,
+    edit: &TextEditState,
     focused: bool,
     field: EditField,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
     let monospace = matches!(field, EditField::TagAliases | EditField::HostPatterns);
+    let sel_sink = Rc::clone(sink);
 
     div()
         .w_full()
@@ -683,13 +722,16 @@ fn render_text_field(
         .gap(px(3.0))
         .child(
             div()
+                .min_w(px(0.0))
+                .whitespace_nowrap()
+                .truncate()
                 .text_size(px(10.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(ct.text_muted)
+                .text_color(if focused { ct.accent } else { ct.text_muted })
                 .child(label),
         )
         .child(
-            TextInput::new(SharedString::from(id), value.to_string(), ct)
+            TextInput::from_state(SharedString::from(id), edit, ct)
                 .focused(focused)
                 .monospace(monospace)
                 .size(ControlSize::Sm)
@@ -697,7 +739,21 @@ fn render_text_field(
                 .on_focus(dispatch_msg(
                     sink,
                     EnvIsolationMessage::FocusEditField(field),
-                )),
+                ))
+                .on_selection_change(move |anchor, cursor, window, cx| {
+                    sel_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            EnvIsolationMessage::SetFieldSelection {
+                                field,
+                                anchor,
+                                cursor,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
         )
         .into_any_element()
 }

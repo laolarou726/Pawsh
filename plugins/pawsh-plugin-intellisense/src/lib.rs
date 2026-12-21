@@ -14,14 +14,14 @@ pub mod settings_tab;
 pub mod specs;
 
 use engine::{CompletionItem, IntelliSenseConfig, IntelliSenseEngine, compute_replacement_bytes};
-use gpui::{AnyElement, App, Keystroke, Window};
+use gpui::{AnyElement, App, Keystroke, ScrollHandle, Window, point, px};
 use history::HistoryStore;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{Osc133Marker, PaneId, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor,
+    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor, TerminalInputKind,
 };
 use pawsh_ui::{
     ActiveCursorContext, HostActionSink, IconName, PaneOverlayContext, UiPlugin,
@@ -30,6 +30,10 @@ use pawsh_ui::{
 use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Maximum delay between a typing keystroke and PTY echo before auto-trigger disarms.
+const AUTO_TRIGGER_ARM_TTL: Duration = Duration::from_millis(2000);
 
 pub const PLUGIN_ID: &str = "pawsh.intellisense";
 pub const TAB_INTELLISENSE: &str = "intellisense";
@@ -211,6 +215,12 @@ struct PopupState {
     visible: bool,
     open_epoch: u64,
     manual_triggered: bool,
+    user_navigated: bool,
+    typing_armed: bool,
+    armed_pane: Option<PaneId>,
+    armed_at: Option<Instant>,
+    needs_hide_notify: bool,
+    last_recorded_line: Option<(SessionId, String)>,
     dismissed_line: Option<String>,
     pending_accept_source: Option<String>,
     last_pane: Option<PaneId>,
@@ -218,14 +228,25 @@ struct PopupState {
     last_line: String,
     selected: usize,
     items: Vec<CompletionItem>,
+    scroll_handle: ScrollHandle,
+    scroll_pending: bool,
 }
 
 impl PopupState {
     fn hide(&mut self) {
         self.visible = false;
         self.manual_triggered = false;
+        self.user_navigated = false;
         self.selected = 0;
+        self.scroll_pending = false;
         self.items.clear();
+    }
+
+    fn disarm_and_hide(&mut self) {
+        self.hide();
+        self.typing_armed = false;
+        self.armed_pane = None;
+        self.armed_at = None;
     }
 }
 
@@ -250,21 +271,106 @@ impl IntelliSenseUiPlugin {
         }
     }
 
+    /// Updates typing-intent state machine from terminal input activity and returns any UI
+    /// refresh actions needed when the popup hides.
+    pub fn notify_input_activity(
+        &self,
+        pane_id: PaneId,
+        kind: TerminalInputKind,
+    ) -> Vec<HostAction> {
+        let mut popup = self.popup.lock();
+        let was_visible = popup.visible;
+        if popup.last_pane != Some(pane_id) {
+            popup.disarm_and_hide();
+            popup.dismissed_line = None;
+            popup.pending_accept_source = None;
+            popup.last_pane = Some(pane_id);
+        }
+
+        match kind {
+            TerminalInputKind::Text => {
+                popup.typing_armed = true;
+                popup.armed_pane = Some(pane_id);
+                popup.armed_at = Some(Instant::now());
+                popup.dismissed_line = None;
+                popup.pending_accept_source = None;
+                popup.user_navigated = false;
+            }
+            TerminalInputKind::Delete => {
+                if popup.typing_armed && popup.armed_pane == Some(pane_id) {
+                    popup.armed_at = Some(Instant::now());
+                    popup.dismissed_line = None;
+                    popup.pending_accept_source = None;
+                    popup.user_navigated = false;
+                }
+            }
+            TerminalInputKind::Submit => {
+                popup.disarm_and_hide();
+                popup.dismissed_line = None;
+                popup.pending_accept_source = None;
+                popup.last_line.clear();
+            }
+            TerminalInputKind::Navigation | TerminalInputKind::ControlOrPaste => {
+                popup.disarm_and_hide();
+                popup.dismissed_line = None;
+                popup.pending_accept_source = None;
+            }
+        }
+
+        let needs_notify =
+            (was_visible && !popup.visible) || std::mem::take(&mut popup.needs_hide_notify);
+        if needs_notify {
+            vec![HostAction::NotifyPluginUi]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn record_history_dedup(&self, session_id: SessionId, line: &str) {
+        if line.starts_with(' ') || line.trim().is_empty() {
+            return;
+        }
+        {
+            let mut popup = self.popup.lock();
+            if popup
+                .last_recorded_line
+                .as_ref()
+                .is_some_and(|(sid, prev)| *sid == session_id && prev == line)
+            {
+                return;
+            }
+            popup.last_recorded_line = Some((session_id, line.to_string()));
+        }
+        self.shared.engine.history().write().record(line);
+    }
+
     /// Synchronizes popup suggestions against the current [`ActiveCursorContext`].
     ///
-    /// Automatically hides when `in_alt_screen == true`, when the prompt line is empty, or when
-    /// the plugin is disabled.
+    /// Automatically hides when `in_alt_screen == true`, when the terminal is not waiting at a
+    /// verified prompt, when the prompt line is empty, when the user has not recently typed, or
+    /// when the plugin is disabled.
     fn sync_popup_for_cursor(&self, cursor: Option<&ActiveCursorContext>, force_manual: bool) {
         let config = self.shared.config.read().clone();
         let mut popup = self.popup.lock();
 
         let Some(cur) = cursor else {
-            popup.hide();
+            popup.disarm_and_hide();
             return;
         };
 
-        // Never appear inside alternate-screen TUI applications (vim, htop, less, tmux) or empty lines.
-        if !config.enabled || cur.in_alt_screen || cur.line_before_cursor.trim().is_empty() {
+        // Never appear inside alternate-screen TUIs, non-prompt states (running commands, [Y/n],
+        // password prompts, REPLs, hidden cursor, scrollback), or when disabled.
+        if !config.enabled || cur.in_alt_screen || !cur.is_prompt_ready {
+            popup.disarm_and_hide();
+            popup.dismissed_line = None;
+            popup.pending_accept_source = None;
+            popup.last_line.clear();
+            popup.last_pane = Some(cur.pane_id);
+            popup.last_session = Some(cur.session_id);
+            return;
+        }
+
+        if cur.line_before_cursor.trim().is_empty() {
             popup.hide();
             popup.dismissed_line = None;
             popup.pending_accept_source = None;
@@ -274,13 +380,14 @@ impl IntelliSenseUiPlugin {
             return;
         }
 
-        let line_changed =
-            popup.last_line != cur.line_before_cursor || popup.last_pane != Some(cur.pane_id);
+        let pane_changed = popup.last_pane != Some(cur.pane_id);
+        let line_changed = popup.last_line != cur.line_before_cursor || pane_changed;
 
         if force_manual {
             popup.dismissed_line = None;
             popup.pending_accept_source = None;
             popup.manual_triggered = true;
+            popup.user_navigated = false;
         } else if popup.dismissed_line.as_deref() == Some(cur.line_before_cursor.as_str()) {
             // Reached the post-acceptance (or Esc-dismissed) line: keep popup hidden until further edits.
             popup.pending_accept_source = None;
@@ -290,7 +397,7 @@ impl IntelliSenseUiPlugin {
             popup.hide();
             return;
         } else if popup.pending_accept_source.as_deref() == Some(cur.line_before_cursor.as_str())
-            && popup.last_pane == Some(cur.pane_id)
+            && !pane_changed
         {
             // PTY has not echoed the accepted completion bytes yet: keep popup suppressed.
             popup.hide();
@@ -298,8 +405,8 @@ impl IntelliSenseUiPlugin {
         } else if line_changed {
             popup.dismissed_line = None;
             popup.pending_accept_source = None;
-            if popup.last_pane != Some(cur.pane_id) {
-                popup.manual_triggered = false;
+            if pane_changed {
+                popup.disarm_and_hide();
             }
         }
 
@@ -307,17 +414,32 @@ impl IntelliSenseUiPlugin {
             return;
         }
 
-        if !config.auto_trigger && !popup.manual_triggered && !force_manual {
-            popup.hide();
-            popup.last_line.clone_from(&cur.line_before_cursor);
-            popup.last_pane = Some(cur.pane_id);
-            popup.last_session = Some(cur.session_id);
-            return;
+        if !force_manual && !popup.manual_triggered {
+            if !config.auto_trigger || !popup.typing_armed || popup.armed_pane != Some(cur.pane_id)
+            {
+                popup.hide();
+                popup.last_line.clone_from(&cur.line_before_cursor);
+                popup.last_pane = Some(cur.pane_id);
+                popup.last_session = Some(cur.session_id);
+                return;
+            }
+            if !popup.visible
+                && popup
+                    .armed_at
+                    .is_none_or(|t| t.elapsed() > AUTO_TRIGGER_ARM_TTL)
+            {
+                popup.disarm_and_hide();
+                popup.last_line.clone_from(&cur.line_before_cursor);
+                popup.last_pane = Some(cur.pane_id);
+                popup.last_session = Some(cur.session_id);
+                return;
+            }
         }
 
-        let items = self.shared.engine.complete(
+        let items = self.shared.engine.complete_with_options(
             &cur.line_before_cursor,
             cur.cwd.as_deref(),
+            cur.is_local,
             &config,
             popup.manual_triggered || force_manual,
         );
@@ -327,6 +449,8 @@ impl IntelliSenseUiPlugin {
         popup.last_pane = Some(cur.pane_id);
         popup.last_session = Some(cur.session_id);
         popup.selected = 0;
+        popup.scroll_pending = true;
+        popup.user_navigated = false;
         popup.visible = !items.is_empty();
         if !was_visible && popup.visible {
             popup.open_epoch = popup.open_epoch.wrapping_add(1);
@@ -348,7 +472,7 @@ impl IntelliSenseUiPlugin {
         let item = popup.items[target_idx].clone();
         let line = cursor.map_or_else(|| popup.last_line.clone(), |c| c.line_before_cursor.clone());
         let Some(session_id) = cursor.map(|c| c.session_id).or(popup.last_session) else {
-            popup.hide();
+            popup.disarm_and_hide();
             return Vec::new();
         };
 
@@ -359,7 +483,7 @@ impl IntelliSenseUiPlugin {
         popup.pending_accept_source = Some(line.clone());
         popup.dismissed_line = Some(completed_line_hint);
         popup.last_line = line;
-        popup.hide();
+        popup.disarm_and_hide();
 
         if bytes.is_empty() {
             vec![HostAction::NotifyPluginUi]
@@ -401,20 +525,18 @@ impl IntelliSenseUiPlugin {
         };
 
         if !is_visible {
-            // Learn executed commands when the user presses Enter cleanly on a non-empty prompt.
+            // Learn executed commands when the user presses Enter cleanly on a verified prompt.
             if key == "enter"
                 && !mods.control
                 && !mods.alt
                 && !mods.platform
                 && let Some(cur) = cursor
                 && !cur.in_alt_screen
+                && cur.is_prompt_ready
+                && !cur.line_before_cursor.starts_with(' ')
                 && !cur.line_before_cursor.trim().is_empty()
             {
-                self.shared
-                    .engine
-                    .history()
-                    .write()
-                    .record(&cur.line_before_cursor);
+                self.record_history_dedup(cur.session_id, &cur.line_before_cursor);
             }
             return None;
         }
@@ -431,6 +553,8 @@ impl IntelliSenseUiPlugin {
                     } else {
                         popup.selected - 1
                     };
+                    popup.scroll_pending = true;
+                    popup.user_navigated = true;
                 }
                 Some(vec![HostAction::NotifyPluginUi])
             }
@@ -439,6 +563,8 @@ impl IntelliSenseUiPlugin {
                 let len = popup.items.len();
                 if len > 0 {
                     popup.selected = (popup.selected + 1) % len;
+                    popup.scroll_pending = true;
+                    popup.user_navigated = true;
                 }
                 Some(vec![HostAction::NotifyPluginUi])
             }
@@ -451,6 +577,8 @@ impl IntelliSenseUiPlugin {
                     } else {
                         popup.selected - 1
                     };
+                    popup.scroll_pending = true;
+                    popup.user_navigated = true;
                 }
                 Some(vec![HostAction::NotifyPluginUi])
             }
@@ -459,18 +587,26 @@ impl IntelliSenseUiPlugin {
                 let len = popup.items.len();
                 if len > 0 {
                     popup.selected = (popup.selected + 1) % len;
+                    popup.scroll_pending = true;
+                    popup.user_navigated = true;
                 }
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "pageup" if no_primary_mods => {
                 let mut popup = self.popup.lock();
-                popup.selected = 0;
+                if !popup.items.is_empty() {
+                    popup.selected = 0;
+                    popup.scroll_pending = true;
+                    popup.user_navigated = true;
+                }
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "pagedown" if no_primary_mods => {
                 let mut popup = self.popup.lock();
                 if !popup.items.is_empty() {
                     popup.selected = popup.items.len() - 1;
+                    popup.scroll_pending = true;
+                    popup.user_navigated = true;
                 }
                 Some(vec![HostAction::NotifyPluginUi])
             }
@@ -479,11 +615,34 @@ impl IntelliSenseUiPlugin {
                 let dismissed = cursor
                     .map_or_else(|| popup.last_line.clone(), |c| c.line_before_cursor.clone());
                 popup.dismissed_line = Some(dismissed);
-                popup.hide();
+                popup.disarm_and_hide();
                 Some(vec![HostAction::NotifyPluginUi])
             }
-            "tab" | "enter" if no_primary_mods && !mods.shift => {
-                Some(self.accept_item_at(None, cursor))
+            "tab" if no_primary_mods && !mods.shift => Some(self.accept_item_at(None, cursor)),
+            "enter" if no_primary_mods && !mods.shift => {
+                let can_enter_accept = {
+                    let popup = self.popup.lock();
+                    popup.user_navigated || popup.manual_triggered
+                };
+                if can_enter_accept {
+                    return Some(self.accept_item_at(None, cursor));
+                }
+                // Never hijack Enter on an auto-opened popup that the user didn't navigate:
+                // dismiss the popup, record the executed command, and let Enter run normally.
+                {
+                    let mut popup = self.popup.lock();
+                    popup.disarm_and_hide();
+                    popup.needs_hide_notify = true;
+                }
+                if let Some(cur) = cursor
+                    && !cur.in_alt_screen
+                    && cur.is_prompt_ready
+                    && !cur.line_before_cursor.starts_with(' ')
+                    && !cur.line_before_cursor.trim().is_empty()
+                {
+                    self.record_history_dedup(cur.session_id, &cur.line_before_cursor);
+                }
+                None
             }
             _ => None,
         }
@@ -534,7 +693,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
-        self.popup.lock().hide();
+        self.popup.lock().disarm_and_hide();
         self.shared.engine.clear_path_cache();
         Vec::new()
     }
@@ -557,7 +716,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     self.shared.ensure_history_loaded_async();
                 }
                 *self.shared.config.write() = clamped;
-                self.popup.lock().hide();
+                self.popup.lock().disarm_and_hide();
                 vec![
                     HostAction::SavePluginConfig {
                         plugin_id: PluginId::from(PLUGIN_ID),
@@ -572,7 +731,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
             }
             IntelliSenseMsg::ClearHistory => {
                 self.shared.engine.history().write().clear();
-                self.popup.lock().hide();
+                self.popup.lock().disarm_and_hide();
                 vec![HostAction::NotifyPluginUi]
             }
         }
@@ -585,36 +744,72 @@ impl UiPlugin for IntelliSenseUiPlugin {
         _cx: &mut App,
     ) -> Vec<HostAction> {
         match event {
-            HostEvent::TerminalInputActivity { pane_id, .. } => {
-                let mut popup = self.popup.lock();
-                if popup.last_pane != Some(*pane_id) {
-                    popup.hide();
-                    popup.last_pane = Some(*pane_id);
-                }
-                Vec::new()
+            HostEvent::TerminalInputActivity { pane_id, kind, .. } => {
+                self.notify_input_activity(*pane_id, *kind)
             }
             HostEvent::CwdChanged { .. } => {
                 self.shared.engine.clear_path_cache();
                 Vec::new()
             }
-            HostEvent::CommandBlockUpdated { marker, .. } => {
-                // When a shell command starts executing (OSC 133 C), learn the last typed prompt line.
-                if matches!(marker, Osc133Marker::CommandExecuted) {
-                    let line = {
-                        let mut popup = self.popup.lock();
-                        let line = popup.last_line.clone();
-                        popup.hide();
-                        line
-                    };
-                    if !line.trim().is_empty() {
-                        self.shared.engine.history().write().record(&line);
+            HostEvent::CommandBlockUpdated {
+                session_id, marker, ..
+            } => {
+                match marker {
+                    // When a shell command starts executing (OSC 133 C), learn the last typed prompt line.
+                    Osc133Marker::CommandExecuted => {
+                        let (was_visible, line) = {
+                            let mut popup = self.popup.lock();
+                            let was_visible = popup.visible;
+                            let line = if popup.last_session == Some(*session_id) {
+                                let line = popup.last_line.clone();
+                                popup.disarm_and_hide();
+                                popup.last_line.clear();
+                                line
+                            } else {
+                                String::new()
+                            };
+                            (was_visible, line)
+                        };
+                        if !line.starts_with(' ') && !line.trim().is_empty() {
+                            self.record_history_dedup(*session_id, &line);
+                        }
+                        if was_visible {
+                            return vec![HostAction::NotifyPluginUi];
+                        }
                     }
+                    Osc133Marker::PromptStart | Osc133Marker::CommandFinished { .. } => {
+                        let was_visible = {
+                            let mut popup = self.popup.lock();
+                            if popup.last_session == Some(*session_id) {
+                                let was_visible = popup.visible;
+                                popup.disarm_and_hide();
+                                was_visible
+                            } else {
+                                false
+                            }
+                        };
+                        if was_visible {
+                            return vec![HostAction::NotifyPluginUi];
+                        }
+                    }
+                    Osc133Marker::CommandStart => {}
                 }
                 Vec::new()
             }
-            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_) => {
-                self.popup.lock().hide();
-                Vec::new()
+            HostEvent::ActivePaneChanged(_)
+            | HostEvent::ActiveTabChanged(_)
+            | HostEvent::SessionClosed { .. } => {
+                let was_visible = {
+                    let mut popup = self.popup.lock();
+                    let was_visible = popup.visible;
+                    popup.disarm_and_hide();
+                    was_visible
+                };
+                if was_visible {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
             }
             _ => Vec::new(),
         }
@@ -639,7 +834,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     cfg.clone()
                 };
                 if !next.enabled {
-                    self.popup.lock().hide();
+                    self.popup.lock().disarm_and_hide();
                 }
                 vec![
                     HostAction::SavePluginConfig {
@@ -676,6 +871,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         if !ctx.is_focused
+            || !view.window_focused
             || view.settings_open
             || view.active_overlay.is_some()
             || view.active_popover.is_some()
@@ -695,16 +891,28 @@ impl UiPlugin for IntelliSenseUiPlugin {
         self.sync_popup_for_cursor(Some(active_cursor), false);
 
         let show_descriptions = self.shared.config.read().show_descriptions;
-        let popup = self.popup.lock();
+        let mut popup = self.popup.lock();
         if !popup.visible || popup.items.is_empty() {
             return Vec::new();
         }
+        if popup.scroll_pending {
+            popup.scroll_pending = false;
+            if popup.selected == 0 {
+                popup.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                popup.scroll_handle.scroll_to_item(0);
+            } else {
+                popup.scroll_handle.scroll_to_item(popup.selected);
+            }
+        }
+        let enter_accepts = popup.user_navigated || popup.manual_triggered;
 
         vec![popup::render_completion_popup(
             &popup.items,
             popup.selected,
             popup.open_epoch,
             show_descriptions,
+            enter_accepts,
+            &popup.scroll_handle,
             ctx,
             view,
             sink,
@@ -744,6 +952,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::CompletionKind;
     use gpui::{Bounds, Modifiers, point, px, size};
     use pawsh_config::PluginsConfig;
     use pawsh_core::Locale;
@@ -775,6 +984,8 @@ mod tests {
             line_before_cursor: line.to_string(),
             cwd: None,
             in_alt_screen,
+            is_local: true,
+            is_prompt_ready: !in_alt_screen,
         }
     }
 
@@ -837,7 +1048,8 @@ mod tests {
         let sess = SessionId::new();
         let cur = make_cursor(pane, sess, "git ch", false);
 
-        // Auto-sync populates `checkout` / `cherry-pick`
+        // Auto-sync populates `checkout` / `cherry-pick` once typing intent is armed
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
         ui.sync_popup_for_cursor(Some(&cur), false);
         assert!(ui.is_popup_visible());
         let items = ui.visible_items();
@@ -920,6 +1132,7 @@ mod tests {
 
         // 1. Exact prefix acceptance (`git ch` -> `git checkout `)
         let cur_before = make_cursor(pane, sess, "git ch", false);
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
         ui.sync_popup_for_cursor(Some(&cur_before), false);
         assert!(ui.is_popup_visible());
         let actions = ui
@@ -940,11 +1153,13 @@ mod tests {
         assert!(!ui.is_popup_visible());
 
         // Further typing (`git checkout -`) -> re-opens cleanly for flags!
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
         let cur_next = make_cursor(pane, sess, "git checkout -", false);
         ui.sync_popup_for_cursor(Some(&cur_next), false);
         assert!(ui.is_popup_visible());
 
         // 2. Fuzzy acceptance emitting 0x7f DEL bytes (`git cko` -> `\x7f\x7fheckout `)
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
         let cur_fuzzy = make_cursor(pane, sess, "git cko", false);
         ui.sync_popup_for_cursor(Some(&cur_fuzzy), false);
         assert!(ui.is_popup_visible());
@@ -969,5 +1184,162 @@ mod tests {
         // Once PTY echoes the resolved `git checkout ` line -> MUST stay hidden!
         ui.sync_popup_for_cursor(Some(&cur_after), false);
         assert!(!ui.is_popup_visible());
+    }
+
+    #[test]
+    fn spontaneous_output_navigation_paste_and_non_prompt_never_popup() {
+        let ui = IntelliSenseUiPlugin::default();
+        let pane = PaneId::new();
+        let sess = SessionId::new();
+
+        // 1. Spontaneous PTY output without typing intent never opens popup.
+        let cur = make_cursor(pane, sess, "git ch", false);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(!ui.is_popup_visible());
+
+        // 2. Up-arrow shell history recall disarms and keeps popup closed.
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        let actions = ui.notify_input_activity(pane, TerminalInputKind::Navigation);
+        assert!(!actions.is_empty());
+        assert!(!ui.is_popup_visible());
+        let recalled = make_cursor(pane, sess, "git st", false);
+        ui.sync_popup_for_cursor(Some(&recalled), false);
+        assert!(!ui.is_popup_visible());
+
+        // 3. Paste (ControlOrPaste) disarms and hides popup.
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::ControlOrPaste);
+        assert!(!ui.is_popup_visible());
+        ui.sync_popup_for_cursor(Some(&recalled), false);
+        assert!(!ui.is_popup_visible());
+
+        // 4. Non-prompt (`is_prompt_ready = false`, e.g. `Do you want to continue? [Y/n] `)
+        //    suppresses BOTH auto and manual triggers.
+        let mut yn_cur = make_cursor(pane, sess, "Do you want to continue? [Y/n] ", false);
+        yn_cur.is_prompt_ready = false;
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&yn_cur), false);
+        assert!(!ui.is_popup_visible());
+        ui.sync_popup_for_cursor(Some(&yn_cur), true);
+        assert!(!ui.is_popup_visible());
+    }
+
+    #[test]
+    fn remote_session_never_suggests_local_paths() {
+        let uniq = format!(
+            "pawsh_remote_path_suppress_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("pawsh.exe"), b"bin").unwrap();
+        std::fs::write(root.join("LICENSE"), b"mit").unwrap();
+
+        let engine = IntelliSenseEngine::default();
+        let cfg = IntelliSenseConfig::default();
+
+        // Local session with known CWD suggests paths.
+        let local_items = engine.complete_with_options("cd ", root.to_str(), true, &cfg, false);
+        assert!(!local_items.iter().any(|i| i.kind == CompletionKind::Path)); // dirs_only!
+        let local_cat = engine.complete_with_options("cat ", root.to_str(), true, &cfg, false);
+        assert!(local_cat.iter().any(|i| i.label == "pawsh.exe"));
+
+        // Remote SSH session (`is_local = false`) NEVER suggests local filesystem paths.
+        let remote_cat = engine.complete_with_options("cat ", root.to_str(), false, &cfg, false);
+        assert!(!remote_cat.iter().any(|i| i.kind == CompletionKind::Path));
+        let remote_slash = engine.complete_with_options("cat ./", root.to_str(), false, &cfg, true);
+        assert!(!remote_slash.iter().any(|i| i.kind == CompletionKind::Path));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enter_never_hijacks_unnavigated_auto_popup_but_accepts_after_nav_or_manual() {
+        let ui = IntelliSenseUiPlugin::default();
+        let pane = PaneId::new();
+        let sess = SessionId::new();
+        let cur = make_cursor(pane, sess, "git ch", false);
+
+        // 1. Auto-open + Enter without navigation -> dismisses & returns None (passes through).
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        assert!(
+            ui.process_keystroke(&make_keystroke("enter", false), Some(&cur), false)
+                .is_none()
+        );
+        assert!(!ui.is_popup_visible());
+
+        // 2. Auto-open + Down + Enter -> accepts selected item 1!
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        assert!(
+            ui.process_keystroke(&make_keystroke("down", false), Some(&cur), false)
+                .is_some()
+        );
+        let expected_label = ui.visible_items()[1].insert_text.clone();
+        let nav_actions = ui
+            .process_keystroke(&make_keystroke("enter", false), Some(&cur), false)
+            .expect("Enter must accept after explicit Down navigation");
+        assert!(!ui.is_popup_visible());
+        assert!(nav_actions.iter().any(|a| match a {
+            HostAction::SendSessionInput { bytes, .. } => {
+                apply_replacement_bytes("git ch", bytes).trim() == format!("git {expected_label}")
+            }
+            _ => false,
+        }));
+
+        // 3. Auto-open + Tab -> always accepts item 0!
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        let tab_actions = ui
+            .process_keystroke(&make_keystroke("tab", false), Some(&cur), false)
+            .expect("Tab always accepts");
+        assert!(tab_actions.iter().any(
+            |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"eckout ")
+        ));
+
+        // 4. Manual Ctrl+Space + Enter -> accepts item 0!
+        let _ = ui.process_keystroke(&make_keystroke("space", true), Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        let manual_actions = ui
+            .process_keystroke(&make_keystroke("enter", false), Some(&cur), false)
+            .expect("Enter must accept after manual Ctrl+Space");
+        assert!(manual_actions.iter().any(
+            |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"eckout ")
+        ));
+    }
+
+    #[test]
+    fn whoami_with_nix_store_history_produces_no_scattered_noise() {
+        let store = Arc::new(RwLock::new(HistoryStore::default()));
+        {
+            let mut g = store.write();
+            g.record(
+                "ls /nix/store/v5shc8nbgg7nkb3hmlm9a1w7glr54x8g-home-manager-mihomo-manager-cli",
+            );
+            g.record("cat /nix/store/b2d42gh84zz1zhf6wgwj5s32p6sj2pjk-home-manager-generation/bin");
+            g.record("free -h; swapon --show; cat /proc/meminfo | grep -iE \"Comm\"");
+            g.record("/nix/store/9kh1shla0ggiclqf9fcrzlpwl9d6m9yh-mihomo-manager-cli status");
+        }
+        let engine = IntelliSenseEngine::new(store);
+        let cfg = IntelliSenseConfig::default();
+        assert_eq!(
+            engine.complete_with_options("whoami", None, true, &cfg, false),
+            []
+        );
+        assert_eq!(
+            engine.complete_with_options("whoami", None, true, &cfg, true),
+            []
+        );
     }
 }

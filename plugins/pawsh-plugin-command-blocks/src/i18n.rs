@@ -55,12 +55,12 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.duration.title", "Show Execution Duration"),
         (
             "settings.duration.subtitle",
-            "Display elapsed command runtime (e.g. 12ms, 2.4s) once finished",
+            "Display live elapsed runtime while running and total runtime once finished (e.g. 12ms, 2.4s)",
         ),
         ("settings.timestamp.title", "Show Start Timestamp"),
         (
             "settings.timestamp.subtitle",
-            "Display UTC start time (HH:MM:SS) inside each command pill",
+            "Display local system start time (HH:MM:SS) inside each command pill",
         ),
         (
             "settings.copy_actions.title",
@@ -190,12 +190,12 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.duration.title", "显示执行耗时"),
         (
             "settings.duration.subtitle",
-            "命令完成后显示运行时长（如 12ms、2.4s）",
+            "运行时实时显示已执行时长，完成后显示总耗时（如 12ms、2.4s）",
         ),
         ("settings.timestamp.title", "显示开始时间戳"),
         (
             "settings.timestamp.subtitle",
-            "在命令操作栏中显示命令开始时间（HH:MM:SS）",
+            "在命令操作栏中显示本地开始时间（HH:MM:SS）",
         ),
         ("settings.copy_actions.title", "显示复制命令 / 输出按钮"),
         (

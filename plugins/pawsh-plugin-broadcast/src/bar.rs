@@ -33,11 +33,7 @@ const BAR_SLIDE_TRAVEL_PX: f32 = 14.0;
 /// Effective frame [`MotionPolicy`] respecting `view.reduce_motion`.
 #[inline]
 pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
+    view.effective_motion()
 }
 
 fn dispatch_msg(
@@ -139,14 +135,24 @@ pub fn render_titlebar_toggle(
     let ct = &view.theme.components;
     let motion = effective_motion(view);
     let active = state.broadcast_open;
-    let selected_count = state.selected_sessions.len();
+    let targets = active.then(|| collect_targets(view));
+    let selected_count = targets.as_ref().map_or(state.selected_sessions.len(), |t| {
+        state.active_selected_ids(t).len()
+    });
+    let has_prod = targets
+        .as_ref()
+        .is_some_and(|t| state.selected_prod_count(t) > 0);
     let show_count = active && selected_count > 0;
     let tooltip = view.t("broadcast.titlebar.label").into_owned();
     let toggle_sink = Rc::clone(sink);
 
     let trigger: AnyElement = if show_count {
         Button::new("titlebar-broadcast-toggle", selected_count.to_string(), ct)
-            .variant(ButtonVariant::Subtle)
+            .variant(if has_prod {
+                ButtonVariant::DangerOutline
+            } else {
+                ButtonVariant::Subtle
+            })
             .size(ControlSize::Sm)
             .icon(IconName::Zap)
             .tooltip(tooltip)
@@ -336,6 +342,17 @@ fn build_broadcast_bar_div(
         );
     }
 
+    let window_all_selected = !window_ids.is_empty()
+        && selected_count == window_ids.len()
+        && window_ids
+            .iter()
+            .all(|id| state.selected_sessions.contains(id));
+    let non_prod_all_selected = !non_prod_ids.is_empty()
+        && selected_count == non_prod_ids.len()
+        && non_prod_ids
+            .iter()
+            .all(|id| state.selected_sessions.contains(id));
+
     let quick_actions = div()
         .flex()
         .items_center()
@@ -360,6 +377,7 @@ fn build_broadcast_bar_div(
                 ct,
             )
             .size(ControlSize::Xs)
+            .active(window_all_selected)
             .disabled(window_ids.is_empty())
             .motion(motion)
             .on_click(dispatch_msg(
@@ -374,6 +392,7 @@ fn build_broadcast_bar_div(
                 ct,
             )
             .size(ControlSize::Xs)
+            .active(non_prod_all_selected)
             .disabled(non_prod_ids.is_empty())
             .motion(motion)
             .on_click(dispatch_msg(
@@ -392,7 +411,12 @@ fn build_broadcast_bar_div(
             .motion(motion)
             .on_click(dispatch_msg(sink, BroadcastMessage::ClearTargets)),
         )
-        .child(div().h(px(14.0)).child(Divider::vertical(ct).margin(2.0)))
+        .child(
+            div()
+                .h(px(14.0))
+                .flex_shrink_0()
+                .child(Divider::vertical(ct).margin(2.0)),
+        )
         .child(
             Button::new(
                 "broadcast-close-bar",
@@ -422,10 +446,9 @@ fn build_broadcast_bar_div(
                 .child(view.t("broadcast.bar.no_targets").into_owned()),
         );
     } else {
-        for (idx, target) in targets.iter().enumerate() {
+        for target in &targets {
             let selected = state.selected_sessions.contains(&target.session_id);
             target_row = target_row.child(render_target_chip(
-                idx,
                 target,
                 selected,
                 multi_window,
@@ -515,14 +538,14 @@ fn build_broadcast_bar_div(
         );
     }
 
-    // Unified command input box (TextInput with exact cursor_split) + Send / Ctrl+C / Clear controls
-    let (before, after) = state.split_input_at_cursor();
+    // Unified command input box (TextInput with full TextEditState selection/clipboard) + Send / Ctrl+C / Clear controls
     let placeholder = if selected_count == 0 {
         view.t("broadcast.bar.placeholder_empty").into_owned()
     } else {
         view.t_args("broadcast.bar.placeholder", &[("count", &selected_str)])
     };
 
+    let sel_sink = Rc::clone(sink);
     let command_input = div()
         .flex_1()
         .min_w(px(0.0))
@@ -530,8 +553,7 @@ fn build_broadcast_bar_div(
             cx.stop_propagation();
         })
         .child(
-            TextInput::new("broadcast-command-input", state.input_buffer.clone(), ct)
-                .cursor_split(before.to_string(), after.to_string())
+            TextInput::from_state("broadcast-command-input", &state.input_edit, ct)
                 .placeholder(placeholder)
                 .focused(state.input_focused)
                 .invalid(prod_blocked)
@@ -542,12 +564,24 @@ fn build_broadcast_bar_div(
                 .clear_tooltip(view.t("broadcast.bar.clear").into_owned())
                 .motion(motion)
                 .on_focus(dispatch_msg(sink, BroadcastMessage::FocusInput))
+                .on_selection_change(move |anchor, cursor, window, cx| {
+                    sel_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            BroadcastMessage::SetSelection { anchor, cursor },
+                        ),
+                        window,
+                        cx,
+                    );
+                })
                 .on_clear(dispatch_msg(sink, BroadcastMessage::ClearInput)),
         );
 
     let send_targets = targets.clone();
     let ctrl_c_targets = targets;
     let can_send = selected_count > 0 && !prod_blocked;
+    let vw = f32::from(view.viewport_size.width);
+    let show_clear_btn = vw <= 1.0 || vw >= 680.0;
 
     let send_btn = div()
         .flex_shrink_0()
@@ -620,15 +654,18 @@ fn build_broadcast_bar_div(
             .on_click(dispatch_msg(sink, BroadcastMessage::ClearInput)),
         );
 
-    let input_row = div()
+    let mut input_row = div()
         .w_full()
+        .overflow_hidden()
         .flex()
         .items_center()
         .gap(px(6.0))
         .child(command_input)
         .child(send_btn)
-        .child(ctrl_c_btn)
-        .child(clear_btn);
+        .child(ctrl_c_btn);
+    if show_clear_btn {
+        input_row = input_row.child(clear_btn);
+    }
 
     bar.child(Divider::horizontal(ct).margin(0.0))
         .child(input_row)
@@ -636,7 +673,6 @@ fn build_broadcast_bar_div(
 
 #[allow(clippy::too_many_arguments)]
 fn render_target_chip(
-    idx: usize,
     target: &BroadcastTargetInfo,
     selected: bool,
     multi_window: bool,
@@ -646,6 +682,7 @@ fn render_target_chip(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = *ct;
+    let session_key = target.session_id.as_u64();
     let is_prod = is_prod_env_tag(target.env_tag.as_deref());
     let chip_tone = if is_prod { Tone::Danger } else { Tone::Accent };
     let (active_bg, active_fg, active_border) = theme.tone_colors(chip_tone);
@@ -656,6 +693,7 @@ fn render_target_chip(
     } else {
         theme.control_hover
     };
+    let hover_fg = theme.text;
     let pressed_bg = if selected {
         active_fg.alpha(if theme.is_light { 0.25 } else { 0.28 })
     } else {
@@ -684,7 +722,7 @@ fn render_target_chip(
     let target_val = if selected { 1.0 } else { 0.0 };
 
     with_motion_value(
-        ("broadcast-target-motion", idx),
+        ("broadcast-target-motion", session_key),
         div(),
         target_val,
         &motion,
@@ -697,7 +735,7 @@ fn render_target_chip(
             let label_fg = lerp_hsla(theme.text_muted, theme.text, t);
 
             let mut chip = root
-                .id(("broadcast-target", idx))
+                .id(("broadcast-target", session_key))
                 .h(px(22.0))
                 .max_w(px(220.0))
                 .flex_shrink_0()
@@ -718,7 +756,7 @@ fn render_target_chip(
                 })
                 .text_color(label_fg)
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .active(move |s| {
                     let styled = s.bg(pressed_bg);
                     if allow_detent {
@@ -736,6 +774,7 @@ fn render_target_chip(
                 .child(StatusDot::from_tone(dot_tone, &theme).size(6.0))
                 .child(
                     div()
+                        .flex_1()
                         .min_w(px(0.0))
                         .whitespace_nowrap()
                         .truncate()
@@ -744,7 +783,12 @@ fn render_target_chip(
 
             if let Some(tag) = env_tag {
                 let tag_tone = if is_prod { Tone::Danger } else { Tone::Warning };
-                chip = chip.child(Badge::new(tag, &theme).tone(tag_tone).size(ControlSize::Xs));
+                chip = chip.child(
+                    Badge::new(tag, &theme)
+                        .tone(tag_tone)
+                        .max_width(72.0)
+                        .size(ControlSize::Xs),
+                );
             }
 
             div().flex_shrink_0().child(chip)
@@ -791,11 +835,18 @@ pub fn render_pane_broadcast_overlay(
                 &motion,
                 TransitionPreset::Fade,
             ),
-        // Compact non-interactive top-left badge pill (clear of right scrollbar & command-block pills)
+        // Compact non-interactive top-left badge pill backed by an opaque/frosted elevated plate
+        // so terminal output beneath never reduces legibility (clear of right scrollbar & block pills)
         div()
             .absolute()
             .top(px(6.0))
             .left(px(10.0))
+            .rounded(px(ct.radius_xs + 1.0))
+            .bg(rgb_to_hsla(
+                theme.palette.colors.elevated,
+                if theme.palette.is_light { 0.94 } else { 0.90 },
+            ))
+            .shadow(ct.control_shadow())
             .child(
                 Badge::new(view.t("broadcast.overlay.badge").into_owned(), ct)
                     .tone(tone)

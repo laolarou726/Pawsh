@@ -2,6 +2,7 @@
 //! for `pawsh.env_isolation`.
 
 use pawsh_core::{EnvironmentVisualStyle, RgbColor, SessionTarget};
+use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};
 
 const fn default_true() -> bool {
@@ -672,10 +673,10 @@ pub enum EditField {
 pub struct RuleEditorState {
     pub rule_id: String,
     pub focused_field: EditField,
-    pub name_buf: String,
-    pub badge_buf: String,
-    pub tags_buf: String,
-    pub patterns_buf: String,
+    pub name_edit: TextEditState,
+    pub badge_edit: TextEditState,
+    pub tags_edit: TextEditState,
+    pub patterns_edit: TextEditState,
 }
 
 impl RuleEditorState {
@@ -683,35 +684,52 @@ impl RuleEditorState {
         Self {
             rule_id: rule.id.clone(),
             focused_field: EditField::Name,
-            name_buf: rule.name.clone(),
-            badge_buf: rule.style.label.clone(),
-            tags_buf: rule.tag_aliases.join(", "),
-            patterns_buf: rule.host_patterns.join(", "),
+            name_edit: TextEditState::new(rule.name.clone()),
+            badge_edit: TextEditState::new(rule.style.label.clone()),
+            tags_edit: TextEditState::new(rule.tag_aliases.join(", ")),
+            patterns_edit: TextEditState::new(rule.host_patterns.join(", ")),
         }
     }
 
-    pub fn active_buf_mut(&mut self) -> &mut String {
-        match self.focused_field {
-            EditField::Name => &mut self.name_buf,
-            EditField::BadgeLabel => &mut self.badge_buf,
-            EditField::TagAliases => &mut self.tags_buf,
-            EditField::HostPatterns => &mut self.patterns_buf,
+    pub fn edit_for(&self, field: EditField) -> &TextEditState {
+        match field {
+            EditField::Name => &self.name_edit,
+            EditField::BadgeLabel => &self.badge_edit,
+            EditField::TagAliases => &self.tags_edit,
+            EditField::HostPatterns => &self.patterns_edit,
         }
+    }
+
+    pub fn edit_for_mut(&mut self, field: EditField) -> &mut TextEditState {
+        match field {
+            EditField::Name => &mut self.name_edit,
+            EditField::BadgeLabel => &mut self.badge_edit,
+            EditField::TagAliases => &mut self.tags_edit,
+            EditField::HostPatterns => &mut self.patterns_edit,
+        }
+    }
+
+    pub fn active_edit(&self) -> &TextEditState {
+        self.edit_for(self.focused_field)
+    }
+
+    pub fn active_edit_mut(&mut self) -> &mut TextEditState {
+        self.edit_for_mut(self.focused_field)
     }
 
     pub fn apply_to_rule(&self, rule: &mut EnvironmentRule) {
-        let trimmed_name = self.name_buf.trim();
+        let trimmed_name = self.name_edit.text().trim();
         if !trimmed_name.is_empty() {
             rule.name = trimmed_name.to_string();
         }
-        let trimmed_badge = self.badge_buf.trim();
+        let trimmed_badge = self.badge_edit.text().trim();
         if !trimmed_badge.is_empty() {
             let upper = trimmed_badge.to_ascii_uppercase();
             rule.style.label.clone_from(&upper);
             rule.style.watermark_text = Some(upper);
         }
-        rule.tag_aliases = parse_csv_list(&self.tags_buf);
-        rule.host_patterns = parse_csv_list(&self.patterns_buf);
+        rule.tag_aliases = parse_csv_list(self.tags_edit.text());
+        rule.host_patterns = parse_csv_list(self.patterns_edit.text());
     }
 }
 
@@ -733,6 +751,11 @@ pub enum EnvIsolationMessage {
     },
     StartEditRule(String),
     FocusEditField(EditField),
+    SetFieldSelection {
+        field: EditField,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
     FinishEditRule,
     AddCustomRule,
     DeleteRule(String),

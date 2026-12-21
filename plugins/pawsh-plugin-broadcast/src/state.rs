@@ -4,6 +4,7 @@
 use pawsh_core::{SessionId, WindowId};
 use pawsh_plugin_api::{BroadcastTargetInfo, HostAction, ServiceRegistry, WorkspaceHub};
 use pawsh_ui::WorkspaceRenderView;
+use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -51,6 +52,10 @@ pub enum BroadcastMessage {
     ToggleMode,
     CloseMode,
     FocusInput,
+    SetSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
     ToggleTarget(SessionId),
     SelectAll(Vec<SessionId>),
     SelectCurrentWindow(Vec<SessionId>),
@@ -139,6 +144,7 @@ pub struct BroadcastState {
     pub broadcast_open: bool,
     pub input_focused: bool,
     pub selected_sessions: HashSet<SessionId>,
+    pub input_edit: TextEditState,
     pub input_buffer: String,
     pub cursor_byte: usize,
     pub history: Vec<String>,
@@ -159,8 +165,8 @@ impl BroadcastState {
         self.broadcast_open = false;
         self.input_focused = false;
         self.selected_sessions.clear();
-        self.input_buffer.clear();
-        self.cursor_byte = 0;
+        self.input_edit.clear();
+        self.sync_input_mirrors();
         self.history_index = None;
         self.prod_confirmed = false;
         self.last_broadcast = None;
@@ -250,7 +256,7 @@ impl BroadcastState {
             return vec![HostAction::NotifyPluginUi];
         }
 
-        let cmd_text = self.input_buffer.clone();
+        let cmd_text = self.input_edit.text().to_string();
         if cmd_text.is_empty() && !append_cr {
             return Vec::new();
         }
@@ -269,8 +275,8 @@ impl BroadcastState {
             }
         }
 
-        self.input_buffer.clear();
-        self.cursor_byte = 0;
+        self.input_edit.clear();
+        self.sync_input_mirrors();
         self.history_index = None;
         self.draft_before_history.clear();
         self.last_broadcast = Some((session_ids.len(), byte_len));
@@ -299,91 +305,111 @@ impl BroadcastState {
         ]
     }
 
-    // --- UTF-8 Cursor Editing & History ---
+    // --- UTF-8 Cursor Editing, Selection & History ---
 
-    fn clamp_cursor(&mut self) {
-        self.cursor_byte = self.cursor_byte.min(self.input_buffer.len());
-        while self.cursor_byte > 0 && !self.input_buffer.is_char_boundary(self.cursor_byte) {
-            self.cursor_byte -= 1;
+    pub fn sync_input_mirrors(&mut self) {
+        if self.input_buffer != self.input_edit.text() {
+            self.input_buffer.clear();
+            self.input_buffer.push_str(self.input_edit.text());
         }
+        self.cursor_byte = self.input_edit.cursor();
+    }
+
+    pub fn set_input_selection(&mut self, anchor: Option<usize>, cursor: usize) {
+        self.input_edit.set_selection(anchor, cursor);
+        self.sync_input_mirrors();
+    }
+
+    pub fn select_all_input(&mut self) {
+        self.input_edit.select_all();
+        self.sync_input_mirrors();
     }
 
     pub fn insert_str(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
+        if self.input_edit.insert_str(text) {
+            self.sync_input_mirrors();
+            self.history_index = None;
         }
-        self.clamp_cursor();
-        self.input_buffer.insert_str(self.cursor_byte, text);
-        self.cursor_byte += text.len();
-        self.history_index = None;
     }
 
     pub fn backspace(&mut self) -> bool {
-        self.clamp_cursor();
-        if self.cursor_byte == 0 {
-            return false;
+        if self.input_edit.backspace() {
+            self.sync_input_mirrors();
+            self.history_index = None;
+            true
+        } else {
+            false
         }
-        let prev = self.input_buffer[..self.cursor_byte]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(idx, _)| idx);
-        self.input_buffer.drain(prev..self.cursor_byte);
-        self.cursor_byte = prev;
-        self.history_index = None;
-        true
+    }
+
+    pub fn delete_word_backward(&mut self) -> bool {
+        if self.input_edit.delete_word_backward() {
+            self.sync_input_mirrors();
+            self.history_index = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_to_line_start(&mut self) -> bool {
+        if self.input_edit.delete_to_line_start() {
+            self.sync_input_mirrors();
+            self.history_index = None;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn delete_forward(&mut self) -> bool {
-        self.clamp_cursor();
-        if self.cursor_byte >= self.input_buffer.len() {
-            return false;
+        if self.input_edit.delete() {
+            self.sync_input_mirrors();
+            self.history_index = None;
+            true
+        } else {
+            false
         }
-        let next_len = self.input_buffer[self.cursor_byte..]
-            .chars()
-            .next()
-            .map_or(0, char::len_utf8);
-        self.input_buffer
-            .drain(self.cursor_byte..self.cursor_byte + next_len);
-        self.history_index = None;
-        true
+    }
+
+    pub fn delete_word_forward(&mut self) -> bool {
+        if self.input_edit.delete_word_forward() {
+            self.sync_input_mirrors();
+            self.history_index = None;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn clear_input(&mut self) -> bool {
-        if self.input_buffer.is_empty() {
+        if self.input_edit.is_empty() {
             return false;
         }
-        self.input_buffer.clear();
-        self.cursor_byte = 0;
+        self.input_edit.clear();
+        self.sync_input_mirrors();
         self.history_index = None;
         true
     }
 
     pub fn move_left(&mut self) {
-        self.clamp_cursor();
-        if self.cursor_byte == 0 {
-            return;
-        }
-        if let Some((idx, _)) = self.input_buffer[..self.cursor_byte]
-            .char_indices()
-            .next_back()
-        {
-            self.cursor_byte = idx;
-        }
+        self.input_edit.move_left(false, false);
+        self.sync_input_mirrors();
     }
 
     pub fn move_right(&mut self) {
-        self.clamp_cursor();
-        if let Some(ch) = self.input_buffer[self.cursor_byte..].chars().next() {
-            self.cursor_byte += ch.len_utf8();
-        }
+        self.input_edit.move_right(false, false);
+        self.sync_input_mirrors();
     }
 
     pub fn move_home(&mut self) {
-        self.cursor_byte = 0;
+        self.input_edit.move_home(false);
+        self.sync_input_mirrors();
     }
 
     pub fn move_end(&mut self) {
-        self.cursor_byte = self.input_buffer.len();
+        self.input_edit.move_end(false);
+        self.sync_input_mirrors();
     }
 
     pub fn history_prev(&mut self) -> bool {
@@ -392,15 +418,16 @@ impl BroadcastState {
         }
         let next_idx = match self.history_index {
             None => {
-                self.draft_before_history = self.input_buffer.clone();
+                self.draft_before_history = self.input_edit.text().to_string();
                 self.history.len() - 1
             }
             Some(0) => 0,
             Some(i) => i - 1,
         };
         self.history_index = Some(next_idx);
-        self.input_buffer = self.history[next_idx].clone();
-        self.cursor_byte = self.input_buffer.len();
+        let entry = self.history[next_idx].clone();
+        self.input_edit.set_text(entry);
+        self.sync_input_mirrors();
         true
     }
 
@@ -410,21 +437,19 @@ impl BroadcastState {
         };
         if curr + 1 >= self.history.len() {
             self.history_index = None;
-            self.input_buffer = std::mem::take(&mut self.draft_before_history);
+            let draft = std::mem::take(&mut self.draft_before_history);
+            self.input_edit.set_text(draft);
         } else {
             let next_idx = curr + 1;
             self.history_index = Some(next_idx);
-            self.input_buffer = self.history[next_idx].clone();
+            let entry = self.history[next_idx].clone();
+            self.input_edit.set_text(entry);
         }
-        self.cursor_byte = self.input_buffer.len();
+        self.sync_input_mirrors();
         true
     }
 
     pub fn split_input_at_cursor(&self) -> (&str, &str) {
-        let mut idx = self.cursor_byte.min(self.input_buffer.len());
-        while idx > 0 && !self.input_buffer.is_char_boundary(idx) {
-            idx -= 1;
-        }
-        self.input_buffer.split_at(idx)
+        self.input_edit.cursor_split()
     }
 }

@@ -23,6 +23,7 @@ use pawsh_plugin_api::{
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, TerminalBarDock,
     TitlebarSlot,
 };
+use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -149,15 +150,22 @@ impl PawshPlugin for BroadcastPlugin {
                 self.shared.write().forget_session(*session_id);
                 vec![HostAction::NotifyPluginUi]
             }
-            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_) => {
+            HostEvent::ActivePaneChanged(_)
+            | HostEvent::ActiveTabChanged(_)
+            | HostEvent::SessionOpened { .. } => {
                 let mut guard = self.shared.write();
-                if guard.input_focused {
+                let cleared = if guard.input_focused {
                     guard.input_focused = false;
+                    true
+                } else {
+                    false
+                };
+                if cleared || matches!(event, HostEvent::SessionOpened { .. }) {
                     return vec![HostAction::NotifyPluginUi];
                 }
                 Vec::new()
             }
-            HostEvent::SessionOpened { .. } | HostEvent::LocaleChanged(_) => {
+            HostEvent::LocaleChanged(_) => {
                 vec![HostAction::NotifyPluginUi]
             }
             _ => Vec::new(),
@@ -201,6 +209,11 @@ impl BroadcastUiPlugin {
             }
             BroadcastMessage::FocusInput => {
                 guard.input_focused = true;
+                vec![HostAction::NotifyPluginUi]
+            }
+            BroadcastMessage::SetSelection { anchor, cursor } => {
+                guard.input_focused = true;
+                guard.set_input_selection(anchor, cursor);
                 vec![HostAction::NotifyPluginUi]
             }
             BroadcastMessage::ToggleTarget(session_id) => {
@@ -274,29 +287,70 @@ impl BroadcastUiPlugin {
         }
 
         if key == "left" {
-            guard.move_left();
+            let word_mod = if cfg!(target_os = "macos") {
+                mods.alt && !mods.platform && !mods.control
+            } else {
+                mods.control && !mods.platform && !mods.alt
+            };
+            guard.input_edit.move_left(mods.shift, word_mod);
+            guard.sync_input_mirrors();
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
         if key == "right" {
-            guard.move_right();
+            let word_mod = if cfg!(target_os = "macos") {
+                mods.alt && !mods.platform && !mods.control
+            } else {
+                mods.control && !mods.platform && !mods.alt
+            };
+            guard.input_edit.move_right(mods.shift, word_mod);
+            guard.sync_input_mirrors();
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
-        if key == "home" || (key == "a" && mods.control && !mods.platform) {
-            guard.move_home();
+        if key == "home" {
+            guard.input_edit.move_home(mods.shift);
+            guard.sync_input_mirrors();
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
         if key == "end" || (key == "e" && mods.control && !mods.platform) {
-            guard.move_end();
+            guard.input_edit.move_end(mods.shift);
+            guard.sync_input_mirrors();
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
-        if (key == "backspace" && (mods.platform || mods.control))
-            || (key == "u" && mods.control && !mods.platform)
-        {
+        let primary = if cfg!(target_os = "macos") {
+            mods.platform && !mods.control && !mods.alt
+        } else {
+            mods.control && !mods.platform && !mods.alt
+        };
+        if primary && !mods.shift && key == "a" {
+            guard.select_all_input();
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        #[cfg(target_os = "macos")]
+        if key == "a" && mods.control && !mods.platform {
+            guard.input_edit.move_home(mods.shift);
+            guard.sync_input_mirrors();
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        if key == "u" && mods.control && !mods.platform {
             if guard.clear_input() {
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return Some(Vec::new());
+        }
+
+        if key == "backspace" && (mods.platform || mods.control) {
+            let changed = if mods.platform {
+                guard.delete_to_line_start()
+            } else {
+                guard.delete_word_backward()
+            };
+            if changed {
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
             return Some(Vec::new());
@@ -310,14 +364,19 @@ impl BroadcastUiPlugin {
         }
 
         if key == "delete" {
-            if guard.delete_forward() {
+            let changed = if mods.control || mods.alt {
+                guard.delete_word_forward()
+            } else {
+                guard.delete_forward()
+            };
+            if changed {
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
             return Some(Vec::new());
         }
 
         // Ctrl+C while input is empty sends raw SIGINT (\x03) to broadcast targets
-        if key == "c" && mods.control && !mods.platform && guard.input_buffer.is_empty() {
+        if key == "c" && mods.control && !mods.platform && guard.input_edit.is_empty() {
             return Some(guard.dispatch_raw_bytes(targets, vec![0x03]));
         }
 
@@ -355,6 +414,27 @@ impl BroadcastUiPlugin {
             return None;
         }
         let cleaned = text.replace(['\r', '\n'], " ");
+        if cleaned.is_empty() {
+            return Some(Vec::new());
+        }
+        guard.insert_str(&cleaned);
+        Some(vec![HostAction::NotifyPluginUi])
+    }
+
+    /// Pure text input handler for keyboard typing and IME commits.
+    pub fn process_text_input(&self, text: &str) -> Option<Vec<HostAction>> {
+        let mut guard = self.shared.write();
+        if !guard.broadcast_open || !guard.input_focused {
+            return None;
+        }
+        let mut cleaned = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if matches!(ch, '\r' | '\n' | '\t') {
+                cleaned.push(' ');
+            } else if !ch.is_control() {
+                cleaned.push(ch);
+            }
+        }
         if cleaned.is_empty() {
             return Some(Vec::new());
         }
@@ -407,15 +487,22 @@ impl UiPlugin for BroadcastUiPlugin {
                 self.shared.write().forget_session(*session_id);
                 vec![HostAction::NotifyPluginUi]
             }
-            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_) => {
+            HostEvent::ActivePaneChanged(_)
+            | HostEvent::ActiveTabChanged(_)
+            | HostEvent::SessionOpened { .. } => {
                 let mut guard = self.shared.write();
-                if guard.input_focused {
+                let cleared = if guard.input_focused {
                     guard.input_focused = false;
+                    true
+                } else {
+                    false
+                };
+                if cleared || matches!(event, HostEvent::SessionOpened { .. }) {
                     return vec![HostAction::NotifyPluginUi];
                 }
                 Vec::new()
             }
-            HostEvent::SessionOpened { .. } | HostEvent::LocaleChanged(_) => {
+            HostEvent::LocaleChanged(_) => {
                 vec![HostAction::NotifyPluginUi]
             }
             _ => Vec::new(),
@@ -481,19 +568,51 @@ impl UiPlugin for BroadcastUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
             return None;
         }
+        let targets = collect_targets(view);
         {
-            let guard = self.shared.read();
+            let mut guard = self.shared.write();
             if !guard.broadcast_open || !guard.input_focused {
                 return None;
             }
+            // Preserve empty-buffer Ctrl+C sending raw SIGINT (\x03) to broadcast targets.
+            if keystroke.key == "c"
+                && keystroke.modifiers.control
+                && !keystroke.modifiers.platform
+                && !keystroke.modifiers.shift
+                && guard.input_edit.is_empty()
+            {
+                return Some(guard.dispatch_raw_bytes(&targets, vec![0x03]));
+            }
+            match guard.input_edit.handle_keystroke(keystroke, cx, false) {
+                TextEditOutcome::TextChanged => {
+                    guard.sync_input_mirrors();
+                    guard.history_index = None;
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                TextEditOutcome::SelectionChanged => {
+                    guard.sync_input_mirrors();
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                TextEditOutcome::Ignored => {}
+            }
         }
-        let targets = collect_targets(view);
         self.process_key_down(keystroke, &targets)
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return None;
+        }
+        let guard = self.shared.read();
+        if !guard.broadcast_open || !guard.input_focused {
+            return None;
+        }
+        Some(guard.input_edit.copy_text(false).unwrap_or_default())
     }
 
     fn handle_paste(
@@ -505,6 +624,17 @@ impl UiPlugin for BroadcastUiPlugin {
             return None;
         }
         self.process_paste(text)
+    }
+
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return None;
+        }
+        self.process_text_input(text)
     }
 
     fn render_titlebar_slot(
@@ -810,5 +940,46 @@ mod tests {
         host.deactivate_plugin(&id).unwrap();
         assert!(host.hook_mask().is_empty());
         assert_eq!(host.commands().all(), []);
+    }
+
+    #[test]
+    fn broadcast_input_selection_copy_paste_and_ime_work() {
+        let shared = Arc::new(RwLock::new(BroadcastState::default()));
+        let ui = BroadcastUiPlugin::with_shared(Arc::clone(&shared));
+        let win = WindowId::new();
+        let target = sample_target(win, "dev-1", Some("dev"));
+        let targets = vec![target];
+
+        shared.write().activate_with(None);
+        shared.write().open_bar(&targets, win);
+        shared.write().input_focused = true;
+
+        assert!(ui.process_text_input("echo hello").is_some());
+        assert_eq!(shared.read().input_buffer, "echo hello");
+
+        // Select "hello" and verify copy_text + replace via paste
+        ui.process_message(BroadcastMessage::SetSelection {
+            anchor: Some(5),
+            cursor: 10,
+        });
+        assert_eq!(
+            shared.read().input_edit.copy_text(false).as_deref(),
+            Some("hello")
+        );
+        assert!(ui.process_paste("world").is_some());
+        assert_eq!(shared.read().input_buffer, "echo world");
+
+        // Select all via Ctrl+A and replace with CJK IME commit
+        assert!(
+            ui.process_key_down(&keystroke("a", None, Modifiers::control()), &targets)
+                .is_some()
+        );
+        assert_eq!(
+            shared.read().input_edit.copy_text(false).as_deref(),
+            Some("echo world")
+        );
+        assert!(ui.process_text_input("测试广播").is_some());
+        assert_eq!(shared.read().input_buffer, "测试广播");
+        assert_eq!(shared.read().cursor_byte, "测试广播".len());
     }
 }

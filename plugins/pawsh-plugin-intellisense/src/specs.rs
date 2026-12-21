@@ -3315,6 +3315,7 @@ pub fn resolve_subcommand_chain<'a>(
             flags = found.flags;
         } else if current_sub.is_some() {
             // Positional argument after matched subcommand
+            subs = &[];
             break;
         }
     }

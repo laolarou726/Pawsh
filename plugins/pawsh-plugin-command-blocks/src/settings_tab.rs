@@ -112,7 +112,7 @@ fn render_auto_configure_card(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
     let (configured_count, total_detected) = state.detected_summary();
     let all_detected_configured = total_detected > 0 && configured_count == total_detected;
 
@@ -198,9 +198,11 @@ fn render_auto_configure_card(
                                 .gap(px(1.0))
                                 .child(
                                     div()
+                                        .min_w(px(0.0))
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(ct.text)
+                                        .whitespace_nowrap()
                                         .truncate()
                                         .child(
                                             view.t("command_blocks.settings.shell.auto_card_title")
@@ -209,8 +211,10 @@ fn render_auto_configure_card(
                                 )
                                 .child(
                                     div()
+                                        .min_w(px(0.0))
                                         .text_size(px(11.0))
                                         .text_color(ct.text_muted)
+                                        .whitespace_nowrap()
                                         .truncate()
                                         .child(summary_text),
                                 ),
@@ -264,7 +268,7 @@ pub fn render_settings_tab(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
     let cfg = &state.config;
     let selected_shell = state.selected_shell;
 
@@ -429,6 +433,8 @@ pub fn render_settings_tab(
     if selected_targets.is_empty() {
         target_rows = target_rows.child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .px(px(8.0))
                 .py(px(5.0))
                 .rounded(px(ct.radius_sm))
@@ -438,6 +444,7 @@ pub fn render_settings_tab(
                 .text_size(px(11.0))
                 .font_family(mono_font.clone())
                 .text_color(ct.text_muted)
+                .whitespace_nowrap()
                 .truncate()
                 .child(selected_shell.profile_hint()),
         );
@@ -484,6 +491,7 @@ pub fn render_settings_tab(
                                     .font_family(mono_font.clone())
                                     .text_size(px(10.5))
                                     .text_color(ct.text_muted)
+                                    .whitespace_nowrap()
                                     .truncate()
                                     .child(target.path.display().to_string()),
                             ),
@@ -557,12 +565,13 @@ pub fn render_settings_tab(
         div()
             .id("cmd-blocks-snippet-code")
             .w_full()
+            .max_h(px(220.0))
             .p(px(8.0))
             .rounded(px(ct.radius_sm))
             .bg(theme.window_bg)
             .border_1()
             .border_color(ct.border_subtle)
-            .overflow_x_scroll()
+            .overflow_scroll()
             .font_family(mono_font)
             .text_size(px(11.0))
             .text_color(ct.text)
@@ -606,6 +615,8 @@ pub fn render_settings_tab(
                 )),
         );
 
+    let child_disabled = !cfg.enabled;
+
     div()
         .w_full()
         .flex()
@@ -647,6 +658,7 @@ pub fn render_settings_tab(
                 view.t("command_blocks.settings.gutter.subtitle")
                     .into_owned(),
             )
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -665,6 +677,7 @@ pub fn render_settings_tab(
                 view.t("command_blocks.settings.exit_code.subtitle")
                     .into_owned(),
             )
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -683,6 +696,7 @@ pub fn render_settings_tab(
                 view.t("command_blocks.settings.duration.subtitle")
                     .into_owned(),
             )
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -701,6 +715,7 @@ pub fn render_settings_tab(
                 view.t("command_blocks.settings.timestamp.subtitle")
                     .into_owned(),
             )
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -719,6 +734,7 @@ pub fn render_settings_tab(
                 view.t("command_blocks.settings.copy_actions.subtitle")
                     .into_owned(),
             )
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -736,6 +752,7 @@ pub fn render_settings_tab(
                 view.t("command_blocks.settings.running.subtitle")
                     .into_owned(),
             )
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -751,7 +768,7 @@ pub fn render_settings_tab(
                 .text_color(ct.text_muted)
                 .child(view.t("command_blocks.settings.shell.hint").into_owned()),
         )
-        .child(shell_selector)
+        .child(div().w_full().min_w(px(0.0)).child(shell_selector))
         .child(snippet_box)
         .child(Divider::horizontal(ct))
         .child(

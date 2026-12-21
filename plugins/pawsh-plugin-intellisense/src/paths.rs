@@ -57,7 +57,12 @@ impl PathProvider {
     /// Returns `true` when `token` explicitly looks like a filesystem path (or `expect_path_arg`
     /// is set for path-taking commands like `cd`, `ls`, `cat`, `scp`, `tar`).
     pub fn should_suggest_paths(token: &str, expect_path_arg: bool) -> bool {
-        if token.starts_with('-') {
+        if token.starts_with('-')
+            || token.contains("://")
+            || (token.contains('@') && token.contains(':'))
+            || token.starts_with('[')
+            || token.starts_with('(')
+        {
             return false;
         }
         if token.starts_with("./")
@@ -71,8 +76,11 @@ impl PathProvider {
             || token == "."
             || token == ".."
             || has_windows_drive_prefix(token)
-            || token.contains('/')
-            || token.contains('\\')
+        {
+            return true;
+        }
+        if (token.contains('/') || token.contains('\\'))
+            && !token.contains(['?', '*', '[', ']', '<', '>', '|'])
         {
             return true;
         }
@@ -84,6 +92,17 @@ impl PathProvider {
     /// Returns `(query_segment, candidates)` where `query_segment` is the trailing filename prefix
     /// that should be fuzzy-matched against each candidate's `match_text`.
     pub fn candidates(&mut self, token: &str, cwd: Option<&str>) -> (String, Vec<PathCandidate>) {
+        self.candidates_filtered(token, cwd, false)
+    }
+
+    /// Resolves candidate path entries for `token` relative to `cwd`, optionally keeping only
+    /// directories (used for `cd`, `pushd`, `rmdir`).
+    pub fn candidates_filtered(
+        &mut self,
+        token: &str,
+        cwd: Option<&str>,
+        dirs_only: bool,
+    ) -> (String, Vec<PathCandidate>) {
         let Some((dir_path, display_prefix, query_segment, sep)) = split_path_token(token, cwd)
         else {
             return (String::new(), Vec::new());
@@ -94,6 +113,9 @@ impl PathProvider {
         let mut out = Vec::with_capacity(entries.len());
 
         for entry in entries {
+            if dirs_only && !entry.is_dir {
+                continue;
+            }
             if !show_hidden && entry.name.starts_with('.') {
                 continue;
             }
@@ -178,13 +200,17 @@ fn split_path_token(token: &str, cwd: Option<&str>) -> Option<(PathBuf, String, 
         '/'
     };
 
-    let base_dir: PathBuf = cwd
-        .filter(|c| !c.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())?;
+    let resolve_cwd = || -> Option<PathBuf> {
+        let raw = cwd?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(raw);
+        path.is_dir().then_some(path)
+    };
 
     if token.is_empty() {
-        return Some((base_dir, String::new(), String::new(), preferred_sep));
+        return Some((resolve_cwd()?, String::new(), String::new(), preferred_sep));
     }
 
     if token == "~" {
@@ -215,13 +241,13 @@ fn split_path_token(token: &str, cwd: Option<&str>) -> Option<(PathBuf, String, 
 
     let (dir_part, query) = split_dir_and_query(token);
     let resolved = if dir_part.is_empty() {
-        base_dir
+        resolve_cwd()?
     } else {
         let candidate_path = Path::new(dir_part);
         if candidate_path.is_absolute() || has_windows_drive_prefix(dir_part) {
             candidate_path.to_path_buf()
         } else {
-            base_dir.join(candidate_path)
+            resolve_cwd()?.join(candidate_path)
         }
     };
 
@@ -295,6 +321,23 @@ mod tests {
         let (q_hidden, hidden_entries) = provider.candidates("./.", Some(root.to_str().unwrap()));
         assert_eq!(q_hidden, ".");
         assert!(hidden_entries.iter().any(|e| e.match_text == ".hidden"));
+
+        // Non-path tokens must be rejected.
+        assert!(!PathProvider::should_suggest_paths("[Y/n]", true));
+        assert!(!PathProvider::should_suggest_paths(
+            "https://example.com/a",
+            false
+        ));
+        assert!(!PathProvider::should_suggest_paths("user@host:/tmp", false));
+
+        // Unknown CWD must never fall back to Pawsh's process current_dir().
+        let (_, no_cwd_entries) = provider.candidates("", None);
+        assert_eq!(no_cwd_entries, []);
+
+        // dirs_only filters out files cleanly.
+        let (_, dir_entries) = provider.candidates_filtered("", Some(root.to_str().unwrap()), true);
+        assert!(dir_entries.iter().any(|e| e.display_name == "alpha_dir/"));
+        assert!(!dir_entries.iter().any(|e| e.display_name == "beta.txt"));
 
         let _ = fs::remove_dir_all(&root);
     }

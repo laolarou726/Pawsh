@@ -9,6 +9,7 @@ description = "OSC 133 semantic command block gutter, collapse/expand, and copy 
 [dependencies]
 dirs.workspace = true
 gpui.workspace = true
+jiff.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true
 pawsh-core.workspace = true
@@ -17,6 +18,9 @@ pawsh-ui.workspace = true
 serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

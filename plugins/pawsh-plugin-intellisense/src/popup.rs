@@ -4,7 +4,8 @@ use crate::engine::{CompletionItem, CompletionKind};
 use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui::{
     AnimationExt, AnyElement, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, div, point, px, transparent_black,
+    ParentElement, Pixels, ScrollHandle, StatefulInteractiveElement, Styled, div, point, px,
+    transparent_black,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::Badge;
@@ -22,9 +23,12 @@ const POPUP_MAX_WIDTH: f32 = 396.0;
 const POPUP_MIN_WIDTH: f32 = 180.0;
 const POPUP_ENTER_TRAVEL_PX: f32 = 6.0;
 const ROW_HEIGHT: f32 = 26.0;
+const ROW_GAP: f32 = 1.0;
+const LIST_PAD_Y: f32 = 8.0;
+const BORDER_Y: f32 = 2.0;
 const MAX_LIST_HEIGHT: f32 = 260.0;
+const DOCS_STRIP_HEIGHT: f32 = 24.0;
 const FOOTER_HEIGHT: f32 = 24.0;
-const VERTICAL_PADDING: f32 = 10.0;
 const CURSOR_GAP: f32 = 4.0;
 const EDGE_MARGIN: f32 = 8.0;
 
@@ -71,6 +75,17 @@ pub fn compute_popup_anchor(
     line_height: f32,
     item_count: usize,
 ) -> PopupAnchor {
+    compute_popup_anchor_with_docs(pane_bounds, cursor_rect, line_height, item_count, false)
+}
+
+/// Variant of [`compute_popup_anchor`] accounting for the optional 1-line selected-item docs strip.
+pub fn compute_popup_anchor_with_docs(
+    pane_bounds: Bounds<Pixels>,
+    cursor_rect: Bounds<Pixels>,
+    line_height: f32,
+    item_count: usize,
+    has_docs_strip: bool,
+) -> PopupAnchor {
     let raw_pane_w = f32::from(pane_bounds.size.width).max(1.0);
     let pane_w = raw_pane_w.max(POPUP_MIN_WIDTH + EDGE_MARGIN * 2.0);
     let pane_h = f32::from(pane_bounds.size.height).max(96.0);
@@ -84,10 +99,19 @@ pub fn compute_popup_anchor(
     let width = (raw_pane_w - EDGE_MARGIN * 2.0)
         .clamp(POPUP_MIN_WIDTH, POPUP_MAX_WIDTH)
         .min(raw_pane_w.max(POPUP_MIN_WIDTH));
-    let max_list_h = (pane_h - EDGE_MARGIN * 2.0 - FOOTER_HEIGHT - VERTICAL_PADDING)
-        .clamp(ROW_HEIGHT * 2.0, MAX_LIST_HEIGHT);
-    let list_h = ((item_count.max(1) as f32) * ROW_HEIGHT).min(max_list_h);
-    let estimated_height = list_h + FOOTER_HEIGHT + VERTICAL_PADDING;
+    let chrome_h = FOOTER_HEIGHT
+        + BORDER_Y
+        + if has_docs_strip {
+            DOCS_STRIP_HEIGHT
+        } else {
+            0.0
+        };
+    let min_list_h = ROW_HEIGHT * 2.0 + ROW_GAP + LIST_PAD_Y;
+    let max_list_h = (pane_h - EDGE_MARGIN * 2.0 - chrome_h).clamp(min_list_h, MAX_LIST_HEIGHT);
+    let n = item_count.max(1) as f32;
+    let natural_list_h = n * ROW_HEIGHT + (n - 1.0) * ROW_GAP + LIST_PAD_Y;
+    let list_h = natural_list_h.min(max_list_h);
+    let estimated_height = list_h + chrome_h;
 
     let below_top = rel_y + cursor_h + CURSOR_GAP;
     let above_top = rel_y - estimated_height - CURSOR_GAP;
@@ -161,29 +185,46 @@ pub fn split_highlight_runs<'a>(label: &'a str, match_indices: &[usize]) -> Vec<
 }
 
 /// Renders the VSCode-like completion popup anchored to the active terminal cursor.
+#[allow(clippy::too_many_arguments)]
 pub fn render_completion_popup(
     items: &[CompletionItem],
     selected: usize,
     open_epoch: u64,
     show_descriptions: bool,
+    enter_accepts: bool,
+    scroll_handle: &ScrollHandle,
     ctx: &PaneOverlayContext<'_>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
     let glass = GlassTokens::from_theme(theme);
-    let anchor = compute_popup_anchor(
+    let selected_idx = selected.min(items.len().saturating_sub(1));
+    let selected_desc = items
+        .get(selected_idx)
+        .filter(|item| show_descriptions && !item.description.is_empty())
+        .map(|item| item.description.clone());
+    let has_docs_strip = selected_desc.is_some();
+    let anchor = compute_popup_anchor_with_docs(
         ctx.pane_bounds,
         ctx.cursor_rect,
         ctx.line_height,
         items.len(),
+        has_docs_strip,
     );
-    let selected_idx = selected.min(items.len().saturating_sub(1));
-    let max_list_h = (anchor.estimated_height - FOOTER_HEIGHT - VERTICAL_PADDING)
-        .clamp(ROW_HEIGHT * 2.0, MAX_LIST_HEIGHT);
-    let show_desc_col = show_descriptions && anchor.width >= 300.0;
+    let chrome_h = FOOTER_HEIGHT
+        + BORDER_Y
+        + if has_docs_strip {
+            DOCS_STRIP_HEIGHT
+        } else {
+            0.0
+        };
+    let min_list_h = ROW_HEIGHT * 2.0 + ROW_GAP + LIST_PAD_Y;
+    let max_list_h = (anchor.estimated_height - chrome_h).clamp(min_list_h, MAX_LIST_HEIGHT);
+    let show_desc_col = show_descriptions && anchor.width >= 310.0;
+    let desc_max_w = if anchor.width < 360.0 { 116.0 } else { 148.0 };
 
     let mut rows = div()
         .id(("intellisense-rows", ctx.pane_id.as_u64()))
@@ -194,7 +235,7 @@ pub fn render_completion_popup(
         .p(px(4.0))
         .flex()
         .flex_col()
-        .gap(px(1.0));
+        .gap(px(ROW_GAP));
 
     for (idx, item) in items.iter().enumerate() {
         let is_selected = idx == selected_idx;
@@ -203,23 +244,58 @@ pub fn render_completion_popup(
             item,
             is_selected,
             show_desc_col,
+            desc_max_w,
             theme,
             view,
             sink,
         ));
     }
 
-    // Subtle keybinding footer
+    // Subtle keybinding footer (progressively hides lower-priority hints on narrow split panes)
     let nav_hint = view.t("intellisense.popup.hint.navigate");
     let accept_hint = view.t("intellisense.popup.hint.accept");
     let dismiss_hint = view.t("intellisense.popup.hint.dismiss");
     let counter = format!("{}/{}", selected_idx + 1, items.len());
+
+    let mut hints_row = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0));
+
+    if anchor.width >= 230.0 {
+        hints_row = hints_row.child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(format!("↑↓ {nav_hint}")),
+        );
+    }
+    hints_row = hints_row.child(div().flex_shrink_0().whitespace_nowrap().child(
+        if enter_accepts {
+            format!("Tab/↵ {accept_hint}")
+        } else {
+            format!("Tab {accept_hint}")
+        },
+    ));
+    if anchor.width >= 290.0 {
+        hints_row = hints_row.child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(format!("Esc {dismiss_hint}")),
+        );
+    }
 
     let footer = div()
         .h(px(FOOTER_HEIGHT))
         .w_full()
         .flex_shrink_0()
         .px(px(8.0))
+        .bg(ct.control_bg)
         .border_t_1()
         .border_color(glass.divider)
         .overflow_hidden()
@@ -230,34 +306,7 @@ pub fn render_completion_popup(
         .gap(px(6.0))
         .text_size(px(10.5))
         .text_color(theme.text_muted)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .child(format!("↑↓ {nav_hint}")),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .child(format!("Tab/↵ {accept_hint}")),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .child(format!("Esc {dismiss_hint}")),
-                ),
-        )
+        .child(hints_row)
         .child(
             div()
                 .flex_shrink_0()
@@ -267,7 +316,7 @@ pub fn render_completion_popup(
                 .child(counter),
         );
 
-    let surface = div()
+    let mut surface = div()
         .id(("intellisense-popup-surface", ctx.pane_id.as_u64()))
         .relative()
         .w_full()
@@ -290,8 +339,46 @@ pub fn render_completion_popup(
             AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingPopover, ct.popover_bg, ct)
                 .radius(ct.radius_md),
         )
-        .child(rows.smooth_scroll())
-        .child(footer);
+        .when(!ct.acrylic_blur, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.0))
+                    .bg(ct.specular_rim),
+            )
+        })
+        .child(rows.smooth_scroll_with(scroll_handle));
+
+    if let Some(doc_text) = selected_desc {
+        surface = surface.child(
+            div()
+                .h(px(DOCS_STRIP_HEIGHT))
+                .w_full()
+                .flex_shrink_0()
+                .px(px(10.0))
+                .bg(ct.control_bg)
+                .border_t_1()
+                .border_color(glass.divider)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(ct.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(doc_text),
+                ),
+        );
+    }
+
+    let surface = surface.child(footer);
 
     let animated_surface: AnyElement = if popup_should_animate(&motion, view.reduce_motion) {
         let edge = popup_popover_edge(anchor.flipped_above);
@@ -333,19 +420,20 @@ fn render_completion_row(
     item: &CompletionItem,
     is_selected: bool,
     show_descriptions: bool,
+    desc_max_w: f32,
     theme: &ResolvedTheme,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
     let (icon, badge_tone) = kind_visual_tokens(item.kind);
     let badge_text = view.t(item.kind.badge_i18n_key()).into_owned();
 
-    // Build label with contiguous bold/accent matched runs (strictly single-line)
+    // Build label with contiguous bold/accent matched runs (strictly single-line, protected min-width)
     let mut label_el = div()
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(px(80.0))
         .flex()
         .flex_row()
         .items_center()
@@ -386,15 +474,10 @@ fn render_completion_row(
         && !detail.is_empty()
     {
         left_group = left_group.child(
-            div()
-                .max_w(px(88.0))
-                .overflow_hidden()
-                .flex_shrink_0()
-                .child(
-                    Badge::new(detail.to_string(), &ct)
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
-                ),
+            Badge::new(detail.to_string(), &ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs)
+                .max_width(88.0),
         );
     }
 
@@ -466,7 +549,7 @@ fn render_completion_row(
                 row = row.child(
                     div()
                         .min_w(px(0.0))
-                        .max_w(px(140.0))
+                        .max_w(px(desc_max_w))
                         .text_size(px(10.5))
                         .text_color(ct.text_muted)
                         .whitespace_nowrap()

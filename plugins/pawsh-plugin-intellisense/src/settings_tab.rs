@@ -2,7 +2,7 @@
 
 use crate::engine::IntelliSenseConfig;
 use crate::{IntelliSenseMsg, PLUGIN_ID};
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Button, ButtonVariant, Divider, SectionHeader, SegmentedControl, SegmentedItem, ToggleRow,
@@ -19,7 +19,8 @@ pub fn render_intellisense_settings_tab(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = *view.motion;
+    let motion = view.effective_motion();
+    let child_disabled = !config.enabled;
 
     let save_cfg = |updated: IntelliSenseConfig, sink: &HostActionSink| {
         let s = Rc::clone(sink);
@@ -65,6 +66,7 @@ pub fn render_intellisense_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
+    .disabled(child_disabled)
     .motion(motion);
 
     // Show descriptions toggle
@@ -106,6 +108,7 @@ pub fn render_intellisense_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
+    .disabled(child_disabled)
     .motion(motion);
 
     let reload_sink = Rc::clone(sink);
@@ -116,16 +119,25 @@ pub fn render_intellisense_settings_tab(
         &[("count", &count_str)],
     );
 
+    let field_label_color = if child_disabled {
+        ct.text_muted
+    } else {
+        theme.text
+    };
+
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(14.0))
         // Section 1: General Behavior
-        .child(SectionHeader::new(
-            view.t("intellisense.settings.section.general").into_owned(),
-            ct,
-        ))
+        .child(
+            SectionHeader::new(
+                view.t("intellisense.settings.section.general").into_owned(),
+                ct,
+            )
+            .icon(IconName::Sparkles),
+        )
         .child(
             ToggleRow::new(
                 "intellisense-enable-toggle",
@@ -139,14 +151,20 @@ pub fn render_intellisense_settings_tab(
         )
         .child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    div().text_size(px(12.0)).text_color(theme.text).child(
-                        view.t("intellisense.settings.trigger_mode.label")
-                            .into_owned(),
-                    ),
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(field_label_color)
+                        .child(
+                            view.t("intellisense.settings.trigger_mode.label")
+                                .into_owned(),
+                        ),
                 )
                 .child(
                     div()
@@ -161,13 +179,16 @@ pub fn render_intellisense_settings_tab(
         )
         .child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(field_label_color)
                         .child(view.t("intellisense.settings.max_items.label").into_owned()),
                 )
                 .child(
@@ -190,15 +211,19 @@ pub fn render_intellisense_settings_tab(
                 view.t("intellisense.settings.show_descriptions.desc")
                     .into_owned(),
             )
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(on_desc),
         )
         .child(Divider::horizontal(ct))
         // Section 2: Suggestion Sources
-        .child(SectionHeader::new(
-            view.t("intellisense.settings.section.sources").into_owned(),
-            ct,
-        ))
+        .child(
+            SectionHeader::new(
+                view.t("intellisense.settings.section.sources").into_owned(),
+                ct,
+            )
+            .icon(IconName::Sliders),
+        )
         .child(
             ToggleRow::new(
                 "intellisense-specs-toggle",
@@ -207,6 +232,7 @@ pub fn render_intellisense_settings_tab(
                 ct,
             )
             .subtitle(view.t("intellisense.settings.specs.desc").into_owned())
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(on_specs),
         )
@@ -218,6 +244,7 @@ pub fn render_intellisense_settings_tab(
                 ct,
             )
             .subtitle(view.t("intellisense.settings.history.desc").into_owned())
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(on_hist),
         )
@@ -229,6 +256,7 @@ pub fn render_intellisense_settings_tab(
                 ct,
             )
             .subtitle(view.t("intellisense.settings.paths.desc").into_owned())
+            .disabled(child_disabled)
             .motion(motion)
             .on_toggle(on_paths),
         )
@@ -240,6 +268,7 @@ pub fn render_intellisense_settings_tab(
                     .into_owned(),
                 ct,
             )
+            .icon(IconName::RotateCcw)
             .trailing(indexed_label),
         )
         .child(
@@ -279,6 +308,7 @@ pub fn render_intellisense_settings_tab(
                     .variant(ButtonVariant::DangerOutline)
                     .size(ControlSize::Sm)
                     .icon(IconName::Trash)
+                    .disabled(history_count == 0)
                     .motion(motion)
                     .on_click(move |window, cx| {
                         clear_sink(

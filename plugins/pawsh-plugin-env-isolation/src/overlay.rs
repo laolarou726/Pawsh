@@ -29,7 +29,7 @@ pub fn render_env_pane_overlay(
     };
 
     let theme = view.theme.as_ref();
-    let motion = *view.motion;
+    let motion = view.effective_motion();
     let mut elements = Vec::with_capacity(5);
 
     // 1. Highlighted per-pane perimeter border strips ONLY in multi-pane layouts
@@ -107,8 +107,15 @@ pub fn render_env_pane_overlay(
         } else {
             rgb_to_hsla(accent_rgb, 0.95)
         };
-        let badge_bg = rgb_to_hsla(accent_rgb, if theme.palette.is_light { 0.16 } else { 0.18 });
-        let badge_border = rgb_to_hsla(accent_rgb, if ctx.is_focused { 0.52 } else { 0.32 });
+        let badge_bg = rgb_to_hsla(
+            theme
+                .palette
+                .colors
+                .elevated
+                .lerp(accent_rgb, if theme.palette.is_light { 0.14 } else { 0.20 }),
+            if theme.palette.is_light { 0.94 } else { 0.90 },
+        );
+        let badge_border = rgb_to_hsla(accent_rgb, if ctx.is_focused { 0.58 } else { 0.36 });
 
         let mut badge = div()
             .max_w(px(160.0))
@@ -120,7 +127,9 @@ pub fn render_env_pane_overlay(
             .bg(badge_bg)
             .border_1()
             .border_color(badge_border)
+            .shadow(theme.components.control_shadow())
             .flex()
+            .flex_row()
             .items_center()
             .gap(px(4.0))
             .text_size(px(10.0))

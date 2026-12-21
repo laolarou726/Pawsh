@@ -25,6 +25,7 @@ use pawsh_plugin_api::{
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
     PluginResult, SettingsTabDescriptor,
 };
+use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
@@ -201,6 +202,17 @@ impl EnvIsolationUiPlugin {
                 }
                 return vec![HostAction::NotifyPluginUi];
             }
+            EnvIsolationMessage::SetFieldSelection {
+                field,
+                anchor,
+                cursor,
+            } => {
+                if let Some(ed) = guard.editor.as_mut() {
+                    ed.focused_field = field;
+                    ed.edit_for_mut(field).set_selection(anchor, cursor);
+                }
+                return vec![HostAction::NotifyPluginUi];
+            }
             EnvIsolationMessage::FinishEditRule => {
                 if let Some(ed) = guard.editor.take()
                     && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
@@ -296,16 +308,72 @@ impl EnvIsolationUiPlugin {
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
+        if key == "left" || key == "right" || key == "home" || key == "end" {
+            let word_mod = if cfg!(target_os = "macos") {
+                mods.alt && !mods.platform && !mods.control
+            } else {
+                mods.control && !mods.platform && !mods.alt
+            };
+            if let Some(ed) = guard.editor.as_mut() {
+                let edit = ed.active_edit_mut();
+                match key {
+                    "left" => {
+                        edit.move_left(mods.shift, word_mod);
+                    }
+                    "right" => {
+                        edit.move_right(mods.shift, word_mod);
+                    }
+                    "home" => {
+                        edit.move_home(mods.shift);
+                    }
+                    _ => {
+                        edit.move_end(mods.shift);
+                    }
+                }
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        let primary = if cfg!(target_os = "macos") {
+            mods.platform && !mods.control && !mods.alt
+        } else {
+            mods.control && !mods.platform && !mods.alt
+        };
+        if primary && !mods.shift && key == "a" {
+            if let Some(ed) = guard.editor.as_mut() {
+                ed.active_edit_mut().select_all();
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
         if key == "backspace" {
             if let Some(ed) = guard.editor.as_mut() {
-                let buf = ed.active_buf_mut();
+                let edit = ed.active_edit_mut();
                 if mods.platform || mods.control {
-                    buf.clear();
+                    edit.clear();
                 } else {
-                    buf.pop();
+                    edit.backspace();
                 }
             }
             // Live-apply edits so preview updates immediately
+            let snapshot = guard.editor.clone();
+            if let Some(ed) = snapshot
+                && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
+            {
+                ed.apply_to_rule(rule);
+            }
+            return Some(Self::save_and_refresh(&guard.config));
+        }
+
+        if key == "delete" {
+            if let Some(ed) = guard.editor.as_mut() {
+                let edit = ed.active_edit_mut();
+                if mods.control || mods.alt {
+                    edit.delete_word_forward();
+                } else {
+                    edit.delete();
+                }
+            }
             let snapshot = guard.editor.clone();
             if let Some(ed) = snapshot
                 && let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == ed.rule_id)
@@ -335,7 +403,7 @@ impl EnvIsolationUiPlugin {
 
         if let Some(text) = text_to_insert {
             if let Some(ed) = guard.editor.as_mut() {
-                ed.active_buf_mut().push_str(text);
+                ed.active_edit_mut().insert_str(text);
             }
             let snapshot = guard.editor.clone();
             if let Some(ed) = snapshot
@@ -362,7 +430,34 @@ impl EnvIsolationUiPlugin {
         let mut guard = self.shared.write();
         let cleaned = text.replace(['\r', '\n'], " ");
         let ed = guard.editor.as_mut()?;
-        ed.active_buf_mut().push_str(&cleaned);
+        ed.active_edit_mut().insert_str(&cleaned);
+        let snapshot = ed.clone();
+        if let Some(rule) = guard
+            .config
+            .rules
+            .iter_mut()
+            .find(|r| r.id == snapshot.rule_id)
+        {
+            snapshot.apply_to_rule(rule);
+        }
+        Some(Self::save_and_refresh(&guard.config))
+    }
+
+    /// Pure text input handler for keyboard typing and IME commits.
+    pub fn process_text_input(
+        &self,
+        text: &str,
+        settings_open: bool,
+        active_settings_tab: Option<&str>,
+    ) -> Option<Vec<HostAction>> {
+        if !settings_open || active_settings_tab != Some(TAB_ENV_ISOLATION) {
+            return None;
+        }
+        let mut guard = self.shared.write();
+        let ed = guard.editor.as_mut()?;
+        if !ed.active_edit_mut().insert_single_line(text) {
+            return Some(Vec::new());
+        }
         let snapshot = ed.clone();
         if let Some(rule) = guard
             .config
@@ -447,12 +542,51 @@ impl UiPlugin for EnvIsolationUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         if view.active_overlay.is_some() || view.active_popover.is_some() {
             return None;
         }
+        if !view.settings_open || view.active_settings_tab != Some(TAB_ENV_ISOLATION) {
+            return None;
+        }
+        {
+            let mut guard = self.shared.write();
+            if let Some(ed) = guard.editor.as_mut() {
+                match ed.active_edit_mut().handle_keystroke(keystroke, cx, false) {
+                    TextEditOutcome::TextChanged => {
+                        let snapshot = ed.clone();
+                        if let Some(rule) = guard
+                            .config
+                            .rules
+                            .iter_mut()
+                            .find(|r| r.id == snapshot.rule_id)
+                        {
+                            snapshot.apply_to_rule(rule);
+                        }
+                        return Some(Self::save_and_refresh(&guard.config));
+                    }
+                    TextEditOutcome::SelectionChanged => {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    TextEditOutcome::Ignored => {}
+                }
+            }
+        }
         self.process_key_down(keystroke, view.settings_open, view.active_settings_tab)
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if view.active_overlay.is_some()
+            || view.active_popover.is_some()
+            || !view.settings_open
+            || view.active_settings_tab != Some(TAB_ENV_ISOLATION)
+        {
+            return None;
+        }
+        let guard = self.shared.read();
+        let ed = guard.editor.as_ref()?;
+        Some(ed.active_edit().copy_text(false).unwrap_or_default())
     }
 
     fn handle_paste(
@@ -464,6 +598,17 @@ impl UiPlugin for EnvIsolationUiPlugin {
             return None;
         }
         self.process_paste(text, view.settings_open, view.active_settings_tab)
+    }
+
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if view.active_overlay.is_some() || view.active_popover.is_some() {
+            return None;
+        }
+        self.process_text_input(text, view.settings_open, view.active_settings_tab)
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
@@ -714,5 +859,72 @@ mod tests {
         assert!(ui.resolve_environment_style(&prod).is_none());
         assert!(host.hook_mask().is_empty());
         assert_eq!(host.commands().all(), []);
+    }
+
+    #[test]
+    fn rule_editor_selection_copy_paste_and_ime_work() {
+        let shared = Arc::new(RwLock::new(EnvIsolationState::default()));
+        let ui = EnvIsolationUiPlugin {
+            shared: Arc::clone(&shared),
+        };
+        shared.write().activate_with(None);
+
+        ui.process_message(EnvIsolationMessage::AddCustomRule);
+        let name_len = shared
+            .read()
+            .editor
+            .as_ref()
+            .unwrap()
+            .edit_for(EditField::Name)
+            .len();
+        ui.process_message(EnvIsolationMessage::SetFieldSelection {
+            field: EditField::Name,
+            anchor: Some(0),
+            cursor: name_len,
+        });
+        assert!(
+            ui.process_text_input("金丝雀环境", true, Some(TAB_ENV_ISOLATION))
+                .is_some()
+        );
+        {
+            let guard = shared.read();
+            let ed = guard.editor.as_ref().unwrap();
+            assert_eq!(ed.name_edit.text(), "金丝雀环境");
+        }
+
+        // Select part of badge field, copy, and paste-replace
+        ui.process_message(EnvIsolationMessage::FocusEditField(EditField::BadgeLabel));
+        let badge_len = shared
+            .read()
+            .editor
+            .as_ref()
+            .unwrap()
+            .edit_for(EditField::BadgeLabel)
+            .len();
+        ui.process_message(EnvIsolationMessage::SetFieldSelection {
+            field: EditField::BadgeLabel,
+            anchor: Some(0),
+            cursor: badge_len,
+        });
+        assert!(
+            ui.process_paste("CANARY", true, Some(TAB_ENV_ISOLATION))
+                .is_some()
+        );
+        ui.process_message(EnvIsolationMessage::SetFieldSelection {
+            field: EditField::BadgeLabel,
+            anchor: Some(0),
+            cursor: 3,
+        });
+        assert_eq!(
+            shared
+                .read()
+                .editor
+                .as_ref()
+                .unwrap()
+                .edit_for(EditField::BadgeLabel)
+                .copy_text(false)
+                .as_deref(),
+            Some("CAN")
+        );
     }
 }
