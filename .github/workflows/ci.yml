@@ -40,6 +40,30 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+  release-tooling:
+    name: Release notes & manifest checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run release-notes & manifest unit tests
+        shell: bash
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
+      - name: Validate CHANGELOG.md and CHANGELOG_CN.md against Cargo.toml
+        shell: bash
+        run: |
+          VERSION="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])")"
+          python3 scripts/extract-release-notes.py \
+            --version "$VERSION" \
+            --tag "v$VERSION" \
+            --validate-changelog \
+            --json-out /tmp/ci-release-notes.json
+
   check-and-test:
     name: Check & Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}

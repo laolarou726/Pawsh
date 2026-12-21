@@ -63,7 +63,7 @@
 - **SSH 客户端（`pawsh.ssh`）：** 纯 Rust `russh 0.66`（`ring`，零 OpenSSL/libssh2/CMake）传输引擎，支持 `~/.ssh/config` 导入、`~/.ssh/known_hosts` SHA-256 指纹校验、可折叠 `264px` 侧边栏（活动会话、收藏、分组、标签、颜色标记与环境徽章）、主机编辑器与认证/主机密钥弹窗、多跳 `ProxyJump`、HTTP CONNECT/SOCKS5 代理及快速连接提供者。
 - **硬件级凭据安全与无缝重连：** 原生对接 **Apple Keychain**、**Windows Hello 与凭据管理器** 及 **Linux Secret Service**——明文密码与私钥口令永不写入 TOML 配置文件。支持统一 SSH Agent 自动发现（Windows OpenSSH 命名管道、1Password、PuTTY Pageant、Unix `$SSH_AUTH_SOCK`）、FIDO2/YubiKey 触摸认证弹窗，以及系统休眠唤醒与网络路由变化时的无缝自动重连。
 - **SFTP 文件传输（`pawsh.sftp`）：** 流水线式 SFTP v3 双栏文件管理器与传输队列，支持作为绑定当前 SSH 会话的右侧抽屉（`Cmd+Shift+E` / `Ctrl+Shift+E`）、工作台标签页或独立操作系统窗口打开。
-- **拖拽 SCP 上传（`pawsh.scp`）：** 将本地文件或文件夹直接拖拽至 SSH 终端窗格即可通过 SCP 上传，支持自动回退至 SFTP、自定义目标目录与传输历史记录。
+- **拖拽 SFTP 上传（`pawsh.scp`）：** 将本地文件或文件夹直接拖拽至 SSH 终端窗格即可通过流水线 SFTP 上传，支持自定义目标目录与传输历史记录。
 - **SSH 端口转发隧道（`pawsh.ssh_tunnels`）：** 管理本地转发（`-L`）、远程转发（`-R`）与动态 SOCKS5 代理（`-D`），提供实时 RX/TX 流量计数、端口冲突提示及 `~/.ssh/config` 一键导入。
 
 <p align="center">
@@ -138,7 +138,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **SSH 客户端** | `pawsh.ssh` | `plugin-ssh` | 传输 | 纯 Rust `russh 0.66` 传输、`~/.ssh/config` 导入、`known_hosts` SHA-256 校验、系统凭据库、SSH Agent 与 FIDO2 硬件密钥、`ProxyJump`、HTTP/SOCKS5 代理、无缝自动重连、`264px` 侧边栏与弹窗。 |
 | **SFTP 文件传输** | `pawsh.sftp` | `plugin-sftp` | 传输 | 流水线式 SFTP v3 双栏文件管理器与传输队列（支持会话绑定抽屉、标签页或独立窗口）。 |
-| **拖拽 SCP 上传** | `pawsh.scp` | `plugin-scp` | 传输 | 将本地文件/文件夹拖拽到 SSH 窗格直接通过 SCP 上传，支持自动回退 SFTP。 |
+| **拖拽 SFTP 上传** | `pawsh.scp` | `plugin-scp` | 传输 | 将本地文件/文件夹拖拽到 SSH 窗格直接通过流水线 SFTP 上传。 |
 | **SSH 端口转发隧道** | `pawsh.ssh_tunnels` | `plugin-ssh-tunnels` | 传输 | 管理本地（`-L`）、远程（`-R`）及动态 SOCKS5（`-D`）转发，带实时流量计数与端口冲突提示。 |
 | **分屏窗格** | `pawsh.split_panes` | `plugin-split-panes` | 布局 | 递归水平/垂直二分屏、拖拽分割线、窗格顶栏、最大化缩放，禁用时安全提升为独立标签页。 |
 | **命令面板** | `pawsh.command_palette` | `plugin-command-palette` | 导航 | Raycast 风格 `560px` 命令面板与快速连接全局检索弹窗。 |

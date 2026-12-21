@@ -63,7 +63,7 @@ Always available—even when all 16 plugins are disabled:
 - **SSH Client (`pawsh.ssh`):** Pure-Rust `russh 0.66` (`ring`, zero OpenSSL/libssh2/CMake) transport, `~/.ssh/config` importer, `~/.ssh/known_hosts` SHA-256 verification, collapsible `264px` sidebar (active sessions, favorites, groups, tags, color badges, and environment pills), Host Editor & auth/host-key modals, multi-hop `ProxyJump`, HTTP CONNECT/SOCKS5 proxies, and Quick Connect provider.
 - **Hardware-Backed Security & Seamless Reconnect:** Integrates natively with **Apple Keychain**, **Windows Hello & Credential Manager**, and **Linux Secret Service**—plaintext passwords and passphrases are never written to TOML. Includes unified SSH Agent discovery (Windows OpenSSH named pipe, 1Password, PuTTY Pageant, Unix `$SSH_AUTH_SOCK`), FIDO2/YubiKey touch prompts, and sleep/wake/network-change auto-reconnect.
 - **SFTP File Transfer (`pawsh.sftp`):** Pipelined SFTP v3 dual-pane file manager and transfer queue that opens as a session-bound right drawer (`Cmd+Shift+E` / `Ctrl+Shift+E`), a workspace tab, or a standalone OS window.
-- **Drag-and-Drop SCP (`pawsh.scp`):** Drop local files and folders directly onto SSH terminal panes to upload via SCP with automatic SFTP fallback, configurable destination paths, and transfer history.
+- **Drag-and-Drop SFTP (`pawsh.scp`):** Drop local files and folders directly onto SSH terminal panes to upload via pipelined SFTP, with configurable fallback destination paths and transfer history.
 - **SSH Port-Forwarding Tunnels (`pawsh.ssh_tunnels`):** Manage Local (`-L`), Remote (`-R`), and Dynamic SOCKS5 (`-D`) tunnels with live RX/TX traffic counters, port conflict hints, and `~/.ssh/config` import.
 
 <p align="center">
@@ -138,7 +138,7 @@ Every plugin can be toggled live in **Preferences → Plugins** or excluded at c
 | :--- | :--- | :--- | :--- | :--- |
 | **SSH Client** | `pawsh.ssh` | `plugin-ssh` | Transport | Pure-Rust `russh 0.66` transport, `~/.ssh/config` import, `known_hosts` SHA-256 verification, OS Credential Vault, SSH agents & FIDO2 keys, `ProxyJump`, HTTP/SOCKS5 proxies, seamless reconnect, `264px` sidebar & modals. |
 | **SFTP File Transfer** | `pawsh.sftp` | `plugin-sftp` | Transport | Pipelined SFTP v3 dual-pane file manager & transfer queue (session-bound drawer, tab, or standalone window). |
-| **Drag-and-Drop SCP** | `pawsh.scp` | `plugin-scp` | Transport | Drop local files/folders onto SSH terminal panes to upload via SCP with automatic SFTP fallback. |
+| **Drag-and-Drop SFTP** | `pawsh.scp` | `plugin-scp` | Transport | Drop local files/folders onto SSH terminal panes to upload via pipelined SFTP. |
 | **SSH Tunnels** | `pawsh.ssh_tunnels` | `plugin-ssh-tunnels` | Transport | Local (`-L`), Remote (`-R`), and Dynamic SOCKS5 (`-D`) port-forward manager with live traffic counters & conflict hints. |
 | **Split Panes** | `pawsh.split_panes` | `plugin-split-panes` | Layout | Recursive horizontal/vertical splits, drag-resizable dividers, pane headers, zoom, and safe tab promotion on disable. |
 | **Command Palette** | `pawsh.command_palette` | `plugin-command-palette` | Navigation | Raycast-style `560px` Command Palette & Quick Connect omni-search modal. |
