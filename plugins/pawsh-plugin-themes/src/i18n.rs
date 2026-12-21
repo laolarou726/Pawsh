@@ -14,22 +14,11 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("filter.custom", "Custom"),
         ("follow_system.section", "SYSTEM APPEARANCE"),
         ("follow_system.title", "Follow System Appearance"),
-        (
-            "follow_system.desc",
-            "Automatically switch between Light and Dark themes when OS appearance changes",
-        ),
         ("follow_system.light_theme", "Light Theme"),
         ("follow_system.dark_theme", "Dark Theme"),
         ("follow_system.badge", "Auto"),
-        (
-            "follow_system.active_hint",
-            "Currently following system ({tone})",
-        ),
+        ("follow_system.active_hint", "Following system ({tone})"),
         ("system_accent.title", "Use System Accent Color"),
-        (
-            "system_accent.desc",
-            "Sync focus rings, buttons, and highlights with your OS accent color",
-        ),
         ("system_accent.detected", "Detected OS Accent"),
         (
             "system_accent.unavailable",
@@ -37,22 +26,14 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "system_accent.editing_hint",
-            "Following OS accent — editing switches to a custom accent color",
+            "Editing switches to a custom accent.",
         ),
         ("tone.light", "Light"),
         ("tone.dark", "Dark"),
         ("empty.custom.title", "No custom themes yet"),
-        (
-            "empty.custom.desc",
-            "Duplicate the active preset to start customizing.",
-        ),
         ("empty.custom.action", "Duplicate Active Theme"),
         ("section.active_theme", "ACTIVE THEME"),
         ("section.community_import", "COMMUNITY THEME IMPORT"),
-        (
-            "import.supported_hint",
-            "Supports iTerm2 (.itermcolors), Alacritty TOML, Kitty (.conf), Base16 YAML, Windows Terminal JSON, and Pawsh TOML/JSON.",
-        ),
         ("import.format_label", "Format"),
         ("import.format.auto", "Auto"),
         ("import.format.iterm2", "iTerm2"),
@@ -74,7 +55,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "import.adjusted_slots",
-            "WCAG auto-adjusted {count} UI chrome slot(s) for legibility",
+            "Adjusted {count} UI slot(s) for contrast",
         ),
         (
             "import.warning.low_term",
@@ -114,7 +95,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("colors.invalid_hex", "Invalid"),
         ("colors.placeholder_hex", "#RRGGBB"),
         ("tooltip.revert_color", "Revert to Original"),
-        ("tooltip.original_color", "Original {hex} — click to revert"),
+        ("tooltip.original_color", "Original {hex} (click to revert)"),
         ("tooltip.current_color", "Current {hex}"),
         ("tooltip.close", "Close"),
         ("tooltip.decrease", "Decrease"),
@@ -160,10 +141,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("toast.copied_toml", "Copied '{name}' TOML"),
         ("toast.copied_json", "Copied '{name}' JSON"),
         ("toast.export_failed", "Export failed: {err}"),
-        (
-            "toast.clipboard_empty",
-            "Clipboard is empty — copy a supported theme format first",
-        ),
+        ("toast.clipboard_empty", "Clipboard is empty"),
     ],
 );
 
@@ -179,36 +157,20 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("filter.custom", "自定义"),
         ("follow_system.section", "系统外观"),
         ("follow_system.title", "跟随系统外观"),
-        (
-            "follow_system.desc",
-            "系统浅色 / 深色模式切换时自动切换对应主题",
-        ),
         ("follow_system.light_theme", "浅色主题"),
         ("follow_system.dark_theme", "深色主题"),
         ("follow_system.badge", "自动"),
-        ("follow_system.active_hint", "当前跟随系统（{tone}）"),
+        ("follow_system.active_hint", "跟随系统（{tone}）"),
         ("system_accent.title", "跟随系统强调色"),
-        (
-            "system_accent.desc",
-            "将焦点环、按钮与高亮色同步为系统强调色",
-        ),
         ("system_accent.detected", "当前系统强调色"),
         ("system_accent.unavailable", "当前平台未检测到系统强调色"),
-        (
-            "system_accent.editing_hint",
-            "当前跟随系统强调色 — 手动调整将切换为自定义强调色",
-        ),
+        ("system_accent.editing_hint", "编辑将切换为自定义强调色。"),
         ("tone.light", "浅色"),
         ("tone.dark", "深色"),
         ("empty.custom.title", "暂无自定义主题"),
-        ("empty.custom.desc", "复制当前预设即可开始自由定制配色。"),
         ("empty.custom.action", "复制当前主题"),
         ("section.active_theme", "当前主题"),
         ("section.community_import", "社区主题导入"),
-        (
-            "import.supported_hint",
-            "支持 iTerm2 (.itermcolors)、Alacritty TOML、Kitty (.conf)、Base16 YAML、Windows Terminal JSON 以及 Pawsh TOML/JSON。",
-        ),
         ("import.format_label", "格式"),
         ("import.format.auto", "自动识别"),
         ("import.format.iterm2", "iTerm2"),
@@ -228,10 +190,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "import.detected_summary",
             "识别为 {format} · 终端对比度 {term}:1 · 界面 {ui}:1",
         ),
-        (
-            "import.adjusted_slots",
-            "已按 WCAG 2.1 自动微调 {count} 个界面槽位以确保可读性",
-        ),
+        ("import.adjusted_slots", "已调整 {count} 个界面槽位以提高对比度"),
         (
             "import.warning.low_term",
             "终端前景/背景对比度（{ratio}:1）低于 WCAG 2.1 AA（4.5:1）",
@@ -316,10 +275,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("toast.copied_toml", "已复制“{name}”的 TOML"),
         ("toast.copied_json", "已复制“{name}”的 JSON"),
         ("toast.export_failed", "导出失败：{err}"),
-        (
-            "toast.clipboard_empty",
-            "剪贴板为空 — 请先复制支持的主题格式内容",
-        ),
+        ("toast.clipboard_empty", "剪贴板为空"),
     ],
 );
 
@@ -357,15 +313,9 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "Use the operating system accent color for UI highlights and controls",
         ),
         ("pawsh.themes.open_settings.title", "Open Themes Settings"),
-        (
-            "pawsh.themes.open_settings.desc",
-            "Open Preferences to the curated Themes catalog",
-        ),
+        ("pawsh.themes.open_settings.desc", "Open Themes preferences"),
         ("pawsh.themes.open_colors.title", "Customize Theme Colors"),
-        (
-            "pawsh.themes.open_colors.desc",
-            "Open the 32-slot Hex/RGB/HSL Live Color Studio",
-        ),
+        ("pawsh.themes.open_colors.desc", "Open the color editor"),
     ],
 );
 
@@ -394,15 +344,9 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "使用操作系统强调色作为界面高亮与控件配色",
         ),
         ("pawsh.themes.open_settings.title", "打开主题设置"),
-        (
-            "pawsh.themes.open_settings.desc",
-            "打开偏好设置中的精选主题目录",
-        ),
+        ("pawsh.themes.open_settings.desc", "打开主题偏好设置"),
         ("pawsh.themes.open_colors.title", "自定义主题配色"),
-        (
-            "pawsh.themes.open_colors.desc",
-            "打开 32 槽位 Hex/RGB/HSL 实时调色工作室",
-        ),
+        ("pawsh.themes.open_colors.desc", "打开配色编辑器"),
     ],
 );
 

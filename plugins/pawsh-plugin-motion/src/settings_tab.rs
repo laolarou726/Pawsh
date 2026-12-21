@@ -11,8 +11,8 @@ use pawsh_motion::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, Elevation, IconButton,
-    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, Slider,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, IconButton, SectionHeader,
+    SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, Slider,
     SliderPickHandler, Switch, ToggleRow, Tone,
 };
 use pawsh_ui::{ControlSize, HostActionSink, IconName, ResolvedTheme};
@@ -118,28 +118,6 @@ pub fn render_motion_tab(
         sink,
     );
 
-    // 5. Cross-link tip to Acrylic / Window Effects settings (zero cross-plugin crate coupling)
-    let acrylic_sink = Rc::clone(sink);
-    let acrylic_tip = Banner::new(
-        "motion-acrylic-tip",
-        i18n.t("motion.tip.acrylic.desc").into_owned(),
-        ct,
-    )
-    .title(i18n.t("motion.tip.acrylic.title").into_owned())
-    .tone(Tone::Accent)
-    .icon(IconName::Layers)
-    .motion(effective_policy)
-    .action(
-        i18n.t("motion.action.open_acrylic").into_owned(),
-        move |window, cx| {
-            acrylic_sink(
-                HostAction::OpenSettingsTab("acrylic".to_string()),
-                window,
-                cx,
-            );
-        },
-    );
-
     div()
         .w_full()
         .flex()
@@ -152,8 +130,6 @@ pub fn render_motion_tab(
         .child(system_section)
         .child(Divider::horizontal(ct))
         .child(effects_section)
-        .child(Divider::horizontal(ct))
-        .child(acrylic_tip)
         .into_any_element()
 }
 
@@ -450,7 +426,7 @@ fn render_preview_sandbox(
         .w_full()
         .p(px(10.0))
         .rounded(px(ct.radius_sm))
-        .bg(ct.surface)
+        .bg(ct.control_bg)
         .border_1()
         .border_color(ct.border_subtle)
         .flex()
@@ -462,13 +438,6 @@ fn render_preview_sandbox(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
                 .child(i18n.t("motion.sandbox.card_title").into_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(10.5))
-                .line_height(px(15.0))
-                .text_color(ct.text_muted)
-                .child(i18n.t("motion.sandbox.card_desc").into_owned()),
         )
         .child(stagger_row)
         .motion_enter(
@@ -492,7 +461,6 @@ fn render_preview_sandbox(
         );
 
     Card::new(ct)
-        .elevation(Elevation::Control)
         .padding(12.0)
         .motion(policy)
         .child(
@@ -589,7 +557,7 @@ fn render_system_and_pacing_section(
                 ct,
             )
             .tone(Tone::Neutral)
-            .icon(IconName::Sparkles)
+            .icon(IconName::Sliders)
             .motion(policy),
         )
     } else {
@@ -822,13 +790,7 @@ fn render_system_and_pacing_section(
                         .text_color(ct.text)
                         .child(i18n.t("motion.fps.label").into_owned()),
                 )
-                .child(fps_control)
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(ct.text_muted)
-                        .child(i18n.t("motion.fps.hint").into_owned()),
-                ),
+                .child(fps_control),
         )
         .into_any_element()
 }
@@ -845,14 +807,14 @@ fn render_granular_toggles_section(
 
     let make_toggle = |id: &'static str,
                        title_key: &'static str,
-                       desc_key: &'static str,
                        checked: bool,
                        disabled: bool,
+                       indent: bool,
                        badge_key: Option<&'static str>,
                        msg: MotionMessage| {
         let mut row = ToggleRow::new(id, i18n.t(title_key).into_owned(), checked, ct)
-            .subtitle(i18n.t(desc_key).into_owned())
             .disabled(disabled)
+            .indent(indent)
             .motion(policy)
             .on_toggle(dispatch_msg(sink, msg));
         if let Some(bk) = badge_key {
@@ -862,12 +824,9 @@ fn render_granular_toggles_section(
     };
 
     let group_card = |heading_key: &'static str, rows: Vec<ToggleRow>| -> AnyElement {
-        let mut inner = div().w_full().flex().flex_col().gap(px(2.0));
-        for (idx, row) in rows.into_iter().enumerate() {
-            if idx > 0 {
-                inner = inner.child(Divider::horizontal(ct).margin(1.0));
-            }
-            inner = inner.child(row);
+        let mut group = SettingsGroup::new(ct).motion(policy);
+        for row in rows {
+            group = group.child(row);
         }
         div()
             .w_full()
@@ -875,7 +834,7 @@ fn render_granular_toggles_section(
             .flex_col()
             .gap(px(6.0))
             .child(SectionHeader::new(i18n.t(heading_key).into_owned(), ct))
-            .child(Card::new(ct).padding(6.0).motion(policy).child(inner))
+            .child(group)
             .into_any_element()
     };
 
@@ -889,27 +848,27 @@ fn render_granular_toggles_section(
             make_toggle(
                 "motion-toggle-springs",
                 "motion.toggle.springs.title",
-                "motion.toggle.springs.desc",
                 settings.springs_enabled,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetSpringsEnabled(!settings.springs_enabled),
             ),
             make_toggle(
                 "motion-toggle-smooth-scroll",
                 "motion.toggle.smooth_scroll.title",
-                "motion.toggle.smooth_scroll.desc",
                 settings.smooth_scrolling,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetSmoothScrolling(!settings.smooth_scrolling),
             ),
             make_toggle(
                 "motion-toggle-controls",
                 "motion.toggle.controls.title",
-                "motion.toggle.controls.desc",
                 settings.control_transitions,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetControlTransitions(!settings.control_transitions),
             ),
@@ -922,45 +881,45 @@ fn render_granular_toggles_section(
             make_toggle(
                 "motion-toggle-pages",
                 "motion.toggle.pages.title",
-                "motion.toggle.pages.desc",
                 settings.page_transitions,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetPageTransitions(!settings.page_transitions),
             ),
             make_toggle(
                 "motion-toggle-slides",
                 "motion.toggle.slides.title",
-                "motion.toggle.slides.desc",
                 settings.page_slide_motion,
                 slides_disabled,
+                true,
                 slides_badge,
                 MotionMessage::SetPageSlideMotion(!settings.page_slide_motion),
             ),
             make_toggle(
                 "motion-toggle-stagger",
                 "motion.toggle.stagger.title",
-                "motion.toggle.stagger.desc",
                 settings.stagger_enabled,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetStaggerEnabled(!settings.stagger_enabled),
             ),
             make_toggle(
                 "motion-toggle-panels",
                 "motion.toggle.panels.title",
-                "motion.toggle.panels.desc",
                 settings.panel_animations,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetPanelAnimations(!settings.panel_animations),
             ),
             make_toggle(
                 "motion-toggle-overlays",
                 "motion.toggle.overlays.title",
-                "motion.toggle.overlays.desc",
                 settings.overlay_animations,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetOverlayAnimations(!settings.overlay_animations),
             ),
@@ -973,27 +932,27 @@ fn render_granular_toggles_section(
             make_toggle(
                 "motion-toggle-oobe",
                 "motion.toggle.oobe.title",
-                "motion.toggle.oobe.desc",
                 settings.oobe_simplified,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetOobeSimplified(!settings.oobe_simplified),
             ),
             make_toggle(
                 "motion-toggle-shadows",
                 "motion.toggle.shadows.title",
-                "motion.toggle.shadows.desc",
                 settings.animated_shadows,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetAnimatedShadows(!settings.animated_shadows),
             ),
             make_toggle(
                 "motion-toggle-cursor",
                 "motion.toggle.cursor.title",
-                "motion.toggle.cursor.desc",
                 settings.smooth_cursor_breathing,
                 animations_suppressed,
+                false,
                 None,
                 MotionMessage::SetSmoothCursorBreathing(!settings.smooth_cursor_breathing),
             ),

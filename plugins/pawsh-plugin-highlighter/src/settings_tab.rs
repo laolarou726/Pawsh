@@ -23,7 +23,7 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
     IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
+    SettingsGroup, StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::motion::{
     MotionExt, SmoothScrollExt, TransitionPreset, lerp_hsla, with_hover_motion,
@@ -170,18 +170,19 @@ pub fn render_highlighter_tab(
         .flex_col()
         .gap(px(8.0))
         .child(
-            ToggleRow::new(
-                "hl-master-toggle",
-                view.t("highlighter.master.title").into_owned(),
-                config.enabled,
-                ct,
-            )
-            .subtitle(view.t("highlighter.master.desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                HighlighterMessage::SetMasterEnabled(!config.enabled),
-            )),
+            SettingsGroup::new(ct).motion(motion).child(
+                ToggleRow::new(
+                    "hl-master-toggle",
+                    view.t("highlighter.master.title").into_owned(),
+                    config.enabled,
+                    ct,
+                )
+                .motion(motion)
+                .on_toggle(dispatch_msg(
+                    sink,
+                    HighlighterMessage::SetMasterEnabled(!config.enabled),
+                )),
+            ),
         )
         .child(status_pills);
 
@@ -463,7 +464,7 @@ fn render_rule_card(
 
     let sample_badge = div()
         .flex_shrink_0()
-        .max_w(px(120.0))
+        .max_w(px(108.0))
         .px(px(6.0))
         .py(px(2.0))
         .rounded(px(ct.radius_xs))
@@ -762,6 +763,7 @@ fn render_rule_editor(
         ct,
     )
     .size(ControlSize::Sm)
+    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .motion(motion)
     .on_change(move |idx, window, cx| {

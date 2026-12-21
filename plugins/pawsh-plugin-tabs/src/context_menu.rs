@@ -17,7 +17,9 @@ use pawsh_ui::components::{
     Button, ButtonVariant, ControlSize, Divider, Modal, Popover, SectionHeader, SegmentedControl,
     SegmentedItem, SegmentedPillStyle, Slider, TextInput, ToggleRow, TooltipView,
 };
-use pawsh_ui::motion::{PopoverEdge, lerp_hsla, with_hover_motion, with_hover_motion_cx};
+use pawsh_ui::motion::{
+    PopoverEdge, SmoothScrollExt, lerp_hsla, with_hover_motion, with_hover_motion_cx,
+};
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView, render_icon,
     render_icon_path, resolve_color_tag, rgb_to_hsla,
@@ -89,10 +91,19 @@ pub fn render_context_menu_popover(
                 .padding(6.0)
                 .motion(motion);
 
+            let mut pop_body = div()
+                .id("tabs-context-menu-scroll")
+                .w_full()
+                .min_h(px(0.0))
+                .max_h(px((vh - 72.0).max(160.0)))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col();
+
             // 1. Rename + optional Reset Auto Title
             let clean_rename_title =
                 strip_running_command_from_title(&tab.title, tab.running_command.as_deref());
-            pop = pop.child(menu_row(
+            pop_body = pop_body.child(menu_row(
                 "tabs-ctx-rename",
                 IconName::Edit.asset_path(),
                 view.t("tabs.menu.rename").into_owned(),
@@ -108,7 +119,7 @@ pub fn render_context_menu_popover(
                 ),
             ));
             if tab.has_custom_title {
-                pop = pop.child(menu_row(
+                pop_body = pop_body.child(menu_row(
                     "tabs-ctx-reset-title",
                     IconName::RotateCcw.asset_path(),
                     view.t("tabs.menu.reset_title").into_owned(),
@@ -119,7 +130,7 @@ pub fn render_context_menu_popover(
             }
 
             // 2. Pin / Unpin
-            pop = pop.child(menu_row(
+            pop_body = pop_body.child(menu_row(
                 "tabs-ctx-pin",
                 crate::ICON_TAB_PIN,
                 if is_pinned {
@@ -133,7 +144,7 @@ pub fn render_context_menu_popover(
             ));
 
             // 3. Tab Color Swatches + Custom Hex + Clear
-            pop = pop
+            pop_body = pop_body
                 .child(Divider::horizontal(ct))
                 .child(render_color_picker_row(
                     view.t("tabs.menu.color").into_owned(),
@@ -153,7 +164,7 @@ pub fn render_context_menu_popover(
 
             // 4. Per-session Watermark toggle + configure
             if !tab.is_plugin_view {
-                pop = pop
+                pop_body = pop_body
                     .child(Divider::horizontal(ct))
                     .child(menu_row(
                         "tabs-ctx-wm-toggle",
@@ -192,9 +203,9 @@ pub fn render_context_menu_popover(
             }
 
             // 5. Chrome-like Tab & Group Operations
-            pop = pop.child(Divider::horizontal(ct));
+            pop_body = pop_body.child(Divider::horizontal(ct));
             if !tab.is_plugin_view {
-                pop = pop
+                pop_body = pop_body
                     .child(menu_row(
                         "tabs-ctx-duplicate",
                         IconName::Copy.asset_path(),
@@ -212,7 +223,7 @@ pub fn render_context_menu_popover(
                         dispatch_msg(sink, TabsMessage::DetachTabToNewWindow(*tab_id)),
                     ));
             }
-            pop = pop.child(menu_row(
+            pop_body = pop_body.child(menu_row(
                 "tabs-ctx-reopen-closed",
                 IconName::RotateCcw.asset_path(),
                 view.t("tabs.menu.reopen_closed").into_owned(),
@@ -221,7 +232,7 @@ pub fn render_context_menu_popover(
                 dispatch_msg(sink, TabsMessage::ReopenClosedTab),
             ));
 
-            pop = pop.child(menu_row(
+            pop_body = pop_body.child(menu_row(
                 "tabs-ctx-new-group",
                 IconName::Layers.asset_path(),
                 view.t("tabs.menu.new_group").into_owned(),
@@ -292,20 +303,22 @@ pub fn render_context_menu_popover(
                                 .child(
                                     div()
                                         .max_w(px(84.0))
+                                        .min_w(px(0.0))
                                         .text_size(px(10.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(text_col)
+                                        .whitespace_nowrap()
                                         .truncate()
                                         .child(label),
                                 )
                         },
                     ));
                 }
-                pop = pop.child(grp_pills);
+                pop_body = pop_body.child(grp_pills);
             }
 
             if current_group_id.is_some() {
-                pop = pop.child(menu_row(
+                pop_body = pop_body.child(menu_row(
                     "tabs-ctx-ungroup",
                     IconName::ChevronLeft.asset_path(),
                     view.t("tabs.menu.remove_from_group").into_owned(),
@@ -322,11 +335,11 @@ pub fn render_context_menu_popover(
             let can_close_right = !state
                 .close_tabs_to_right(*tab_id, &state.known_tab_order)
                 .is_empty();
-            pop = pop.child(Divider::horizontal(ct));
+            pop_body = pop_body.child(Divider::horizontal(ct));
 
             let close_sink = Rc::clone(sink);
             let close_tid = *tab_id;
-            pop = pop.child(menu_row(
+            pop_body = pop_body.child(menu_row(
                 "tabs-ctx-close",
                 IconName::Close.asset_path(),
                 view.t("tabs.menu.close").into_owned(),
@@ -343,7 +356,7 @@ pub fn render_context_menu_popover(
             ));
 
             if can_close_others {
-                pop = pop.child(menu_row(
+                pop_body = pop_body.child(menu_row(
                     "tabs-ctx-close-others",
                     IconName::Trash.asset_path(),
                     view.t("tabs.menu.close_others").into_owned(),
@@ -353,7 +366,7 @@ pub fn render_context_menu_popover(
                 ));
             }
             if can_close_right {
-                pop = pop.child(menu_row(
+                pop_body = pop_body.child(menu_row(
                     "tabs-ctx-close-right",
                     IconName::ChevronRight.asset_path(),
                     view.t("tabs.menu.close_right").into_owned(),
@@ -363,11 +376,17 @@ pub fn render_context_menu_popover(
                 ));
             }
 
+            pop = pop.child(pop_body.smooth_scroll());
+
             Some(
                 div()
                     .absolute()
                     .top(px(top))
                     .left(px(left))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(pop)
                     .into_any_element(),
             )
@@ -451,6 +470,10 @@ pub fn render_context_menu_popover(
                     .absolute()
                     .top(px(top))
                     .left(px(left))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(pop)
                     .into_any_element(),
             )
@@ -826,10 +849,12 @@ pub fn render_watermark_modal(
                 ),
         );
 
+    let modal_max_h = (f32::from(view.viewport_size.height) - 48.0).max(280.0);
     Modal::new("tabs-watermark-modal", ct)
         .width(440.0)
+        .max_height(modal_max_h)
+        .scrollable(true)
         .title(view.t("tabs.watermark.modal_title").into_owned())
-        .subtitle(view.t("tabs.watermark.modal_subtitle").into_owned())
         .icon(IconName::Type)
         .close_icon(IconName::Close)
         .motion(motion)
@@ -936,7 +961,7 @@ fn menu_row(
     let radius_sm = ct.radius_sm;
     with_hover_motion_cx(id, true, move |hover_t| {
         div()
-            .id("tabs-ctx-item-body")
+            .id(id)
             .w_full()
             .h(px(28.0))
             .px(px(8.0))

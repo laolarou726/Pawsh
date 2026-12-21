@@ -12,8 +12,8 @@ use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{BackdropMode, I18nSnapshot, RgbColor, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, ButtonVariant, Card, Chip, Divider, Elevation, IconButton, SectionHeader,
-    SegmentedControl, SegmentedItem, Slider, SwatchPill, TextEditState, TextInput, ToggleRow,
+    Badge, Banner, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
+    SegmentedItem, SettingsGroup, Slider, SwatchPill, TextEditState, TextInput, ToggleRow,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, MotionPolicy, ResolvedTheme, SliderPickHandler,
@@ -167,7 +167,7 @@ pub fn render_acrylic_tab_with_inputs(
     let padding_section =
         render_terminal_padding_control(config.terminal_padding, i18n, theme, motion, sink);
 
-    // 5. Surface effect toggles inside a clean Card with SectionHeader
+    // 5. Surface effect toggles inside a clean SettingsGroup with SectionHeader
     let toggles = div()
         .w_full()
         .flex()
@@ -178,47 +178,36 @@ pub fn render_acrylic_tab_with_inputs(
             ct,
         ))
         .child(
-            Card::new(ct).padding(6.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        ToggleRow::new(
-                            "toggle-focus-glow",
-                            i18n.t("window_effects.toggle.focus_glow.title")
-                                .into_owned(),
-                            config.focus_glow,
-                            ct,
-                        )
-                        .subtitle(i18n.t("window_effects.toggle.focus_glow.desc").into_owned())
-                        .motion(motion)
-                        .on_toggle(dispatch_msg(
-                            sink,
-                            WindowEffectsMessage::SetFocusGlow(!config.focus_glow),
-                        )),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "toggle-focus-glow",
+                        i18n.t("window_effects.toggle.focus_glow.title")
+                            .into_owned(),
+                        config.focus_glow,
+                        ct,
                     )
-                    .child(Divider::horizontal(ct).margin(1.0))
-                    .child(
-                        ToggleRow::new(
-                            "toggle-dim-unfocused",
-                            i18n.t("window_effects.toggle.dim_unfocused.title")
-                                .into_owned(),
-                            config.dim_unfocused_panes,
-                            ct,
-                        )
-                        .subtitle(
-                            i18n.t("window_effects.toggle.dim_unfocused.desc")
-                                .into_owned(),
-                        )
-                        .motion(motion)
-                        .on_toggle(dispatch_msg(
-                            sink,
-                            WindowEffectsMessage::SetDimUnfocusedPanes(!config.dim_unfocused_panes),
-                        )),
-                    ),
-            ),
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        WindowEffectsMessage::SetFocusGlow(!config.focus_glow),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "toggle-dim-unfocused",
+                        i18n.t("window_effects.toggle.dim_unfocused.title")
+                            .into_owned(),
+                        config.dim_unfocused_panes,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        WindowEffectsMessage::SetDimUnfocusedPanes(!config.dim_unfocused_panes),
+                    )),
+                ),
         );
 
     // 6. Custom Background Image / Wallpaper section
@@ -227,33 +216,23 @@ pub fn render_acrylic_tab_with_inputs(
     // 7. Visual Post-Processing / Shader Presets section
     let shader_section = render_shader_section(config, i18n, theme, motion, sink);
 
-    let mut container = div().w_full().flex().flex_col().gap(px(14.0)).child(
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(7.0))
-            .child(
-                SectionHeader::new(i18n.t("window_effects.section.backdrop").into_owned(), ct)
-                    .trailing(platform_hint),
-            )
-            .child(mode_segmented),
-    );
-
-    if is_opaque {
-        container = container.child(
-            Banner::new(
-                "acrylic-opaque-hint",
-                i18n.t("window_effects.hint.opaque_disabled").into_owned(),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .icon(IconName::Layers)
-            .motion(motion),
-        );
-    }
-
-    container = container
+    let mut container = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .child(
+                    SectionHeader::new(i18n.t("window_effects.section.backdrop").into_owned(), ct)
+                        .trailing(platform_hint),
+                )
+                .child(mode_segmented),
+        )
         .child(Divider::horizontal(ct))
         .child(window_opacity_section);
 
@@ -512,7 +491,7 @@ fn render_wallpaper_section(
             .px(px(8.0))
             .py(px(6.0))
             .rounded(px(ct.radius_sm))
-            .bg(ct.surface)
+            .bg(ct.control_bg)
             .border_1()
             .border_color(ct.border_divider)
             .flex()
@@ -532,34 +511,27 @@ fn render_wallpaper_section(
         if let Some(swatch) = tint_swatch {
             row = row.child(swatch);
         }
-        row
+        Some(row)
     } else {
-        div()
-            .w_full()
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(ct.radius_sm))
-            .bg(ct.surface)
-            .border_1()
-            .border_color(ct.border_divider)
-            .text_size(px(11.0))
-            .text_color(ct.text_muted)
-            .child(
-                i18n.t("window_effects.wallpaper.preview.empty")
-                    .into_owned(),
-            )
+        None
     };
 
     let mut tint_header = div()
         .w_full()
+        .min_w(px(0.0))
         .flex()
         .items_center()
         .justify_between()
+        .gap(px(6.0))
         .child(
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ct.text)
+                .whitespace_nowrap()
+                .truncate()
                 .child(i18n.t("window_effects.wallpaper.tint.title").into_owned()),
         );
     if inputs.tint_invalid {
@@ -587,7 +559,6 @@ fn render_wallpaper_section(
             Card::new(ct)
                 .padding(10.0)
                 .gap(10.0)
-                .elevation(Elevation::Control)
                 .motion(motion)
                 .child(
                     div()
@@ -634,7 +605,7 @@ fn render_wallpaper_section(
                         .child(tint_swatches),
                 )
                 .child(tint_opacity)
-                .child(preview_box),
+                .children(preview_box),
         )
         .into_any_element()
 }
@@ -769,15 +740,8 @@ fn render_shader_section(
     let mut card = Card::new(ct)
         .padding(10.0)
         .gap(10.0)
-        .elevation(Elevation::Control)
         .motion(motion)
         .child(preset_segmented)
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(ct.text_muted)
-                .child(i18n.t(config.shader_preset.desc_i18n_key()).into_owned()),
-        )
         .child(intensity_control);
 
     if shader.enabled {
@@ -812,7 +776,7 @@ fn render_shader_section(
                 .px(px(8.0))
                 .py(px(6.0))
                 .rounded(px(ct.radius_sm))
-                .bg(ct.surface)
+                .bg(ct.control_bg)
                 .border_1()
                 .border_color(ct.border_divider)
                 .flex()
@@ -821,9 +785,13 @@ fn render_shader_section(
                 .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
+                        .whitespace_nowrap()
+                        .truncate()
                         .child(header_text),
                 )
                 .child(
@@ -842,7 +810,7 @@ fn render_shader_section(
         .gap(px(8.0))
         .child(
             SectionHeader::new(i18n.t("window_effects.section.shaders").into_owned(), ct)
-                .icon(IconName::Sparkles),
+                .icon(IconName::Sliders),
         )
         .child(card)
         .into_any_element()
@@ -1078,7 +1046,7 @@ fn render_blur_radius_control(
 
     let dec_val = (rounded - 2.0).max(MIN_BLUR);
     let inc_val = (rounded + 2.0).min(MAX_BLUR);
-    let mut col = div()
+    let col = div()
         .w_full()
         .flex()
         .flex_col()
@@ -1125,15 +1093,6 @@ fn render_blur_radius_control(
                 ),
         )
         .child(chip_row);
-
-    if disabled {
-        col = col.child(
-            div()
-                .text_size(px(10.5))
-                .text_color(ct.text_muted)
-                .child(i18n.t("window_effects.hint.blur_acrylic_only").into_owned()),
-        );
-    }
 
     col.into_any_element()
 }

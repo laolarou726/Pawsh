@@ -116,24 +116,13 @@ pub fn render_acrylic_popover(
         );
     });
 
-    let mut popover = Popover::new("acrylic-popover-card", ct)
+    let popover = Popover::new("acrylic-popover-card", ct)
         .edge(PopoverEdge::Bottom)
         .width(card_w)
         .padding(10.0)
         .motion(motion)
         .child(header)
-        .child(mode_row);
-
-    if is_opaque {
-        popover = popover.child(
-            div()
-                .text_size(px(10.5))
-                .text_color(ct.text_muted)
-                .child(i18n.t("window_effects.hint.opaque_disabled").into_owned()),
-        );
-    }
-
-    let popover = popover
+        .child(mode_row)
         .child(opacity_bar)
         .child(Divider::horizontal(ct))
         .child(settings_btn);

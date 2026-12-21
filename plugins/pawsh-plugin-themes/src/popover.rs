@@ -208,7 +208,7 @@ pub fn render_theme_popover_with_scroll(
         i18n.t("themes.popover.follow_system").into_owned(),
         ct,
     )
-    .icon(IconName::Sparkles)
+    .icon(IconName::Layers)
     .selected(follow_system)
     .compact(true)
     .trailing(follow_badge)

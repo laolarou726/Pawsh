@@ -54,6 +54,7 @@ pub fn render_tabs_sidebar(
     let collapse_all_sink = Rc::clone(sink);
 
     let mut header_actions = div()
+        .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()
@@ -145,9 +146,11 @@ pub fn render_tabs_sidebar(
                 .child(render_icon_path(crate::ICON_TAB_TREE, 14.0, theme.accent))
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
+                        .whitespace_nowrap()
                         .truncate()
                         .child(view.t("tabs.sidebar.title").into_owned()),
                 ),
@@ -442,6 +445,7 @@ fn render_sidebar_group_header(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_col)
+                        .whitespace_nowrap()
                         .truncate()
                         .child(label),
                 )
@@ -508,12 +512,12 @@ fn render_sidebar_tab_node(
     };
 
     let mut actions = div()
-        .flex()
+        .flex_shrink_0()
+        .hidden()
         .flex_row()
         .items_center()
         .gap(px(2.0))
-        .invisible()
-        .group_hover(grp_name.clone(), Styled::visible)
+        .group_hover(grp_name.clone(), Styled::flex)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     actions = actions.child(
@@ -640,6 +644,7 @@ fn render_sidebar_tab_node(
                         FontWeight::MEDIUM
                     })
                     .text_color(tab_text_col)
+                    .whitespace_nowrap()
                     .truncate()
                     .child(tab_title),
             );
@@ -660,6 +665,8 @@ fn render_sidebar_tab_node(
             if pane_count > 1 {
                 row = row.child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .px(px(4.0))
                         .rounded(px(4.0))
                         .bg(pill_bg)
@@ -766,6 +773,7 @@ fn render_sidebar_tab_node(
                             .min_w(px(0.0))
                             .text_size(px(11.0))
                             .text_color(pane_title_fg)
+                            .whitespace_nowrap()
                             .truncate()
                             .child(pane_title),
                     );

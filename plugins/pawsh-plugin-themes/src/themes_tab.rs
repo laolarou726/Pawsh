@@ -10,8 +10,8 @@ use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{I18nSnapshot, RgbColor, ThemePalette, ThemeTone, relative_luminance};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, Elevation, EmptyState,
-    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, StatusDot,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, EmptyState, SectionHeader,
+    SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, StatusDot,
     SwatchPill, TextInput, ToggleRow,
 };
 use pawsh_ui::{
@@ -62,8 +62,8 @@ pub(crate) fn render_system_accent_card(
     let status_row = if let Some(rgb) = detected_accent {
         div()
             .w_full()
-            .px(px(6.0))
-            .pb(px(4.0))
+            .px(px(12.0))
+            .py(px(8.0))
             .flex()
             .items_center()
             .justify_between()
@@ -107,8 +107,8 @@ pub(crate) fn render_system_accent_card(
     } else {
         div()
             .w_full()
-            .px(px(6.0))
-            .pb(px(4.0))
+            .px(px(12.0))
+            .py(px(8.0))
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -125,32 +125,22 @@ pub(crate) fn render_system_accent_card(
             )
     };
 
-    Card::new(ct)
-        .tone(Tone::Neutral)
-        .padding(6.0)
+    SettingsGroup::new(ct)
         .motion(motion)
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    ToggleRow::new(
-                        format!("{id_prefix}-toggle"),
-                        i18n.t("themes.system_accent.title").into_owned(),
-                        enabled,
-                        ct,
-                    )
-                    .subtitle(i18n.t("themes.system_accent.desc").into_owned())
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        ThemesMessage::SetUseSystemAccent(!enabled),
-                    )),
-                )
-                .child(status_row),
+            ToggleRow::new(
+                format!("{id_prefix}-toggle"),
+                i18n.t("themes.system_accent.title").into_owned(),
+                enabled,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                ThemesMessage::SetUseSystemAccent(!enabled),
+            )),
         )
+        .child(status_row)
         .into_any_element()
 }
 
@@ -166,7 +156,7 @@ pub fn render_toast_banner(
     let (tone, icon) = if *is_error {
         (Tone::Danger, IconName::ShieldAlert)
     } else {
-        (Tone::Accent, IconName::Sparkles)
+        (Tone::Accent, IconName::Check)
     };
 
     Some(
@@ -245,7 +235,6 @@ pub fn render_themes_tab(
         grid = grid.child(
             Card::new(ct).padding(4.0).motion(motion).child(
                 EmptyState::new(i18n.t("themes.empty.custom.title").into_owned(), ct)
-                    .description(i18n.t("themes.empty.custom.desc").into_owned())
                     .icon(IconName::Palette)
                     .action(
                         i18n.t("themes.empty.custom.action").into_owned(),
@@ -491,14 +480,7 @@ fn render_community_import_section(
     let mut card = Card::new(ct)
         .padding(10.0)
         .gap(8.0)
-        .elevation(Elevation::Control)
         .motion(motion)
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(ct.text_muted)
-                .child(i18n.t("themes.import.supported_hint").into_owned()),
-        )
         .child(format_chips)
         .child(path_input)
         .child(buttons_row);
@@ -604,14 +586,13 @@ fn render_follow_system_section(
         ));
     }
 
-    let mut follow_card_body = div().w_full().flex().flex_col().gap(px(6.0)).child(
+    let mut follow_group = SettingsGroup::new(ct).motion(motion).child(
         ToggleRow::new(
             "theme-toggle-follow-system",
             i18n.t("themes.follow_system.title").into_owned(),
             shared.follow_system,
             ct,
         )
-        .subtitle(i18n.t("themes.follow_system.desc").into_owned())
         .motion(motion)
         .on_toggle(dispatch_msg(
             sink,
@@ -679,42 +660,40 @@ fn render_follow_system_section(
             );
         }
 
-        follow_card_body = follow_card_body
-            .child(Divider::horizontal(ct).margin(1.0))
-            .child(
-                div()
-                    .w_full()
-                    .px(px(6.0))
-                    .pb(px(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(SectionHeader::new(
-                                i18n.t("themes.follow_system.light_theme").into_owned(),
-                                ct,
-                            ))
-                            .child(light_swatches),
-                    )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(SectionHeader::new(
-                                i18n.t("themes.follow_system.dark_theme").into_owned(),
-                                ct,
-                            ))
-                            .child(dark_swatches),
-                    ),
-            );
+        follow_group = follow_group.child(
+            div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(9.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(SectionHeader::new(
+                            i18n.t("themes.follow_system.light_theme").into_owned(),
+                            ct,
+                        ))
+                        .child(light_swatches),
+                )
+                .child(Divider::horizontal(ct))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(SectionHeader::new(
+                            i18n.t("themes.follow_system.dark_theme").into_owned(),
+                            ct,
+                        ))
+                        .child(dark_swatches),
+                ),
+        );
     }
 
     let detected_accent = view.system_accent.or(shared.system_accent);
@@ -724,12 +703,7 @@ fn render_follow_system_section(
         .flex_col()
         .gap(px(8.0))
         .child(header)
-        .child(
-            Card::new(ct)
-                .padding(6.0)
-                .motion(motion)
-                .child(follow_card_body),
-        )
+        .child(follow_group)
         .child(render_system_accent_card(
             "themes-system-accent",
             shared.use_system_accent,

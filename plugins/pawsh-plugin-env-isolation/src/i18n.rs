@@ -32,38 +32,14 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.enabled.title",
             "Enable Visual Environment Isolation",
         ),
-        (
-            "settings.enabled.subtitle",
-            "Automatically differentiate Production, Staging, Development, and custom hosts",
-        ),
         ("settings.titlebar_tint.title", "Window Top-Bar Tint"),
-        (
-            "settings.titlebar_tint.subtitle",
-            "Blend an environment color wash into the titlebar when the active pane matches a rule",
-        ),
         ("settings.border.title", "Highlighted Window & Pane Borders"),
-        (
-            "settings.border.subtitle",
-            "Draw a colored perimeter border around matched windows and split panes",
-        ),
-        ("settings.watermark.title", "Subtle Terminal Watermark"),
-        (
-            "settings.watermark.subtitle",
-            "Render a low-contrast environment watermark inside the terminal canvas",
-        ),
+        ("settings.watermark.title", "Terminal Watermark"),
         ("settings.watermark_opacity", "WATERMARK INTENSITY"),
         ("settings.tab_accent.title", "Tab Pill Accent Indicator"),
         (
-            "settings.tab_accent.subtitle",
-            "Color-code matching tab pills so environments remain visible across tabs",
-        ),
-        (
             "settings.pane_badge.title",
             "Per-Pane Corner Environment Badge",
-        ),
-        (
-            "settings.pane_badge.subtitle",
-            "Show a non-interactive environment pill in each split pane corner",
         ),
         ("settings.section.rules", "ENVIRONMENT RULES & PRESETS"),
         ("settings.add_rule", "Add Environment"),
@@ -94,10 +70,6 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         // Dangerous-command guard settings
         ("settings.section.guard", "DANGEROUS COMMAND PROTECTION"),
         ("settings.guard.enabled.title", "Protect High-Risk Commands"),
-        (
-            "settings.guard.enabled.subtitle",
-            "Require explicit confirmation before executing destructive commands in protected environments",
-        ),
         ("settings.guard.envs_label", "Protected Environments"),
         (
             "settings.guard.add_placeholder",
@@ -145,36 +117,12 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         ("settings.section.visuals", "视觉隔离层级"),
         ("settings.enabled.title", "启用环境视觉隔离"),
-        (
-            "settings.enabled.subtitle",
-            "自动按环境标签或主机规则区分生产、预发、开发及自定义主机",
-        ),
         ("settings.titlebar_tint.title", "窗口顶部栏着色"),
-        (
-            "settings.titlebar_tint.subtitle",
-            "当前终端匹配环境规则时为标题栏叠加醒目环境色",
-        ),
         ("settings.border.title", "高亮窗口与窗格边框"),
-        (
-            "settings.border.subtitle",
-            "在匹配环境的窗口与分屏窗格四周绘制高亮识别边框",
-        ),
-        ("settings.watermark.title", "低干扰终端水印"),
-        (
-            "settings.watermark.subtitle",
-            "在终端画布背景中渲染低对比度环境标识水印，保持文字清晰可读",
-        ),
+        ("settings.watermark.title", "终端水印"),
         ("settings.watermark_opacity", "水印强度"),
         ("settings.tab_accent.title", "标签页环境色标识"),
-        (
-            "settings.tab_accent.subtitle",
-            "在标签页胶囊上显示对应环境色条，便于多标签切换时辨识",
-        ),
         ("settings.pane_badge.title", "窗格角落环境徽章"),
-        (
-            "settings.pane_badge.subtitle",
-            "在每个分屏窗格角落显示不拦截交互的环境标签徽章",
-        ),
         ("settings.section.rules", "环境规则与预设"),
         ("settings.add_rule", "新增自定义环境"),
         ("settings.reset_presets", "恢复内置预设"),
@@ -201,10 +149,6 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         // Dangerous-command guard settings
         ("settings.section.guard", "生产高危命令防护"),
         ("settings.guard.enabled.title", "高危命令执行前拦截确认"),
-        (
-            "settings.guard.enabled.subtitle",
-            "在受保护环境中按下回车执行高危破坏性命令前弹出醒目二次确认弹窗",
-        ),
         ("settings.guard.envs_label", "受保护环境"),
         (
             "settings.guard.add_placeholder",

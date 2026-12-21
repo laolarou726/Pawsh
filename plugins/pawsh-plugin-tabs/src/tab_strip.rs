@@ -64,6 +64,7 @@ impl Render for TabDragPreview {
             .child(
                 div()
                     .max_w(px(180.0))
+                    .min_w(px(0.0))
                     .text_size(px(12.0))
                     .font_weight(if self.is_group {
                         FontWeight::SEMIBOLD
@@ -71,6 +72,7 @@ impl Render for TabDragPreview {
                         FontWeight::MEDIUM
                     })
                     .text_color(self.fg)
+                    .whitespace_nowrap()
                     .truncate()
                     .child(self.label.clone()),
             );
@@ -486,9 +488,11 @@ fn render_group_chip(
                 .child(
                     div()
                         .max_w(px(96.0))
+                        .min_w(px(0.0))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(chip_label_fg)
+                        .whitespace_nowrap()
                         .truncate()
                         .child(label),
                 );

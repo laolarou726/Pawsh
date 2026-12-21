@@ -10,8 +10,8 @@ use crate::rules::{
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_plugin_api::{GuardSeverity, HostAction};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
-    IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, Slider,
+    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, IconButton,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup, Slider,
     StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
@@ -112,29 +112,30 @@ pub fn render_settings_tab(
         }
     });
 
-    let watermark_slider_section = Card::new(ct).padding(10.0).motion(motion).child(
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                SectionHeader::new(
-                    view.t("env_isolation.settings.watermark_opacity")
-                        .into_owned(),
-                    ct,
-                )
-                .trailing(pct_label),
+    let watermark_slider_section = div()
+        .w_full()
+        .pl(px(26.0))
+        .pr(px(12.0))
+        .py(px(9.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            SectionHeader::new(
+                view.t("env_isolation.settings.watermark_opacity")
+                    .into_owned(),
+                ct,
             )
-            .child(
-                div().w_full().flex().flex_row().items_center().child(
-                    Slider::new("env-watermark-opacity-slider", norm, ct, on_pick)
-                        .disabled(watermark_disabled)
-                        .motion(motion),
-                ),
-            )
-            .child(tier_selector),
-    );
+            .trailing(pct_label),
+        )
+        .child(
+            div().w_full().flex().flex_row().items_center().child(
+                Slider::new("env-watermark-opacity-slider", norm, ct, on_pick)
+                    .disabled(watermark_disabled)
+                    .motion(motion),
+            ),
+        )
+        .child(tier_selector);
 
     // Rules header with Add + Reset actions
     let rules_header = div()
@@ -210,7 +211,7 @@ pub fn render_settings_tab(
         }
     }
 
-    let mut root = div()
+    let root = div()
         .w_full()
         .flex()
         .flex_col()
@@ -222,7 +223,10 @@ pub fn render_settings_tab(
                 ct,
             )
             .icon(IconName::Layers),
-        )
+        );
+
+    let visuals_group = SettingsGroup::new(ct)
+        .motion(motion)
         .child(
             ToggleRow::new(
                 "env-iso-enabled",
@@ -230,133 +234,100 @@ pub fn render_settings_tab(
                 cfg.enabled,
                 ct,
             )
-            .subtitle(
-                view.t("env_isolation.settings.enabled.subtitle")
-                    .into_owned(),
-            )
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
                 EnvIsolationMessage::SetEnabled(!cfg.enabled),
             )),
-        );
-
-    if !cfg.enabled {
-        root = root.child(
-            Banner::new(
-                "env-iso-disabled-banner",
-                view.t("env_isolation.settings.enabled.subtitle")
+        )
+        .child(
+            ToggleRow::new(
+                "env-iso-titlebar",
+                view.t("env_isolation.settings.titlebar_tint.title")
                     .into_owned(),
+                cfg.enable_titlebar_tint,
                 ct,
             )
-            .title(view.t("env_isolation.settings.rule.disabled").into_owned())
-            .tone(Tone::Warning)
-            .icon(IconName::ShieldAlert)
-            .motion(motion),
+            .indent(true)
+            .disabled(layers_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetTitlebarTint(!cfg.enable_titlebar_tint),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "env-iso-border",
+                view.t("env_isolation.settings.border.title").into_owned(),
+                cfg.enable_border_highlight,
+                ct,
+            )
+            .indent(true)
+            .disabled(layers_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetBorderHighlight(!cfg.enable_border_highlight),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "env-iso-watermark",
+                view.t("env_isolation.settings.watermark.title")
+                    .into_owned(),
+                cfg.enable_watermark,
+                ct,
+            )
+            .indent(true)
+            .disabled(layers_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetWatermark(!cfg.enable_watermark),
+            )),
+        )
+        .child(watermark_slider_section)
+        .child(
+            ToggleRow::new(
+                "env-iso-tab-accent",
+                view.t("env_isolation.settings.tab_accent.title")
+                    .into_owned(),
+                cfg.enable_tab_accent,
+                ct,
+            )
+            .indent(true)
+            .disabled(layers_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetTabAccent(!cfg.enable_tab_accent),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "env-iso-pane-badge",
+                view.t("env_isolation.settings.pane_badge.title")
+                    .into_owned(),
+                cfg.enable_pane_badge,
+                ct,
+            )
+            .indent(true)
+            .disabled(layers_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetPaneBadge(!cfg.enable_pane_badge),
+            )),
         );
-    }
 
-    root.child(
-        ToggleRow::new(
-            "env-iso-titlebar",
-            view.t("env_isolation.settings.titlebar_tint.title")
-                .into_owned(),
-            cfg.enable_titlebar_tint,
-            ct,
-        )
-        .subtitle(
-            view.t("env_isolation.settings.titlebar_tint.subtitle")
-                .into_owned(),
-        )
-        .disabled(layers_disabled)
-        .motion(motion)
-        .on_toggle(dispatch_msg(
-            sink,
-            EnvIsolationMessage::SetTitlebarTint(!cfg.enable_titlebar_tint),
-        )),
-    )
-    .child(
-        ToggleRow::new(
-            "env-iso-border",
-            view.t("env_isolation.settings.border.title").into_owned(),
-            cfg.enable_border_highlight,
-            ct,
-        )
-        .subtitle(
-            view.t("env_isolation.settings.border.subtitle")
-                .into_owned(),
-        )
-        .disabled(layers_disabled)
-        .motion(motion)
-        .on_toggle(dispatch_msg(
-            sink,
-            EnvIsolationMessage::SetBorderHighlight(!cfg.enable_border_highlight),
-        )),
-    )
-    .child(
-        ToggleRow::new(
-            "env-iso-watermark",
-            view.t("env_isolation.settings.watermark.title")
-                .into_owned(),
-            cfg.enable_watermark,
-            ct,
-        )
-        .subtitle(
-            view.t("env_isolation.settings.watermark.subtitle")
-                .into_owned(),
-        )
-        .disabled(layers_disabled)
-        .motion(motion)
-        .on_toggle(dispatch_msg(
-            sink,
-            EnvIsolationMessage::SetWatermark(!cfg.enable_watermark),
-        )),
-    )
-    .child(watermark_slider_section)
-    .child(
-        ToggleRow::new(
-            "env-iso-tab-accent",
-            view.t("env_isolation.settings.tab_accent.title")
-                .into_owned(),
-            cfg.enable_tab_accent,
-            ct,
-        )
-        .subtitle(
-            view.t("env_isolation.settings.tab_accent.subtitle")
-                .into_owned(),
-        )
-        .disabled(layers_disabled)
-        .motion(motion)
-        .on_toggle(dispatch_msg(
-            sink,
-            EnvIsolationMessage::SetTabAccent(!cfg.enable_tab_accent),
-        )),
-    )
-    .child(
-        ToggleRow::new(
-            "env-iso-pane-badge",
-            view.t("env_isolation.settings.pane_badge.title")
-                .into_owned(),
-            cfg.enable_pane_badge,
-            ct,
-        )
-        .subtitle(
-            view.t("env_isolation.settings.pane_badge.subtitle")
-                .into_owned(),
-        )
-        .disabled(layers_disabled)
-        .motion(motion)
-        .on_toggle(dispatch_msg(
-            sink,
-            EnvIsolationMessage::SetPaneBadge(!cfg.enable_pane_badge),
-        )),
-    )
-    .child(Divider::horizontal(ct))
-    .child(render_command_guard_section(state, view, sink))
-    .child(Divider::horizontal(ct))
-    .child(rules_header)
-    .child(rules_list)
-    .into_any_element()
+    root.child(visuals_group)
+        .child(Divider::horizontal(ct))
+        .child(render_command_guard_section(state, view, sink))
+        .child(Divider::horizontal(ct))
+        .child(rules_header)
+        .child(rules_list)
+        .into_any_element()
 }
 
 fn render_command_guard_section(
@@ -407,10 +378,6 @@ fn render_command_guard_section(
         guard_cfg.enabled,
         ct,
     )
-    .subtitle(
-        view.t("env_isolation.settings.guard.enabled.subtitle")
-            .into_owned(),
-    )
     .disabled(!state.config.enabled)
     .motion(motion)
     .on_toggle(dispatch_msg(
@@ -459,10 +426,11 @@ fn render_command_guard_section(
         .w_full()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(
-            div().flex_1().min_w(px(0.0)).child(
+            div().flex_1().min_w(px(140.0)).child(
                 TextInput::from_state("env-guard-new-pattern", &state.guard_pattern_input, ct)
                     .placeholder(
                         view.t("env_isolation.settings.guard.add_placeholder")
@@ -544,29 +512,33 @@ fn render_command_guard_section(
         .flex_col()
         .gap(px(8.0))
         .child(header)
-        .child(enable_row)
         .child(
-            Card::new(ct).padding(10.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ct.text_muted)
-                            .child(
-                                view.t("env_isolation.settings.guard.envs_label")
-                                    .into_owned(),
-                            ),
-                    )
-                    .child(env_chips)
-                    .child(Divider::horizontal(ct).margin(0.0))
-                    .child(add_row)
-                    .child(rules_col),
-            ),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(enable_row)
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ct.text_muted)
+                                .child(
+                                    view.t("env_isolation.settings.guard.envs_label")
+                                        .into_owned(),
+                                ),
+                        )
+                        .child(env_chips)
+                        .child(Divider::horizontal(ct).margin(0.0))
+                        .child(add_row)
+                        .child(rules_col),
+                ),
         )
         .into_any_element()
 }
@@ -667,6 +639,7 @@ fn render_guard_rule_row(
                 .gap(px(1.5))
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if rule.enabled && !parent_disabled {
@@ -674,13 +647,16 @@ fn render_guard_rule_row(
                         } else {
                             ct.disabled_text()
                         })
+                        .whitespace_nowrap()
                         .truncate()
                         .child(rule.pattern.clone()),
                 )
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_size(px(10.0))
                         .text_color(ct.text_muted)
+                        .whitespace_nowrap()
                         .truncate()
                         .child(rule.description.clone()),
                 ),
@@ -715,17 +691,18 @@ fn render_rule_card(
 
     let mut title_cluster = div()
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(px(120.0))
         .overflow_hidden()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(StatusDot::new(accent_hsla).size(9.0))
         .child(
             div()
-                .flex_1()
-                .min_w(px(0.0))
+                .min_w(px(48.0))
+                .max_w(px(220.0))
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if rule.enabled {
@@ -892,11 +869,6 @@ fn render_rule_card(
 
     Card::new(ct)
         .padding(10.0)
-        .elevation(if is_editing {
-            Elevation::Control
-        } else {
-            Elevation::Flat
-        })
         .motion(motion)
         .child(inner)
         .into_any_element()

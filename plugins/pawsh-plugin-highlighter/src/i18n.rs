@@ -24,10 +24,6 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "Configure keyword and regex highlighting rules and colors",
         ),
         ("master.title", "Enable Output Highlighting"),
-        (
-            "master.desc",
-            "Highlight matching keywords and regex patterns on dirty terminal rows",
-        ),
         ("status.rules_active", "{active} / {total} active"),
         ("status.errors_count", "{count} regex error(s)"),
         ("section.presets", "BUILT-IN PRESETS"),
@@ -96,10 +92,6 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "配置关键字与正则表达式高亮规则及样式",
         ),
         ("master.title", "启用输出高亮"),
-        (
-            "master.desc",
-            "在变化的终端行上高性能高亮匹配的关键字和正则模式",
-        ),
         ("status.rules_active", "已启用 {active} / {total} 条"),
         ("status.errors_count", "{count} 条正则错误"),
         ("section.presets", "内置预设"),

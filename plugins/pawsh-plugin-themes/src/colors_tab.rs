@@ -370,25 +370,24 @@ fn render_inline_color_editor(
             }),
     );
 
-    let mode_switch = div().w(px(116.0)).flex_shrink_0().child(
-        SegmentedControl::new(
-            "color-mode-segmented",
-            vec![
-                SegmentedItem::new("RGB").on_select(dispatch_msg(
-                    sink,
-                    ThemesMessage::SetColorSliderMode(ColorSliderMode::Rgb),
-                )),
-                SegmentedItem::new("HSL").on_select(dispatch_msg(
-                    sink,
-                    ThemesMessage::SetColorSliderMode(ColorSliderMode::Hsl),
-                )),
-            ],
-            usize::from(ui.slider_mode == ColorSliderMode::Hsl),
-            ct,
-        )
-        .size(ControlSize::Md)
-        .motion(motion),
-    );
+    let mode_switch = SegmentedControl::new(
+        "color-mode-segmented",
+        vec![
+            SegmentedItem::new("RGB").on_select(dispatch_msg(
+                sink,
+                ThemesMessage::SetColorSliderMode(ColorSliderMode::Rgb),
+            )),
+            SegmentedItem::new("HSL").on_select(dispatch_msg(
+                sink,
+                ThemesMessage::SetColorSliderMode(ColorSliderMode::Hsl),
+            )),
+        ],
+        usize::from(ui.slider_mode == ColorSliderMode::Hsl),
+        ct,
+    )
+    .size(ControlSize::Md)
+    .compact()
+    .motion(motion);
 
     // Continuous 6px gradient sliders (RGB or HSL)
     let sliders = match ui.slider_mode {
@@ -471,7 +470,7 @@ fn render_inline_color_editor(
                 ct,
             )
             .tone(Tone::Accent)
-            .icon(IconName::Sparkles)
+            .icon(IconName::Palette)
             .motion(motion),
         );
     }

@@ -3,15 +3,12 @@
 use crate::PLUGIN_ID;
 use crate::config::{TAB_COLOR_PRESETS, UpdateHintStyle};
 use crate::state::{TabsMessage, TabsState};
-use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, transparent_black,
-};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::SessionWatermark;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Button, ButtonVariant, Card, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
-    SegmentedPillStyle, Slider, ToggleRow, TooltipView,
+    Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
+    SegmentedPillStyle, SettingRow, SettingsGroup, Slider, SwatchPill, ToggleRow,
 };
 use pawsh_ui::{
     HostActionSink, IconName, SliderPickHandler, WorkspaceRenderView, resolve_color_tag,
@@ -73,32 +70,15 @@ pub fn render_settings_tab(
         );
     });
 
-    let hints_card = Card::new(ct).padding(12.0).motion(motion).child(
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ct.text)
-                            .child(view.t("tabs.settings.hints.title").into_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(ct.text_muted)
-                            .child(view.t("tabs.settings.hints.subtitle").into_owned()),
-                    ),
-            )
-            .child(hint_seg),
+    let hints_group = SettingsGroup::new(ct).motion(motion).child(
+        SettingRow::new(
+            "tabs-settings-hints-row",
+            view.t("tabs.settings.hints.title").into_owned(),
+            ct,
+        )
+        .stacked(true)
+        .control(hint_seg)
+        .motion(motion),
     );
 
     // 2. Default Session Watermark settings
@@ -152,46 +132,27 @@ pub fn render_settings_tab(
     });
 
     let mut color_row = div()
+        .w_full()
         .flex()
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0));
-    let theme_color_sink = Rc::clone(sink);
-    color_row = color_row.child(
-        div()
-            .id("tabs-settings-wm-color-theme")
-            .px(px(8.0))
-            .py(px(3.0))
-            .rounded_full()
-            .bg(if cfg.default_watermark_color.is_none() {
-                ct.accent.alpha(0.22)
-            } else {
-                ct.pill_bg
-            })
-            .border_1()
-            .border_color(if cfg.default_watermark_color.is_none() {
-                ct.accent
-            } else {
-                ct.border_subtle
-            })
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ct.text)
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| {
-                theme_color_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        TabsMessage::SetDefaultWatermarkColor(None),
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .child(view.t("tabs.settings.watermark.color_theme").into_owned()),
-    );
+        .gap(px(6.0))
+        .child(
+            Chip::new(
+                "tabs-settings-wm-color-theme",
+                view.t("tabs.settings.watermark.color_theme").into_owned(),
+                ct,
+            )
+            .active(cfg.default_watermark_color.is_none())
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                TabsMessage::SetDefaultWatermarkColor(None),
+            )),
+        );
 
     for (idx, preset) in TAB_COLOR_PRESETS.iter().enumerate() {
         let swatch_color = resolve_color_tag(Some(preset.hex), theme).unwrap_or(theme.accent);
@@ -199,102 +160,68 @@ pub fn render_settings_tab(
             .default_watermark_color
             .as_deref()
             .is_some_and(|c| c.eq_ignore_ascii_case(preset.hex));
-        let swatch_sink = Rc::clone(sink);
         let hex = preset.hex.to_string();
         color_row = color_row.child(
-            div()
-                .id(("tabs-settings-wm-swatch", idx))
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded_full()
-                .bg(swatch_color)
-                .border_2()
-                .border_color(if selected {
-                    ct.text
-                } else {
-                    transparent_black()
-                })
-                .cursor_pointer()
-                .tooltip(TooltipView::for_text(
-                    view.t(preset.label_key).into_owned(),
-                    ct,
-                    motion,
-                ))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    swatch_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::SetDefaultWatermarkColor(Some(hex.clone())),
-                        ),
-                        window,
-                        cx,
-                    );
-                }),
+            SwatchPill::new(("tabs-settings-wm-swatch", idx), swatch_color, selected, ct)
+                .size(ControlSize::Sm)
+                .tooltip(view.t(preset.label_key).into_owned())
+                .check_icon(IconName::Check)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    TabsMessage::SetDefaultWatermarkColor(Some(hex)),
+                )),
         );
     }
 
-    let watermark_card = Card::new(ct).padding(12.0).motion(motion).child(
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .child(
-                        SectionHeader::new(
-                            view.t("tabs.settings.watermark.opacity").into_owned(),
-                            ct,
-                        )
-                        .trailing(op_pct),
+    let watermark_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(9.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    SectionHeader::new(
+                        view.t("tabs.settings.watermark.opacity").into_owned(),
+                        ct,
                     )
-                    .child(
-                        Slider::new("tabs-settings-wm-op-slider", op_norm, ct, op_pick)
-                            .motion(motion),
-                    ),
+                    .trailing(op_pct),
+                )
+                .child(
+                    Slider::new("tabs-settings-wm-op-slider", op_norm, ct, op_pick).motion(motion),
+                ),
+        )
+        .child(
+            SettingRow::new(
+                "tabs-settings-wm-scale-row",
+                view.t("tabs.settings.watermark.scale").into_owned(),
+                ct,
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .child(SectionHeader::new(
-                        view.t("tabs.settings.watermark.scale").into_owned(),
-                        ct,
-                    ))
-                    .child(scale_seg),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .child(SectionHeader::new(
-                        view.t("tabs.settings.watermark.color").into_owned(),
-                        ct,
-                    ))
-                    .child(color_row),
-            ),
-    );
+            .stacked(true)
+            .control(scale_seg)
+            .motion(motion),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(9.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(SectionHeader::new(
+                    view.t("tabs.settings.watermark.color").into_owned(),
+                    ct,
+                ))
+                .child(color_row),
+        );
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            SectionHeader::new(view.t("tabs.settings.section.hints").into_owned(), ct)
-                .icon(IconName::Sparkles),
-        )
-        .child(hints_card)
-        .child(
-            SectionHeader::new(view.t("tabs.settings.section.behavior").into_owned(), ct)
-                .icon(IconName::Layers),
-        )
+    let behavior_group = SettingsGroup::new(ct)
+        .motion(motion)
         .child(
             ToggleRow::new(
                 "tabs-settings-animate",
@@ -302,7 +229,6 @@ pub fn render_settings_tab(
                 cfg.animate_tabs,
                 ct,
             )
-            .subtitle(view.t("tabs.settings.animate_tabs.subtitle").into_owned())
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -316,7 +242,6 @@ pub fn render_settings_tab(
                 cfg.compact_pinned_tabs,
                 ct,
             )
-            .subtitle(view.t("tabs.settings.compact_pinned.subtitle").into_owned())
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -329,10 +254,6 @@ pub fn render_settings_tab(
                 view.t("tabs.settings.show_sidebar_btn.title").into_owned(),
                 cfg.show_sidebar_button,
                 ct,
-            )
-            .subtitle(
-                view.t("tabs.settings.show_sidebar_btn.subtitle")
-                    .into_owned(),
             )
             .motion(motion)
             .on_toggle(dispatch_msg(
@@ -347,21 +268,33 @@ pub fn render_settings_tab(
                 cfg.sidebar_open_by_default,
                 ct,
             )
-            .subtitle(
-                view.t("tabs.settings.sidebar_default.subtitle")
-                    .into_owned(),
-            )
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
                 TabsMessage::SetSidebarOpenByDefault(!cfg.sidebar_open_by_default),
             )),
+        );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(SectionHeader::new(
+            view.t("tabs.settings.section.hints").into_owned(),
+            ct,
+        ))
+        .child(hints_group)
+        .child(
+            SectionHeader::new(view.t("tabs.settings.section.behavior").into_owned(), ct)
+                .icon(IconName::Layers),
         )
+        .child(behavior_group)
         .child(
             SectionHeader::new(view.t("tabs.settings.section.watermark").into_owned(), ct)
                 .icon(IconName::Type),
         )
-        .child(watermark_card)
+        .child(watermark_group)
         .child(
             div().w_full().flex().justify_end().pt(px(4.0)).child(
                 Button::new(

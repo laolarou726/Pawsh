@@ -11,40 +11,20 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
     ("settings.tab_label", "Tabs"),
     ("settings.section.hints", "Unfocused Tab Activity Hints"),
     ("settings.hints.title", "Update Hint Style"),
-    (
-        "settings.hints.subtitle",
-        "Highlight unfocused tabs when a background session produces new output.",
-    ),
     ("settings.hints.off", "Off"),
     ("settings.hints.dot", "Dot"),
     ("settings.hints.ring", "Ring"),
     ("settings.hints.badge", "Badge"),
     ("settings.section.behavior", "Tab Bar & Animations"),
     ("settings.animate_tabs.title", "Smooth Tab Animations"),
-    (
-        "settings.animate_tabs.subtitle",
-        "Spring-animated tab reordering, pin transitions, and group collapse/expand (honors Reduce Motion).",
-    ),
     ("settings.compact_pinned.title", "Compact Pinned Tabs"),
-    (
-        "settings.compact_pinned.subtitle",
-        "Display pinned tabs as compact icon pills locked to the left of the tab strip.",
-    ),
     (
         "settings.show_sidebar_btn.title",
         "Titlebar Tab Tree Button",
     ),
     (
-        "settings.show_sidebar_btn.subtitle",
-        "Show the Tabs & Groups tree sidebar toggle in the window titlebar.",
-    ),
-    (
         "settings.sidebar_default.title",
         "Open Tab Tree Sidebar on Launch",
-    ),
-    (
-        "settings.sidebar_default.subtitle",
-        "Start new windows with the left Tabs & Groups tree view expanded.",
     ),
     ("settings.section.watermark", "Default Session Watermark"),
     ("settings.watermark.opacity", "Default Opacity"),
@@ -101,10 +81,6 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
     ("rename.reset", "Reset Title"),
     // Watermark modal
     ("watermark.modal_title", "Session Watermark"),
-    (
-        "watermark.modal_subtitle",
-        "Render a subtle non-interactive label behind this session's terminal output.",
-    ),
     ("watermark.enabled_label", "Enable Watermark for Session"),
     ("watermark.text_label", "Watermark Text"),
     (
@@ -142,35 +118,15 @@ pub const ZH_CN_ENTRIES: &[(&str, &str)] = &[
     ("settings.tab_label", "标签页"),
     ("settings.section.hints", "后台标签页更新提示"),
     ("settings.hints.title", "更新提示样式"),
-    (
-        "settings.hints.subtitle",
-        "当未聚焦的标签页会话收到新输出时显示轻量视觉提示。",
-    ),
     ("settings.hints.off", "关闭"),
     ("settings.hints.dot", "圆点"),
     ("settings.hints.ring", "光环"),
     ("settings.hints.badge", "徽章"),
     ("settings.section.behavior", "标签栏与动效"),
     ("settings.animate_tabs.title", "平滑标签页动画"),
-    (
-        "settings.animate_tabs.subtitle",
-        "拖拽重排、固定切换及分组折叠时启用弹簧动画（自动遵循减弱动态效果）。",
-    ),
     ("settings.compact_pinned.title", "紧凑固定标签页"),
-    (
-        "settings.compact_pinned.subtitle",
-        "将固定标签页锁定在标签栏左侧并以紧凑图标胶囊呈现。",
-    ),
     ("settings.show_sidebar_btn.title", "标题栏标签树按钮"),
-    (
-        "settings.show_sidebar_btn.subtitle",
-        "在窗口标题栏左侧显示“标签与分组”树形侧边栏切换按钮。",
-    ),
     ("settings.sidebar_default.title", "启动时展开标签树侧边栏"),
-    (
-        "settings.sidebar_default.subtitle",
-        "新建窗口时默认展开左侧标签与分组树形视图。",
-    ),
     ("settings.section.watermark", "默认会话水印"),
     ("settings.watermark.opacity", "默认不透明度"),
     ("settings.watermark.scale", "默认字号倍率"),
@@ -226,10 +182,6 @@ pub const ZH_CN_ENTRIES: &[(&str, &str)] = &[
     ("rename.reset", "恢复默认标题"),
     // Watermark modal
     ("watermark.modal_title", "配置会话水印"),
-    (
-        "watermark.modal_subtitle",
-        "在当前终端会话背景中渲染低干扰水印，便于区分不同环境与任务。",
-    ),
     ("watermark.enabled_label", "为当前会话启用水印"),
     ("watermark.text_label", "水印文字"),
     ("watermark.text_placeholder", "例如：生产主库 或 构建服务器"),

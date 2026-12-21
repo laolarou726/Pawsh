@@ -326,6 +326,7 @@ pub fn render_status_bar_with_progress(
         .child(Icon::new(protocol_icon_source, ICON_SM, icon_color))
         .child(
             div()
+                .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .max_w(px(240.0))
                 .text_size(px(11.0))

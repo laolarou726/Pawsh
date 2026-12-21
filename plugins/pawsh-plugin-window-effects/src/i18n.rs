@@ -20,27 +20,11 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("mode.glass", "Glass"),
         ("mode.opaque", "Opaque"),
         (
-            "hint.opaque_disabled",
-            "Opacity controls apply in Acrylic or Transparent mode.",
-        ),
-        (
-            "hint.blur_acrylic_only",
-            "In-app blur radius applies in Acrylic mode.",
-        ),
-        (
             "hint.low_legibility",
             "Low opacity may reduce legibility over bright wallpapers.",
         ),
         ("toggle.focus_glow.title", "Focus Glow"),
-        (
-            "toggle.focus_glow.desc",
-            "Subtle accent edge on the active split pane",
-        ),
         ("toggle.dim_unfocused.title", "Dim Unfocused Panes"),
-        (
-            "toggle.dim_unfocused.desc",
-            "Gentle veil over inactive panes in split view",
-        ),
         ("wallpaper.path.title", "Image Path"),
         (
             "wallpaper.path.placeholder",
@@ -65,10 +49,6 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         (
             "wallpaper.preview.summary",
             "Fit: {fit} · Opacity {opacity}% · Blur {blur} px",
-        ),
-        (
-            "wallpaper.preview.empty",
-            "Set a local image path to render a custom terminal backdrop with optional blur and color tint.",
         ),
         ("shader.preset.none", "None"),
         ("shader.preset.subtle_crt", "Subtle CRT"),
@@ -125,27 +105,11 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("mode.glass", "玻璃"),
         ("mode.opaque", "纯色不透明"),
         (
-            "hint.opaque_disabled",
-            "不透明度选项仅在亚克力或透明玻璃模式下生效。",
-        ),
-        (
-            "hint.blur_acrylic_only",
-            "应用内模糊半径仅在亚克力模式下生效。",
-        ),
-        (
             "hint.low_legibility",
             "较低的不透明度可能在浅色壁纸上降低文字可读性。",
         ),
         ("toggle.focus_glow.title", "焦点辉光"),
-        (
-            "toggle.focus_glow.desc",
-            "在当前聚焦分屏窗格边缘显示柔和强调边框",
-        ),
         ("toggle.dim_unfocused.title", "弱化非聚焦窗格"),
-        (
-            "toggle.dim_unfocused.desc",
-            "在分屏视图中对非活动窗格叠加轻微遮罩",
-        ),
         ("wallpaper.path.title", "壁纸图片路径"),
         (
             "wallpaper.path.placeholder",
@@ -170,10 +134,6 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "wallpaper.preview.summary",
             "模式：{fit} · 不透明度 {opacity}% · 模糊 {blur} px",
-        ),
-        (
-            "wallpaper.preview.empty",
-            "设置本地图片路径即可为终端渲染自定义壁纸，并支持高斯模糊与色调叠加。",
         ),
         ("shader.preset.none", "关闭"),
         ("shader.preset.subtle_crt", "柔和 CRT"),
