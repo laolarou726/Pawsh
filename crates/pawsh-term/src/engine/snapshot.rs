@@ -70,6 +70,10 @@ impl TerminalEngine {
 
         let in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
         let has_collapsed = !in_alt_screen && self.blocks.collapsed_count() > 0;
+        let abs_top_line = self
+            .abs_tracker
+            .abs_line_zero
+            .saturating_sub(display_offset as u64);
 
         // Fast zero-work path if nothing in the engine mutated since the previous snapshot.
         if !self.force_full_damage
@@ -77,6 +81,7 @@ impl TerminalEngine {
             && self.last_was_collapsed == has_collapsed
             && let Some(prev) = &self.last_snapshot
             && prev.generation == self.generation
+            && prev.abs_top_line == abs_top_line
             && self.last_dims == (cols, rows)
             && self.last_display_offset == display_offset
             && self.last_history_size == history_size
@@ -149,7 +154,11 @@ impl TerminalEngine {
                 || self.cached_rows.len() != rows
                 || self.last_dims != (cols, rows)
                 || self.last_display_offset != display_offset
-                || (display_offset > 0 && self.last_history_size != history_size);
+                || (display_offset > 0 && self.last_history_size != history_size)
+                || self
+                    .last_snapshot
+                    .as_ref()
+                    .is_some_and(|prev| prev.abs_top_line != abs_top_line);
 
             // Stack bitset covering up to 512 viewport rows with zero heap allocation.
             let mut damaged_bits = [0u64; 8];
@@ -271,11 +280,6 @@ impl TerminalEngine {
             },
             block: range.is_block,
         });
-
-        let abs_top_line = self
-            .abs_tracker
-            .abs_line_zero
-            .saturating_sub(display_offset as u64);
 
         let visible_blocks = if in_alt_screen || self.blocks.blocks().is_empty() {
             empty_visible_blocks()

@@ -18,13 +18,15 @@ use pawsh_core::{
 use tokio::sync::{mpsc, watch};
 
 use crate::engine::{
-    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, SearchIndex, TerminalEngine,
+    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, PromptSnapshot, SearchIndex, TerminalEngine,
     encode_input_for_term_mode,
 };
 
 /// Bit value matching `pawsh_plugin_api::HookFlags::ON_OUTPUT_BURST.bits()`.
 /// Defined locally so Layer-1 `pawsh-term` keeps zero dependency on `pawsh-plugin-api`.
 const HOOK_ON_OUTPUT_BURST_BIT: u64 = 1 << 11;
+/// Bit value matching `pawsh_plugin_api::HookFlags::ON_INTELLISENSE.bits()`.
+const HOOK_ON_INTELLISENSE_BIT: u64 = 1 << 17;
 
 /// Configuration parameters for a background session engine worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +65,8 @@ struct WorkerShared {
     session_id: SessionId,
     engine: Mutex<TerminalEngine>,
     latest_snapshot: ArcSwap<TerminalSnapshot>,
+    latest_prompt: ArcSwap<Option<PromptSnapshot>>,
+    prompt_populated: AtomicBool,
     mode_flags: AtomicU32,
     raw_term_mode: AtomicU32,
     dirty_gate: AtomicBool,
@@ -95,6 +99,21 @@ impl WorkerShared {
             .store(engine.mode_flags().bits(), Ordering::Release);
         self.raw_term_mode
             .store(engine.raw_term_mode_bits(), Ordering::Release);
+    }
+
+    #[inline]
+    fn sync_prompt_if_subscribed(&self, engine: &TerminalEngine) {
+        if (self.active_hooks.load(Ordering::Relaxed) & HOOK_ON_INTELLISENSE_BIT) == 0 {
+            if self.prompt_populated.swap(false, Ordering::AcqRel) {
+                self.latest_prompt.store(Arc::new(None));
+            }
+            return;
+        }
+        let next = engine.active_prompt_snapshot();
+        if **self.latest_prompt.load() != next {
+            self.latest_prompt.store(Arc::new(next));
+        }
+        self.prompt_populated.store(true, Ordering::Release);
     }
 
     #[inline]
@@ -154,6 +173,13 @@ impl SessionWorkerHandle {
         let initial_snap = engine.sync_snapshot();
         let initial_mode_bits = engine.mode_flags().bits();
         let initial_raw_mode = engine.raw_term_mode_bits();
+        let initial_hook_bits = active_hooks.load(Ordering::Relaxed);
+        let (initial_prompt, initial_prompt_populated) =
+            if (initial_hook_bits & HOOK_ON_INTELLISENSE_BIT) != 0 {
+                (engine.active_prompt_snapshot(), true)
+            } else {
+                (None, false)
+            };
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (close_tx, close_rx) = watch::channel(false);
@@ -163,6 +189,8 @@ impl SessionWorkerHandle {
             session_id,
             engine: Mutex::new(engine),
             latest_snapshot: ArcSwap::new(initial_snap),
+            latest_prompt: ArcSwap::from_pointee(initial_prompt),
+            prompt_populated: AtomicBool::new(initial_prompt_populated),
             mode_flags: AtomicU32::new(initial_mode_bits),
             raw_term_mode: AtomicU32::new(initial_raw_mode),
             dirty_gate: AtomicBool::new(false),
@@ -390,6 +418,7 @@ impl SessionWorkerHandle {
         let new_snap = if engine.generation() == before_gen {
             None
         } else {
+            self.shared.sync_prompt_if_subscribed(&engine);
             Some(engine.sync_snapshot())
         };
         drop(engine);
@@ -467,8 +496,27 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| engine.extract_block_output(id))
     }
 
+    /// Lock-free read of the latest published prompt snapshot when `ON_INTELLISENSE` is subscribed.
+    ///
+    /// Performs a one-time cold-start engine sync only if IntelliSense was toggled on while the
+    /// session was idle (before the next PTY output chunk arrived).
+    pub fn latest_prompt_snapshot(&self) -> Option<PromptSnapshot> {
+        if (self.shared.active_hooks.load(Ordering::Relaxed) & HOOK_ON_INTELLISENSE_BIT) == 0 {
+            return None;
+        }
+        if !self.shared.prompt_populated.load(Ordering::Acquire) {
+            self.with_engine(|engine| {
+                self.shared.sync_prompt_if_subscribed(engine);
+            });
+        }
+        (**self.shared.latest_prompt.load()).clone()
+    }
+
     /// Extracts the active command line text preceding the cursor when at a verified prompt.
     pub fn active_prompt_input(&self) -> Option<String> {
+        if (self.shared.active_hooks.load(Ordering::Relaxed) & HOOK_ON_INTELLISENSE_BIT) != 0 {
+            return self.latest_prompt_snapshot().map(|p| p.input.to_string());
+        }
         self.with_engine(|engine| engine.active_prompt_input())
     }
 
@@ -962,6 +1010,7 @@ async fn run_engine_worker_loop(
                     let clipboard_store = eng.take_clipboard_store();
                     let snap = eng.sync_snapshot();
                     shared.sync_mode_atomics(&eng);
+                    shared.sync_prompt_if_subscribed(&eng);
                     (
                         snap,
                         pty_writes,
@@ -1704,6 +1753,56 @@ mod tests {
         .expect("timed out waiting for CommandFinished");
 
         assert_eq!(worker.running_command(), None);
+        worker.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_publishes_lock_free_prompt_snapshot_only_when_hook_active() {
+        let sid = SessionId::new();
+        let mock = MockTransportHandle::new(sid);
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let hooks = Arc::new(AtomicU64::new(0));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let notify_cb = Arc::clone(&notify);
+
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            mock.transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(100, 12),
+                ..WorkerConfig::default()
+            },
+            Arc::clone(&hooks),
+            Arc::new(move || notify_cb.notify_one()),
+            event_tx,
+        );
+
+        // Hook inactive -> stays None without publishing prompt snapshots.
+        mock.out_tx
+            .send(Bytes::from_static(b"PS E:\\GitHub\\Pawsh> git ch"))
+            .await
+            .unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), notify.notified()).await;
+        assert_eq!(worker.latest_prompt_snapshot(), None);
+
+        // Toggle hook ON while idle -> cold-start sync populates snapshot lock-freely.
+        hooks.store(HOOK_ON_INTELLISENSE_BIT, Ordering::Release);
+        let cold = worker
+            .latest_prompt_snapshot()
+            .expect("cold-start sync should populate prompt snapshot");
+        assert_eq!(cold.input.as_ref(), "git ch");
+        assert_eq!(cold.cwd_hint.as_deref(), Some("E:\\GitHub\\Pawsh"));
+
+        // Further output updates snapshot automatically.
+        let _ = worker.take_dirty();
+        mock.out_tx.send(Bytes::from_static(b"eck")).await.unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), notify.notified()).await;
+        let updated = worker
+            .latest_prompt_snapshot()
+            .expect("updated prompt snapshot");
+        assert_eq!(updated.input.as_ref(), "git check");
+
         worker.close();
     }
 }

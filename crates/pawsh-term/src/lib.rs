@@ -8,7 +8,7 @@ pub mod worker;
 
 pub use engine::{
     DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_COMMAND_BLOCKS, MAX_MINIMAP_BUCKETS,
-    MAX_SEARCH_MATCHES, SEARCH_PAGE_LINES, SearchIndex, TerminalEngine, TextPage,
+    MAX_SEARCH_MATCHES, PromptSnapshot, SEARCH_PAGE_LINES, SearchIndex, TerminalEngine, TextPage,
     nearest_match_index,
 };
 pub use profiles::{

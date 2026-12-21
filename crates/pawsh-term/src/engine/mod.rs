@@ -43,6 +43,14 @@ pub use search::{
 /// Default scrollback history capacity (10,000 lines).
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 
+/// Immutable snapshot of the active interactive shell prompt input and optional prompt-derived
+/// CWD hint, published lock-freely via `ArcSwap` for zero-blocking IntelliSense reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptSnapshot {
+    pub input: Arc<str>,
+    pub cwd_hint: Option<Arc<str>>,
+}
+
 /// Minimum supported grid dimensions enforced by `alacritty_terminal`.
 const MIN_COLS: u16 = 2;
 const MIN_ROWS: u16 = 1;
@@ -251,6 +259,10 @@ impl TerminalEngine {
                     if abs_tracker.saw_clear_saved {
                         abs_tracker.saw_clear_saved = false;
                         blocks.prune_before(abs_tracker.abs_line_zero);
+                    }
+                    if abs_tracker.saw_clear_all {
+                        abs_tracker.saw_clear_all = false;
+                        blocks.invalidate_active_prompt_origin();
                     }
                 }
                 osc133::OscScanChunk::Osc(kind, payload) => {
@@ -584,13 +596,13 @@ impl TerminalEngine {
         self.blocks.take_events()
     }
 
-    /// Extracts the active command line text preceding the cursor when the terminal is
-    /// demonstrably waiting at an interactive shell prompt (for IntelliSense completion).
+    /// Lock-free-publishable snapshot of the active interactive shell prompt input and optional
+    /// prompt-derived CWD hint (used by IntelliSense completion).
     ///
     /// Returns `None` inside the alternate screen buffer, when the cursor is hidden, when
     /// mouse reporting is active, when scrolled up into scrollback history, when an OSC 133
     /// command is running or finished, or when no recognized shell prompt prefix is present.
-    pub fn active_prompt_input(&self) -> Option<String> {
+    pub fn active_prompt_snapshot(&self) -> Option<PromptSnapshot> {
         let mode = *self.term.mode();
         if mode.contains(TermMode::ALT_SCREEN)
             || !mode.contains(TermMode::SHOW_CURSOR)
@@ -605,43 +617,9 @@ impl TerminalEngine {
         let cursor = self.term.grid().cursor.point;
         let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
         let cur_col = cursor.column.0.min(u16::MAX as usize) as u16;
+        let need_cwd_hint = self.blocks.cwd().is_none();
 
-        if self.blocks.has_osc133() {
-            let prompt_block = self.blocks.active_prompt_block()?;
-            if self.blocks.active_prompt_has_command_start() {
-                let start_abs = prompt_block.command_start_abs_line;
-                let start_col = prompt_block.command_start_col;
-                if cur_abs == start_abs && cur_col >= start_col {
-                    return Some(extract_grid_range_text(
-                        &self.term,
-                        &self.abs_tracker,
-                        start_abs,
-                        start_col,
-                        cur_abs,
-                        cur_col,
-                        false,
-                    ));
-                }
-                if cur_abs > start_abs
-                    && is_soft_wrapped_continuation(
-                        &self.term,
-                        &self.abs_tracker,
-                        start_abs,
-                        cur_abs,
-                    )
-                {
-                    return Some(extract_grid_range_text(
-                        &self.term,
-                        &self.abs_tracker,
-                        start_abs,
-                        start_col,
-                        cur_abs,
-                        cur_col,
-                        false,
-                    ));
-                }
-                return None;
-            }
+        let extract_heuristic = || -> Option<PromptSnapshot> {
             let raw = extract_grid_range_text(
                 &self.term,
                 &self.abs_tracker,
@@ -651,19 +629,76 @@ impl TerminalEngine {
                 cur_col,
                 false,
             );
-            return osc133::strip_heuristic_prompt(&raw).map(str::to_string);
+            let (delim, after) = osc133::find_heuristic_prompt_split(&raw)?;
+            let cwd_hint = need_cwd_hint
+                .then(|| osc133::extract_cwd_hint_from_prompt_prefix(&raw[..delim]))
+                .flatten()
+                .map(Arc::from);
+            Some(PromptSnapshot {
+                input: Arc::from(&raw[after..]),
+                cwd_hint,
+            })
+        };
+
+        if self.blocks.has_osc133() {
+            let prompt_block = self.blocks.active_prompt_block()?;
+            if self.blocks.active_prompt_has_command_start() {
+                let start_abs = prompt_block.command_start_abs_line;
+                let start_col = prompt_block.command_start_col;
+                let valid_range = (cur_abs == start_abs && cur_col >= start_col)
+                    || (cur_abs > start_abs
+                        && is_soft_wrapped_continuation(
+                            &self.term,
+                            &self.abs_tracker,
+                            start_abs,
+                            cur_abs,
+                        ));
+                if valid_range {
+                    let input = extract_grid_range_text(
+                        &self.term,
+                        &self.abs_tracker,
+                        start_abs,
+                        start_col,
+                        cur_abs,
+                        cur_col,
+                        false,
+                    );
+                    let cwd_hint = if need_cwd_hint && start_col > 0 {
+                        let prefix = extract_grid_range_text(
+                            &self.term,
+                            &self.abs_tracker,
+                            start_abs,
+                            0,
+                            start_abs,
+                            start_col,
+                            false,
+                        );
+                        osc133::extract_cwd_hint_from_prompt_prefix(&prefix).map(Arc::from)
+                    } else {
+                        None
+                    };
+                    return Some(PromptSnapshot {
+                        input: Arc::from(input),
+                        cwd_hint,
+                    });
+                }
+                // Recover cleanly after `Ctrl+L` or terminal resize moving the cursor above or
+                // before the recorded OSC 133 `B` origin, while still rejecting hard `\r\n` lines.
+                if cur_abs < start_abs || (cur_abs == start_abs && cur_col < start_col) {
+                    return extract_heuristic();
+                }
+                return None;
+            }
+            return extract_heuristic();
         }
 
-        let raw = extract_grid_range_text(
-            &self.term,
-            &self.abs_tracker,
-            cur_abs,
-            0,
-            cur_abs,
-            cur_col,
-            false,
-        );
-        osc133::strip_heuristic_prompt(&raw).map(str::to_string)
+        extract_heuristic()
+    }
+
+    /// Extracts the active command line text preceding the cursor when the terminal is
+    /// demonstrably waiting at an interactive shell prompt (for IntelliSense completion).
+    pub fn active_prompt_input(&self) -> Option<String> {
+        self.active_prompt_snapshot().map(|p| p.input.to_string())
     }
 
     /// Extracts the active command line text preceding the cursor (for IntelliSense completion).

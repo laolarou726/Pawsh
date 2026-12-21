@@ -1602,6 +1602,82 @@ fn active_prompt_input_rejects_winget_spinner_and_osc133_hard_newline_but_allows
 }
 
 #[test]
+fn active_prompt_snapshot_handles_modern_prompts_cwd_hints_and_ctrl_l_recovery() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(120, 12), 100);
+
+    // Truncated paths with `...`, Fish/Nushell `>`, Nerd Font icons, box-drawing, and modern symbols.
+    for (line, expected_input, expected_cwd) in [
+        ("PS ...\\GitHub\\Pawsh> git st", "git st", None),
+        (".../Pawsh ❯ git st", "git st", None),
+        (
+            "PS E:\\GitHub\\Pawsh> cargo test",
+            "cargo test",
+            Some("E:\\GitHub\\Pawsh"),
+        ),
+        ("C:\\Users\\dev>dir", "dir", Some("C:\\Users\\dev")),
+        ("user@host:~/repo$ ls", "ls", Some("~/repo")),
+        ("root@server:/etc# systemctl", "systemctl", Some("/etc")),
+        ("user@host ~/proj> git st", "git st", Some("~/proj")),
+        ("/home/u/proj> ls", "ls", Some("/home/u/proj")),
+        (
+            "\u{e5ff} E:\\GitHub\\Pawsh > cargo test",
+            "cargo test",
+            Some("E:\\GitHub\\Pawsh"),
+        ),
+        ("Pawsh on main ? ❯ git st", "git st", None),
+        ("user@dev › cargo check", "cargo check", None),
+        ("user@dev » rg foo", "rg foo", None),
+        ("╰─> git log", "git log", None),
+        ("myproj ➜ git status", "git status", None),
+    ] {
+        engine.reset();
+        engine.process_bytes(line.as_bytes());
+        let snap = engine
+            .active_prompt_snapshot()
+            .unwrap_or_else(|| panic!("expected Some prompt snapshot for {line:?}"));
+        assert_eq!(
+            snap.input.as_ref(),
+            expected_input,
+            "input mismatch for {line:?}"
+        );
+        assert_eq!(
+            snap.cwd_hint.as_deref(),
+            expected_cwd,
+            "cwd_hint mismatch for {line:?}"
+        );
+    }
+
+    // Still reject interactive confirmations & bare REPL prompts.
+    for rejected in [
+        "mysql> SELECT 1",
+        "sqlite> .tables",
+        "sftp> ls",
+        ">>> import os",
+        "Delete file? > y",
+        "Do you want to continue? [Y/n] ",
+        "https://example.com > text",
+    ] {
+        engine.reset();
+        engine.process_bytes(rejected.as_bytes());
+        assert_eq!(
+            engine.active_prompt_snapshot(),
+            None,
+            "expected None for non-prompt {rejected:?}"
+        );
+    }
+
+    // OSC 133 `Ctrl+L` recovery: cursor jumps above recorded `B` origin, heuristic recovers cleanly.
+    engine.reset();
+    engine.process_bytes(b"\r\n\r\n\r\n\x1b]133;A\x07PS E:\\GitHub\\Pawsh> \x1b]133;B\x07");
+    engine.process_bytes(b"\x1b[2J\x1b[HPS E:\\GitHub\\Pawsh> git ch");
+    let recovered = engine
+        .active_prompt_snapshot()
+        .expect("should recover prompt after Ctrl+L");
+    assert_eq!(recovered.input.as_ref(), "git ch");
+    assert_eq!(recovered.cwd_hint.as_deref(), Some("E:\\GitHub\\Pawsh"));
+}
+
+#[test]
 fn overscan_top_row_returns_line_above_viewport_and_handles_boundaries() {
     let mut engine = TerminalEngine::new(TerminalSize::new(40, 4), 50);
 
@@ -1636,6 +1712,38 @@ fn overscan_top_row_returns_line_above_viewport_and_handles_boundaries() {
     engine.scroll_to_bottom();
     engine.process_bytes(b"\x1b[?1049h\x1b[Halt");
     assert!(engine.overscan_top_row().is_none());
+}
+
+#[test]
+fn pinned_at_top_of_full_scrollback_rebuilds_when_new_output_evicts_history() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, 4), 10);
+    for i in 0..14 {
+        engine.process_bytes(format!("hist-{i:02}\r\n").as_bytes());
+    }
+    assert_eq!(engine.history_len(), 10);
+    engine.scroll_to_top();
+    let snap1 = engine.sync_snapshot();
+    assert_eq!(snap1.display_offset, 10);
+    assert_eq!(snap1.history_size, 10);
+    let top_before = snap1.abs_top_line;
+    let first_before = row_text(&snap1, 0);
+
+    // Emit more lines while pinned at the top of a full ring: display_offset and history_size
+    // stay 10, but abs_top_line advances and the oldest retained rows change.
+    for i in 14..18 {
+        engine.process_bytes(format!("hist-{i:02}\r\n").as_bytes());
+    }
+    let snap2 = engine.sync_snapshot();
+    assert_eq!(snap2.display_offset, 10);
+    assert_eq!(snap2.history_size, 10);
+    assert!(snap2.abs_top_line > top_before);
+    assert_ne!(row_text(&snap2, 0), first_before);
+    // 14 lines + trailing blank line on a 4-row screen with 10-line history:
+    // snap1 shows hist-01..=hist-04; adding hist-14..=hist-17 evicts 4 more lines -> hist-05..=hist-08.
+    assert_eq!(row_text(&snap2, 0), "hist-05");
+    assert_eq!(row_text(&snap2, 1), "hist-06");
+    assert_eq!(row_text(&snap2, 2), "hist-07");
+    assert_eq!(row_text(&snap2, 3), "hist-08");
 }
 
 fn extract_single_row_text(row: &TerminalRow) -> String {

@@ -466,6 +466,8 @@ pub(crate) struct AbsLineTracker {
     pub(crate) saw_reset: bool,
     /// Set when `clear_screen(ClearMode::Saved)` was triggered via CSI 3 J.
     pub(crate) saw_clear_saved: bool,
+    /// Set when `clear_screen(ClearMode::All)` was triggered on primary screen (e.g. `Ctrl+L`).
+    pub(crate) saw_clear_all: bool,
 }
 
 impl AbsLineTracker {
@@ -476,6 +478,7 @@ impl AbsLineTracker {
             scroll_region_bottom: screen_lines as i32,
             saw_reset: false,
             saw_clear_saved: false,
+            saw_clear_all: false,
         }
     }
 
@@ -499,6 +502,7 @@ impl AbsLineTracker {
         self.scroll_region_bottom = screen_lines as i32;
         self.saw_reset = false;
         self.saw_clear_saved = false;
+        self.saw_clear_all = false;
     }
 
     /// Converts a grid `Line` (`-history_size .. screen_lines`) into its monotonic `abs_line`.
@@ -826,6 +830,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 let positions = (iter.point().line.0 + 1).max(0) as usize;
                 self.term.clear_screen(mode);
                 self.record_primary_scroll_up(positions);
+                self.tracker.saw_clear_all = true;
             }
             ClearMode::Saved => {
                 self.term.clear_screen(mode);
@@ -1417,6 +1422,15 @@ impl CommandBlockTracker {
         self.active_prompt_has_b
     }
 
+    /// Invalidates stale OSC 133 `B` cursor coordinates after a primary-screen clear (`Ctrl+L` /
+    /// `CSI 2 J`) so prompt detection seamlessly falls back to heuristic extraction until the next `B`.
+    #[inline]
+    pub(crate) fn invalidate_active_prompt_origin(&mut self) {
+        if self.active_prompt_block().is_some() {
+            self.active_prompt_has_b = false;
+        }
+    }
+
     /// Returns the currently active `Prompting` block (for exact IntelliSense prompt stripping).
     pub(crate) fn active_prompt_block(&self) -> Option<&CommandBlock> {
         self.blocks
@@ -1472,11 +1486,11 @@ pub(crate) fn format_duration_compact(ms: u64) -> String {
     }
 }
 
-const MAX_HEURISTIC_PROMPT_CHARS: usize = 120;
+const MAX_HEURISTIC_PROMPT_CHARS: usize = 200;
 
 /// Returns `true` if `prefix` resembles an interactive confirmation, password prompt,
 /// prose sentence, or other non-shell line where IntelliSense must stay silent.
-fn looks_like_interactive_or_non_shell_prefix(prefix: &str) -> bool {
+fn looks_like_interactive_or_non_shell_prefix(prefix: &str, allow_status_question: bool) -> bool {
     const PATTERNS: &[&str] = &[
         "[y/n]",
         "(y/n)",
@@ -1503,18 +1517,57 @@ fn looks_like_interactive_or_non_shell_prefix(prefix: &str) -> bool {
         "do you want to",
         "press any key",
         "press enter",
-        "? ",
         ", ",
-        "...",
     ];
     let lower = prefix.to_ascii_lowercase();
-    PATTERNS.iter().any(|pat| lower.contains(pat))
+    if PATTERNS.iter().any(|pat| lower.contains(pat)) {
+        return true;
+    }
+    if !allow_status_question
+        && lower.contains("? ")
+        && !prefix.contains(['@', '/', '\\', '~', ':'])
+    {
+        return true;
+    }
+    false
 }
 
 #[inline]
 fn has_windows_drive_start(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+/// Finds the byte offset of a Windows drive path (`X:\` or `X:/`) or UNC path (`\\`)
+/// at the start of `s`, after whitespace, or after a non-ASCII glyph (e.g. Nerd Font icon).
+fn find_windows_path_offset(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    for (idx, ch) in s.char_indices() {
+        let valid_lead = idx == 0
+            || s[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|prev| prev.is_whitespace() || !prev.is_ascii());
+        if !valid_lead {
+            continue;
+        }
+        if ch.is_ascii_alphabetic()
+            && idx + 2 < bytes.len()
+            && bytes[idx + 1] == b':'
+            && (bytes[idx + 2] == b'\\' || bytes[idx + 2] == b'/')
+        {
+            return Some(idx);
+        }
+        if ch == '\\' && idx + 1 < bytes.len() && bytes[idx + 1] == b'\\' {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+#[inline]
+fn is_nerd_font_icon(ch: char) -> bool {
+    matches!(ch, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
 }
 
 /// Strips an optional leading virtual-env tag such as `(.venv) `.
@@ -1545,7 +1598,7 @@ fn looks_like_root_prompt_segment(trimmed: &str) -> bool {
 
 fn is_valid_dollar_prompt(prefix: &str) -> bool {
     if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
-        || looks_like_interactive_or_non_shell_prefix(prefix)
+        || looks_like_interactive_or_non_shell_prefix(prefix, false)
     {
         return false;
     }
@@ -1565,7 +1618,7 @@ fn is_valid_dollar_prompt(prefix: &str) -> bool {
 
 fn is_valid_hash_prompt(prefix: &str) -> bool {
     if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
-        || looks_like_interactive_or_non_shell_prefix(prefix)
+        || looks_like_interactive_or_non_shell_prefix(prefix, false)
         || prefix.ends_with('=')
     {
         return false;
@@ -1576,7 +1629,7 @@ fn is_valid_hash_prompt(prefix: &str) -> bool {
 
 fn is_valid_percent_prompt(prefix: &str) -> bool {
     if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
-        || looks_like_interactive_or_non_shell_prefix(prefix)
+        || looks_like_interactive_or_non_shell_prefix(prefix, false)
     {
         return false;
     }
@@ -1596,7 +1649,7 @@ fn is_valid_percent_prompt(prefix: &str) -> bool {
 
 fn is_valid_gt_prompt(prefix: &str) -> bool {
     if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
-        || looks_like_interactive_or_non_shell_prefix(prefix)
+        || looks_like_interactive_or_non_shell_prefix(prefix, false)
     {
         return false;
     }
@@ -1604,16 +1657,32 @@ fn is_valid_gt_prompt(prefix: &str) -> bool {
         return false;
     }
     let body = strip_leading_venv_tag(prefix).trim_start();
-    body == "PS"
+    if body.is_empty() {
+        return false;
+    }
+    if body == "PS"
         || body.starts_with("PS ")
         || has_windows_drive_start(body)
         || body.starts_with("\\\\")
+        || find_windows_path_offset(body).is_some()
+    {
+        return true;
+    }
+    let trimmed_end = body.trim_end();
+    if trimmed_end.ends_with("╰─")
+        || trimmed_end.ends_with("└─")
+        || trimmed_end.ends_with('╰')
+        || trimmed_end.ends_with('└')
+    {
+        return true;
+    }
+    !body.contains("://") && body.contains(['@', '/', '\\', '~'])
 }
 
-/// Strictly strips a recognized interactive shell prompt prefix (fallback when OSC 133 B is
-/// absent). Returns `None` when the line does not clearly start with a shell prompt so
-/// running output, `[Y/n]` confirmations, password prompts, and REPLs stay suppressed.
-pub(crate) fn strip_heuristic_prompt(line: &str) -> Option<&str> {
+/// Strictly locates a recognized interactive shell prompt delimiter (fallback when OSC 133 B is
+/// absent). Returns `(delimiter_start_byte, input_start_byte)` or `None` when the line does not
+/// clearly start with a shell prompt.
+pub(crate) fn find_heuristic_prompt_split(line: &str) -> Option<(usize, usize)> {
     if line.is_empty() {
         return None;
     }
@@ -1626,11 +1695,11 @@ pub(crate) fn strip_heuristic_prompt(line: &str) -> Option<&str> {
         }
     };
 
-    for delim in ["❯ ", "λ "] {
+    for delim in ["❯ ", "λ ", "› ", "» ", "➔ ", "➤ ", "▶ ", "▸ ", "→ "] {
         if let Some(idx) = line.find(delim) {
             let prefix = &line[..idx];
             if prefix.chars().count() <= MAX_HEURISTIC_PROMPT_CHARS
-                && !looks_like_interactive_or_non_shell_prefix(prefix)
+                && !looks_like_interactive_or_non_shell_prefix(prefix, true)
             {
                 record(idx, idx + delim.len());
             }
@@ -1650,6 +1719,10 @@ pub(crate) fn strip_heuristic_prompt(line: &str) -> Option<&str> {
                 after += cross_idx + "✗ ".len();
             }
             record(idx, after);
+        } else if prefix.chars().count() <= MAX_HEURISTIC_PROMPT_CHARS
+            && !looks_like_interactive_or_non_shell_prefix(prefix, true)
+        {
+            record(idx, idx + "➜ ".len());
         }
     }
 
@@ -1690,7 +1763,7 @@ pub(crate) fn strip_heuristic_prompt(line: &str) -> Option<&str> {
     {
         let prefix = &line[..body_offset + rel_gt];
         if prefix.chars().count() <= MAX_HEURISTIC_PROMPT_CHARS
-            && !looks_like_interactive_or_non_shell_prefix(prefix)
+            && !looks_like_interactive_or_non_shell_prefix(prefix, false)
             && !prefix.ends_with(['-', '=', '>', '['])
         {
             let mut after = body_offset + rel_gt + 1;
@@ -1701,5 +1774,60 @@ pub(crate) fn strip_heuristic_prompt(line: &str) -> Option<&str> {
         }
     }
 
-    best.map(|(_, after)| &line[after..])
+    best
+}
+
+/// Extracts a best-effort local CWD hint directly from a shell prompt prefix (never inspecting
+/// Pawsh's own `std::env::current_dir()`). Returns `None` for truncated paths containing `...`.
+pub(crate) fn extract_cwd_hint_from_prompt_prefix(prefix: &str) -> Option<String> {
+    let trimmed = strip_leading_venv_tag(prefix).trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Case A: Windows drive/UNC path (PowerShell, cmd.exe, icon-prefixed prompts).
+    let win_body = trimmed.strip_prefix("PS ").map_or(trimmed, str::trim_start);
+    if let Some(start) = find_windows_path_offset(win_body) {
+        let mut path = &win_body[start..];
+        for stop in [" (", " [", " on ", " git:"] {
+            if let Some(pos) = path.find(stop) {
+                path = &path[..pos];
+            }
+        }
+        if let Some((icon_pos, _)) = path.char_indices().find(|&(_, ch)| is_nerd_font_icon(ch)) {
+            path = &path[..icon_pos];
+        }
+        let cleaned = path.trim_end_matches(|c: char| c.is_whitespace() || c == '>');
+        if !cleaned.is_empty() && !cleaned.contains("...") {
+            return Some(cleaned.to_string());
+        }
+        return None;
+    }
+
+    // Case B: Unix `user@host:~/path` or `user@host:/path`.
+    if let Some(colon_idx) = trimmed.rfind(':') {
+        let after_colon = &trimmed[colon_idx + 1..];
+        if after_colon.starts_with('~') || after_colon.starts_with('/') {
+            let candidate = after_colon.split_whitespace().next().unwrap_or("");
+            if !candidate.is_empty() && !candidate.contains("...") {
+                return Some(candidate.to_string());
+            }
+            return None;
+        }
+    }
+
+    // Case C: Standalone Unix path token (e.g. `user@mac ~ `, `~/GitHub/Pawsh `, `/var/log `).
+    for tok in trimmed.split_whitespace().rev() {
+        if tok.starts_with("git:") || tok.starts_with('(') || tok.ends_with(')') {
+            continue;
+        }
+        let cleaned = tok.trim_end_matches(['$', '#', '%', '>', ':']);
+        if (cleaned == "~" || cleaned.starts_with("~/") || cleaned.starts_with('/'))
+            && !cleaned.contains("...")
+        {
+            return Some(cleaned.to_string());
+        }
+    }
+
+    None
 }
