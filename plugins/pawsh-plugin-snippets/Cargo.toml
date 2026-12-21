@@ -1,0 +1,24 @@
+[package]
+name = "pawsh-plugin-snippets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Hierarchical parameterized command snippets library plugin with fuzzy search, cloud sync, and multi-mode execution for Pawsh"
+
+[dependencies]
+gpui.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+pawsh-config.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

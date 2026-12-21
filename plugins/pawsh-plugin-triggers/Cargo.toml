@@ -1,0 +1,27 @@
+[package]
+name = "pawsh-plugin-triggers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "High-performance Aho-Corasick + RegexSet output triggers and expect-style terminal automation plugin for Pawsh"
+
+[dependencies]
+aho-corasick.workspace = true
+arc-swap.workspace = true
+gpui.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+pawsh-config.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
