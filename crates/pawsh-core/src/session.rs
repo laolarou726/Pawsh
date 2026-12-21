@@ -294,6 +294,10 @@ pub enum SessionControlEvent {
     },
     /// Terminal bell notification (BEL / 0x07).
     Bell,
+    /// Edge-triggered notification emitted when a non-visible session receives terminal output.
+    BackgroundActivity,
+    /// Clipboard write requested by the terminal program via OSC 52.
+    ClipboardStore(String),
     /// Subtle non-blocking UI notice (e.g. silent reconnect status).
     Notice(SessionNotice),
     /// Plugin-defined transport interaction or notification.

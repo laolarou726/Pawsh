@@ -25,6 +25,9 @@ bitflags! {
         const ON_SYSTEM_POWER_NET          = 1 << 16;
         const ON_INTELLISENSE              = 1 << 17;
         const ON_CWD_CHANGED               = 1 << 18;
+        const ON_COMMAND_FINISHED          = 1 << 19;
+        const ON_TAB_LIFECYCLE             = 1 << 20;
+        const ON_CONFIG_SAVED              = 1 << 21;
     }
 }
 

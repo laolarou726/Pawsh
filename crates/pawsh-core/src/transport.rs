@@ -62,4 +62,12 @@ pub trait SessionTransport: Send + Sync {
             "control commands are not supported by this transport".to_string(),
         ))
     }
+
+    /// Best-effort name of the currently active foreground child process when shell integration
+    /// (OSC 133) is unavailable (e.g. local PTY running `cmd.exe` or vanilla shells).
+    ///
+    /// Returns `None` when the shell is idle at its prompt or for remote/abstract transports.
+    fn foreground_process_name(&self) -> Option<String> {
+        None
+    }
 }

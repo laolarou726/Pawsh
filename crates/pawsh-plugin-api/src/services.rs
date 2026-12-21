@@ -6,13 +6,18 @@
 //! automatically purged when that plugin deactivates.
 
 use parking_lot::RwLock;
-use pawsh_core::{PaneId, PluginId, SessionId, TabId, TransportError, WindowId};
+use pawsh_core::{
+    MinimapSnapshot, PaneId, PluginId, SearchMatchSnapshot, SearchQuery, SessionId,
+    SessionScrollMetrics, TabId, TransportError, WindowId,
+};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 /// Owner ID used for built-in Core services registered in [`ServiceRegistry`].
@@ -150,6 +155,136 @@ impl AsyncRuntimeService {
     }
 }
 
+/// Read-only snapshot of a Chrome-like tab group published by `pawsh.tabs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabGroupSnapshot {
+    pub id: u64,
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
+    pub tab_ids: Vec<TabId>,
+}
+
+/// Read-only snapshot of workspace tab organization (pins, groups, unread hints)
+/// consumed by sidebar views (e.g. `pawsh.ssh`) with zero cross-plugin compile-time deps.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TabOrgSnapshot {
+    pub pinned_tabs: Vec<TabId>,
+    pub groups: Vec<TabGroupSnapshot>,
+    pub unread_tabs: Vec<TabId>,
+    pub unread_sessions: Vec<SessionId>,
+}
+
+/// Decoupled cross-plugin service published by `pawsh.tabs` for tab organization & tree views.
+pub trait TabOrganizationProvider: Send + Sync {
+    /// Returns the current workspace tab organization snapshot.
+    fn snapshot(&self) -> TabOrgSnapshot;
+
+    /// Returns `true` if `tab_id` is currently pinned.
+    fn is_pinned(&self, tab_id: TabId) -> bool {
+        self.snapshot().pinned_tabs.contains(&tab_id)
+    }
+
+    /// Returns `true` if `tab_id` has unseen background output activity.
+    fn has_unread_tab(&self, tab_id: TabId) -> bool {
+        self.snapshot().unread_tabs.contains(&tab_id)
+    }
+
+    /// Returns `true` if `session_id` has unseen background output activity.
+    fn has_unread_session(&self, session_id: SessionId) -> bool {
+        self.snapshot().unread_sessions.contains(&session_id)
+    }
+
+    /// Toggles collapse state of a tab group by ID (returns `true` if the group existed).
+    fn toggle_group_collapsed(&self, group_id: u64) -> bool;
+}
+
+/// Core-registered read-only terminal session inspection service consumed by `pawsh.search`
+/// and `pawsh.minimap` without coupling `pawsh-plugin-api` or plugins to `pawsh-term`.
+pub trait TerminalSessionInspector: Send + Sync {
+    /// Returns current scrollback and viewport metrics for `session_id`.
+    fn scroll_metrics(&self, session_id: SessionId) -> Option<SessionScrollMetrics>;
+
+    /// Samples a strided minimap snapshot (`max_buckets` clamped by the engine).
+    fn sample_minimap(
+        &self,
+        session_id: SessionId,
+        max_buckets: usize,
+    ) -> Option<Arc<MinimapSnapshot>>;
+
+    /// Searches `session_id` for `query` with cooperative atomic cancellation
+    /// (aborts early and returns `None` if `cancel` no longer equals `cancel_seq`).
+    fn search_session(
+        &self,
+        session_id: SessionId,
+        query: &SearchQuery,
+        cancel: Arc<AtomicU64>,
+        cancel_seq: u64,
+    ) -> Option<SearchMatchSnapshot>;
+
+    /// Releases cached search state for `session_id`.
+    fn clear_search_cache(&self, session_id: SessionId);
+}
+
+/// Core-registered read-only configuration snapshot bridge enabling plugins such as
+/// `pawsh.cloud_sync` to inspect serialized `config.toml` tables and `<config_root>` from
+/// background tasks without coupling `pawsh-plugin-api` to `pawsh-config` internals.
+pub trait SettingsSnapshotProvider: Send + Sync {
+    /// Returns the current monotonic config revision and serialized `AppConfig` as a `toml::Table`.
+    fn current_config_table(&self) -> (u64, toml::Table);
+
+    /// Returns the active Pawsh configuration root directory (`<config_root>`).
+    fn config_root(&self) -> PathBuf;
+}
+
+/// Thread-safe per-session search highlight snapshot store registered in [`ServiceRegistry`]
+/// and shared lock-freely between `TerminalCanvas`, `pawsh.search`, and `pawsh.minimap`.
+#[derive(Default)]
+pub struct SearchOverlayStore {
+    entries: RwLock<HashMap<SessionId, Arc<SearchMatchSnapshot>>>,
+}
+
+impl fmt::Debug for SearchOverlayStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SearchOverlayStore")
+            .field("sessions", &self.entries.read().len())
+            .finish()
+    }
+}
+
+impl SearchOverlayStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn get(&self, session_id: SessionId) -> Option<Arc<SearchMatchSnapshot>> {
+        self.entries.read().get(&session_id).cloned()
+    }
+
+    pub fn set(&self, session_id: SessionId, snapshot: Arc<SearchMatchSnapshot>) {
+        self.entries.write().insert(session_id, snapshot);
+    }
+
+    pub fn remove(&self, session_id: SessionId) -> Option<Arc<SearchMatchSnapshot>> {
+        self.entries.write().remove(&session_id)
+    }
+
+    pub fn clear(&self) {
+        self.entries.write().clear();
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.read().len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.read().is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +314,31 @@ mod tests {
         // Core service remains intact
         assert_eq!(reg.get::<String>().unwrap().as_str(), "core-marker");
         assert_eq!(reg.len(), 1);
+    }
+
+    #[test]
+    fn search_overlay_store_sets_gets_removes_and_clears() {
+        let store = SearchOverlayStore::new();
+        let sid = SessionId::new();
+        assert!(store.is_empty());
+        assert!(store.get(sid).is_none());
+
+        let snap = Arc::new(SearchMatchSnapshot::empty(
+            SearchQuery {
+                pattern: "err".to_string(),
+                ..SearchQuery::default()
+            },
+            3,
+        ));
+        store.set(sid, Arc::clone(&snap));
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.get(sid).as_deref(), Some(snap.as_ref()));
+
+        assert!(store.remove(sid).is_some());
+        assert!(store.is_empty());
+
+        store.set(sid, snap);
+        store.clear();
+        assert!(store.is_empty());
     }
 }

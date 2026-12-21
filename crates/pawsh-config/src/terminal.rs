@@ -4,6 +4,20 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// Cursor rendering style configured in [`TerminalSettings`].
 pub type CursorStyle = CursorShape;
 
+/// Action taken when right-clicking inside a terminal pane (when terminal mouse reporting
+/// is inactive or bypassed by holding `Shift`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RightClickAction {
+    /// Show the terminal context menu (Copy, Paste, Select All, Find, Clear).
+    #[default]
+    ContextMenu,
+    /// Copy active selection (and clear it) when non-empty; otherwise paste clipboard.
+    QuickCopyPaste,
+    /// Always paste clipboard on right-click.
+    Paste,
+}
+
 /// Core terminal typography, cursor, scrollback, and emulation preferences.
 ///
 /// Always active in Core even when every plugin is disabled.
@@ -26,6 +40,21 @@ pub struct TerminalSettings {
     pub default_shell: Option<String>,
     pub default_profile: Option<String>,
     pub copy_on_select: bool,
+    /// On Windows/Linux, `Ctrl+C` copies & clears selection when text is selected, and sends
+    /// `SIGINT` (`0x03`) when no text is selected.
+    pub smart_ctrl_c: bool,
+    /// On Windows/Linux, `Ctrl+V` pastes clipboard when not in alternate-screen mode
+    /// (preserving `Ctrl+V` visual-block mode inside TUIs such as `vim`/`nvim`).
+    pub ctrl_v_paste: bool,
+    /// Behavior when right-clicking inside a terminal pane.
+    pub right_click_action: RightClickAction,
+    /// Paste clipboard on middle-click when terminal mouse reporting is inactive.
+    pub middle_click_paste: bool,
+    /// Allow terminal applications (e.g. `tmux`, `vim` over local PTY or SSH) to write the
+    /// system clipboard via OSC 52 sequences.
+    pub osc52_clipboard: bool,
+    /// Show the currently executing foreground command in tab, pane, and window titles.
+    pub show_running_command_in_title: bool,
     pub visual_bell: bool,
     pub bold_as_bright: bool,
 }
@@ -48,6 +77,12 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             default_shell: Option<String>,
             default_profile: Option<String>,
             copy_on_select: bool,
+            smart_ctrl_c: bool,
+            ctrl_v_paste: bool,
+            right_click_action: RightClickAction,
+            middle_click_paste: bool,
+            osc52_clipboard: bool,
+            show_running_command_in_title: bool,
             visual_bell: bool,
             bold_as_bright: bool,
         }
@@ -68,6 +103,12 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     default_shell: d.default_shell,
                     default_profile: d.default_profile,
                     copy_on_select: d.copy_on_select,
+                    smart_ctrl_c: d.smart_ctrl_c,
+                    ctrl_v_paste: d.ctrl_v_paste,
+                    right_click_action: d.right_click_action,
+                    middle_click_paste: d.middle_click_paste,
+                    osc52_clipboard: d.osc52_clipboard,
+                    show_running_command_in_title: d.show_running_command_in_title,
                     visual_bell: d.visual_bell,
                     bold_as_bright: d.bold_as_bright,
                 }
@@ -97,6 +138,12 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             default_shell: raw.default_shell,
             default_profile: raw.default_profile,
             copy_on_select: raw.copy_on_select,
+            smart_ctrl_c: raw.smart_ctrl_c,
+            ctrl_v_paste: raw.ctrl_v_paste,
+            right_click_action: raw.right_click_action,
+            middle_click_paste: raw.middle_click_paste,
+            osc52_clipboard: raw.osc52_clipboard,
+            show_running_command_in_title: raw.show_running_command_in_title,
             visual_bell: raw.visual_bell,
             bold_as_bright: raw.bold_as_bright,
         })
@@ -118,6 +165,12 @@ impl Default for TerminalSettings {
             default_shell: None,
             default_profile: None,
             copy_on_select: false,
+            smart_ctrl_c: true,
+            ctrl_v_paste: true,
+            right_click_action: RightClickAction::ContextMenu,
+            middle_click_paste: true,
+            osc52_clipboard: true,
+            show_running_command_in_title: true,
             visual_bell: true,
             bold_as_bright: true,
         }
@@ -347,6 +400,12 @@ impl TerminalSettings {
             default_shell,
             default_profile,
             copy_on_select: self.copy_on_select,
+            smart_ctrl_c: self.smart_ctrl_c,
+            ctrl_v_paste: self.ctrl_v_paste,
+            right_click_action: self.right_click_action,
+            middle_click_paste: self.middle_click_paste,
+            osc52_clipboard: self.osc52_clipboard,
+            show_running_command_in_title: self.show_running_command_in_title,
             visual_bell: self.visual_bell,
             bold_as_bright: self.bold_as_bright,
         }
@@ -523,5 +582,39 @@ cursor_blink_rate_ms = 9999
             ..Default::default()
         };
         assert_eq!(blank.clamped().default_profile, None);
+    }
+
+    #[test]
+    fn clipboard_settings_defaults_backward_compat_and_roundtrip() {
+        // Legacy configs missing all new clipboard keys populate sensible defaults.
+        let legacy: TerminalSettings = toml::from_str("copy_on_select = true\n").unwrap();
+        assert!(legacy.copy_on_select);
+        assert!(legacy.smart_ctrl_c);
+        assert!(legacy.ctrl_v_paste);
+        assert_eq!(legacy.right_click_action, RightClickAction::ContextMenu);
+        assert!(legacy.middle_click_paste);
+        assert!(legacy.osc52_clipboard);
+        assert!(legacy.show_running_command_in_title);
+
+        for action in [
+            RightClickAction::ContextMenu,
+            RightClickAction::QuickCopyPaste,
+            RightClickAction::Paste,
+        ] {
+            let custom = TerminalSettings {
+                copy_on_select: true,
+                smart_ctrl_c: false,
+                ctrl_v_paste: false,
+                right_click_action: action,
+                middle_click_paste: false,
+                osc52_clipboard: false,
+                show_running_command_in_title: false,
+                ..Default::default()
+            };
+            let clamped = custom.clamped();
+            let serialized = toml::to_string(&clamped).unwrap();
+            let reloaded: TerminalSettings = toml::from_str(&serialized).unwrap();
+            assert_eq!(reloaded, clamped);
+        }
     }
 }

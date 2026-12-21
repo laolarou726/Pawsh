@@ -26,7 +26,7 @@ pub use color::{
     format_hex_color, hsl_to_rgb, meets_wcag_aa, meets_wcag_aaa, parse_hex_color,
     relative_luminance, resolve_xterm_256, rgb_to_hsl, wcag_contrast_level,
 };
-pub use environment::EnvironmentVisualStyle;
+pub use environment::{EnvironmentVisualStyle, SessionWatermark};
 pub use highlight::{HighlightSpan, HighlightStyle, RowHighlighter};
 pub use i18n::{
     CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, I18nError, I18nRegistry, I18nSnapshot, Locale,
@@ -53,9 +53,10 @@ pub use session::{
 };
 pub use terminal::{
     CellExtra, CellFlags, CommandBlock, CommandBlockId, CommandBlockState, CommandBlockVisualSpan,
-    CompactCell, CursorBlinkStyle, CursorShape, CursorState, KeyCode, Modifiers, MouseButton,
-    MouseEventKind, Osc133Marker, PackedColor, RowFlags, SelectionPoint, TerminalCell,
-    TerminalInputEvent, TerminalModeFlags, TerminalRow, TerminalSelection, TerminalSize,
-    TerminalSnapshot, empty_visible_blocks,
+    CompactCell, CursorBlinkStyle, CursorShape, CursorState, KeyCode, MinimapBucket,
+    MinimapSnapshot, Modifiers, MouseButton, MouseEventKind, Osc133Marker, PackedColor, RowFlags,
+    ScrollbarMode, SearchMatch, SearchMatchSnapshot, SearchQuery, SelectionPoint,
+    SessionScrollMetrics, TerminalCell, TerminalInputEvent, TerminalModeFlags, TerminalRow,
+    TerminalSelection, TerminalSize, TerminalSnapshot, empty_visible_blocks,
 };
 pub use transport::{SessionTransport, TransportError};

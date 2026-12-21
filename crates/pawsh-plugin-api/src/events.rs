@@ -85,6 +85,18 @@ pub struct CliFlagSpec {
     pub owner: PluginId,
 }
 
+/// Classification of user input sent to the focused terminal pane, used by
+/// IntelliSense to distinguish genuine typing intent from navigation, submission,
+/// shortcuts, or paste operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TerminalInputKind {
+    Text,
+    Delete,
+    Submit,
+    Navigation,
+    ControlOrPaste,
+}
+
 /// Non-hot-path lifecycle & workspace events broadcast by Core to active subscribed plugins.
 ///
 /// Raw PTY output streams are NEVER broadcast on `HostEvent`.
@@ -115,6 +127,30 @@ pub enum HostEvent {
     SessionTransportEvent(TransportPluginEvent),
     ActiveTabChanged(TabId),
     ActivePaneChanged(PaneId),
+    TabOpened {
+        tab_id: TabId,
+        session_id: SessionId,
+    },
+    TabClosed {
+        tab_id: TabId,
+    },
+    SessionBackgroundActivity {
+        session_id: SessionId,
+    },
+    CommandFinished {
+        window_id: u64,
+        tab_id: TabId,
+        pane_id: PaneId,
+        session_id: SessionId,
+        block_id: u64,
+        command: String,
+        exit_code: Option<i32>,
+        duration_ms: u64,
+        cwd: Option<String>,
+        session_title: String,
+        window_focused: bool,
+        pane_focused: bool,
+    },
     PluginEnabled(PluginId),
     PluginDisabled(PluginId),
     AppearanceChanged,
@@ -153,10 +189,16 @@ pub enum HostEvent {
     TerminalInputActivity {
         session_id: SessionId,
         pane_id: PaneId,
+        kind: TerminalInputKind,
     },
     CliFlag {
         flag: String,
         value: Option<String>,
+    },
+    /// Emitted when Core persists user-driven `config.toml` changes (gated by
+    /// `HookFlags::ON_CONFIG_SAVED`; omitted on cloud-sync's own writes to prevent sync loops).
+    ConfigSaved {
+        revision: u64,
     },
 }
 
@@ -169,7 +211,18 @@ pub enum HostAction {
     OpenTab(SessionTarget),
     OpenLocalTab,
     CloseTab(TabId),
+    CloseTabs(Vec<TabId>),
     SelectTab(TabId),
+    ReorderTabs(Vec<TabId>),
+    DuplicateTab(TabId),
+    SetTabTitle {
+        tab_id: TabId,
+        title: Option<String>,
+    },
+    SetTabColor {
+        tab_id: TabId,
+        color: Option<String>,
+    },
     ReconnectSession(SessionId),
     ReconnectActiveSession,
     SendTransportControl {
@@ -223,6 +276,13 @@ pub enum HostAction {
         plugin_id: PluginId,
         config: toml::Value,
     },
+    /// Applies a merged settings table pulled from a sync provider (atomically persists
+    /// `config.toml` preserving local `pawsh.cloud_sync` settings, and live-reloads Core &
+    /// active plugins without restarting Pawsh).
+    ApplySyncedConfig {
+        config: toml::Table,
+        reload_custom_themes: bool,
+    },
     SetLocale(Locale),
     SetLogLevel(LogLevel),
     OpenLogsDirectory,
@@ -230,6 +290,19 @@ pub enum HostAction {
     RefreshWindowSurface,
     RefreshHighlighter,
     RefreshEnvironment,
+    RefreshSessionVisuals,
+    RefreshSearchOverlay {
+        session_id: SessionId,
+    },
+    RefreshScrollbarStyle,
+    ScrollSessionToAbsLine {
+        session_id: SessionId,
+        abs_line: u64,
+    },
+    SetSessionScrollOffset {
+        session_id: SessionId,
+        display_offset: usize,
+    },
     NotifyPluginUi,
 
     // --- Direct Session Input, Broadcast & Command Blocks ---
@@ -308,7 +381,20 @@ impl fmt::Debug for HostAction {
             Self::OpenTab(t) => f.debug_tuple("OpenTab").field(&t.label).finish(),
             Self::OpenLocalTab => f.write_str("OpenLocalTab"),
             Self::CloseTab(id) => f.debug_tuple("CloseTab").field(id).finish(),
+            Self::CloseTabs(ids) => f.debug_tuple("CloseTabs").field(&ids.len()).finish(),
             Self::SelectTab(id) => f.debug_tuple("SelectTab").field(id).finish(),
+            Self::ReorderTabs(ids) => f.debug_tuple("ReorderTabs").field(&ids.len()).finish(),
+            Self::DuplicateTab(id) => f.debug_tuple("DuplicateTab").field(id).finish(),
+            Self::SetTabTitle { tab_id, title } => f
+                .debug_struct("SetTabTitle")
+                .field("tab_id", tab_id)
+                .field("title", title)
+                .finish(),
+            Self::SetTabColor { tab_id, color } => f
+                .debug_struct("SetTabColor")
+                .field("tab_id", tab_id)
+                .field("color", color)
+                .finish(),
             Self::ReconnectSession(id) => f.debug_tuple("ReconnectSession").field(id).finish(),
             Self::ReconnectActiveSession => f.write_str("ReconnectActiveSession"),
             Self::SendTransportControl {
@@ -367,6 +453,14 @@ impl fmt::Debug for HostAction {
                 .debug_struct("SavePluginConfig")
                 .field("plugin_id", plugin_id)
                 .finish(),
+            Self::ApplySyncedConfig {
+                config,
+                reload_custom_themes,
+            } => f
+                .debug_struct("ApplySyncedConfig")
+                .field("keys", &config.len())
+                .field("reload_custom_themes", reload_custom_themes)
+                .finish(),
             Self::SetLocale(loc) => f.debug_tuple("SetLocale").field(loc).finish(),
             Self::SetLogLevel(lvl) => f.debug_tuple("SetLogLevel").field(lvl).finish(),
             Self::OpenLogsDirectory => f.write_str("OpenLogsDirectory"),
@@ -374,6 +468,28 @@ impl fmt::Debug for HostAction {
             Self::RefreshWindowSurface => f.write_str("RefreshWindowSurface"),
             Self::RefreshHighlighter => f.write_str("RefreshHighlighter"),
             Self::RefreshEnvironment => f.write_str("RefreshEnvironment"),
+            Self::RefreshSessionVisuals => f.write_str("RefreshSessionVisuals"),
+            Self::RefreshSearchOverlay { session_id } => f
+                .debug_struct("RefreshSearchOverlay")
+                .field("session_id", session_id)
+                .finish(),
+            Self::RefreshScrollbarStyle => f.write_str("RefreshScrollbarStyle"),
+            Self::ScrollSessionToAbsLine {
+                session_id,
+                abs_line,
+            } => f
+                .debug_struct("ScrollSessionToAbsLine")
+                .field("session_id", session_id)
+                .field("abs_line", abs_line)
+                .finish(),
+            Self::SetSessionScrollOffset {
+                session_id,
+                display_offset,
+            } => f
+                .debug_struct("SetSessionScrollOffset")
+                .field("session_id", session_id)
+                .field("display_offset", display_offset)
+                .finish(),
             Self::NotifyPluginUi => f.write_str("NotifyPluginUi"),
             Self::SendSessionInput { session_id, bytes } => f
                 .debug_struct("SendSessionInput")

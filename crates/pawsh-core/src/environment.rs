@@ -166,6 +166,61 @@ impl EnvironmentVisualStyle {
     }
 }
 
+/// Per-session visual watermark override (e.g. configured from a tab's context menu).
+///
+/// When present with `enabled == false`, explicitly suppresses any fallback
+/// [`EnvironmentVisualStyle`] watermark for that session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionWatermark {
+    pub enabled: bool,
+    pub text: String,
+    pub color: Option<RgbColor>,
+    /// Opacity in `0.0..=0.35` (kept subtle so terminal text remains crisp).
+    pub opacity: f32,
+    /// Relative scale multiplier applied to the base watermark font size (`0.5..=2.5`).
+    pub font_scale: f32,
+}
+
+impl Default for SessionWatermark {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            text: String::new(),
+            color: None,
+            opacity: Self::DEFAULT_OPACITY,
+            font_scale: Self::DEFAULT_FONT_SCALE,
+        }
+    }
+}
+
+impl SessionWatermark {
+    pub const DEFAULT_OPACITY: f32 = 0.06;
+    pub const MAX_OPACITY: f32 = 0.35;
+    pub const DEFAULT_FONT_SCALE: f32 = 1.0;
+    pub const MIN_FONT_SCALE: f32 = 0.5;
+    pub const MAX_FONT_SCALE: f32 = 2.5;
+
+    /// Returns a copy with opacity and font scale clamped to safe visual bounds.
+    pub fn clamped(&self) -> Self {
+        let mut next = self.clone();
+        next.opacity = clamp_finite(self.opacity, Self::DEFAULT_OPACITY, 0.0, Self::MAX_OPACITY);
+        next.font_scale = clamp_finite(
+            self.font_scale,
+            Self::DEFAULT_FONT_SCALE,
+            Self::MIN_FONT_SCALE,
+            Self::MAX_FONT_SCALE,
+        );
+        next
+    }
+
+    /// Returns `true` when the watermark is enabled, has non-blank text, and visible opacity.
+    #[inline]
+    pub fn is_visible(&self) -> bool {
+        self.enabled && !self.text.trim().is_empty() && self.opacity > 0.001
+    }
+}
+
 #[inline]
 fn clamp_finite(v: f32, fallback: f32, min: f32, max: f32) -> f32 {
     if v.is_finite() {
@@ -200,5 +255,38 @@ mod tests {
         );
         assert_eq!(c.border_width_px, 0.0);
         assert!((c.watermark_opacity - 0.04).abs() < 1e-6);
+    }
+
+    #[test]
+    fn session_watermark_defaults_and_clamping() {
+        let default_wm = SessionWatermark::default();
+        assert!(!default_wm.enabled);
+        assert!(!default_wm.is_visible());
+        assert!((default_wm.opacity - SessionWatermark::DEFAULT_OPACITY).abs() < 1e-6);
+        assert!((default_wm.font_scale - SessionWatermark::DEFAULT_FONT_SCALE).abs() < 1e-6);
+
+        let extreme = SessionWatermark {
+            enabled: true,
+            text: "PROD-DB".to_string(),
+            color: Some(RgbColor::from_u32(0xEF4444)),
+            opacity: 5.0,
+            font_scale: f32::NAN,
+        };
+        let clamped = extreme.clamped();
+        assert!(clamped.is_visible());
+        assert!((clamped.opacity - SessionWatermark::MAX_OPACITY).abs() < 1e-6);
+        assert!((clamped.font_scale - SessionWatermark::DEFAULT_FONT_SCALE).abs() < 1e-6);
+
+        let tiny_scale = SessionWatermark {
+            enabled: true,
+            text: "   ".to_string(),
+            color: None,
+            opacity: -1.0,
+            font_scale: 0.1,
+        }
+        .clamped();
+        assert!(!tiny_scale.is_visible());
+        assert_eq!(tiny_scale.opacity, 0.0);
+        assert!((tiny_scale.font_scale - SessionWatermark::MIN_FONT_SCALE).abs() < 1e-6);
     }
 }

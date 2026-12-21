@@ -477,6 +477,11 @@ fn event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
         HostEvent::SessionTransportEvent(_) => Some(HookFlags::ON_TRANSPORT_INTERACTION),
         HostEvent::ActiveTabChanged(_) => Some(HookFlags::ON_ACTIVE_TAB_CHANGED),
         HostEvent::ActivePaneChanged(_) => Some(HookFlags::ON_ACTIVE_PANE_CHANGED),
+        HostEvent::TabOpened { .. } | HostEvent::TabClosed { .. } => {
+            Some(HookFlags::ON_TAB_LIFECYCLE)
+        }
+        HostEvent::SessionBackgroundActivity { .. } => Some(HookFlags::ON_OUTPUT_BURST),
+        HostEvent::CommandFinished { .. } => Some(HookFlags::ON_COMMAND_FINISHED),
         HostEvent::AppearanceChanged => Some(HookFlags::ON_APPEARANCE_CHANGED),
         HostEvent::TerminalConfigChanged => Some(HookFlags::ON_TERMINAL_CONFIG),
         HostEvent::LocaleChanged(_) => Some(HookFlags::ON_LOCALE_CHANGED),
@@ -492,6 +497,7 @@ fn event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
             Some(HookFlags::ON_SYSTEM_POWER_NET)
         }
         HostEvent::TerminalInputActivity { .. } => Some(HookFlags::ON_INTELLISENSE),
+        HostEvent::ConfigSaved { .. } => Some(HookFlags::ON_CONFIG_SAVED),
         HostEvent::PluginEnabled(_) | HostEvent::PluginDisabled(_) | HostEvent::CliFlag { .. } => {
             None
         }

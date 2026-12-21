@@ -4,6 +4,17 @@ use crate::app_config::AppConfig;
 use pawsh_core::Locale;
 use serde::{Deserialize, Serialize};
 
+/// Behavior when closing a Pawsh window that still has active terminal sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowCloseBehavior {
+    /// Prompt with a confirmation dialog when active sessions exist in the window.
+    #[default]
+    ConfirmWhenActive,
+    /// Close immediately without showing a confirmation prompt.
+    ExitImmediately,
+}
+
 /// Persisted core UI preferences (always active even in pure Core mode).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,6 +32,9 @@ pub struct UiSettings {
     /// without plugins, `Some(false)` explicitly opts out, `None` defers to OS / `pawsh.motion`).
     #[serde(default)]
     pub reduce_motion: Option<bool>,
+    /// Behavior when closing a window with active running terminal sessions.
+    #[serde(default)]
+    pub window_close_behavior: WindowCloseBehavior,
 }
 
 impl UiSettings {
@@ -55,22 +69,57 @@ mod tests {
         assert!(def.locale.is_none());
         assert!(!def.oobe_completed);
         assert!(def.reduce_motion.is_none());
+        assert_eq!(
+            def.window_close_behavior,
+            WindowCloseBehavior::ConfirmWhenActive
+        );
         assert!(def.is_first_run());
 
         let zh = UiSettings {
             locale: Some(Locale::ZhCn),
             oobe_completed: true,
             reduce_motion: Some(true),
+            window_close_behavior: WindowCloseBehavior::ExitImmediately,
         };
         let toml_str = toml::to_string(&zh).unwrap();
         assert!(toml_str.contains("zh-CN"));
         assert!(toml_str.contains("oobe_completed = true"));
         assert!(toml_str.contains("reduce_motion = true"));
+        assert!(toml_str.contains("window_close_behavior = \"exit_immediately\""));
         let parsed: UiSettings = toml::from_str(&toml_str).unwrap();
         assert_eq!(parsed, zh);
         assert_eq!(parsed.resolved_locale(), Locale::ZhCn);
         assert!(!parsed.is_first_run());
         assert_eq!(parsed.reduce_motion, Some(true));
+        assert_eq!(
+            parsed.window_close_behavior,
+            WindowCloseBehavior::ExitImmediately
+        );
+    }
+
+    #[test]
+    fn window_close_behavior_defaults_confirm_when_active_for_legacy_toml() {
+        let legacy: AppConfig = toml::from_str(
+            r#"
+[ui]
+locale = "en"
+oobe_completed = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy.ui.window_close_behavior,
+            WindowCloseBehavior::ConfirmWhenActive
+        );
+
+        let mut cfg = legacy;
+        cfg.ui.window_close_behavior = WindowCloseBehavior::ExitImmediately;
+        let encoded = toml::to_string(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(
+            decoded.ui.window_close_behavior,
+            WindowCloseBehavior::ExitImmediately
+        );
     }
 
     #[test]

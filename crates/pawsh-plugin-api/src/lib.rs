@@ -21,7 +21,7 @@ pub mod transport;
 pub use commands::{CommandId, CommandRegistry, CommandSpec, KeybindingSpec};
 pub use events::{
     CliFlagSpec, HostAction, HostEvent, OverlayId, SettingsTabDescriptor, StatusAlign,
-    TerminalBarDock, TitlebarSlot,
+    TerminalBarDock, TerminalInputKind, TitlebarSlot,
 };
 pub use hooks::{ActiveHookMask, HookFlags};
 pub use host::PluginHost;
@@ -35,6 +35,7 @@ pub use manifest::{
 pub use pawsh_config::PluginsConfig;
 pub use services::{
     AsyncRuntimeService, BroadcastTargetInfo, CORE_SERVICE_OWNER, RemoteCommandRunner,
-    ServiceRegistry, WorkspaceHub,
+    SearchOverlayStore, ServiceRegistry, SettingsSnapshotProvider, TabGroupSnapshot,
+    TabOrgSnapshot, TabOrganizationProvider, TerminalSessionInspector, WorkspaceHub,
 };
 pub use transport::{QuickConnectEntry, QuickConnectProvider, TransportProvider};

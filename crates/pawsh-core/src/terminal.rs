@@ -519,6 +519,12 @@ pub struct CommandBlockVisualSpan {
     /// Number of hidden output rows when `collapsed == true`.
     pub hidden_lines: u32,
     pub command_preview: Arc<str>,
+    /// True when the block's prompt header scrolled above the visible viewport top.
+    pub clipped_top: bool,
+    /// True when the block's prompt header sits on the top overscan row (`abs_top_line - 1`).
+    pub header_in_overscan_top: bool,
+    /// True when the block extends below the visible viewport bottom.
+    pub clipped_bottom: bool,
 }
 
 /// Returns a shared static empty `Arc<[CommandBlockVisualSpan]>` (0 allocations on snapshots with no blocks).
@@ -740,6 +746,101 @@ pub enum TerminalInputEvent {
     },
     FocusChanged(bool),
     Resize(TerminalSize),
+}
+
+/// Pure-data search query parameters shared between `pawsh-term`, Core, and search plugins.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchQuery {
+    pub pattern: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub use_regex: bool,
+}
+
+impl SearchQuery {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.pattern.is_empty()
+    }
+}
+
+/// Single terminal match span addressed by monotonic absolute line and column range `[start_col, end_col)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SearchMatch {
+    pub abs_line: u64,
+    pub start_col: u16,
+    pub end_col: u16,
+}
+
+/// Immutable per-session search result snapshot shared across `TerminalCanvas`, search UI, and minimap.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchMatchSnapshot {
+    pub query: SearchQuery,
+    pub matches: Arc<[SearchMatch]>,
+    pub active_index: Option<usize>,
+    pub capped: bool,
+    pub generation: u64,
+    pub error: Option<String>,
+}
+
+impl SearchMatchSnapshot {
+    pub fn empty(query: SearchQuery, generation: u64) -> Self {
+        Self {
+            query,
+            matches: Arc::from([]),
+            active_index: None,
+            capped: false,
+            generation,
+            error: None,
+        }
+    }
+
+    #[inline]
+    pub fn active_match(&self) -> Option<SearchMatch> {
+        self.active_index
+            .and_then(|idx| self.matches.get(idx).copied())
+    }
+}
+
+/// Strided terminal line summary bucket for GPU minimap rendering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MinimapBucket {
+    pub abs_line: u64,
+    pub occupancy_mask: u64,
+    pub dominant_color: Option<RgbColor>,
+    pub has_content: bool,
+}
+
+/// Immutable strided minimap snapshot cached per `(generation, max_buckets)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MinimapSnapshot {
+    pub total_lines: usize,
+    pub history_size: usize,
+    pub screen_rows: usize,
+    pub abs_top_history_line: u64,
+    pub buckets: Arc<[MinimapBucket]>,
+    pub generation: u64,
+}
+
+/// Right-rail terminal scrollbar presentation mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollbarMode {
+    #[default]
+    Standard,
+    Minimap,
+}
+
+/// Lightweight read-only terminal scrollback and viewport metrics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SessionScrollMetrics {
+    pub display_offset: usize,
+    pub history_size: usize,
+    pub screen_rows: usize,
+    pub abs_top_line: u64,
+    pub total_lines: usize,
+    pub generation: u64,
 }
 
 #[cfg(test)]
