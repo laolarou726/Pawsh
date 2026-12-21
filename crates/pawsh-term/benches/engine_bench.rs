@@ -7,12 +7,12 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use criterion::{BenchmarkId, Criterion, Throughput};
-use pawsh_core::TerminalSize;
-use pawsh_term::TerminalEngine;
+use pawsh_core::{SearchQuery, TerminalSize};
+use pawsh_term::{SearchIndex, TerminalEngine};
 use std::hint::black_box;
 
 // ---------------------------------------------------------------------------
@@ -678,6 +678,165 @@ fn bench_suite_osc133(c: &mut Criterion) {
     group.finish();
 }
 
+// ---------------------------------------------------------------------------
+// Suite D — High-Performance Chunked Console Search & Strided Minimap
+// ---------------------------------------------------------------------------
+
+fn bench_suite_d_search_and_minimap(c: &mut Criterion) {
+    let mut group = c.benchmark_group("search_index");
+    group.warm_up_time(Duration::from_millis(300));
+    group.measurement_time(Duration::from_millis(1200));
+    group.sample_size(15);
+
+    let size = TerminalSize::new(120, 40);
+    let cancel = AtomicU64::new(1);
+
+    for (label, lines) in [("10k", 10_000usize), ("50k", 50_000), ("100k", 100_000)] {
+        let engine = populate_engine_grid(size, lines, lines);
+
+        // Cold page extraction from TerminalEngine into SearchIndex.
+        group.bench_function(BenchmarkId::new("cold_extract", label), |b| {
+            b.iter(|| {
+                let mut index = SearchIndex::new();
+                index.sync_from_engine(black_box(&engine));
+                black_box(index.page_count())
+            });
+        });
+
+        // Warm re-queries (zero engine lock, zero grid extraction).
+        let mut warm = SearchIndex::new();
+        warm.sync_from_engine(&engine);
+
+        let q_cs = SearchQuery {
+            pattern: "ERROR_MARKER_42".to_string(),
+            case_sensitive: true,
+            whole_word: false,
+            use_regex: false,
+        };
+        let q_ci = SearchQuery {
+            pattern: "error_marker_42".to_string(),
+            case_sensitive: false,
+            whole_word: false,
+            use_regex: false,
+        };
+        let q_ww = SearchQuery {
+            pattern: "ERROR_MARKER_42_TIMEOUT".to_string(),
+            case_sensitive: false,
+            whole_word: true,
+            use_regex: false,
+        };
+        let q_re = SearchQuery {
+            pattern: r"ERROR_MARKER_\d+_TIMEOUT".to_string(),
+            case_sensitive: false,
+            whole_word: false,
+            use_regex: true,
+        };
+
+        group.bench_function(BenchmarkId::new("warm_literal_cs", label), |b| {
+            b.iter(|| {
+                let snap = warm.execute_query(black_box(&q_cs), &cancel, 1).unwrap();
+                black_box(snap.matches.len())
+            });
+        });
+
+        group.bench_function(BenchmarkId::new("warm_literal_ci", label), |b| {
+            b.iter(|| {
+                let snap = warm.execute_query(black_box(&q_ci), &cancel, 1).unwrap();
+                black_box(snap.matches.len())
+            });
+        });
+
+        group.bench_function(BenchmarkId::new("warm_whole_word", label), |b| {
+            b.iter(|| {
+                let snap = warm.execute_query(black_box(&q_ww), &cancel, 1).unwrap();
+                black_box(snap.matches.len())
+            });
+        });
+
+        group.bench_function(BenchmarkId::new("warm_regex", label), |b| {
+            b.iter(|| {
+                let snap = warm.execute_query(black_box(&q_re), &cancel, 1).unwrap();
+                black_box(snap.matches.len())
+            });
+        });
+
+        // Prefix-narrowing fast path ("ERROR_MARKER" -> "ERROR_MARKER_42_TIMEOUT").
+        let q_prefix = SearchQuery {
+            pattern: "ERROR_MARKER".to_string(),
+            case_sensitive: true,
+            whole_word: false,
+            use_regex: false,
+        };
+        let q_narrow = SearchQuery {
+            pattern: "ERROR_MARKER_42_TIMEOUT".to_string(),
+            case_sensitive: true,
+            whole_word: false,
+            use_regex: false,
+        };
+        group.bench_function(BenchmarkId::new("warm_prefix_narrow", label), |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for _ in 0..iters {
+                    let _ = warm.execute_query(&q_prefix, &cancel, 1);
+                    let start = Instant::now();
+                    let snap = warm.execute_query(black_box(&q_narrow), &cancel, 1).unwrap();
+                    total += start.elapsed();
+                    black_box(snap.matches.len());
+                }
+                total
+            });
+        });
+    }
+
+    // Incremental tail refresh after appending 16 lines to a 100k-line scrollback buffer.
+    {
+        let mut inc_engine = populate_engine_grid(size, 120_000, 100_000);
+        let mut inc_index = SearchIndex::new();
+        inc_index.sync_from_engine(&inc_engine);
+        let tail_chunk = b"[append] INFO session::tail: incremental line update checksum=deadbeef\r\n"
+            .repeat(16);
+        group.bench_function("incremental_tail_100k", |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for _ in 0..iters {
+                    inc_engine.process_bytes(&tail_chunk);
+                    let start = Instant::now();
+                    inc_index.sync_from_engine(black_box(&inc_engine));
+                    total += start.elapsed();
+                    black_box(inc_index.last_sync_reused_pages());
+                }
+                total
+            });
+        });
+    }
+
+    group.finish();
+
+    let mut mm_group = c.benchmark_group("minimap");
+    mm_group.warm_up_time(Duration::from_millis(300));
+    mm_group.measurement_time(Duration::from_millis(1000));
+    mm_group.sample_size(25);
+
+    let engine_100k = populate_engine_grid(size, 100_000, 100_000);
+    mm_group.bench_function("sample_100k_512_buckets", |b| {
+        b.iter(|| {
+            let snap = engine_100k.compute_minimap(black_box(512));
+            black_box(snap.buckets.len())
+        });
+    });
+
+    let mut engine_cached = populate_engine_grid(size, 100_000, 100_000);
+    black_box(engine_cached.sample_minimap(512));
+    mm_group.bench_function("sample_100k_cached_hit", |b| {
+        b.iter(|| {
+            let snap = engine_cached.sample_minimap(black_box(512));
+            black_box(snap.buckets.len())
+        });
+    });
+
+    mm_group.finish();
+}
+
 fn main() {
     let is_list = std::env::args().any(|arg| arg == "--list");
     if !is_list {
@@ -690,5 +849,6 @@ fn main() {
     bench_suite_b_scrollback(&mut criterion);
     bench_suite_b_resize(&mut criterion);
     bench_suite_osc133(&mut criterion);
+    bench_suite_d_search_and_minimap(&mut criterion);
     criterion.final_summary();
 }

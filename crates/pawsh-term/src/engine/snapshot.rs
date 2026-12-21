@@ -653,7 +653,11 @@ fn format_collapsed_summary(block: &CommandBlock, hidden_lines: u64) -> String {
     } = block.state
     {
         use std::fmt::Write;
-        let _ = write!(s, " · exit {code}");
+        if code <= -0x1_0000 {
+            let _ = write!(s, " · exit 0x{:08X}", code as u32);
+        } else {
+            let _ = write!(s, " · exit {code}");
+        }
     }
     if let Some(ms) = block.duration_ms {
         s.push_str(" · ");
@@ -708,6 +712,9 @@ fn collect_uncollapsed_visible_blocks(
         if b_end < abs_top_line {
             continue;
         }
+        let clipped_top = b_start < abs_top_line;
+        let header_in_overscan_top = clipped_top && b_start.saturating_add(1) == abs_top_line;
+        let clipped_bottom = b_end >= abs_bottom_excl;
         let start_row = b_start.max(abs_top_line).saturating_sub(abs_top_line);
         let end_row = b_end
             .min(abs_bottom_excl.saturating_sub(1))
@@ -716,6 +723,9 @@ fn collect_uncollapsed_visible_blocks(
             id: block.id,
             start_row: start_row.min(u16::MAX as u64) as u16,
             end_row: end_row.min(u16::MAX as u64) as u16,
+            clipped_top,
+            header_in_overscan_top,
+            clipped_bottom,
             state: block.state,
             duration_ms: block.duration_ms,
             started_at_unix_ms: block.started_at_unix_ms,
@@ -818,6 +828,9 @@ fn collect_projected_visible_blocks(
                 id: block.id,
                 start_row: start_row.min(u16::MAX as usize) as u16,
                 end_row: vis_end.min(u16::MAX as usize) as u16,
+                clipped_top: b_start < min_abs,
+                header_in_overscan_top: false,
+                clipped_bottom: b_end > max_abs,
                 state: block.state,
                 duration_ms: block.duration_ms,
                 started_at_unix_ms: block.started_at_unix_ms,

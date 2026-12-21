@@ -7,6 +7,7 @@ authors.workspace = true
 description = "VT/ANSI terminal emulation engine (alacritty_terminal) and cross-platform local PTY transport (portable-pty)"
 
 [dependencies]
+aho-corasick.workspace = true
 alacritty_terminal.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true
@@ -17,6 +18,7 @@ memchr.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true
 portable-pty.workspace = true
+regex.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true

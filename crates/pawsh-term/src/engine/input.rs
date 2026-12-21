@@ -35,15 +35,80 @@ pub(crate) fn encode_input_for_term_mode(event: &TerminalInputEvent, mode: TermM
 
 fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        // Strip embedded paste-end escapes to guard against bracketed-paste injection.
-        let safe = text.replace("\x1b[201~", "");
-        let mut out = Vec::with_capacity(safe.len() + 12);
+        // Guard against bracketed-paste escape injection by iteratively stripping both
+        // paste-start (`\x1b[200~`) and paste-end (`\x1b[201~`) markers.
+        let sanitized: std::borrow::Cow<'_, str> =
+            if memchr::memchr(0x1b, text.as_bytes()).is_some()
+                && (text.contains("\x1b[200~") || text.contains("\x1b[201~"))
+            {
+                let mut owned = text.to_string();
+                while owned.contains("\x1b[200~") || owned.contains("\x1b[201~") {
+                    owned = owned.replace("\x1b[200~", "").replace("\x1b[201~", "");
+                }
+                std::borrow::Cow::Owned(owned)
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            };
+
+        let mut out = Vec::with_capacity(sanitized.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
-        out.extend_from_slice(safe.as_bytes());
+        // Collapse CRLF -> LF inside bracketed paste so shells/editors never double-insert
+        // newlines while preserving single LF lines cleanly.
+        normalize_crlf_to_lf(sanitized.as_bytes(), &mut out);
         out.extend_from_slice(b"\x1b[201~");
         out
     } else {
-        text.as_bytes().to_vec()
+        // Outside bracketed paste, normalize CRLF and LF to CR (`\r`) matching xterm /
+        // ConPTY / standard shell input semantics.
+        let bytes = text.as_bytes();
+        if memchr::memchr(b'\n', bytes).is_none() {
+            return bytes.to_vec();
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        normalize_newlines_to_cr(bytes, &mut out);
+        out
+    }
+}
+
+/// Copies `bytes` into `out`, collapsing `\r\n` into `\n`.
+fn normalize_crlf_to_lf(bytes: &[u8], out: &mut Vec<u8>) {
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(rel) = memchr::memchr(b'\r', &bytes[i..]) {
+            let cr_pos = i + rel;
+            out.extend_from_slice(&bytes[i..cr_pos]);
+            if cr_pos + 1 < bytes.len() && bytes[cr_pos + 1] == b'\n' {
+                out.push(b'\n');
+                i = cr_pos + 2;
+            } else {
+                out.push(b'\r');
+                i = cr_pos + 1;
+            }
+        } else {
+            out.extend_from_slice(&bytes[i..]);
+            break;
+        }
+    }
+}
+
+/// Copies `bytes` into `out`, normalizing both `\r\n` and bare `\n` into `\r`.
+fn normalize_newlines_to_cr(bytes: &[u8], out: &mut Vec<u8>) {
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(rel) = memchr::memchr(b'\n', &bytes[i..]) {
+            let lf_pos = i + rel;
+            if lf_pos > i && bytes[lf_pos - 1] == b'\r' {
+                // Keep the preceding `\r`, drop `\n`.
+                out.extend_from_slice(&bytes[i..lf_pos]);
+            } else {
+                out.extend_from_slice(&bytes[i..lf_pos]);
+                out.push(b'\r');
+            }
+            i = lf_pos + 1;
+        } else {
+            out.extend_from_slice(&bytes[i..]);
+            break;
+        }
     }
 }
 
@@ -291,5 +356,43 @@ fn encode_mouse(
         let cx = (x.min(223) as u8).saturating_add(32);
         let cy = (y.min(223) as u8).saturating_add(32);
         vec![0x1b, b'[', b'M', x10_cb.saturating_add(32), cx, cy]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_normalizes_newlines_outside_bracketed_paste() {
+        let mode = TermMode::empty();
+        assert_eq!(encode_paste("plain text", mode), b"plain text");
+        assert_eq!(encode_paste("a\nb\nc", mode), b"a\rb\rc");
+        assert_eq!(encode_paste("a\r\nb\r\n", mode), b"a\rb\r");
+        assert_eq!(encode_paste("\r\n\n\r\n", mode), b"\r\r\r");
+        assert_eq!(encode_paste("a\rb", mode), b"a\rb");
+    }
+
+    #[test]
+    fn bracketed_paste_strips_both_markers_and_collapses_crlf() {
+        let mode = TermMode::BRACKETED_PASTE;
+        assert_eq!(
+            encode_paste("hello\nworld", mode),
+            b"\x1b[200~hello\nworld\x1b[201~"
+        );
+        assert_eq!(
+            encode_paste("line1\r\nline2\r\n", mode),
+            b"\x1b[200~line1\nline2\n\x1b[201~"
+        );
+        assert_eq!(
+            encode_paste("a\x1b[200~b\x1b[201~c", mode),
+            b"\x1b[200~abc\x1b[201~"
+        );
+        // Nested injection attempt: stripping inner `\x1b[201~` forms outer `\x1b[201~`,
+        // which is also stripped by the iterative sanitizer.
+        assert_eq!(
+            encode_paste("x\x1b[20\x1b[201~1~y", mode),
+            b"\x1b[200~xy\x1b[201~"
+        );
     }
 }

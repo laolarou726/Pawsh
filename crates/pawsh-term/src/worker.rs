@@ -10,13 +10,21 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    CommandBlock, CommandBlockId, ConnectionState, SessionControlEvent, SessionId,
-    SessionTransport, TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot,
-    TransportControl, TransportError,
+    CommandBlock, CommandBlockId, ConnectionState, MinimapSnapshot, SearchMatchSnapshot,
+    SearchQuery, SessionControlEvent, SessionId, SessionScrollMetrics, SessionTransport,
+    TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot, TransportControl,
+    TransportError,
 };
 use tokio::sync::{mpsc, watch};
 
-use crate::engine::{DEFAULT_SCROLLBACK_LINES, TerminalEngine, encode_input_for_term_mode};
+use crate::engine::{
+    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, SearchIndex, TerminalEngine,
+    encode_input_for_term_mode,
+};
+
+/// Bit value matching `pawsh_plugin_api::HookFlags::ON_OUTPUT_BURST.bits()`.
+/// Defined locally so Layer-1 `pawsh-term` keeps zero dependency on `pawsh-plugin-api`.
+const HOOK_ON_OUTPUT_BURST_BIT: u64 = 1 << 11;
 
 /// Configuration parameters for a background session engine worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +67,9 @@ struct WorkerShared {
     raw_term_mode: AtomicU32,
     dirty_gate: AtomicBool,
     is_visible: AtomicBool,
+    /// Edge-triggered latch ensuring at most ONE `SessionControlEvent::BackgroundActivity`
+    /// is emitted per hidden period regardless of background PTY output volume.
+    background_activity_latched: AtomicBool,
     last_notified_gen: AtomicU64,
     ui_waiting: AtomicUsize,
     closed: AtomicBool,
@@ -67,6 +78,8 @@ struct WorkerShared {
     on_frame_dirty: Arc<dyn Fn() + Send + Sync>,
     transport: RwLock<Option<Arc<dyn SessionTransport>>>,
     cmd_tx: mpsc::UnboundedSender<TransportCommand>,
+    /// Lazily materialized per-session chunked search cache (`None` when search is closed).
+    search_index: Mutex<Option<SearchIndex>>,
 
     // Lock-free telemetry counters (for stress tests & diagnostics)
     total_bytes_parsed: AtomicU64,
@@ -154,6 +167,7 @@ impl SessionWorkerHandle {
             raw_term_mode: AtomicU32::new(initial_raw_mode),
             dirty_gate: AtomicBool::new(false),
             is_visible: AtomicBool::new(true),
+            background_activity_latched: AtomicBool::new(false),
             last_notified_gen: AtomicU64::new(0),
             ui_waiting: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
@@ -162,6 +176,7 @@ impl SessionWorkerHandle {
             on_frame_dirty,
             transport: RwLock::new(None),
             cmd_tx,
+            search_index: Mutex::new(None),
             total_bytes_parsed: AtomicU64::new(0),
             peak_channel_len: AtomicUsize::new(0),
             peak_queued_bytes: AtomicUsize::new(0),
@@ -340,6 +355,11 @@ impl SessionWorkerHandle {
     /// Updates pane visibility. Background/hidden tabs suppress UI wakeups completely;
     /// re-showing a tab immediately catches up if newer snapshots arrived while hidden.
     pub fn set_visible(&self, visible: bool) {
+        if visible {
+            self.shared
+                .background_activity_latched
+                .store(false, Ordering::Release);
+        }
         let prev = self.shared.is_visible.swap(visible, Ordering::AcqRel);
         if visible && !prev {
             let latest_gen = self.shared.latest_snapshot.load().generation;
@@ -405,6 +425,26 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| engine.cwd().map(ToOwned::to_owned))
     }
 
+    /// Returns the currently executing OSC 133 command line text, if any.
+    pub fn running_command(&self) -> Option<String> {
+        self.with_engine(|engine| engine.running_command().map(ToOwned::to_owned))
+    }
+
+    /// Returns `true` if any OSC 133 semantic shell marker has been observed in this session.
+    pub fn has_osc133(&self) -> bool {
+        self.with_engine(|engine| engine.has_osc133())
+    }
+
+    /// Queries the active transport for the current foreground process name (local PTY fallback
+    /// when OSC 133 shell integration is unavailable).
+    pub fn foreground_process_name(&self) -> Option<String> {
+        let transport = {
+            let guard = self.shared.transport.read();
+            guard.as_ref().map(Arc::clone)
+        }?;
+        transport.foreground_process_name()
+    }
+
     /// Toggles the collapsed state of an OSC 133 command block and immediately publishes
     /// the updated projected snapshot if changed.
     pub fn toggle_block_collapsed(&self, id: CommandBlockId) -> bool {
@@ -427,6 +467,11 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| engine.extract_block_output(id))
     }
 
+    /// Extracts the active command line text preceding the cursor when at a verified prompt.
+    pub fn active_prompt_input(&self) -> Option<String> {
+        self.with_engine(|engine| engine.active_prompt_input())
+    }
+
     /// Extracts the active command line text preceding the cursor (for IntelliSense).
     pub fn active_line_before_cursor(&self) -> String {
         self.with_engine(|engine| engine.active_line_before_cursor())
@@ -437,6 +482,102 @@ impl SessionWorkerHandle {
     /// when any OSC 133 command block is collapsed).
     pub fn overscan_top_row(&self) -> Option<Arc<pawsh_core::TerminalRow>> {
         self.with_engine(|engine| engine.overscan_top_row())
+    }
+
+    /// Returns lightweight scrollback and monotonic absolute-line metrics for this session.
+    pub fn scroll_metrics(&self) -> SessionScrollMetrics {
+        self.with_engine(|engine| engine.scroll_metrics())
+    }
+
+    /// Ensures monotonic `abs_line` is visible in the viewport (vertically centering it when
+    /// currently outside visible rows) and publishes a fresh snapshot if scrolled.
+    pub fn scroll_to_abs_line(&self, abs_line: u64) -> bool {
+        self.with_engine(|engine| engine.scroll_to_abs_line(abs_line))
+    }
+
+    /// Sets the scrollback `display_offset` directly (`0` = live bottom) and publishes a
+    /// fresh snapshot if changed.
+    pub fn set_scroll_offset(&self, display_offset: usize) -> bool {
+        self.with_engine(|engine| engine.set_display_offset(display_offset))
+    }
+
+    /// Selects all retained scrollback history and live screen lines.
+    pub fn select_all(&self) {
+        self.with_engine(TerminalEngine::select_all);
+    }
+
+    /// Returns a cached strided [`MinimapSnapshot`] (`O(max_buckets <= 512)`).
+    /// Does not trigger snapshot republication when the engine state is unchanged.
+    pub fn sample_minimap(&self, max_buckets: usize) -> Arc<MinimapSnapshot> {
+        self.with_engine(|engine| engine.sample_minimap(max_buckets))
+    }
+
+    /// Executes a high-performance console search against this session's scrollback & live grid
+    /// using a lazily materialized chunked [`SearchIndex`].
+    ///
+    /// - Synchronizes dirty/missing pages in cooperative bounded slices (`EXTRACT_SLICE_ROWS`),
+    ///   yielding whenever UI threads wait on the engine mutex so 120 Hz rendering never stalls.
+    /// - Runs SIMD page scanning completely unlocked from the terminal engine.
+    /// - Aborts immediately and returns `None` if `cancel.load(Relaxed) != cancel_seq`.
+    pub fn search_session(
+        &self,
+        query: &SearchQuery,
+        cancel: &AtomicU64,
+        cancel_seq: u64,
+    ) -> Option<SearchMatchSnapshot> {
+        if cancel.load(Ordering::Relaxed) != cancel_seq {
+            return None;
+        }
+        if query.is_empty() {
+            let generation = self.latest_snapshot().generation;
+            return Some(SearchMatchSnapshot::empty(query.clone(), generation));
+        }
+
+        // Validate regex syntax upfront so invalid patterns fail instantaneously without
+        // touching scrollback memory or acquiring the engine mutex.
+        if let Err(err) = SearchIndex::validate_query(query) {
+            let generation = self.latest_snapshot().generation;
+            return Some(SearchMatchSnapshot {
+                query: query.clone(),
+                matches: Arc::from([]),
+                active_index: None,
+                capped: false,
+                generation,
+                error: Some(err),
+            });
+        }
+
+        let mut index_guard = self.shared.search_index.lock();
+        let index = index_guard.get_or_insert_with(SearchIndex::new);
+
+        // Cooperatively synchronize missing/tail pages in bounded slices while yielding to UI.
+        loop {
+            if cancel.load(Ordering::Relaxed) != cancel_seq {
+                return None;
+            }
+            if self.shared.ui_waiting.load(Ordering::Acquire) > 0 {
+                std::thread::yield_now();
+                continue;
+            }
+            let done = {
+                let engine = self.shared.engine.lock();
+                index.sync_slice_from_engine(&engine, EXTRACT_SLICE_ROWS)
+            };
+            if done {
+                break;
+            }
+            if self.shared.ui_waiting.load(Ordering::Acquire) > 0 {
+                std::thread::yield_now();
+            }
+        }
+
+        // Execute SIMD search completely unlocked from the terminal engine.
+        index.execute_query(query, cancel, cancel_seq)
+    }
+
+    /// Drops the lazily materialized per-session [`SearchIndex`], freeing all cached search pages.
+    pub fn clear_search_cache(&self) {
+        *self.shared.search_index.lock() = None;
     }
 
     /// Enqueues raw wire bytes to the underlying transport in strict FIFO order.
@@ -696,6 +837,8 @@ async fn run_engine_worker_loop(
                         | SessionControlEvent::CwdChanged(_)
                         | SessionControlEvent::CommandBlockChanged { .. }
                         | SessionControlEvent::Bell
+                        | SessionControlEvent::BackgroundActivity
+                        | SessionControlEvent::ClipboardStore(_)
                         | SessionControlEvent::Notice(_)
                         | SessionControlEvent::PluginEvent(_)
                         | SessionControlEvent::Error(_) => {
@@ -801,19 +944,47 @@ async fn run_engine_worker_loop(
                     .fetch_add(burst_bytes as u64, Ordering::Relaxed);
 
                 // Flush engine side-effects and publish a fresh damage-tracked snapshot via ArcSwap.
-                let (snap, pty_writes, title_change, bell, cwd_change, block_events) = {
+                let (
+                    snap,
+                    pty_writes,
+                    title_change,
+                    bell,
+                    cwd_change,
+                    block_events,
+                    clipboard_store,
+                ) = {
                     let mut eng = shared.engine.lock();
                     let pty_writes = eng.take_pty_writes();
                     let title_change = eng.take_title_change();
                     let bell = eng.take_bell();
                     let cwd_change = eng.take_cwd_change();
                     let block_events = eng.take_block_events();
+                    let clipboard_store = eng.take_clipboard_store();
                     let snap = eng.sync_snapshot();
                     shared.sync_mode_atomics(&eng);
-                    (snap, pty_writes, title_change, bell, cwd_change, block_events)
+                    (
+                        snap,
+                        pty_writes,
+                        title_change,
+                        bell,
+                        cwd_change,
+                        block_events,
+                        clipboard_store,
+                    )
                 };
 
                 shared.publish_and_maybe_notify(snap);
+
+                // Edge-triggered background output hint: fires at most ONCE per hidden period
+                // and incurs zero work when visible or when `ON_OUTPUT_BURST` has no subscribers.
+                if !shared.is_visible.load(Ordering::Acquire)
+                    && (shared.active_hooks.load(Ordering::Relaxed) & HOOK_ON_OUTPUT_BURST_BIT) != 0
+                    && !shared
+                        .background_activity_latched
+                        .swap(true, Ordering::AcqRel)
+                {
+                    let _ = control_tx.send((session_id, SessionControlEvent::BackgroundActivity));
+                }
 
                 for reply in pty_writes {
                     let _ = shared.cmd_tx.send(TransportCommand::Write(reply));
@@ -826,6 +997,9 @@ async fn run_engine_worker_loop(
                 }
                 if bell {
                     let _ = control_tx.send((session_id, SessionControlEvent::Bell));
+                }
+                if let Some(clip) = clipboard_store {
+                    let _ = control_tx.send((session_id, SessionControlEvent::ClipboardStore(clip)));
                 }
                 if let Some(new_cwd) = cwd_change {
                     let _ = control_tx.send((
@@ -915,6 +1089,7 @@ mod tests {
         writes: Arc<Mutex<Vec<Vec<u8>>>>,
         resizes: Arc<Mutex<Vec<TerminalSize>>>,
         closed: Arc<AtomicBool>,
+        fg_process: Arc<Mutex<Option<String>>>,
     }
 
     struct MockTransportHandle {
@@ -924,6 +1099,7 @@ mod tests {
         writes: Arc<Mutex<Vec<Vec<u8>>>>,
         resizes: Arc<Mutex<Vec<TerminalSize>>>,
         closed: Arc<AtomicBool>,
+        fg_process: Arc<Mutex<Option<String>>>,
     }
 
     impl MockTransportHandle {
@@ -933,6 +1109,7 @@ mod tests {
             let writes = Arc::new(Mutex::new(Vec::new()));
             let resizes = Arc::new(Mutex::new(Vec::new()));
             let closed = Arc::new(AtomicBool::new(false));
+            let fg_process = Arc::new(Mutex::new(None));
             let transport = Box::new(MockTransport {
                 session_id,
                 target: SessionTarget::local(&LocalShellConfig::default()),
@@ -941,6 +1118,7 @@ mod tests {
                 writes: Arc::clone(&writes),
                 resizes: Arc::clone(&resizes),
                 closed: Arc::clone(&closed),
+                fg_process: Arc::clone(&fg_process),
             });
             Self {
                 transport,
@@ -949,6 +1127,7 @@ mod tests {
                 writes,
                 resizes,
                 closed,
+                fg_process,
             }
         }
     }
@@ -989,6 +1168,10 @@ mod tests {
         async fn close(&self) -> Result<(), TransportError> {
             self.closed.store(true, Ordering::Release);
             Ok(())
+        }
+
+        fn foreground_process_name(&self) -> Option<String> {
+            self.fg_process.lock().clone()
         }
     }
 
@@ -1319,6 +1502,208 @@ mod tests {
         assert_eq!(dirty_count.load(Ordering::Acquire), before_hidden + 1);
         assert!(worker.take_dirty());
 
+        worker.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_emits_osc52_clipboard_and_edge_triggered_background_activity() {
+        let sid = SessionId::new();
+        let mock = MockTransportHandle::new(sid);
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        let active_hooks = Arc::new(AtomicU64::new(HOOK_ON_OUTPUT_BURST_BIT));
+
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            mock.transport,
+            WorkerConfig {
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::clone(&active_hooks),
+            Arc::new(|| {}),
+            ctrl_tx,
+        );
+
+        // 1. OSC 52 (`\x1b]52;c;<base64("hello osc52")>\x07`) emits ClipboardStore.
+        // base64("hello osc52") == "aGVsbG8gb3NjNTI="
+        mock.out_tx
+            .send(Bytes::from_static(b"\x1b]52;c;aGVsbG8gb3NjNTI=\x07"))
+            .await
+            .unwrap();
+
+        let clip = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some((_, ev)) = ctrl_rx.recv().await {
+                if let SessionControlEvent::ClipboardStore(text) = ev {
+                    return text;
+                }
+            }
+            panic!("control channel closed before ClipboardStore");
+        })
+        .await
+        .expect("timed out waiting for OSC 52 ClipboardStore");
+        assert_eq!(clip, "hello osc52");
+
+        // 2. Hide pane -> multiple background output bursts emit EXACTLY ONE BackgroundActivity.
+        worker.set_visible(false);
+        mock.out_tx
+            .send(Bytes::from_static(b"bg line 1\r\n"))
+            .await
+            .unwrap();
+        let ev1 = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some((_, ev)) = ctrl_rx.recv().await {
+                if matches!(ev, SessionControlEvent::BackgroundActivity) {
+                    return ev;
+                }
+            }
+            panic!("closed before BackgroundActivity");
+        })
+        .await
+        .expect("timed out waiting for first BackgroundActivity");
+        assert!(matches!(ev1, SessionControlEvent::BackgroundActivity));
+
+        // Second & third bursts while still hidden must NOT re-emit.
+        mock.out_tx
+            .send(Bytes::from_static(b"bg line 2\r\n"))
+            .await
+            .unwrap();
+        mock.out_tx
+            .send(Bytes::from_static(b"bg line 3\r\n"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        while let Ok((_, ev)) = ctrl_rx.try_recv() {
+            assert!(
+                !matches!(ev, SessionControlEvent::BackgroundActivity),
+                "latch failed: emitted duplicate BackgroundActivity while hidden"
+            );
+        }
+
+        // 3. Re-showing resets the latch; hiding again allows a fresh single hint.
+        worker.set_visible(true);
+        worker.set_visible(false);
+        mock.out_tx
+            .send(Bytes::from_static(b"bg line 4\r\n"))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some((_, ev)) = ctrl_rx.recv().await {
+                if matches!(ev, SessionControlEvent::BackgroundActivity) {
+                    return;
+                }
+            }
+            panic!("closed before second BackgroundActivity");
+        })
+        .await
+        .expect("timed out waiting for re-armed BackgroundActivity");
+
+        // 4. Cooperative worker search_session, sample_minimap, and clear_search_cache.
+        let cancel = AtomicU64::new(1);
+        let snap = worker
+            .search_session(
+                &SearchQuery {
+                    pattern: "bg line".to_string(),
+                    case_sensitive: false,
+                    whole_word: false,
+                    use_regex: false,
+                },
+                &cancel,
+                1,
+            )
+            .expect("search should complete");
+        assert_eq!(snap.matches.len(), 4);
+
+        let minimap = worker.sample_minimap(128);
+        assert!(minimap.total_lines >= 24);
+        assert!(minimap.buckets.iter().any(|b| b.has_content));
+
+        worker.clear_search_cache();
+        worker.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_tracks_osc133_running_command_and_delegates_foreground_process() {
+        let sid = SessionId::new();
+        let mock = MockTransportHandle::new(sid);
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            mock.transport,
+            WorkerConfig {
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            ctrl_tx,
+        );
+
+        assert!(!worker.has_osc133());
+        assert_eq!(worker.running_command(), None);
+
+        // Wait until transport is mounted by sending a harmless OSC 133 prompt + running command.
+        mock.out_tx
+            .send(Bytes::from_static(
+                b"\x1b]133;A\x07$ \x1b]133;B\x07cargo test --workspace\x1b]133;C\x07\r\n",
+            ))
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some((_, ev)) = ctrl_rx.recv().await {
+                if matches!(
+                    ev,
+                    SessionControlEvent::CommandBlockChanged {
+                        marker: Osc133Marker::CommandExecuted,
+                        ..
+                    }
+                ) {
+                    return;
+                }
+            }
+            panic!("control channel closed before CommandExecuted");
+        })
+        .await
+        .expect("timed out waiting for CommandExecuted");
+
+        assert!(worker.has_osc133());
+        assert_eq!(
+            worker.running_command().as_deref(),
+            Some("cargo test --workspace")
+        );
+
+        // Foreground process fallback delegates to the active transport.
+        *mock.fg_process.lock() = Some("cargo".to_string());
+        assert_eq!(worker.foreground_process_name().as_deref(), Some("cargo"));
+        *mock.fg_process.lock() = None;
+        assert_eq!(worker.foreground_process_name(), None);
+
+        // OSC 133 D clears the running command immediately.
+        mock.out_tx
+            .send(Bytes::from_static(b"\x1b]133;D;0\x07"))
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some((_, ev)) = ctrl_rx.recv().await {
+                if matches!(
+                    ev,
+                    SessionControlEvent::CommandBlockChanged {
+                        marker: Osc133Marker::CommandFinished { exit_code: Some(0) },
+                        ..
+                    }
+                ) {
+                    return;
+                }
+            }
+            panic!("control channel closed before CommandFinished");
+        })
+        .await
+        .expect("timed out waiting for CommandFinished");
+
+        assert_eq!(worker.running_command(), None);
         worker.close();
     }
 }

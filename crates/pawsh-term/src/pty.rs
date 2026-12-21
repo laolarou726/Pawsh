@@ -333,6 +333,49 @@ impl SessionTransport for LocalPtyTransport {
 
         Ok(())
     }
+
+    fn foreground_process_name(&self) -> Option<String> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let shell_pid = self.child_pid()?;
+            windows_foreground_child_name(shell_pid)
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let shell_pid = self.child_pid()?;
+            let fg_pgid = {
+                let guard = self.master.lock();
+                guard.as_ref()?.process_group_leader()?
+            };
+            if fg_pgid <= 0 || fg_pgid as u32 == shell_pid {
+                return None;
+            }
+            linux_process_display_name(fg_pgid as u32)
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let shell_pid = self.child_pid()?;
+            let fg_pgid = {
+                let guard = self.master.lock();
+                guard.as_ref()?.process_group_leader()?
+            };
+            if fg_pgid <= 0 || fg_pgid as u32 == shell_pid {
+                return None;
+            }
+            macos_process_display_name(fg_pgid)
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        {
+            None
+        }
+    }
 }
 
 impl Drop for LocalPtyTransport {
@@ -483,6 +526,262 @@ fn executable_on_path(binary: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(binary).is_file())
 }
 
+/// Normalizes a raw OS process path or executable image name for display in tab titles.
+///
+/// Strips directory prefixes, leading Unix login-shell `-`, and common Windows executable
+/// extensions (`.exe`, `.cmd`, `.bat`, `.com`).
+#[cfg_attr(
+    not(any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        test
+    )),
+    allow(dead_code)
+)]
+fn normalize_process_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_start_matches('-');
+    if base.is_empty() {
+        return None;
+    }
+    let lower = base.to_ascii_lowercase();
+    let stripped = [".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .find_map(|ext| lower.ends_with(ext).then(|| &base[..base.len() - ext.len()]))
+        .unwrap_or(base)
+        .trim();
+    (!stripped.is_empty()).then(|| stripped.to_string())
+}
+
+/// Returns `true` for OS/ConPTY infrastructure helpers that should never be reported as a
+/// user's running command in a local PTY process tree.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn is_ignored_helper_process(exe_name: &str) -> bool {
+    let Some(norm) = normalize_process_display_name(exe_name) else {
+        return true;
+    };
+    matches!(
+        norm.to_ascii_lowercase().as_str(),
+        "conhost" | "openconsole" | "werfault" | "csrss" | "dllhost" | "fontdrvhost"
+    )
+}
+
+/// Walks the process tree rooted at `shell_pid` (cycle-safe BFS) and returns the normalized
+/// display name of the deepest non-helper descendant process (breaking ties by highest PID).
+///
+/// Returns `None` when the shell has no active user child processes (idle at prompt).
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn select_foreground_descendant_name(
+    shell_pid: u32,
+    processes: &[(u32, u32, String)],
+) -> Option<String> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    if shell_pid == 0 {
+        return None;
+    }
+
+    let mut children_by_parent: HashMap<u32, Vec<(u32, &str)>> = HashMap::new();
+    for (pid, ppid, name) in processes {
+        if *pid == 0 || *pid == *ppid {
+            continue;
+        }
+        children_by_parent
+            .entry(*ppid)
+            .or_default()
+            .push((*pid, name.as_str()));
+    }
+
+    let mut visited: HashSet<u32> = HashSet::new();
+    let mut queue: VecDeque<(u32, usize)> = VecDeque::new();
+    visited.insert(shell_pid);
+    queue.push_back((shell_pid, 0));
+
+    let mut best: Option<(usize, u32, String)> = None;
+
+    while let Some((parent_pid, depth)) = queue.pop_front() {
+        let Some(children) = children_by_parent.get(&parent_pid) else {
+            continue;
+        };
+        let next_depth = depth + 1;
+        for &(child_pid, exe_name) in children {
+            if !visited.insert(child_pid) {
+                continue;
+            }
+            queue.push_back((child_pid, next_depth));
+
+            if is_ignored_helper_process(exe_name) {
+                continue;
+            }
+            let Some(display) = normalize_process_display_name(exe_name) else {
+                continue;
+            };
+            let is_better = match &best {
+                None => true,
+                Some((best_depth, best_pid, _)) => {
+                    next_depth > *best_depth || (next_depth == *best_depth && child_pid > *best_pid)
+                }
+            };
+            if is_better {
+                best = Some((next_depth, child_pid, display));
+            }
+        }
+    }
+
+    best.map(|(_, _, name)| name)
+}
+
+/// Parses a NUL-delimited Linux `/proc/{pid}/cmdline` payload into a compact display command.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn format_unix_cmdline(raw: &[u8]) -> Option<String> {
+    const MAX_CMDLINE_BYTES: usize = 128;
+
+    let mut parts = raw
+        .split(|&b| b == 0)
+        .filter(|slice| !slice.is_empty())
+        .map(|slice| String::from_utf8_lossy(slice));
+
+    let first = parts.next()?;
+    let mut out = normalize_process_display_name(&first)?;
+    for arg in parts {
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if out.len().saturating_add(1 + trimmed.len()) > MAX_CMDLINE_BYTES {
+            let remaining = MAX_CMDLINE_BYTES.saturating_sub(out.len() + 1);
+            if remaining > 0 {
+                out.push(' ');
+                let prefix: String = trimmed.chars().take(remaining).collect();
+                out.push_str(&prefix);
+            }
+            break;
+        }
+        out.push(' ');
+        out.push_str(trimmed);
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_foreground_child_name(shell_pid: u32) -> Option<String> {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: Handle = (-1isize) as Handle;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> Handle;
+        fn Process32FirstW(h_snapshot: Handle, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: Handle, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
+    }
+
+    struct SnapshotGuard(Handle);
+    impl Drop for SnapshotGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid non-null, non-INVALID_HANDLE_VALUE snapshot handle
+            // obtained from `CreateToolhelp32Snapshot` and closed exactly once on drop.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    // SAFETY: Standard Win32 Toolhelp32 snapshot of process entries with valid flags.
+    let raw_handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw_handle.is_null() || raw_handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let snapshot = SnapshotGuard(raw_handle);
+
+    let mut entry = ProcessEntry32W {
+        dw_size: size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+
+    let mut processes: Vec<(u32, u32, String)> = Vec::with_capacity(128);
+    // SAFETY: `snapshot.0` is valid and `entry.dw_size` is initialized to `size_of::<ProcessEntry32W>()`.
+    let mut ok = unsafe { Process32FirstW(snapshot.0, &raw mut entry) };
+    while ok != 0 {
+        let nul_pos = entry
+            .sz_exe_file
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.sz_exe_file.len());
+        let name = String::from_utf16_lossy(&entry.sz_exe_file[..nul_pos]);
+        processes.push((entry.th32_process_id, entry.th32_parent_process_id, name));
+        // SAFETY: `snapshot.0` is valid and `entry` remains properly sized.
+        ok = unsafe { Process32NextW(snapshot.0, &raw mut entry) };
+    }
+
+    select_foreground_descendant_name(shell_pid, &processes)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_process_display_name(pid: u32) -> Option<String> {
+    if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline"))
+        && let Some(parsed) = format_unix_cmdline(&cmdline)
+    {
+        return Some(parsed);
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    normalize_process_display_name(&comm)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_display_name(pid: i32) -> Option<String> {
+    use std::ffi::c_void;
+
+    #[link(name = "System")]
+    unsafe extern "C" {
+        fn proc_name(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
+    }
+
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is a writable stack buffer of length 256 bytes passed to libSystem `proc_name`.
+    let written = unsafe { proc_name(pid, buf.as_mut_ptr().cast::<c_void>(), buf.len() as u32) };
+    if written <= 0 {
+        return None;
+    }
+    let end = (written as usize).min(buf.len());
+    let nul_pos = buf[..end].iter().position(|&b| b == 0).unwrap_or(end);
+    let raw = String::from_utf8_lossy(&buf[..nul_pos]);
+    normalize_process_display_name(&raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +811,76 @@ mod tests {
         let (prog, args) = LocalPtyTransport::resolve_shell_command(&cfg);
         assert_eq!(prog, "/bin/sh");
         assert_eq!(args, vec!["-c", "echo hi"]);
+    }
+
+    #[test]
+    fn normalize_process_display_name_strips_paths_login_dash_and_windows_exts() {
+        assert_eq!(
+            normalize_process_display_name("C:\\Program Files\\Git\\usr\\bin\\ssh.EXE"),
+            Some("ssh".to_string())
+        );
+        assert_eq!(
+            normalize_process_display_name("/usr/local/bin/cargo"),
+            Some("cargo".to_string())
+        );
+        assert_eq!(
+            normalize_process_display_name("-zsh"),
+            Some("zsh".to_string())
+        );
+        assert_eq!(
+            normalize_process_display_name("npm.cmd"),
+            Some("npm".to_string())
+        );
+        assert_eq!(normalize_process_display_name("   \0 "), None);
+    }
+
+    #[test]
+    fn select_foreground_descendant_handles_idle_helpers_nesting_and_cycles() {
+        // Idle shell with only ConPTY helpers returns None.
+        let idle = vec![
+            (100, 1, "pwsh.exe".to_string()),
+            (101, 100, "conhost.exe".to_string()),
+            (102, 100, "OpenConsole.exe".to_string()),
+            (103, 100, "WerFault.exe".to_string()),
+        ];
+        assert_eq!(select_foreground_descendant_name(100, &idle), None);
+
+        // Nested child picks deepest non-helper descendant; ties pick highest PID.
+        let nested = vec![
+            (100, 1, "pwsh.exe".to_string()),
+            (101, 100, "conhost.exe".to_string()),
+            (200, 100, "cargo.exe".to_string()),
+            (201, 200, "rustc.exe".to_string()),
+            (205, 200, "link.exe".to_string()),
+        ];
+        assert_eq!(
+            select_foreground_descendant_name(100, &nested),
+            Some("link".to_string())
+        );
+
+        // Cycle in parent table never loops infinitely.
+        let cyclic = vec![
+            (100, 300, "pwsh.exe".to_string()),
+            (200, 100, "python.exe".to_string()),
+            (300, 200, "node.exe".to_string()),
+        ];
+        assert_eq!(
+            select_foreground_descendant_name(100, &cyclic),
+            Some("node".to_string())
+        );
+    }
+
+    #[test]
+    fn format_unix_cmdline_normalizes_argv0_and_joins_args() {
+        assert_eq!(
+            format_unix_cmdline(b"/usr/bin/cargo\0test\0--workspace\0"),
+            Some("cargo test --workspace".to_string())
+        );
+        assert_eq!(
+            format_unix_cmdline(b"/usr/bin/vim\0"),
+            Some("vim".to_string())
+        );
+        assert_eq!(format_unix_cmdline(b"\0\0"), None);
     }
 
     #[cfg(not(target_os = "windows"))]

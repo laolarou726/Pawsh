@@ -942,6 +942,56 @@ fn fast_ascii_search_matches_case_sensitivity_and_mixed_cjk_rows() {
 // --- Wave 1C OSC 133 Semantic Blocks, OSC 7 CWD, Collapse Projection & IntelliSense Tests ---
 
 #[test]
+fn osc133_parses_signed_unsigned_and_hex_windows_exit_codes_and_formats_summary() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 500);
+    let stream = concat!(
+        "\x1b]133;A\x07PS> \x1b]133;B\x07winget upgrade --all\r\n\x1b]133;C\x07line1\r\nline2\r\n\x1b]133;D;-1978335188\x07",
+        "\x1b]133;A\x07PS> \x1b]133;B\x07ctrl_c_unsigned\r\n\x1b]133;C\x07aborted\r\n\x1b]133;D;3221225786\x07",
+        "\x1b]133;A\x07PS> \x1b]133;B\x07hex_hresult\r\n\x1b]133;C\x07failed\r\n\x1b]133;D;0x80070005\x07",
+        "\x1b]133;A\x07PS> \x1b]133;B\x07kv_only\r\n\x1b]133;C\x07ok\r\n\x1b]133;D;aid=42\x07",
+    );
+    engine.process_bytes(stream.as_bytes());
+
+    let blocks = engine.command_blocks();
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(
+        blocks[0].state,
+        CommandBlockState::Finished {
+            exit_code: Some(0x8A15_002C_u32 as i32)
+        }
+    );
+    assert_eq!(
+        blocks[1].state,
+        CommandBlockState::Finished {
+            exit_code: Some(0xC000_013A_u32 as i32)
+        }
+    );
+    assert_eq!(
+        blocks[2].state,
+        CommandBlockState::Finished {
+            exit_code: Some(0x8007_0005_u32 as i32)
+        }
+    );
+    assert_eq!(
+        blocks[3].state,
+        CommandBlockState::Finished { exit_code: None }
+    );
+
+    // Collapsing the HRESULT block renders canonical hex in the summary row.
+    let winget_id = blocks[0].id;
+    assert!(engine.toggle_block_collapsed(winget_id));
+    let snap = engine.sync_snapshot();
+    let has_hex_summary = snap.rows.iter().any(|row| {
+        let text: String = row.cells.iter().map(|c| c.ch).collect();
+        text.contains("exit 0x8A15002C")
+    });
+    assert!(
+        has_hex_summary,
+        "collapsed summary should render HRESULT in hex"
+    );
+}
+
+#[test]
 fn osc133_split_chunks_bel_and_st_exit_codes_and_title_passthrough() {
     let stream = concat!(
         "\x1b]0;shell-title\x07",
@@ -1307,6 +1357,102 @@ fn osc133_collapse_with_scrollback_and_clamped_display_offset() {
 }
 
 #[test]
+fn osc133_visible_blocks_report_clipped_top_overscan_header_and_clipped_bottom() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(60, 6), 200);
+    // Block 0: line 0 = prompt/cmd, lines 1..=5 = output (6 lines total, abs 0..=5).
+    // Block 1: line 6 = prompt/cmd, lines 7..=9 = output (4 lines total, abs 6..=9).
+    // Block 2: line 10 = live prompt (abs 10).
+    engine.process_bytes(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07cmd0\r\n\x1b]133;C\x07a1\r\na2\r\na3\r\na4\r\na5\r\n\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07cmd1\r\n\x1b]133;C\x07b1\r\nb2\r\nb3\r\n\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07live",
+    );
+
+    // At live bottom (abs_top_line = 5, visible rows abs 5..=10):
+    // - Block 0 (abs 0..=5): clipped_top = true, header_in_overscan_top = false (0+1 != 5), clipped_bottom = false.
+    // - Block 1 (abs 6..=9): fully visible -> clipped_top = false, clipped_bottom = false.
+    let bottom = engine.sync_snapshot();
+    assert_eq!(bottom.abs_top_line, 5);
+    assert_eq!(bottom.visible_blocks.len(), 3);
+    assert_eq!(
+        (
+            bottom.visible_blocks[0].start_row,
+            bottom.visible_blocks[0].end_row,
+            bottom.visible_blocks[0].clipped_top,
+            bottom.visible_blocks[0].header_in_overscan_top,
+            bottom.visible_blocks[0].clipped_bottom,
+        ),
+        (0, 0, true, false, false)
+    );
+    assert_eq!(
+        (
+            bottom.visible_blocks[1].start_row,
+            bottom.visible_blocks[1].end_row,
+            bottom.visible_blocks[1].clipped_top,
+            bottom.visible_blocks[1].header_in_overscan_top,
+            bottom.visible_blocks[1].clipped_bottom,
+        ),
+        (1, 4, false, false, false)
+    );
+
+    // Scroll up 4 lines -> abs_top_line = 1 (visible rows abs 1..=6):
+    // - Block 0 (abs 0..=5): header sits on overscan top row (0 + 1 == 1)!
+    // - Block 1 (abs 6..=9): starts at row 5, extends past bottom -> clipped_bottom = true.
+    engine.scroll_lines(4);
+    let overscan_snap = engine.sync_snapshot();
+    assert_eq!(overscan_snap.abs_top_line, 1);
+    assert_eq!(overscan_snap.visible_blocks.len(), 2);
+    assert_eq!(
+        (
+            overscan_snap.visible_blocks[0].start_row,
+            overscan_snap.visible_blocks[0].end_row,
+            overscan_snap.visible_blocks[0].clipped_top,
+            overscan_snap.visible_blocks[0].header_in_overscan_top,
+            overscan_snap.visible_blocks[0].clipped_bottom,
+        ),
+        (0, 4, true, true, false)
+    );
+    assert_eq!(
+        (
+            overscan_snap.visible_blocks[1].start_row,
+            overscan_snap.visible_blocks[1].end_row,
+            overscan_snap.visible_blocks[1].clipped_top,
+            overscan_snap.visible_blocks[1].header_in_overscan_top,
+            overscan_snap.visible_blocks[1].clipped_bottom,
+        ),
+        (5, 5, false, false, true)
+    );
+
+    // Scroll to very top -> abs_top_line = 0: Block 0 is completely unclipped.
+    engine.scroll_lines(1);
+    let top = engine.sync_snapshot();
+    assert_eq!(top.abs_top_line, 0);
+    assert!(!top.visible_blocks[0].clipped_top);
+    assert!(!top.visible_blocks[0].header_in_overscan_top);
+    assert!(!top.visible_blocks[0].clipped_bottom);
+
+    // Collapsed projection: collapse Block 0 (output abs 1..=5 -> 1 summary row),
+    // then scroll so Block 0's prompt (abs 0) is above min_abs while its summary row is at row 0.
+    let b0_id = engine.command_blocks()[0].id;
+    assert!(engine.set_block_collapsed(b0_id, true));
+    engine.scroll_to_bottom();
+    let proj = engine.sync_snapshot();
+    // Virtual lines: [prompt0 (0), summary0 (1..=5), prompt1 (6), b1 (7), b2 (8), b3 (9), live (10)] = 7 virtual rows.
+    // Bottom 6 virtual rows -> row 0 is summary0 (min_abs = 1 > b_start = 0)!
+    assert_eq!(proj.visible_blocks[0].id, b0_id);
+    assert!(proj.visible_blocks[0].collapsed);
+    assert!(proj.visible_blocks[0].clipped_top);
+    assert!(!proj.visible_blocks[0].header_in_overscan_top);
+    assert_eq!(
+        (
+            proj.visible_blocks[0].start_row,
+            proj.visible_blocks[0].end_row
+        ),
+        (0, 0)
+    );
+}
+
+#[test]
 fn active_line_before_cursor_osc133_and_heuristic_fallback_and_alt_screen() {
     let mut engine = TerminalEngine::new(TerminalSize::new(80, 10), 100);
 
@@ -1326,6 +1472,133 @@ fn active_line_before_cursor_osc133_and_heuristic_fallback_and_alt_screen() {
     // 3. Alt-screen must return empty string so IntelliSense stays silent in vim/htop.
     engine.process_bytes(b"\x1b[?1049h\x1b[H$ inside vim");
     assert_eq!(engine.active_line_before_cursor(), "");
+}
+
+#[test]
+fn active_prompt_input_rejects_interactive_repl_running_hidden_cursor_and_scrollback() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(100, 10), 100);
+
+    // Non-shell / interactive confirmations / password / progress / REPL lines -> None.
+    for non_prompt in [
+        "Do you want to continue? [Y/n] ",
+        "Do you want to continue? [Y/n] y",
+        "[sudo] password for ubuntu: ",
+        "Enter passphrase for key '/home/u/.ssh/id_ed25519': ",
+        "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
+        "100% [Working]",
+        "Downloading 45% [====>   ]",
+        ">>> import os",
+        "mysql> SELECT 1",
+        "postgres=# SELECT 1",
+        "sqlite> .tables",
+        "sftp> ls",
+        "> Select an option",
+    ] {
+        engine.reset();
+        engine.process_bytes(non_prompt.as_bytes());
+        assert_eq!(
+            engine.active_prompt_input(),
+            None,
+            "expected None for non-prompt line: {non_prompt:?}"
+        );
+    }
+
+    // Valid shell prompts -> Some(input).
+    for (line, expected) in [
+        (
+            "appimage-run-0-fhsenv:yueyinqiu@erthane:~$ whoami",
+            "whoami",
+        ),
+        ("root@server:/etc# systemctl", "systemctl"),
+        ("user@mac ~ % git log", "git log"),
+        ("PS C:\\Users\\dev> cargo test --", "cargo test --"),
+        ("(.venv) C:\\Users\\dev>dir", "dir"),
+        ("❯ git st", "git st"),
+        ("➜  pawsh git:(main) ✗ git st", "git st"),
+    ] {
+        engine.reset();
+        engine.process_bytes(line.as_bytes());
+        assert_eq!(
+            engine.active_prompt_input().as_deref(),
+            Some(expected),
+            "unexpected extraction for shell prompt: {line:?}"
+        );
+    }
+
+    // OSC 133 Running state must return None even if command output prints `$ fake prompt`.
+    engine.reset();
+    engine.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07run\r\n\x1b]133;C\x07$ fake prompt");
+    assert_eq!(engine.active_prompt_input(), None);
+
+    // OSC 133 PromptStart (A) mid-render before B with non-prompt text -> None.
+    engine.reset();
+    engine.process_bytes(b"\x1b]133;A\x07rendering prompt...");
+    assert_eq!(engine.active_prompt_input(), None);
+
+    // Hidden cursor -> None.
+    engine.reset();
+    engine.process_bytes(b"\x1b[?25l$ git st");
+    assert_eq!(engine.active_prompt_input(), None);
+
+    // Mouse-reporting mode -> None.
+    engine.reset();
+    engine.process_bytes(b"\x1b[?1000h$ git st");
+    assert_eq!(engine.active_prompt_input(), None);
+
+    // Scrolled-back viewport -> None.
+    engine.reset();
+    for i in 0..15 {
+        engine.process_bytes(format!("line {i}\r\n").as_bytes());
+    }
+    engine.process_bytes(b"$ git st");
+    assert_eq!(engine.active_prompt_input().as_deref(), Some("git st"));
+    engine.scroll_lines(2);
+    assert_eq!(engine.active_prompt_input(), None);
+}
+
+#[test]
+fn active_prompt_input_rejects_winget_spinner_and_osc133_hard_newline_but_allows_soft_wrap() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(100, 10), 100);
+
+    // 1. Winget spinner and download output without OSC 133 -> None.
+    for line in [
+        "  -",
+        "  \\",
+        "  |",
+        "  /",
+        "  | ",
+        "正在下载 https://download.unity3d.com/download_unity/win.exe",
+    ] {
+        engine.reset();
+        engine.process_bytes(line.as_bytes());
+        assert_eq!(
+            engine.active_prompt_input(),
+            None,
+            "expected None for winget output line: {line:?}"
+        );
+    }
+
+    // 2. Winget under OSC 133 Running state -> None.
+    engine.reset();
+    engine.process_bytes(b"\x1b]133;A\x07PS C:\\> \x1b]133;B\x07winget upgrade --all\r\n");
+    engine.process_bytes("\x1b]133;C\x07正在下载 https://example.com\r\n  | ".as_bytes());
+    assert_eq!(engine.active_prompt_input(), None);
+
+    // 3. Shell emitting OSC 133 A + B WITHOUT 133;C: hard newline after Enter -> None (both col 0 and stdout).
+    engine.reset();
+    engine.process_bytes(b"\x1b]133;A\x07PS C:\\> \x1b]133;B\x07winget upgrade --all\r\n");
+    assert_eq!(engine.active_prompt_input(), None);
+
+    engine.process_bytes(b"  | ");
+    assert_eq!(engine.active_prompt_input(), None);
+
+    // 4. Genuine soft-wrapped long command after OSC 133 B on a narrow terminal -> Some(full command).
+    let mut narrow = TerminalEngine::new(TerminalSize::new(20, 10), 100);
+    narrow.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07git commit --amend --no-edit");
+    assert_eq!(
+        narrow.active_prompt_input().as_deref(),
+        Some("git commit --amend --no-edit")
+    );
 }
 
 #[test]

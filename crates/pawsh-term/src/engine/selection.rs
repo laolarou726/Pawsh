@@ -84,6 +84,28 @@ impl TerminalEngine {
         self.bump_generation();
     }
 
+    /// Selects all retained scrollback history and visible screen lines.
+    pub fn select_all(&mut self) {
+        let grid = self.term.grid();
+        let topmost = grid.topmost_line();
+        let bottommost = grid.bottommost_line();
+        let last_col = Column(grid.columns().saturating_sub(1));
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            Point::new(topmost, Column(0)),
+            Side::Left,
+        );
+        selection.update(Point::new(bottommost, last_col), Side::Right);
+        selection.include_all();
+        self.term.selection = Some(selection);
+        self.bump_generation();
+    }
+
+    /// Returns `true` if a non-empty text selection is currently active.
+    pub fn has_selection(&self) -> bool {
+        self.selection_range().is_some()
+    }
+
     /// Clears the active text selection.
     pub fn clear_selection(&mut self) {
         if self.term.selection.take().is_some() {
@@ -136,5 +158,51 @@ impl TerminalEngine {
         let clamped_line = point.line.clamp(topmost, bottommost);
         let clamped_col = point.col.min(grid.columns().saturating_sub(1));
         Point::new(Line(clamped_line), Column(clamped_col))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::TerminalSize;
+
+    #[test]
+    fn select_all_covers_scrollback_and_live_screen() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(40, 4), 100);
+        for i in 0..8 {
+            engine.process_bytes(format!("line_{i:02}\r\n").as_bytes());
+        }
+        assert!(!engine.has_selection());
+
+        engine.select_all();
+        assert!(engine.has_selection());
+        let selected = engine.selected_text().expect("expected non-empty selection");
+        assert!(selected.contains("line_00"), "missing scrollback line: {selected:?}");
+        assert!(selected.contains("line_07"), "missing bottom line: {selected:?}");
+
+        engine.clear_selection();
+        assert!(!engine.has_selection());
+        assert!(engine.selected_text().is_none());
+    }
+
+    #[test]
+    fn word_and_line_selection_extend_cleanly_on_drag() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(40, 6), 100);
+        engine.process_bytes(b"alpha beta gamma\r\nsecond line here\r\n");
+
+        // Double-click word "alpha" then drag onto "beta"
+        engine.select_word(1, 0);
+        assert_eq!(engine.selected_text().as_deref(), Some("alpha"));
+        engine.update_selection_at(7, 0);
+        assert_eq!(engine.selected_text().as_deref(), Some("alpha beta"));
+
+        // Triple-click first line then drag onto second line (Lines selection includes `\n`).
+        engine.select_line(0);
+        assert_eq!(engine.selected_text().as_deref(), Some("alpha beta gamma\n"));
+        engine.update_selection_at(3, 1);
+        assert_eq!(
+            engine.selected_text().as_deref(),
+            Some("alpha beta gamma\nsecond line here\n")
+        );
     }
 }

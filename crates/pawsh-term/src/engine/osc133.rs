@@ -365,14 +365,7 @@ fn parse_osc133_payload(payload: &[u8]) -> Option<ParsedOscEvent> {
             })
         }
         "D" => {
-            let exit_code = parts.next().and_then(|raw_code| {
-                let trimmed = raw_code.trim();
-                if trimmed.is_empty() || trimmed.contains('=') {
-                    None
-                } else {
-                    trimmed.parse::<i32>().ok()
-                }
-            });
+            let exit_code = parts.next().and_then(parse_osc133_exit_code);
             Some(ParsedOscEvent::Osc133 {
                 marker: Osc133Marker::CommandFinished { exit_code },
                 cmdline_hint: None,
@@ -380,6 +373,25 @@ fn parse_osc133_payload(payload: &[u8]) -> Option<ParsedOscEvent> {
         }
         _ => None,
     }
+}
+
+fn parse_osc133_exit_code(raw_code: &str) -> Option<i32> {
+    let trimmed = raw_code.trim();
+    if trimmed.is_empty() || trimmed.contains('=') {
+        return None;
+    }
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        return u32::from_str_radix(hex, 16).ok().map(|v| v as i32);
+    }
+    // Accept both signed decimal (PowerShell `$LASTEXITCODE`, POSIX) and unsigned 32-bit
+    // decimal (Windows HRESULT/NTSTATUS values > i32::MAX emitted as u32 by some shells).
+    trimmed
+        .parse::<i32>()
+        .ok()
+        .or_else(|| trimmed.parse::<u32>().ok().map(|v| v as i32))
 }
 
 /// Parses an OSC 7 payload (`file://host/path`, `file:///C:/Users/foo%20bar`, or raw path)
@@ -1031,6 +1043,7 @@ pub(crate) struct CommandBlockTracker {
     pending_events: Vec<(CommandBlockId, Osc133Marker)>,
     cwd: Option<Arc<str>>,
     cwd_dirty: bool,
+    active_prompt_has_b: bool,
 }
 
 impl Default for CommandBlockTracker {
@@ -1048,6 +1061,7 @@ impl CommandBlockTracker {
             pending_events: Vec::new(),
             cwd: None,
             cwd_dirty: false,
+            active_prompt_has_b: false,
         }
     }
 
@@ -1055,6 +1069,7 @@ impl CommandBlockTracker {
         self.blocks.clear();
         self.collapsed_count = 0;
         self.pending_events.clear();
+        self.active_prompt_has_b = false;
     }
 
     #[inline]
@@ -1154,6 +1169,7 @@ impl CommandBlockTracker {
                             last.command_text.clear();
                             last.cwd = self.cwd.as_deref().map(ToOwned::to_owned);
                             last.started_at_unix_ms = now;
+                            self.active_prompt_has_b = false;
                             self.pending_events.push((id, marker));
                             return Some(id);
                         }
@@ -1178,6 +1194,7 @@ impl CommandBlockTracker {
                     collapsed: false,
                 });
                 self.enforce_cap();
+                self.active_prompt_has_b = false;
                 self.pending_events.push((id, marker));
                 Some(id)
             }
@@ -1210,6 +1227,7 @@ impl CommandBlockTracker {
                     self.enforce_cap();
                     id
                 };
+                self.active_prompt_has_b = true;
                 self.pending_events.push((id, marker));
                 Some(id)
             }
@@ -1257,6 +1275,7 @@ impl CommandBlockTracker {
                     self.enforce_cap();
                     id
                 };
+                self.active_prompt_has_b = false;
                 self.pending_events.push((id, marker));
                 Some(id)
             }
@@ -1295,6 +1314,7 @@ impl CommandBlockTracker {
                 last.finished_at_unix_ms = Some(now);
                 last.duration_ms = Some(now.saturating_sub(last.started_at_unix_ms));
                 let id = last.id;
+                self.active_prompt_has_b = false;
                 self.pending_events.push((id, marker));
                 Some(id)
             }
@@ -1385,6 +1405,18 @@ impl CommandBlockTracker {
         }
     }
 
+    /// Returns `true` if any OSC 133 markers have been observed in this session.
+    #[inline]
+    pub(crate) fn has_osc133(&self) -> bool {
+        !self.blocks.is_empty()
+    }
+
+    /// Returns `true` if the active `Prompting` block has received an OSC 133 `B` marker.
+    #[inline]
+    pub(crate) fn active_prompt_has_command_start(&self) -> bool {
+        self.active_prompt_has_b
+    }
+
     /// Returns the currently active `Prompting` block (for exact IntelliSense prompt stripping).
     pub(crate) fn active_prompt_block(&self) -> Option<&CommandBlock> {
         self.blocks
@@ -1440,23 +1472,234 @@ pub(crate) fn format_duration_compact(ms: u64) -> String {
     }
 }
 
-/// Strips a common interactive shell prompt prefix (fallback when OSC 133 B is absent).
-pub(crate) fn strip_heuristic_prompt(line: &str) -> &str {
-    // Pick the earliest prompt delimiter so redirections (`> `) or symbols later in
-    // the command arguments do not truncate the active command line.
-    const DELIMITERS: &[&str] = &["❯ ", "➜ ", "λ ", "$ ", "% ", "# ", "> "];
+const MAX_HEURISTIC_PROMPT_CHARS: usize = 120;
+
+/// Returns `true` if `prefix` resembles an interactive confirmation, password prompt,
+/// prose sentence, or other non-shell line where IntelliSense must stay silent.
+fn looks_like_interactive_or_non_shell_prefix(prefix: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        "[y/n]",
+        "(y/n)",
+        "(yes/no)",
+        "[yes/no]",
+        "yes/no/[fingerprint]",
+        "(y/n/a)",
+        "[y/n/q]",
+        "[y/n/a]",
+        "password:",
+        "passphrase",
+        "'s password",
+        "verification code",
+        "enter pin",
+        "pin:",
+        "passcode:",
+        "otp:",
+        "login:",
+        "username:",
+        "continue?",
+        "proceed?",
+        "overwrite?",
+        "are you sure",
+        "do you want to",
+        "press any key",
+        "press enter",
+        "? ",
+        ", ",
+        "...",
+    ];
+    let lower = prefix.to_ascii_lowercase();
+    PATTERNS.iter().any(|pat| lower.contains(pat))
+}
+
+#[inline]
+fn has_windows_drive_start(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+/// Strips an optional leading virtual-env tag such as `(.venv) `.
+fn strip_leading_venv_tag(s: &str) -> &str {
+    if let Some(after_open) = s.strip_prefix('(')
+        && let Some(close_idx) = after_open.find(") ")
+        && close_idx > 0
+        && !after_open[..close_idx].contains('\n')
+    {
+        return &after_open[close_idx + 2..];
+    }
+    s
+}
+
+#[inline]
+fn looks_like_prompt_segment(trimmed: &str) -> bool {
+    trimmed.contains(['@', '/', '~', ':', ']', ')']) || !trimmed.contains(char::is_whitespace)
+}
+
+#[inline]
+fn looks_like_root_prompt_segment(trimmed: &str) -> bool {
+    trimmed.contains(['@', '/', '~', ':', ']', ')'])
+        || trimmed.starts_with("root")
+        || trimmed.starts_with("sh-")
+        || trimmed.starts_with("bash-")
+        || trimmed.starts_with("ash-")
+}
+
+fn is_valid_dollar_prompt(prefix: &str) -> bool {
+    if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
+        || looks_like_interactive_or_non_shell_prefix(prefix)
+    {
+        return false;
+    }
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if prefix.ends_with(' ') {
+        looks_like_prompt_segment(trimmed)
+    } else {
+        !matches!(
+            prefix.chars().last(),
+            Some('\\' | '$' | '(' | '"' | '\'' | '?' | '=')
+        )
+    }
+}
+
+fn is_valid_hash_prompt(prefix: &str) -> bool {
+    if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
+        || looks_like_interactive_or_non_shell_prefix(prefix)
+        || prefix.ends_with('=')
+    {
+        return false;
+    }
+    let trimmed = prefix.trim();
+    trimmed.is_empty() || looks_like_root_prompt_segment(trimmed)
+}
+
+fn is_valid_percent_prompt(prefix: &str) -> bool {
+    if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
+        || looks_like_interactive_or_non_shell_prefix(prefix)
+    {
+        return false;
+    }
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if matches!(trimmed.chars().last(), Some('0'..='9' | '.' | '%')) {
+        return false;
+    }
+    if prefix.ends_with(' ') {
+        looks_like_prompt_segment(trimmed)
+    } else {
+        true
+    }
+}
+
+fn is_valid_gt_prompt(prefix: &str) -> bool {
+    if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
+        || looks_like_interactive_or_non_shell_prefix(prefix)
+    {
+        return false;
+    }
+    if prefix.ends_with(['-', '=', '>', '[']) {
+        return false;
+    }
+    let body = strip_leading_venv_tag(prefix).trim_start();
+    body == "PS"
+        || body.starts_with("PS ")
+        || has_windows_drive_start(body)
+        || body.starts_with("\\\\")
+}
+
+/// Strictly strips a recognized interactive shell prompt prefix (fallback when OSC 133 B is
+/// absent). Returns `None` when the line does not clearly start with a shell prompt so
+/// running output, `[Y/n]` confirmations, password prompts, and REPLs stay suppressed.
+pub(crate) fn strip_heuristic_prompt(line: &str) -> Option<&str> {
+    if line.is_empty() {
+        return None;
+    }
+
+    // Track the earliest valid shell prompt match as `(delimiter_start_byte, input_start_byte)`.
     let mut best: Option<(usize, usize)> = None;
-    for delim in DELIMITERS {
+    let mut record = |start: usize, after: usize| {
+        if best.is_none_or(|(prev_start, _)| start < prev_start) {
+            best = Some((start, after));
+        }
+    };
+
+    for delim in ["❯ ", "λ "] {
         if let Some(idx) = line.find(delim) {
-            let after = idx + delim.len();
-            if best.is_none_or(|(prev_idx, _)| idx < prev_idx) {
-                best = Some((idx, after));
+            let prefix = &line[..idx];
+            if prefix.chars().count() <= MAX_HEURISTIC_PROMPT_CHARS
+                && !looks_like_interactive_or_non_shell_prefix(prefix)
+            {
+                record(idx, idx + delim.len());
             }
         }
     }
-    if let Some((_, pos)) = best {
-        &line[pos..]
-    } else {
-        line
+
+    if let Some(idx) = line.find("➜ ") {
+        let prefix = &line[..idx];
+        if prefix.trim().is_empty() {
+            let mut after = idx + "➜ ".len();
+            let rest = &line[after..];
+            // Oh-My-Zsh `robbyrussell` style: `➜  dir git:(main) ✗ cmd`
+            if rest.starts_with(' ')
+                && let Some(cross_idx) = rest.find("✗ ")
+                && rest[..cross_idx].chars().count() <= 80
+            {
+                after += cross_idx + "✗ ".len();
+            }
+            record(idx, after);
+        }
     }
+
+    for (idx, _) in line.match_indices("$ ") {
+        if is_valid_dollar_prompt(&line[..idx]) {
+            record(idx, idx + 2);
+            break;
+        }
+    }
+
+    for (idx, _) in line.match_indices("# ") {
+        if is_valid_hash_prompt(&line[..idx]) {
+            record(idx, idx + 2);
+            break;
+        }
+    }
+
+    for (idx, _) in line.match_indices("% ") {
+        if is_valid_percent_prompt(&line[..idx]) {
+            record(idx, idx + 2);
+            break;
+        }
+    }
+
+    for (idx, _) in line.match_indices("> ") {
+        if is_valid_gt_prompt(&line[..idx]) {
+            record(idx, idx + 2);
+            break;
+        }
+    }
+
+    // Handle `cmd.exe` prompts without a trailing space, e.g. `C:\Users\dev>dir`
+    // or `(.venv) C:\Users\dev>cargo test`.
+    let body = strip_leading_venv_tag(line);
+    let body_offset = line.len() - body.len();
+    if has_windows_drive_start(body)
+        && let Some(rel_gt) = body.find('>')
+    {
+        let prefix = &line[..body_offset + rel_gt];
+        if prefix.chars().count() <= MAX_HEURISTIC_PROMPT_CHARS
+            && !looks_like_interactive_or_non_shell_prefix(prefix)
+            && !prefix.ends_with(['-', '=', '>', '['])
+        {
+            let mut after = body_offset + rel_gt + 1;
+            if line[after..].starts_with(' ') {
+                after += 1;
+            }
+            record(body_offset + rel_gt, after);
+        }
+    }
+
+    best.map(|(_, after)| &line[after..])
 }

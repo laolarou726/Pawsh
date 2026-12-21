@@ -4,11 +4,13 @@
 //! - [`snapshot`]: `Term::damage()` incremental `Arc<TerminalRow>` snapshot synchronization
 //! - [`input`]: VT/xterm key, paste, mouse, and focus wire encoding
 //! - [`selection`]: viewport/scrollback character, word, line, and block selection
-//! - [`search`]: SIMD `memchr::memmem` ASCII fast-path + exact Unicode/wide-char scrollback search
+//! - [`search`]: SIMD `memchr::memmem`/`aho_corasick`/`regex` chunked scrollback search
+//! - [`minimap`]: strided `O(max_buckets <= 512)` scrollback minimap sampler
 //! - [`osc133`]: zero-alloc streaming OSC 133/7 scanner, exact `TermProxy` scroll tracker, and command blocks
 
 mod convert;
 mod input;
+mod minimap;
 mod osc133;
 mod search;
 mod selection;
@@ -26,12 +28,17 @@ use alacritty_terminal::term::{Config as TermConfig, TermMode};
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
 use parking_lot::Mutex;
 use pawsh_core::{
-    CommandBlock, CommandBlockId, CommandBlockState, Osc133Marker, TerminalInputEvent,
-    TerminalModeFlags, TerminalRow, TerminalSize, TerminalSnapshot,
+    CommandBlock, CommandBlockId, CommandBlockState, MinimapSnapshot, Osc133Marker,
+    TerminalInputEvent, TerminalModeFlags, TerminalRow, TerminalSize, TerminalSnapshot,
 };
 
 pub(crate) use input::encode_input_for_term_mode;
+pub use minimap::MAX_MINIMAP_BUCKETS;
 pub use osc133::MAX_COMMAND_BLOCKS;
+pub use search::{
+    EXTRACT_SLICE_ROWS, MAX_SEARCH_MATCHES, SEARCH_PAGE_LINES, SearchIndex, TextPage,
+    nearest_match_index,
+};
 
 /// Default scrollback history capacity (10,000 lines).
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
@@ -152,6 +159,11 @@ pub struct TerminalEngine {
     pty_writes: Vec<Vec<u8>>,
     clipboard_store: Option<String>,
     pub(crate) generation: u64,
+    /// Monotonically bumped on reflow/reset/clear-scrollback/capacity changes to invalidate
+    /// cached historical search pages cleanly without affecting normal output bursts.
+    pub(crate) layout_epoch: u64,
+    /// Lazily populated minimap cache keyed by `(generation, max_buckets)` — `None` unless queried.
+    pub(crate) cached_minimap: Option<(u64, usize, Arc<MinimapSnapshot>)>,
 
     // OSC 133 semantic command block + OSC 7 CWD tracking
     osc_scanner: osc133::OscScanner,
@@ -195,6 +207,8 @@ impl TerminalEngine {
             pty_writes: Vec::new(),
             clipboard_store: None,
             generation: 0,
+            layout_epoch: 0,
+            cached_minimap: None,
             osc_scanner: osc133::OscScanner::new(),
             abs_tracker: osc133::AbsLineTracker::new(dims.rows),
             blocks: osc133::CommandBlockTracker::new(),
@@ -308,6 +322,7 @@ impl TerminalEngine {
             self.abs_tracker
                 .on_resize(dims.rows, new_hist as i64 - old_hist as i64);
             self.flush_events();
+            self.layout_epoch = self.layout_epoch.saturating_add(1);
             self.force_full_damage = true;
             self.grid_mutated_since_snapshot = true;
             self.bump_generation();
@@ -331,6 +346,7 @@ impl TerminalEngine {
         let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
         self.blocks.prune_evicted(oldest);
         self.flush_events();
+        self.layout_epoch = self.layout_epoch.saturating_add(1);
         self.force_full_damage = true;
         self.grid_mutated_since_snapshot = true;
         self.bump_generation();
@@ -345,6 +361,7 @@ impl TerminalEngine {
         self.title = None;
         self.title_dirty = false;
         self.flush_events();
+        self.layout_epoch = self.layout_epoch.saturating_add(1);
         self.force_full_damage = true;
         self.grid_mutated_since_snapshot = true;
         self.bump_generation();
@@ -451,6 +468,7 @@ impl TerminalEngine {
         self.blocks.prune_before(self.abs_tracker.abs_line_zero);
         self.flush_events();
         if had_history {
+            self.layout_epoch = self.layout_epoch.saturating_add(1);
             self.force_full_damage = true;
             self.grid_mutated_since_snapshot = true;
             self.bump_generation();
@@ -465,6 +483,22 @@ impl TerminalEngine {
     /// Returns the most recently reported OSC 7 current working directory, if any.
     pub fn cwd(&self) -> Option<&str> {
         self.blocks.cwd()
+    }
+
+    /// Returns the currently executing OSC 133 command text, if the active block is
+    /// [`CommandBlockState::Running`] and has a non-empty command line.
+    pub fn running_command(&self) -> Option<&str> {
+        let block = self.blocks.blocks().last()?;
+        if block.state != CommandBlockState::Running {
+            return None;
+        }
+        let cmd = block.command_text.trim();
+        (!cmd.is_empty()).then_some(cmd)
+    }
+
+    /// Returns `true` if any OSC 133 semantic shell marker has been observed in this session.
+    pub fn has_osc133(&self) -> bool {
+        self.blocks.has_osc133()
     }
 
     /// Toggles the collapsed state of the specified command block, returning `true` if updated.
@@ -550,33 +584,74 @@ impl TerminalEngine {
         self.blocks.take_events()
     }
 
-    /// Extracts the active command line text preceding the cursor (for IntelliSense completion).
+    /// Extracts the active command line text preceding the cursor when the terminal is
+    /// demonstrably waiting at an interactive shell prompt (for IntelliSense completion).
     ///
-    /// Returns an empty string inside the alternate screen buffer. When an OSC 133 `B` prompt
-    /// marker is active, extracts strictly from `(command_start_abs_line, command_start_col)` to
-    /// the cursor; otherwise falls back to stripping common prompt prefixes heuristically.
-    pub fn active_line_before_cursor(&self) -> String {
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            return String::new();
+    /// Returns `None` inside the alternate screen buffer, when the cursor is hidden, when
+    /// mouse reporting is active, when scrolled up into scrollback history, when an OSC 133
+    /// command is running or finished, or when no recognized shell prompt prefix is present.
+    pub fn active_prompt_input(&self) -> Option<String> {
+        let mode = *self.term.mode();
+        if mode.contains(TermMode::ALT_SCREEN)
+            || !mode.contains(TermMode::SHOW_CURSOR)
+            || mode.intersects(
+                TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+            )
+            || self.term.grid().display_offset() > 0
+        {
+            return None;
         }
+
         let cursor = self.term.grid().cursor.point;
         let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
         let cur_col = cursor.column.0.min(u16::MAX as usize) as u16;
 
-        if let Some(prompt_block) = self.blocks.active_prompt_block()
-            && (cur_abs > prompt_block.command_start_abs_line
-                || (cur_abs == prompt_block.command_start_abs_line
-                    && cur_col >= prompt_block.command_start_col))
-        {
-            return extract_grid_range_text(
+        if self.blocks.has_osc133() {
+            let prompt_block = self.blocks.active_prompt_block()?;
+            if self.blocks.active_prompt_has_command_start() {
+                let start_abs = prompt_block.command_start_abs_line;
+                let start_col = prompt_block.command_start_col;
+                if cur_abs == start_abs && cur_col >= start_col {
+                    return Some(extract_grid_range_text(
+                        &self.term,
+                        &self.abs_tracker,
+                        start_abs,
+                        start_col,
+                        cur_abs,
+                        cur_col,
+                        false,
+                    ));
+                }
+                if cur_abs > start_abs
+                    && is_soft_wrapped_continuation(
+                        &self.term,
+                        &self.abs_tracker,
+                        start_abs,
+                        cur_abs,
+                    )
+                {
+                    return Some(extract_grid_range_text(
+                        &self.term,
+                        &self.abs_tracker,
+                        start_abs,
+                        start_col,
+                        cur_abs,
+                        cur_col,
+                        false,
+                    ));
+                }
+                return None;
+            }
+            let raw = extract_grid_range_text(
                 &self.term,
                 &self.abs_tracker,
-                prompt_block.command_start_abs_line,
-                prompt_block.command_start_col,
+                cur_abs,
+                0,
                 cur_abs,
                 cur_col,
                 false,
             );
+            return osc133::strip_heuristic_prompt(&raw).map(str::to_string);
         }
 
         let raw = extract_grid_range_text(
@@ -588,7 +663,14 @@ impl TerminalEngine {
             cur_col,
             false,
         );
-        osc133::strip_heuristic_prompt(&raw).to_string()
+        osc133::strip_heuristic_prompt(&raw).map(str::to_string)
+    }
+
+    /// Extracts the active command line text preceding the cursor (for IntelliSense completion).
+    ///
+    /// Returns an empty string when [`Self::active_prompt_input`] returns `None`.
+    pub fn active_line_before_cursor(&self) -> String {
+        self.active_prompt_input().unwrap_or_default()
     }
 
     /// Encodes a structured [`TerminalInputEvent`] into VT/xterm wire bytes for the active modes.
@@ -697,6 +779,45 @@ fn sanitize_size(size: TerminalSize) -> TerminalSize {
         cell_width_px: size.cell_width_px,
         cell_height_px: size.cell_height_px,
     }
+}
+
+/// Returns `true` when every row in `start_abs..end_abs` is soft-wrapped (`WRAPLINE`) into the
+/// next row, distinguishing genuine wrapped commands from hard `\r\n` newlines emitted after
+/// Enter when a shell does not send OSC 133 `C`.
+fn is_soft_wrapped_continuation(
+    term: &Term<EngineEventProxy>,
+    abs_tracker: &osc133::AbsLineTracker,
+    start_abs: u64,
+    end_abs: u64,
+) -> bool {
+    if end_abs <= start_abs {
+        return true;
+    }
+    if end_abs - start_abs > 16 {
+        return false;
+    }
+    let grid = term.grid();
+    let cols = grid.columns();
+    if cols == 0 {
+        return false;
+    }
+    let min_line = -(grid.history_size() as i32);
+    let max_line = grid.screen_lines() as i32 - 1;
+    for abs_line in start_abs..end_abs {
+        let Some(grid_line) = abs_tracker.abs_to_line(abs_line) else {
+            return false;
+        };
+        if grid_line.0 < min_line || grid_line.0 > max_line {
+            return false;
+        }
+        if !grid[grid_line][Column(cols - 1)]
+            .flags
+            .contains(AlacFlags::WRAPLINE)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Extracts text from `(start_abs_line, start_col)` up to `(end_abs_line, end_col)` exclusive,
