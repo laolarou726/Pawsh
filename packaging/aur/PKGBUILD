@@ -1,7 +1,7 @@
 # Maintainer: Pawsh Contributors <pawsh@larou.io>
 # Template PKGBUILD — release CI replaces SHA-256 checksums from SHA256SUMS.txt.
 pkgname=pawsh-bin
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="High-performance GPU terminal emulator and pure-Rust SSH workstation"
 arch=('x86_64' 'aarch64')

@@ -8,6 +8,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-21
+
+### Highlights
+
+Adds remote SSH Docker, Podman, and Kubernetes container discovery and multiplexed `exec`/`logs` streaming over active SSH sessions, upgrades the GPU scrollback minimap to theme-resolved multi-run syntax coloring with `RowHighlighter` integration, and standardizes Preferences, OOBE, modals, and all built-in plugins onto a calmer `SettingsGroup`/`SettingRow` layout system backed by a headless GPUI layout-invariant audit suite.
+
+### Added
+
+- **Remote SSH Containers & Kubernetes (`pawsh-ssh`, `pawsh-plugin-api`, `pawsh.containers`, `pawsh.ssh`)**: Added multiplexed `SshExecTransport` and `RemoteCommandRunner::create_exec_transport` so `pawsh.containers` can discover and run interactive `exec` or streaming `logs` against remote Docker, Podman, and `kubectl` targets over already-authenticated SSH sessions with zero re-authentication, POSIX-safe shell quoting, and remote binary-name normalization.
+- **Multi-Run Colored GPU Minimap (`pawsh-core`, `pawsh-term`, `pawsh.minimap`)**: Added compact 8-byte `MinimapRun` segments (up to 12 horizontal color runs per bucket with bold/dim/background flags), `content_generation` cache tracking, `RowHighlighter`-aware sampling (`sample_minimap_with_highlighter`), and theme-resolved `bold_as_bright` minimap rendering.
+- **Settings Layout Primitives, Globe Icon & Headless UI Layout Audit (`pawsh-components`, `pawsh-ui`, `pawsh-app`)**: Added `SettingsGroup`, `SettingRow`, compact variable-width `SegmentedControl` pill alignment, `IconName::Globe` (42 embedded icons), and `crates/pawsh-app/tests/ui_layout_audit.rs` verifying zero label squishing and valid bounds across all Core/plugin settings tabs, OOBE steps, and confirmation modals in both EN and ZH-CN.
+
+### Changed
+
+- Redesigned the 4-step OOBE setup window with a calmer titlebar, unified top step indicator, and side-by-side theme preview, and migrated Core Preferences (`Terminal`, `Keybindings`, `Workspace`, `Plugins`, `About`) and built-in transport, productivity, and appearance plugins to `SettingsGroup`/`SettingRow` with refined bilingual copy.
+- Hardened `Modal`, `Popover`, `Toast`, `Slider`, `ToggleRow`, `CollapsibleSection`, titlebar update badge, and status bar flex truncation (`min_w(0)`), viewport height clamping, smooth scroll, and right-click/scroll event isolation.
+
 ## [1.0.0] - 2026-12-21
 
 ### Highlights

@@ -8,6 +8,23 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-21
+
+### 亮点
+
+新增基于活动 SSH 会话复用的远程 Docker、Podman 与 Kubernetes 容器发现及交互式 `exec`/`logs` 流式传输；将 GPU 滚屏小地图升级为支持 `RowHighlighter` 联动的主题配色多段彩色渲染；并基于全新的 `SettingsGroup`/`SettingRow` 布局组件全面统一偏好设置、OOBE 首次引导、弹窗及全部内置插件的响应式排版，配套无头 GPUI 布局不变式审计测试套件。
+
+### 新增
+
+- **远程 SSH 容器与 Kubernetes 支持（`pawsh-ssh`、`pawsh-plugin-api`、`pawsh.containers`、`pawsh.ssh`）**：新增多路复用 `SshExecTransport` 与 `RemoteCommandRunner::create_exec_transport`，让 `pawsh.containers` 可直接复用已认证的远程 SSH 会话发现并执行 Docker、Podman 与 `kubectl` 的交互式 `exec` 及实时 `logs`，无需二次认证且内置 POSIX 安全参数转义与远程二进制名规范化。
+- **多段彩色 GPU 滚屏小地图（`pawsh-core`、`pawsh-term`、`pawsh.minimap`）**：新增紧凑 8 字节 `MinimapRun` 水平色段（每行最多 12 段，含粗体/暗淡/背景标记）、`content_generation` 缓存追踪、`RowHighlighter` 联动采样（`sample_minimap_with_highlighter`）以及遵循 `bold_as_bright` 的主题色小地图绘制。
+- **设置分组组件、Globe 图标与无头 UI 布局审计（`pawsh-components`、`pawsh-ui`、`pawsh-app`）**：新增 `SettingsGroup`、`SettingRow`、紧凑型变宽 `SegmentedControl` 胶囊对齐、`IconName::Globe`（共 42 个内嵌图标），以及 `crates/pawsh-app/tests/ui_layout_audit.rs` 自动化校验中英双语下所有核心/插件设置页、OOBE 四步骤与确认弹窗的排版与尺寸边界。
+
+### 改进
+
+- 重塑 4 步 OOBE 首次引导窗口，采用更克制的标题栏、统一顶部步骤指示与并排主题预览，并将核心偏好设置（`终端`、`快捷键`、`工作区`、`插件`、`关于`）与各传输、效率及外观插件统一迁移至 `SettingsGroup`/`SettingRow` 并精炼中英双语文案。
+- 强化 `Modal`、`Popover`、`Toast`、`Slider`、`ToggleRow`、`CollapsibleSection`、标题栏更新徽章与状态栏的弹性截断（`min_w(0)`）、视口高度钳制、平滑滚动及右键/滚轮事件隔离。
+
 ## [1.0.0] - 2026-12-21
 
 ### 亮点
