@@ -174,7 +174,7 @@
 
 ## Workspace 架构
 
-严格的 5 层无环 Cargo Workspace（`v0.3.0`，Rust Edition `2024`）：
+严格的 5 层无环 Cargo Workspace（`v0.4.0`，Rust Edition `2024`）：
 
 | 层级 | Crate | 职责 |
 | :--- | :--- | :--- |
