@@ -4,7 +4,7 @@ use crate::PLUGIN_ID;
 use crate::discovery::DiscoverySnapshot;
 use crate::model::{
     ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainersPluginConfig,
-    KubePodInfo, KubePodPhase,
+    DiscoverySource, KubePodInfo, KubePodPhase, RemoteSessionRef,
 };
 use crate::ui_plugin::{ContainersRuntimeFilter, ContainersUiMsg, ContainersUiState};
 use gpui::{
@@ -30,6 +30,10 @@ use std::rc::Rc;
 pub fn render_containers_sidebar(
     config: &ContainersPluginConfig,
     snapshot: &DiscoverySnapshot,
+    active_source: &DiscoverySource,
+    pinned_source: Option<&DiscoverySource>,
+    available_remote_sessions: &[RemoteSessionRef],
+    kube_selection: &(Option<String>, Option<String>, bool),
     ui_state: &ContainersUiState,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -38,6 +42,7 @@ pub fn render_containers_sidebar(
     let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
+    let remote_ref = active_source.remote_ref();
 
     let query = ui_state.search.text().trim();
     let query_lower = query.to_ascii_lowercase();
@@ -162,7 +167,10 @@ pub fn render_containers_sidebar(
 
     let filter_chips = render_runtime_filter_chips(ui_state.runtime_filter, view, motion, sink);
 
-    let controls_bar = div()
+    let show_source_switcher = config.remote_discovery_enabled
+        && (!available_remote_sessions.is_empty() || active_source.is_remote());
+
+    let mut controls_bar = div()
         .w_full()
         .flex_shrink_0()
         .px(px(8.0))
@@ -172,8 +180,21 @@ pub fn render_containers_sidebar(
         .gap(px(6.0))
         .border_b_1()
         .border_color(glass.divider)
-        .child(search_input)
-        .child(filter_chips);
+        .child(search_input);
+
+    if show_source_switcher {
+        controls_bar = controls_bar.child(render_source_switcher(
+            active_source,
+            pinned_source,
+            available_remote_sessions,
+            config.follow_active_remote,
+            view,
+            motion,
+            sink,
+        ));
+    }
+
+    controls_bar = controls_bar.child(filter_chips);
 
     // Scrollable body
     let mut scroll = div()
@@ -186,6 +207,43 @@ pub fn render_containers_sidebar(
         .flex()
         .flex_col()
         .gap(px(12.0));
+
+    if let Some(remote) = remote_ref {
+        scroll = scroll.child(
+            div()
+                .px(px(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(render_icon(IconName::Server, 12.0, theme.accent).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .truncate()
+                        .child(
+                            view.t_args(
+                                "containers.sidebar.remote_banner",
+                                &[("host", remote.label.as_str())],
+                            ),
+                        ),
+                ),
+        );
+    }
+
+    if let Some(err) = snapshot.remote_error.as_deref() {
+        scroll = scroll.child(
+            div().px(px(8.0)).child(
+                Banner::new("containers-remote-error", err.to_string(), ct)
+                    .tone(Tone::Warning)
+                    .motion(motion),
+            ),
+        );
+    }
 
     if snapshot.refreshing {
         scroll = scroll.child(
@@ -202,11 +260,29 @@ pub fn render_containers_sidebar(
 
     if none_available && !snapshot.refreshing && snapshot.last_refreshed_epoch_secs.is_some() {
         let retry_sink = Rc::clone(sink);
+        let (empty_title, empty_desc) = if let Some(remote) = remote_ref {
+            (
+                view.t("containers.sidebar.remote_empty_title").into_owned(),
+                view.t_args(
+                    "containers.sidebar.remote_empty_desc",
+                    &[("host", remote.label.as_str())],
+                ),
+            )
+        } else {
+            (
+                view.t("containers.sidebar.empty_title").into_owned(),
+                view.t("containers.sidebar.empty_desc").into_owned(),
+            )
+        };
         scroll = scroll.child(
             div().px(px(10.0)).py(px(12.0)).child(
-                EmptyState::new(view.t("containers.sidebar.empty_title").into_owned(), ct)
-                    .description(view.t("containers.sidebar.empty_desc").into_owned())
-                    .icon(IconName::Layers)
+                EmptyState::new(empty_title, ct)
+                    .description(empty_desc)
+                    .icon(if remote_ref.is_some() {
+                        IconName::Server
+                    } else {
+                        IconName::Layers
+                    })
                     .motion(motion)
                     .action(
                         view.t("containers.settings.refresh_now").into_owned(),
@@ -254,6 +330,7 @@ pub fn render_containers_sidebar(
                 snapshot.docker_error.as_deref(),
                 &filtered,
                 config,
+                remote_ref,
                 view,
                 theme,
                 &glass,
@@ -280,6 +357,7 @@ pub fn render_containers_sidebar(
                 snapshot.podman_error.as_deref(),
                 &filtered,
                 config,
+                remote_ref,
                 view,
                 theme,
                 &glass,
@@ -300,6 +378,8 @@ pub fn render_containers_sidebar(
                 snapshot,
                 &filtered_pods,
                 config,
+                remote_ref,
+                kube_selection,
                 view,
                 theme,
                 &glass,
@@ -329,6 +409,103 @@ pub fn render_containers_sidebar(
         .child(header)
         .child(controls_bar)
         .child(scroll.smooth_scroll())
+}
+
+fn render_source_switcher(
+    active_source: &DiscoverySource,
+    pinned_source: Option<&DiscoverySource>,
+    available_remotes: &[RemoteSessionRef],
+    follow_active: bool,
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.0));
+
+    let local_active = !active_source.is_remote();
+    let local_sink = Rc::clone(sink);
+    row = row.child(
+        Chip::new(
+            "containers-source-local",
+            view.t("containers.sidebar.source_local").into_owned(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .active(local_active)
+        .tone(if local_active {
+            Tone::Accent
+        } else {
+            Tone::Neutral
+        })
+        .motion(motion)
+        .on_click(move |window, cx| {
+            local_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    ContainersUiMsg::SelectSource(DiscoverySource::Local),
+                ),
+                window,
+                cx,
+            );
+        }),
+    );
+
+    for (idx, remote) in available_remotes.iter().enumerate() {
+        let is_active = active_source.remote_session_id() == Some(remote.session_id);
+        let target_src = DiscoverySource::Remote(remote.clone());
+        let remote_sink = Rc::clone(sink);
+        row = row.child(
+            Chip::new(("containers-source-remote", idx), remote.label.clone(), ct)
+                .size(ControlSize::Xs)
+                .active(is_active)
+                .tone(if is_active {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                })
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    remote_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            ContainersUiMsg::SelectSource(target_src.clone()),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    if pinned_source.is_some() && follow_active {
+        let auto_sink = Rc::clone(sink);
+        row = row.child(
+            Chip::new(
+                "containers-source-auto",
+                view.t("containers.sidebar.source_auto").into_owned(),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .active(false)
+            .tone(Tone::Neutral)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                auto_sink(
+                    HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::FollowActiveSource),
+                    window,
+                    cx,
+                );
+            }),
+        );
+    }
+
+    row.into_any_element()
 }
 
 fn render_runtime_filter_chips(
@@ -436,6 +613,7 @@ fn render_runtime_section(
     error: Option<&str>,
     containers: &[&ContainerInfo],
     config: &ContainersPluginConfig,
+    remote_ref: Option<&RemoteSessionRef>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
@@ -456,10 +634,17 @@ fn render_runtime_section(
     );
 
     if !available {
-        let msg = view.t_args(
-            "containers.sidebar.not_installed",
-            &[("cli", runtime.default_binary())],
-        );
+        let msg = if remote_ref.is_some() {
+            view.t_args(
+                "containers.sidebar.remote_not_installed",
+                &[("cli", runtime.default_binary())],
+            )
+        } else {
+            view.t_args(
+                "containers.sidebar.not_installed",
+                &[("cli", runtime.default_binary())],
+            )
+        };
         sec = sec.child(
             div()
                 .px(px(12.0))
@@ -527,7 +712,7 @@ fn render_runtime_section(
 
         for container in items {
             sec = sec.child(render_container_row(
-                container, row_idx, config, view, theme, glass, motion, sink,
+                container, row_idx, config, remote_ref, view, theme, glass, motion, sink,
             ));
             row_idx += 1;
         }
@@ -541,6 +726,7 @@ fn render_container_row(
     container: &ContainerInfo,
     row_idx: usize,
     config: &ContainersPluginConfig,
+    remote_ref: Option<&RemoteSessionRef>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
@@ -552,11 +738,11 @@ fn render_container_row(
     let state_label = view.t(container.state.i18n_key()).into_owned();
 
     let exec_target = container
-        .to_target_spec(ContainerSessionMode::Exec, config)
+        .to_target_spec_for_source(ContainerSessionMode::Exec, config, remote_ref)
         .to_session_target();
     let split_target = exec_target.clone();
     let logs_target = container
-        .to_target_spec(ContainerSessionMode::Logs, config)
+        .to_target_spec_for_source(ContainerSessionMode::Logs, config, remote_ref)
         .to_session_target();
 
     let exec_sink = Rc::clone(sink);
@@ -711,6 +897,8 @@ fn render_kubernetes_section(
     snapshot: &DiscoverySnapshot,
     pods: &[&KubePodInfo],
     config: &ContainersPluginConfig,
+    remote_ref: Option<&RemoteSessionRef>,
+    kube_selection: &(Option<String>, Option<String>, bool),
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
@@ -726,7 +914,14 @@ fn render_kubernetes_section(
     );
 
     if !snapshot.kubectl_available {
-        let msg = view.t_args("containers.sidebar.not_installed", &[("cli", "kubectl")]);
+        let msg = if remote_ref.is_some() {
+            view.t_args(
+                "containers.sidebar.remote_not_installed",
+                &[("cli", "kubectl")],
+            )
+        } else {
+            view.t_args("containers.sidebar.not_installed", &[("cli", "kubectl")])
+        };
         sec = sec.child(
             div()
                 .px(px(12.0))
@@ -800,6 +995,7 @@ fn render_kubernetes_section(
     sec = sec.child(ctx_row);
 
     // Namespace filter chips (All NS + discovered namespaces)
+    let (_, selected_ns, all_namespaces) = kube_selection;
     let mut ns_row = div()
         .px(px(8.0))
         .flex()
@@ -815,8 +1011,8 @@ fn render_kubernetes_section(
             ct,
         )
         .size(ControlSize::Xs)
-        .active(config.all_namespaces)
-        .tone(if config.all_namespaces {
+        .active(*all_namespaces)
+        .tone(if *all_namespaces {
             Tone::Accent
         } else {
             Tone::Neutral
@@ -831,8 +1027,7 @@ fn render_kubernetes_section(
         }),
     );
     for (idx, ns) in snapshot.kube_namespaces.iter().enumerate() {
-        let selected = !config.all_namespaces
-            && config.selected_kube_namespace.as_deref() == Some(ns.as_str());
+        let selected = !*all_namespaces && selected_ns.as_deref() == Some(ns.as_str());
         let ns_clone = ns.clone();
         let ns_sink = Rc::clone(sink);
         ns_row = ns_row.child(
@@ -886,7 +1081,7 @@ fn render_kubernetes_section(
 
     for (idx, pod) in pods.iter().enumerate() {
         sec = sec.child(render_pod_card(
-            pod, idx, config, view, theme, glass, motion, sink,
+            pod, idx, config, remote_ref, view, theme, glass, motion, sink,
         ));
     }
 
@@ -898,6 +1093,7 @@ fn render_pod_card(
     pod: &KubePodInfo,
     pod_idx: usize,
     config: &ContainersPluginConfig,
+    remote_ref: Option<&RemoteSessionRef>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
@@ -951,6 +1147,7 @@ fn render_pod_card(
         )
         .child(
             div()
+                .min_w_0()
                 .text_size(px(10.5))
                 .text_color(theme.text_muted)
                 .truncate()
@@ -963,10 +1160,15 @@ fn render_pod_card(
     if pod.containers.len() <= 1 {
         let single_c = pod.containers.first().cloned();
         let exec_target = pod
-            .to_target_spec(single_c.clone(), ContainerSessionMode::Exec, config)
+            .to_target_spec_for_source(
+                single_c.clone(),
+                ContainerSessionMode::Exec,
+                config,
+                remote_ref,
+            )
             .to_session_target();
         let logs_target = pod
-            .to_target_spec(single_c, ContainerSessionMode::Logs, config)
+            .to_target_spec_for_source(single_c, ContainerSessionMode::Logs, config, remote_ref)
             .to_session_target();
         let exec_sink = Rc::clone(sink);
         let logs_sink = Rc::clone(sink);
@@ -1009,10 +1211,20 @@ fn render_pod_card(
         // Multi-container pod: explicit per-container Exec & Logs controls
         for (c_idx, cname) in pod.containers.iter().enumerate() {
             let exec_target = pod
-                .to_target_spec(Some(cname.clone()), ContainerSessionMode::Exec, config)
+                .to_target_spec_for_source(
+                    Some(cname.clone()),
+                    ContainerSessionMode::Exec,
+                    config,
+                    remote_ref,
+                )
                 .to_session_target();
             let logs_target = pod
-                .to_target_spec(Some(cname.clone()), ContainerSessionMode::Logs, config)
+                .to_target_spec_for_source(
+                    Some(cname.clone()),
+                    ContainerSessionMode::Logs,
+                    config,
+                    remote_ref,
+                )
                 .to_session_target();
             let exec_sink = Rc::clone(sink);
             let logs_sink = Rc::clone(sink);

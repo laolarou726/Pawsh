@@ -38,7 +38,22 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("sidebar.empty_title", "No container runtimes detected"),
         (
             "sidebar.empty_desc",
-            "Install Docker, Podman, or kubectl to browse containers and Kubernetes pods directly from Pawsh.",
+            "Install Docker, Podman, or kubectl.",
+        ),
+        ("sidebar.source_local", "Local"),
+        ("sidebar.source_auto", "Auto"),
+        ("sidebar.remote_banner", "Remote: {host}"),
+        (
+            "sidebar.remote_not_installed",
+            "{cli} CLI not found on remote host",
+        ),
+        (
+            "sidebar.remote_empty_title",
+            "No container runtimes on remote host",
+        ),
+        (
+            "sidebar.remote_empty_desc",
+            "Docker, Podman, and kubectl were not found on {host}. Install one on the remote host or switch back to Local.",
         ),
         // States
         ("state.running", "Running"),
@@ -69,43 +84,22 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.badge_error", "Offline"),
         ("settings.refresh_now", "Refresh Now"),
         ("settings.default_shell_title", "Default Shell"),
-        (
-            "settings.default_shell_desc",
-            "Primary interactive shell attempted inside containers (automatically falls back if absent).",
-        ),
-        ("settings.fallback_shell_title", "Fallback Shell"),
-        (
-            "settings.fallback_shell_desc",
-            "POSIX fallback shell used when the primary shell is not installed in minimal images.",
-        ),
         ("settings.log_tail_title", "Initial Log Tail Lines"),
-        (
-            "settings.log_tail_desc",
-            "Number of historical log lines fetched when opening a streaming logs session.",
-        ),
         ("settings.log_timestamps_title", "Show Log Timestamps"),
-        (
-            "settings.log_timestamps_desc",
-            "Include RFC3339 timestamps (--timestamps) in container and pod log streams.",
-        ),
         ("settings.auto_refresh_title", "Auto-Refresh Interval"),
-        (
-            "settings.auto_refresh_desc",
-            "Background polling interval while the Containers sidebar is visible.",
-        ),
         ("settings.auto_refresh_off", "Manual"),
         ("settings.show_stopped_title", "Show Stopped Containers"),
-        (
-            "settings.show_stopped_desc",
-            "Display exited and created Docker/Podman containers in the sidebar.",
-        ),
         (
             "settings.all_namespaces_title",
             "Query All Kubernetes Namespaces",
         ),
         (
-            "settings.all_namespaces_desc",
-            "List pods across every namespace (--all-namespaces) for the active context.",
+            "settings.remote_discovery_title",
+            "Remote SSH Container Discovery",
+        ),
+        (
+            "settings.follow_remote_title",
+            "Follow Active Remote Session",
         ),
     ],
 );
@@ -146,7 +140,22 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("sidebar.empty_title", "未检测到容器运行时"),
         (
             "sidebar.empty_desc",
-            "安装 Docker、Podman 或 kubectl 后即可在 Pawsh 中直接浏览容器与 Kubernetes Pod。",
+            "请先安装 Docker、Podman 或 kubectl。",
+        ),
+        ("sidebar.source_local", "本地"),
+        ("sidebar.source_auto", "自动"),
+        ("sidebar.remote_banner", "远程：{host}"),
+        (
+            "sidebar.remote_not_installed",
+            "未在远程主机上检测到 {cli}",
+        ),
+        (
+            "sidebar.remote_empty_title",
+            "远程主机上未检测到容器运行时",
+        ),
+        (
+            "sidebar.remote_empty_desc",
+            "未在 {host} 上检测到 Docker、Podman 或 kubectl。请在远程主机安装或切换回本地。",
         ),
         // States
         ("state.running", "运行中"),
@@ -177,43 +186,22 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.badge_error", "未连接"),
         ("settings.refresh_now", "立即刷新"),
         ("settings.default_shell_title", "默认 Shell"),
-        (
-            "settings.default_shell_desc",
-            "进入容器时优先尝试的交互式 Shell（缺失时自动回退）。",
-        ),
-        ("settings.fallback_shell_title", "回退 Shell"),
-        (
-            "settings.fallback_shell_desc",
-            "在精简镜像中未安装首选 Shell 时使用的 POSIX 回退 Shell。",
-        ),
         ("settings.log_tail_title", "初始日志行数"),
-        (
-            "settings.log_tail_desc",
-            "打开实时日志流时默认拉取的历史日志行数。",
-        ),
         ("settings.log_timestamps_title", "显示日志时间戳"),
-        (
-            "settings.log_timestamps_desc",
-            "在容器与 Pod 日志流中包含 RFC3339 时间戳 (--timestamps)。",
-        ),
         ("settings.auto_refresh_title", "自动刷新间隔"),
-        (
-            "settings.auto_refresh_desc",
-            "容器侧边栏打开时的后台轮询刷新间隔。",
-        ),
         ("settings.auto_refresh_off", "仅手动"),
         ("settings.show_stopped_title", "显示已停止容器"),
-        (
-            "settings.show_stopped_desc",
-            "在侧边栏中同时列出已退出和已创建的 Docker/Podman 容器。",
-        ),
         (
             "settings.all_namespaces_title",
             "查询所有 Kubernetes 命名空间",
         ),
         (
-            "settings.all_namespaces_desc",
-            "跨所有命名空间列出当前集群上下文下的 Pod (--all-namespaces)。",
+            "settings.remote_discovery_title",
+            "远程 SSH 会话容器发现",
+        ),
+        (
+            "settings.follow_remote_title",
+            "跟随当前活动远程会话",
         ),
     ],
 );

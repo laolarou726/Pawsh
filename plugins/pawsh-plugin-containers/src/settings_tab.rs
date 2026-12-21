@@ -2,15 +2,15 @@
 
 use crate::PLUGIN_ID;
 use crate::discovery::DiscoverySnapshot;
-use crate::model::ContainersPluginConfig;
+use crate::model::{ContainersPluginConfig, DiscoverySource};
 use crate::ui_plugin::ContainersUiMsg;
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, ControlSize, Divider, SectionHeader, SegmentedControl,
-    SegmentedItem, StatusDot, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, Card, ControlSize, SectionHeader, SegmentedControl,
+    SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -19,6 +19,7 @@ use std::rc::Rc;
 pub fn render_containers_settings_tab(
     config: &ContainersPluginConfig,
     snapshot: &DiscoverySnapshot,
+    active_source: &DiscoverySource,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -26,6 +27,13 @@ pub fn render_containers_settings_tab(
     let ct = &theme.components;
     let motion = view.effective_motion();
     let refresh_sink = Rc::clone(sink);
+    let scope_badge = match active_source {
+        DiscoverySource::Local => view.t("containers.sidebar.source_local").into_owned(),
+        DiscoverySource::Remote(r) => view.t_args(
+            "containers.sidebar.remote_banner",
+            &[("host", r.label.as_str())],
+        ),
+    };
 
     let runtime_rows = [
         (
@@ -67,6 +75,8 @@ pub fn render_containers_settings_tab(
                 .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_row()
                         .items_center()
@@ -74,24 +84,34 @@ pub fn render_containers_settings_tab(
                         .child(StatusDot::from_tone(tone, ct).size(6.5))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text)
+                                        .truncate()
                                         .child(label),
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(11.0))
                                         .text_color(theme.text_muted)
+                                        .truncate()
                                         .child(binary.to_string()),
                                 ),
                         ),
                 )
-                .child(Badge::new(view.t(badge_key).into_owned(), ct).tone(tone)),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(Badge::new(view.t(badge_key).into_owned(), ct).tone(tone)),
+                ),
         );
     }
 
@@ -214,16 +234,21 @@ pub fn render_containers_settings_tab(
     let ts_sink = Rc::clone(sink);
     let stopped_sink = Rc::clone(sink);
     let all_ns_sink = Rc::clone(sink);
+    let remote_disc_sink = Rc::clone(sink);
+    let follow_remote_sink = Rc::clone(sink);
 
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(SectionHeader::new(
-            view.t("containers.settings.sec_runtimes").into_owned(),
-            ct,
-        ))
+        .child(
+            SectionHeader::new(
+                view.t("containers.settings.sec_runtimes").into_owned(),
+                ct,
+            )
+            .trailing(scope_badge),
+        )
         .child(
             Card::new(ct)
                 .padding(12.0)
@@ -235,175 +260,150 @@ pub fn render_containers_settings_tab(
             ct,
         ))
         .child(
-            Card::new(ct).padding(12.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(
-                                        view.t("containers.settings.default_shell_title")
-                                            .into_owned(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(
-                                        view.t("containers.settings.default_shell_desc")
-                                            .into_owned(),
-                                    ),
-                            )
-                            .child(shell_seg),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    SettingRow::new(
+                        "containers-settings-shell-row",
+                        view.t("containers.settings.default_shell_title")
+                            .into_owned(),
+                        ct,
                     )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(
-                                        view.t("containers.settings.log_tail_title").into_owned(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(
-                                        view.t("containers.settings.log_tail_desc").into_owned(),
-                                    ),
-                            )
-                            .child(tail_seg),
+                    .stacked(true)
+                    .control(shell_seg)
+                    .motion(motion),
+                )
+                .child(
+                    SettingRow::new(
+                        "containers-settings-tail-row",
+                        view.t("containers.settings.log_tail_title").into_owned(),
+                        ct,
                     )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        ToggleRow::new(
-                            "containers-settings-timestamps",
-                            view.t("containers.settings.log_timestamps_title")
-                                .into_owned(),
-                            config.log_timestamps,
-                            ct,
-                        )
-                        .subtitle(
-                            view.t("containers.settings.log_timestamps_desc")
-                                .into_owned(),
-                        )
-                        .motion(motion)
-                        .on_toggle(move |window, cx| {
-                            ts_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    ContainersUiMsg::ToggleLogTimestamps,
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
-                    ),
-            ),
+                    .stacked(true)
+                    .control(tail_seg)
+                    .motion(motion),
+                )
+                .child(
+                    ToggleRow::new(
+                        "containers-settings-timestamps",
+                        view.t("containers.settings.log_timestamps_title")
+                            .into_owned(),
+                        config.log_timestamps,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        ts_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                ContainersUiMsg::ToggleLogTimestamps,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
         )
         .child(SectionHeader::new(
             view.t("containers.settings.sec_discovery").into_owned(),
             ct,
         ))
         .child(
-            Card::new(ct).padding(12.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(
-                                        view.t("containers.settings.auto_refresh_title")
-                                            .into_owned(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(
-                                        view.t("containers.settings.auto_refresh_desc")
-                                            .into_owned(),
-                                    ),
-                            )
-                            .child(refresh_seg),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    SettingRow::new(
+                        "containers-settings-interval-row",
+                        view.t("containers.settings.auto_refresh_title")
+                            .into_owned(),
+                        ct,
                     )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        ToggleRow::new(
-                            "containers-settings-stopped",
-                            view.t("containers.settings.show_stopped_title")
-                                .into_owned(),
-                            config.show_stopped_containers,
-                            ct,
-                        )
-                        .subtitle(view.t("containers.settings.show_stopped_desc").into_owned())
-                        .motion(motion)
-                        .on_toggle(move |window, cx| {
-                            stopped_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    ContainersUiMsg::ToggleShowStopped,
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
+                    .stacked(true)
+                    .control(refresh_seg)
+                    .motion(motion),
+                )
+                .child(
+                    ToggleRow::new(
+                        "containers-settings-stopped",
+                        view.t("containers.settings.show_stopped_title")
+                            .into_owned(),
+                        config.show_stopped_containers,
+                        ct,
                     )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        ToggleRow::new(
-                            "containers-settings-all-ns",
-                            view.t("containers.settings.all_namespaces_title")
-                                .into_owned(),
-                            config.all_namespaces,
-                            ct,
-                        )
-                        .subtitle(
-                            view.t("containers.settings.all_namespaces_desc")
-                                .into_owned(),
-                        )
-                        .motion(motion)
-                        .on_toggle(move |window, cx| {
-                            all_ns_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    ContainersUiMsg::ToggleAllNamespaces,
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
-                    ),
-            ),
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        stopped_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                ContainersUiMsg::ToggleShowStopped,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "containers-settings-all-ns",
+                        view.t("containers.settings.all_namespaces_title")
+                            .into_owned(),
+                        config.all_namespaces,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        all_ns_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                ContainersUiMsg::ToggleAllNamespaces,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "containers-settings-remote-discovery",
+                        view.t("containers.settings.remote_discovery_title")
+                            .into_owned(),
+                        config.remote_discovery_enabled,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        remote_disc_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                ContainersUiMsg::ToggleRemoteDiscovery,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "containers-settings-follow-remote",
+                        view.t("containers.settings.follow_remote_title")
+                            .into_owned(),
+                        config.follow_active_remote,
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(!config.remote_discovery_enabled)
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        follow_remote_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                ContainersUiMsg::ToggleFollowActiveRemote,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
         )
         .into_any_element()
 }

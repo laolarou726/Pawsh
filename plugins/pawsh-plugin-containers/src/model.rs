@@ -2,10 +2,68 @@
 //! `pawsh.containers` (Docker, Podman, and Kubernetes).
 
 use crate::{SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
-use pawsh_core::{SessionTarget, TransportError};
+use pawsh_core::{SessionId, SessionTarget, TransportError};
 use pawsh_ui::IconName;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+
+/// Lightweight descriptor referencing a live remote SSH session hosting containers or `kubectl`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RemoteSessionRef {
+    pub session_id: SessionId,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+}
+
+/// Active container discovery host scope (`Local` machine or a connected remote SSH session).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiscoverySource {
+    #[default]
+    Local,
+    Remote(RemoteSessionRef),
+}
+
+impl DiscoverySource {
+    #[inline]
+    pub const fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote(_))
+    }
+
+    #[inline]
+    pub const fn remote_session_id(&self) -> Option<SessionId> {
+        match self {
+            Self::Local => None,
+            Self::Remote(r) => Some(r.session_id),
+        }
+    }
+
+    #[inline]
+    pub fn remote_label(&self) -> Option<&str> {
+        match self {
+            Self::Local => None,
+            Self::Remote(r) => Some(r.label.as_str()),
+        }
+    }
+
+    #[inline]
+    pub const fn remote_ref(&self) -> Option<&RemoteSessionRef> {
+        match self {
+            Self::Local => None,
+            Self::Remote(r) => Some(r),
+        }
+    }
+}
+
+/// Ephemeral per-remote-session Kubernetes context/namespace selection (kept isolated from
+/// persisted local `ContainersPluginConfig`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteKubeSelection {
+    pub selected_context: Option<String>,
+    pub selected_namespace: Option<String>,
+    pub all_namespaces: bool,
+}
 
 /// Supported local/OCI container runtimes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -131,11 +189,22 @@ impl ContainerInfo {
         }
     }
 
-    /// Builds a [`ContainerTargetSpec`] targeting this container in `mode`.
+    /// Builds a [`ContainerTargetSpec`] targeting this container in `mode` on the local machine.
     pub fn to_target_spec(
         &self,
         mode: ContainerSessionMode,
         config: &ContainersPluginConfig,
+    ) -> ContainerTargetSpec {
+        self.to_target_spec_for_source(mode, config, None)
+    }
+
+    /// Builds a [`ContainerTargetSpec`] targeting this container in `mode`, optionally bound to a
+    /// live remote SSH session `remote`.
+    pub fn to_target_spec_for_source(
+        &self,
+        mode: ContainerSessionMode,
+        config: &ContainersPluginConfig,
+        remote: Option<&RemoteSessionRef>,
     ) -> ContainerTargetSpec {
         let target_id = if self.id.trim().is_empty() {
             self.name.clone()
@@ -153,6 +222,8 @@ impl ContainerInfo {
             tail_lines: config.default_log_tail,
             follow: true,
             timestamps: config.log_timestamps,
+            remote_session_id: remote.map(|r| r.session_id),
+            remote_label: remote.map(|r| r.label.clone()),
         }
     }
 }
@@ -240,12 +311,25 @@ pub struct KubePodInfo {
 }
 
 impl KubePodInfo {
-    /// Builds a [`ContainerTargetSpec`] targeting `container` (or the pod's default container).
+    /// Builds a [`ContainerTargetSpec`] targeting `container` (or the pod's default container) on
+    /// the local machine.
     pub fn to_target_spec(
         &self,
         container: Option<String>,
         mode: ContainerSessionMode,
         config: &ContainersPluginConfig,
+    ) -> ContainerTargetSpec {
+        self.to_target_spec_for_source(container, mode, config, None)
+    }
+
+    /// Builds a [`ContainerTargetSpec`] targeting `container` (or the pod's default container),
+    /// optionally bound to a live remote SSH session `remote`.
+    pub fn to_target_spec_for_source(
+        &self,
+        container: Option<String>,
+        mode: ContainerSessionMode,
+        config: &ContainersPluginConfig,
+        remote: Option<&RemoteSessionRef>,
     ) -> ContainerTargetSpec {
         let resolved_container = container.or_else(|| {
             if self.containers.len() == 1 {
@@ -269,6 +353,8 @@ impl KubePodInfo {
             tail_lines: config.default_log_tail,
             follow: true,
             timestamps: config.log_timestamps,
+            remote_session_id: remote.map(|r| r.session_id),
+            remote_label: remote.map(|r| r.label.clone()),
         }
     }
 }
@@ -320,6 +406,10 @@ pub enum ContainerTargetSpec {
         follow: bool,
         #[serde(default)]
         timestamps: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_session_id: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_label: Option<String>,
     },
     Kubernetes {
         #[serde(default)]
@@ -340,6 +430,10 @@ pub enum ContainerTargetSpec {
         follow: bool,
         #[serde(default)]
         timestamps: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_session_id: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_label: Option<String>,
     },
 }
 
@@ -368,9 +462,33 @@ impl ContainerTargetSpec {
         }
     }
 
+    #[inline]
+    pub const fn remote_session_id(&self) -> Option<SessionId> {
+        match self {
+            Self::Container {
+                remote_session_id, ..
+            }
+            | Self::Kubernetes {
+                remote_session_id, ..
+            } => *remote_session_id,
+        }
+    }
+
+    #[inline]
+    pub fn remote_label(&self) -> Option<&str> {
+        match self {
+            Self::Container { remote_label, .. } | Self::Kubernetes { remote_label, .. } => {
+                remote_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            }
+        }
+    }
+
     /// Formats a concise tab/title label for this container session.
     pub fn display_label(&self) -> String {
-        match self {
+        let base = match self {
             Self::Container {
                 container_id,
                 container_name,
@@ -393,20 +511,25 @@ impl ContainerTargetSpec {
                 mode,
                 ..
             } => {
-                let base = match container.as_deref().filter(|c| !c.trim().is_empty()) {
+                let name = match container.as_deref().filter(|c| !c.trim().is_empty()) {
                     Some(c) => format!("{pod}/{c}"),
                     None => pod.clone(),
                 };
                 match mode {
-                    ContainerSessionMode::Exec => base,
-                    ContainerSessionMode::Logs => format!("{base} (logs)"),
+                    ContainerSessionMode::Exec => name,
+                    ContainerSessionMode::Logs => format!("{name} (logs)"),
                 }
             }
+        };
+        match self.remote_label() {
+            Some(host) => format!("{base} @ {host}"),
+            None => base,
         }
     }
 
-    /// Formats a secondary subtitle showing runtime / namespace / context.
+    /// Formats a secondary subtitle showing runtime / host / namespace / context.
     pub fn display_subtitle(&self) -> String {
+        let host = self.remote_label();
         match self {
             Self::Container {
                 runtime,
@@ -415,17 +538,26 @@ impl ContainerTargetSpec {
                 ..
             } => {
                 let short: String = container_id.chars().take(12).collect();
-                format!("{} {} · {short}", runtime.display_name(), mode.as_str())
+                match host {
+                    Some(h) => format!("{} {} · {h} · {short}", runtime.display_name(), mode.as_str()),
+                    None => format!("{} {} · {short}", runtime.display_name(), mode.as_str()),
+                }
             }
             Self::Kubernetes {
                 context,
                 namespace,
                 mode,
                 ..
-            } => match context.as_deref().filter(|c| !c.trim().is_empty()) {
-                Some(ctx) => format!("k8s {} · {ctx}/{namespace}", mode.as_str()),
-                None => format!("k8s {} · {namespace}", mode.as_str()),
-            },
+            } => {
+                let loc = match context.as_deref().filter(|c| !c.trim().is_empty()) {
+                    Some(ctx) => format!("{ctx}/{namespace}"),
+                    None => namespace.clone(),
+                };
+                match host {
+                    Some(h) => format!("k8s {} · {h} · {loc}", mode.as_str()),
+                    None => format!("k8s {} · {loc}", mode.as_str()),
+                }
+            }
         }
     }
 
@@ -581,6 +713,8 @@ pub fn parse_container_uri(raw: &str) -> Result<ContainerTargetSpec, String> {
                 tail_lines,
                 follow,
                 timestamps,
+                remote_session_id: None,
+                remote_label: None,
             })
         }
         SCHEME_K8S | "kubernetes" | "kube" => {
@@ -612,6 +746,8 @@ pub fn parse_container_uri(raw: &str) -> Result<ContainerTargetSpec, String> {
                 tail_lines,
                 follow,
                 timestamps,
+                remote_session_id: None,
+                remote_label: None,
             })
         }
         _ => Err(format!("unsupported container URI scheme '{scheme}'")),
@@ -665,6 +801,12 @@ pub struct ContainersPluginConfig {
     pub selected_kube_context: Option<String>,
     pub selected_kube_namespace: Option<String>,
     pub all_namespaces: bool,
+    /// Enable container & Kubernetes discovery over connected remote SSH sessions.
+    #[serde(default = "default_true")]
+    pub remote_discovery_enabled: bool,
+    /// Automatically follow the currently focused remote SSH session when not manually pinned.
+    #[serde(default = "default_true")]
+    pub follow_active_remote: bool,
 }
 
 impl Default for ContainersPluginConfig {
@@ -684,6 +826,8 @@ impl Default for ContainersPluginConfig {
             selected_kube_context: None,
             selected_kube_namespace: None,
             all_namespaces: false,
+            remote_discovery_enabled: true,
+            follow_active_remote: true,
         }
     }
 }
@@ -813,5 +957,61 @@ mod tests {
         assert!(parse_container_uri("docker://web/invalid").is_err());
         assert!(parse_container_uri("k8s://prod/pod?mode=bogus").is_err());
         assert!(parse_container_uri("ssh://host").is_err());
+    }
+
+    #[test]
+    fn remote_target_roundtrips_and_formats_labels_and_legacy_config_defaults() {
+        let cfg = ContainersPluginConfig::default();
+        let remote_sid = SessionId::new();
+        let remote = RemoteSessionRef {
+            session_id: remote_sid,
+            label: "prod-1".to_string(),
+            subtitle: Some("ops@10.0.0.5".to_string()),
+        };
+
+        let info = ContainerInfo {
+            runtime: ContainerRuntime::Docker,
+            id: "a1b2c3d4e5f67890".to_string(),
+            short_id: "a1b2c3d4e5f6".to_string(),
+            name: "web-app".to_string(),
+            image: "nginx:alpine".to_string(),
+            status: "Up 1h".to_string(),
+            state: ContainerState::Running,
+            ports: Vec::new(),
+            compose_project: None,
+        };
+        let exec_spec = info.to_target_spec_for_source(ContainerSessionMode::Exec, &cfg, Some(&remote));
+        assert_eq!(exec_spec.remote_session_id(), Some(remote_sid));
+        assert_eq!(exec_spec.remote_label(), Some("prod-1"));
+        assert_eq!(exec_spec.display_label(), "web-app @ prod-1");
+        assert_eq!(exec_spec.display_subtitle(), "Docker exec · prod-1 · a1b2c3d4e5f6");
+
+        let logs_spec = info.to_target_spec_for_source(ContainerSessionMode::Logs, &cfg, Some(&remote));
+        assert_eq!(logs_spec.display_label(), "web-app (logs) @ prod-1");
+
+        let st = exec_spec.to_session_target();
+        assert_eq!(ContainerTargetSpec::from_session_target(&st).unwrap(), exec_spec);
+
+        let pod = KubePodInfo {
+            context: "prod-eks".to_string(),
+            namespace: "payments".to_string(),
+            pod: "api-0".to_string(),
+            containers: vec!["app".to_string()],
+            container_statuses: Vec::new(),
+            phase: KubePodPhase::Running,
+            ready: "1/1".to_string(),
+            node: None,
+        };
+        let pod_spec =
+            pod.to_target_spec_for_source(None, ContainerSessionMode::Exec, &cfg, Some(&remote));
+        assert_eq!(pod_spec.remote_session_id(), Some(remote_sid));
+        assert_eq!(pod_spec.display_label(), "api-0/app @ prod-1");
+        assert_eq!(pod_spec.display_subtitle(), "k8s exec · prod-1 · prod-eks/payments");
+
+        // Legacy TOML missing the new fields defaults both to `true`.
+        let legacy_val: toml::Value = toml::from_str("sidebar_open = true\n").unwrap();
+        let legacy_cfg = ContainersPluginConfig::from_toml(Some(&legacy_val));
+        assert!(legacy_cfg.remote_discovery_enabled);
+        assert!(legacy_cfg.follow_active_remote);
     }
 }

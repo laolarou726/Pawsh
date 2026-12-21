@@ -1,7 +1,7 @@
 //! Cross-platform `portable-pty`-backed [`SessionTransport`] & [`TransportProvider`] for
 //! Docker, Podman, and Kubernetes interactive `exec` and streaming `logs` sessions.
 
-use crate::argv::{ContainerCommandSpec, build_container_command};
+use crate::argv::{ContainerCommandSpec, build_container_command, build_remote_shell_command};
 use crate::discovery::detect_binary_on_path;
 use crate::model::ContainerTargetSpec;
 use crate::plugin::ContainersSharedState;
@@ -405,7 +405,31 @@ impl TransportProvider for ContainerTransportProvider {
                 spec.scheme()
             )));
         }
-        let config = self.shared.read().config.clone();
+        let (config, remote_runner) = {
+            let st = self.shared.read();
+            (st.config.clone(), st.remote_runner.clone())
+        };
+        if let Some(host_session_id) = spec.remote_session_id() {
+            let runner = remote_runner.ok_or_else(|| {
+                TransportError::ConnectionFailed(
+                    "remote SSH command runner is not active; enable the SSH plugin to attach to remote containers"
+                        .to_string(),
+                )
+            })?;
+            if !runner.supports_session(host_session_id) {
+                return Err(TransportError::ConnectionFailed(
+                    "parent remote SSH session is no longer connected".to_string(),
+                ));
+            }
+            let remote_cmd = build_remote_shell_command(&spec, &config)?;
+            return runner.create_exec_transport(
+                session_id,
+                host_session_id,
+                target.clone(),
+                remote_cmd,
+                true,
+            );
+        }
         let command = build_container_command(&spec, &config)?;
         Ok(Box::new(ContainerPtyTransport::new(
             session_id,
@@ -443,6 +467,8 @@ mod tests {
             tail_lines: 200,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         }
         .to_session_target();
 
@@ -472,5 +498,133 @@ mod tests {
                 .to_string()
                 .contains("pawsh-missing-docker-cli-9999")
         );
+    }
+
+    struct StubRemoteTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+    }
+
+    #[async_trait]
+    impl SessionTransport for StubRemoteTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+
+        async fn start(
+            &mut self,
+            _initial_size: TerminalSize,
+        ) -> Result<TransportStreams, TransportError> {
+            Err(TransportError::Unsupported("stub".to_string()))
+        }
+
+        async fn write(&self, _data: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        async fn resize(&self, _size: TerminalSize) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        async fn close(&self) -> Result<(), TransportError> {
+            Ok(())
+        }
+    }
+
+    struct RecordingRunner {
+        supported: SessionId,
+        last_command: Arc<Mutex<Option<(SessionId, String, bool)>>>,
+    }
+
+    impl pawsh_plugin_api::RemoteCommandRunner for RecordingRunner {
+        fn supports_session(&self, session_id: SessionId) -> bool {
+            session_id == self.supported
+        }
+
+        fn exec<'a>(
+            &'a self,
+            _session_id: SessionId,
+            _command: &'a str,
+            _timeout: std::time::Duration,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>,
+        > {
+            Box::pin(async { Ok(String::new()) })
+        }
+
+        fn create_exec_transport(
+            &self,
+            new_session_id: SessionId,
+            host_session_id: SessionId,
+            target: SessionTarget,
+            command: String,
+            allocate_pty: bool,
+        ) -> Result<Box<dyn SessionTransport>, TransportError> {
+            *self.last_command.lock() = Some((host_session_id, command, allocate_pty));
+            Ok(Box::new(StubRemoteTransport {
+                session_id: new_session_id,
+                target,
+            }))
+        }
+    }
+
+    #[test]
+    fn provider_delegates_remote_targets_to_remote_command_runner() {
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        let host_sid = SessionId::new();
+        let remote_target = ContainerTargetSpec::Container {
+            runtime: ContainerRuntime::Docker,
+            container_id: "web-42".to_string(),
+            container_name: "web-42".to_string(),
+            mode: ContainerSessionMode::Exec,
+            shell: Some("/bin/sh".to_string()),
+            fallback_shell: None,
+            user: None,
+            tail_lines: 200,
+            follow: true,
+            timestamps: false,
+            remote_session_id: Some(host_sid),
+            remote_label: Some("prod-1".to_string()),
+        }
+        .to_session_target();
+
+        let docker_provider = ContainerTransportProvider::new(SCHEME_DOCKER, Arc::clone(&shared));
+
+        // 1. Missing runner fails cleanly.
+        assert!(matches!(
+            docker_provider.create_transport(SessionId::new(), &remote_target),
+            Err(TransportError::ConnectionFailed(_))
+        ));
+
+        // 2. Active runner with wrong/disconnected session fails cleanly.
+        let recorded = Arc::new(Mutex::new(None));
+        let other_sid = SessionId::new();
+        shared.write().remote_runner = Some(Arc::new(RecordingRunner {
+            supported: other_sid,
+            last_command: Arc::clone(&recorded),
+        }));
+        assert!(matches!(
+            docker_provider.create_transport(SessionId::new(), &remote_target),
+            Err(TransportError::ConnectionFailed(_))
+        ));
+
+        // 3. Connected parent session delegates with PTY enabled and validated POSIX command.
+        shared.write().remote_runner = Some(Arc::new(RecordingRunner {
+            supported: host_sid,
+            last_command: Arc::clone(&recorded),
+        }));
+        let new_sid = SessionId::new();
+        let tr = docker_provider
+            .create_transport(new_sid, &remote_target)
+            .expect("remote transport created");
+        assert_eq!(tr.session_id(), new_sid);
+        let (seen_host, seen_cmd, seen_pty) = recorded.lock().take().expect("command recorded");
+        assert_eq!(seen_host, host_sid);
+        assert!(seen_pty);
+        assert!(seen_cmd.contains("docker exec -it web-42 /bin/sh"));
     }
 }

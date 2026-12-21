@@ -17,20 +17,25 @@ pub mod transport;
 pub mod ui_plugin;
 
 pub use argv::{
-    ContainerCommandSpec, build_container_command, validate_identifier, validate_shell_path,
-    validate_user_spec,
+    ContainerCommandSpec, build_container_command, build_remote_shell_command, remote_binary_name,
+    shell_quote_posix, validate_identifier, validate_shell_path, validate_user_spec,
 };
 pub use discovery::{
-    DiscoverySnapshot, detect_binary_on_path, discover_all, parse_containers_json,
-    parse_kubectl_config_json, parse_kubectl_contexts, parse_kubectl_pods_json,
+    DiscoverySnapshot, ParsedRemoteOciProbe, build_remote_kube_contexts_command,
+    build_remote_kube_pods_command, build_remote_oci_probe_command, detect_binary_on_path,
+    discover_all, discover_remote_all, parse_containers_json, parse_kubectl_config_json,
+    parse_kubectl_contexts, parse_kubectl_pods_json, parse_remote_kube_contexts_probe,
+    parse_remote_kube_pods_probe, parse_remote_oci_probe,
 };
 pub use model::{
     ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainerTargetSpec,
-    ContainersPluginConfig, DEFAULT_LOG_TAIL_LINES, KubeContainerStatus, KubeContext, KubePodInfo,
-    KubePodPhase, parse_container_uri,
+    ContainersPluginConfig, DEFAULT_LOG_TAIL_LINES, DiscoverySource, KubeContainerStatus,
+    KubeContext, KubePodInfo, KubePodPhase, RemoteKubeSelection, RemoteSessionRef,
+    parse_container_uri,
 };
 pub use plugin::{
-    ContainersPlugin, ContainersSharedState, containers_capabilities, spawn_background_discovery,
+    ContainersPlugin, ContainersSharedState, RemoteSessionCandidate, containers_capabilities,
+    resolve_remote_runner, spawn_background_discovery, spawn_background_discovery_for_source,
 };
 pub use quick_connect::ContainersQuickConnectProvider;
 pub use transport::{ContainerPtyTransport, ContainerTransportProvider};

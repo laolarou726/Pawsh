@@ -1,19 +1,24 @@
 //! Zero-UI domain plugin (`ContainersPlugin`) and thread-safe shared state
 //! (`ContainersSharedState`) for `pawsh.containers`.
 
-use crate::discovery::{DiscoverySnapshot, discover_all};
-use crate::model::ContainersPluginConfig;
+use crate::discovery::{DiscoverySnapshot, discover_all, discover_remote_all};
+use crate::model::{
+    ContainerTargetSpec, ContainersPluginConfig, DiscoverySource, RemoteKubeSelection,
+    RemoteSessionRef,
+};
 use crate::quick_connect::ContainersQuickConnectProvider;
 use crate::transport::ContainerTransportProvider;
 use crate::{CMD_REFRESH, CMD_TOGGLE_SIDEBAR, PLUGIN_ID, SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
 use parking_lot::RwLock;
-use pawsh_core::PluginId;
+use pawsh_core::{ConnectionState, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, RemoteCommandRunner,
+    ServiceRegistry, WorkspaceHub,
 };
 use pawsh_ui::IconName;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 /// Capability bits declared by both [`ContainersPlugin`] and [`crate::ContainersUiPlugin`].
@@ -30,12 +35,49 @@ pub const fn containers_capabilities() -> PluginCapabilities {
         .union(PluginCapabilities::SERVICES)
 }
 
+/// Lightweight summary of a live workspace session supplied by the UI view when synchronizing
+/// available remote hosts and auto-follow selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteSessionCandidate {
+    pub session_id: SessionId,
+    pub is_local: bool,
+    pub connected: bool,
+    pub label: String,
+    pub subtitle: Option<String>,
+}
+
+/// Resolves the active [`RemoteCommandRunner`] from [`ServiceRegistry`] (e.g. `pawsh.ssh`) with
+/// zero compile-time coupling to `pawsh-ssh`.
+#[inline]
+pub fn resolve_remote_runner(services: &ServiceRegistry) -> Option<Arc<dyn RemoteCommandRunner>> {
+    services
+        .get::<Arc<dyn RemoteCommandRunner>>()
+        .map(|outer| Arc::clone(&*outer))
+}
+
 /// Thread-safe state shared between [`ContainersPlugin`] (domain, transport & quick-connect)
 /// and [`crate::ContainersUiPlugin`] (GPUI foreground thread).
 pub struct ContainersSharedState {
     pub active: bool,
     pub config: ContainersPluginConfig,
+    /// Local host discovery snapshot.
     pub snapshot: DiscoverySnapshot,
+    /// Per-remote-session discovery snapshots keyed by parent SSH `SessionId`.
+    pub remote_snapshots: HashMap<SessionId, DiscoverySnapshot>,
+    /// Per-remote-session ephemeral Kubernetes context/namespace filters.
+    pub remote_kube_selections: HashMap<SessionId, RemoteKubeSelection>,
+    /// Currently displayed discovery source (`Local` or a connected remote session).
+    pub active_source: DiscoverySource,
+    /// Optional manually pinned discovery source (`None` = auto-follow active session).
+    pub pinned_source: Option<DiscoverySource>,
+    /// Live connected remote sessions currently supporting container discovery.
+    pub available_remote_sessions: Vec<RemoteSessionRef>,
+    /// Optional cross-plugin remote exec runner (published by `pawsh.ssh`).
+    pub remote_runner: Option<Arc<dyn RemoteCommandRunner>>,
+    /// Optional Core workspace hub used to discover remote sessions across all windows.
+    pub workspace_hub: Option<Arc<dyn WorkspaceHub>>,
+    /// Event-driven wakeup notifier triggering GPUI refreshes on revision bumps.
+    pub ui_notify: Arc<tokio::sync::Notify>,
     pub revision: u64,
     pub runtime_handle: Option<tokio::runtime::Handle>,
     pub fallback_runtime: OnceLock<tokio::runtime::Runtime>,
@@ -46,6 +88,8 @@ impl std::fmt::Debug for ContainersSharedState {
         f.debug_struct("ContainersSharedState")
             .field("active", &self.active)
             .field("revision", &self.revision)
+            .field("active_source", &self.active_source)
+            .field("remote_sessions", &self.available_remote_sessions.len())
             .field("docker_containers", &self.snapshot.docker_containers.len())
             .field("podman_containers", &self.snapshot.podman_containers.len())
             .field("kube_pods", &self.snapshot.kube_pods.len())
@@ -59,6 +103,14 @@ impl Default for ContainersSharedState {
             active: false,
             config: ContainersPluginConfig::default(),
             snapshot: DiscoverySnapshot::default(),
+            remote_snapshots: HashMap::new(),
+            remote_kube_selections: HashMap::new(),
+            active_source: DiscoverySource::Local,
+            pinned_source: None,
+            available_remote_sessions: Vec::new(),
+            remote_runner: None,
+            workspace_hub: None,
+            ui_notify: Arc::new(tokio::sync::Notify::new()),
             revision: 0,
             runtime_handle: None,
             fallback_runtime: OnceLock::new(),
@@ -69,6 +121,41 @@ impl Default for ContainersSharedState {
 impl ContainersSharedState {
     pub fn set_runtime_handle(&mut self, handle: tokio::runtime::Handle) {
         self.runtime_handle = Some(handle);
+    }
+
+    /// Syncs Core `AsyncRuntimeService`, `WorkspaceHub`, and peer `RemoteCommandRunner` from
+    /// [`ServiceRegistry`]. Performs fast pointer-equality checks to avoid unnecessary churn.
+    pub fn sync_services(&mut self, services: &ServiceRegistry) -> bool {
+        let mut changed = false;
+        if self.runtime_handle.is_none()
+            && let Some(rt) = services.get::<AsyncRuntimeService>()
+        {
+            self.runtime_handle = Some(rt.handle().clone());
+            changed = true;
+        }
+        let next_runner = resolve_remote_runner(services);
+        let runner_changed = match (&self.remote_runner, &next_runner) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            _ => true,
+        };
+        if runner_changed {
+            self.remote_runner = next_runner;
+            changed = true;
+        }
+        let next_hub = services
+            .get::<Arc<dyn WorkspaceHub>>()
+            .map(|outer| Arc::clone(&*outer));
+        let hub_changed = match (&self.workspace_hub, &next_hub) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            _ => true,
+        };
+        if hub_changed {
+            self.workspace_hub = next_hub;
+            changed = true;
+        }
+        changed
     }
 
     /// Returns a Tokio handle for non-blocking background CLI discovery.
@@ -91,51 +178,334 @@ impl ContainersSharedState {
     }
 
     pub fn apply_config(&mut self, config: ContainersPluginConfig) {
+        let remote_disabled = !config.remote_discovery_enabled;
         self.config = config;
+        if remote_disabled {
+            if self.active_source.is_remote() {
+                self.active_source = DiscoverySource::Local;
+            }
+            if self
+                .pinned_source
+                .as_ref()
+                .is_some_and(DiscoverySource::is_remote)
+            {
+                self.pinned_source = None;
+            }
+        }
         self.bump_revision();
     }
 
     pub fn clear_ephemeral(&mut self) {
         self.snapshot = DiscoverySnapshot::default();
+        self.remote_snapshots.clear();
+        self.remote_kube_selections.clear();
+        self.available_remote_sessions.clear();
+        self.pinned_source = None;
+        self.active_source = DiscoverySource::Local;
         self.bump_revision();
+    }
+
+    /// Returns a snapshot clone for the currently active discovery source.
+    pub fn active_snapshot(&self) -> DiscoverySnapshot {
+        match &self.active_source {
+            DiscoverySource::Local => self.snapshot.clone(),
+            DiscoverySource::Remote(r) => self
+                .remote_snapshots
+                .get(&r.session_id)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Returns `true` when the active source currently has a background discovery probe running.
+    pub fn is_active_source_refreshing(&self) -> bool {
+        match &self.active_source {
+            DiscoverySource::Local => self.snapshot.refreshing,
+            DiscoverySource::Remote(r) => self
+                .remote_snapshots
+                .get(&r.session_id)
+                .is_some_and(|s| s.refreshing),
+        }
+    }
+
+    /// Returns `(selected_context, selected_namespace, all_namespaces)` for the active source.
+    pub fn active_kube_selection(&self) -> (Option<String>, Option<String>, bool) {
+        match &self.active_source {
+            DiscoverySource::Local => (
+                self.config.selected_kube_context.clone(),
+                self.config.selected_kube_namespace.clone(),
+                self.config.all_namespaces,
+            ),
+            DiscoverySource::Remote(r) => self.remote_kube_selections.get(&r.session_id).map_or(
+                (None, None, false),
+                |sel| {
+                    (
+                        sel.selected_context.clone(),
+                        sel.selected_namespace.clone(),
+                        sel.all_namespaces,
+                    )
+                },
+            ),
+        }
+    }
+
+    /// Removes all cached remote state associated with a closed session.
+    pub fn remove_session(&mut self, session_id: SessionId) -> bool {
+        let mut changed = false;
+        if self.remote_snapshots.remove(&session_id).is_some() {
+            changed = true;
+        }
+        if self.remote_kube_selections.remove(&session_id).is_some() {
+            changed = true;
+        }
+        let before = self.available_remote_sessions.len();
+        self.available_remote_sessions
+            .retain(|r| r.session_id != session_id);
+        if self.available_remote_sessions.len() != before {
+            changed = true;
+        }
+        if self
+            .pinned_source
+            .as_ref()
+            .and_then(DiscoverySource::remote_session_id)
+            == Some(session_id)
+        {
+            self.pinned_source = None;
+            changed = true;
+        }
+        if self.active_source.remote_session_id() == Some(session_id) {
+            self.active_source = DiscoverySource::Local;
+            changed = true;
+        }
+        if changed {
+            self.bump_revision();
+        }
+        changed
+    }
+
+    /// Synchronizes live remote session candidates and active-source auto-follow state.
+    ///
+    /// Returns `true` when `active_source` needs an initial background discovery pass.
+    pub fn sync_from_workspace_sessions(
+        &mut self,
+        active: Option<(SessionId, &SessionTarget, bool, &str)>,
+        candidates: &[RemoteSessionCandidate],
+    ) -> bool {
+        let mut seen: HashSet<SessionId> = HashSet::new();
+        let mut next_remotes: Vec<RemoteSessionRef> = Vec::new();
+
+        if self.config.remote_discovery_enabled
+            && let Some(ref runner) = self.remote_runner
+        {
+            for cand in candidates {
+                if !cand.is_local
+                    && cand.connected
+                    && runner.supports_session(cand.session_id)
+                    && seen.insert(cand.session_id)
+                {
+                    next_remotes.push(RemoteSessionRef {
+                        session_id: cand.session_id,
+                        label: cand.label.clone(),
+                        subtitle: cand.subtitle.clone(),
+                    });
+                }
+            }
+            if let Some(ref hub) = self.workspace_hub {
+                for info in hub.list_targets() {
+                    let is_local = info.transport_id == pawsh_core::LOCAL_TRANSPORT_ID;
+                    if !is_local
+                        && info.connected
+                        && runner.supports_session(info.session_id)
+                        && seen.insert(info.session_id)
+                    {
+                        next_remotes.push(RemoteSessionRef {
+                            session_id: info.session_id,
+                            label: info.label,
+                            subtitle: Some(info.tab_title),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut changed = false;
+        if self.available_remote_sessions != next_remotes {
+            self.available_remote_sessions = next_remotes;
+            changed = true;
+        }
+
+        // Unpin if the pinned remote session disconnected or remote discovery was disabled.
+        if let Some(DiscoverySource::Remote(ref pinned)) = self.pinned_source
+            && !self
+                .available_remote_sessions
+                .iter()
+                .any(|r| r.session_id == pinned.session_id)
+        {
+            self.pinned_source = None;
+            changed = true;
+        }
+
+        let next_source = if let Some(ref pinned) = self.pinned_source {
+            pinned.clone()
+        } else if self.config.remote_discovery_enabled && self.config.follow_active_remote {
+            let mut matched: Option<RemoteSessionRef> = None;
+            if let Some((active_sid, active_target, active_connected, _label)) = active {
+                if active_connected {
+                    matched = self
+                        .available_remote_sessions
+                        .iter()
+                        .find(|r| r.session_id == active_sid)
+                        .cloned();
+                }
+                // Keep showing the remote host when focusing a remote container tab spawned from it.
+                if matched.is_none()
+                    && let Ok(spec) = ContainerTargetSpec::from_session_target(active_target)
+                    && let Some(host_sid) = spec.remote_session_id()
+                {
+                    matched = self
+                        .available_remote_sessions
+                        .iter()
+                        .find(|r| r.session_id == host_sid)
+                        .cloned();
+                }
+            }
+            match matched {
+                Some(r) => DiscoverySource::Remote(r),
+                None => DiscoverySource::Local,
+            }
+        } else if let DiscoverySource::Remote(ref cur) = self.active_source {
+            // Stay on the currently shown remote host if still alive when auto-follow is off.
+            if self
+                .available_remote_sessions
+                .iter()
+                .any(|r| r.session_id == cur.session_id)
+            {
+                self.active_source.clone()
+            } else {
+                DiscoverySource::Local
+            }
+        } else {
+            DiscoverySource::Local
+        };
+
+        let source_changed = self.active_source != next_source;
+        if source_changed {
+            self.active_source = next_source;
+            changed = true;
+        }
+
+        if changed {
+            self.bump_revision();
+        }
+
+        let needs_initial_refresh = match &self.active_source {
+            DiscoverySource::Local => {
+                self.snapshot.last_refreshed_epoch_secs.is_none() && !self.snapshot.refreshing
+            }
+            DiscoverySource::Remote(r) => self
+                .remote_snapshots
+                .get(&r.session_id)
+                .is_none_or(|s| s.last_refreshed_epoch_secs.is_none() && !s.refreshing),
+        };
+        source_changed && needs_initial_refresh
     }
 
     #[inline]
     pub fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.ui_notify.notify_one();
     }
 }
 
-/// Spawns a non-blocking discovery task updating `shared` without stalling any caller.
+/// Spawns a non-blocking discovery task for the currently active source updating `shared`.
 pub fn spawn_background_discovery(
     shared: Arc<RwLock<ContainersSharedState>>,
     on_complete: Option<Box<dyn FnOnce() + Send>>,
 ) {
-    let (handle, config) = {
-        let mut st = shared.write();
-        if !st.active || st.snapshot.refreshing {
-            return;
-        }
-        st.snapshot.refreshing = true;
-        st.bump_revision();
-        (st.tokio_handle(), st.config.clone())
-    };
+    let source = shared.read().active_source.clone();
+    spawn_background_discovery_for_source(shared, source, on_complete);
+}
 
-    handle.spawn(async move {
-        let discovered = discover_all(&config).await;
-        {
-            let mut st = shared.write();
-            if st.active {
-                st.snapshot = discovered;
+/// Spawns a non-blocking discovery task targeting an explicit [`DiscoverySource`].
+pub fn spawn_background_discovery_for_source(
+    shared: Arc<RwLock<ContainersSharedState>>,
+    source: DiscoverySource,
+    on_complete: Option<Box<dyn FnOnce() + Send>>,
+) {
+    match source {
+        DiscoverySource::Local => {
+            let (handle, config) = {
+                let mut st = shared.write();
+                if !st.active || st.snapshot.refreshing {
+                    return;
+                }
+                st.snapshot.refreshing = true;
                 st.bump_revision();
-            } else {
-                st.snapshot.refreshing = false;
-            }
+                (st.tokio_handle(), st.config.clone())
+            };
+
+            handle.spawn(async move {
+                let discovered = discover_all(&config).await;
+                {
+                    let mut st = shared.write();
+                    if st.active {
+                        st.snapshot = discovered;
+                        st.bump_revision();
+                    } else {
+                        st.snapshot.refreshing = false;
+                    }
+                }
+                if let Some(cb) = on_complete {
+                    cb();
+                }
+            });
         }
-        if let Some(cb) = on_complete {
-            cb();
+        DiscoverySource::Remote(remote) => {
+            let sid = remote.session_id;
+            let (handle, config, runner, kube_sel) = {
+                let mut st = shared.write();
+                if !st.active || !st.config.remote_discovery_enabled {
+                    return;
+                }
+                let Some(runner) = st.remote_runner.clone() else {
+                    return;
+                };
+                if st.remote_snapshots.get(&sid).is_some_and(|s| s.refreshing) {
+                    return;
+                }
+                st.remote_snapshots.entry(sid).or_default().refreshing = true;
+                st.bump_revision();
+                let kube_sel = st
+                    .remote_kube_selections
+                    .get(&sid)
+                    .cloned()
+                    .unwrap_or_default();
+                (st.tokio_handle(), st.config.clone(), runner, kube_sel)
+            };
+
+            handle.spawn(async move {
+                let discovered = discover_remote_all(sid, runner.as_ref(), &config, &kube_sel).await;
+                {
+                    let mut st = shared.write();
+                    let still_valid = st.active
+                        && st
+                            .remote_runner
+                            .as_ref()
+                            .is_some_and(|r| r.supports_session(sid));
+                    if still_valid {
+                        st.remote_snapshots.insert(sid, discovered);
+                        st.bump_revision();
+                    } else {
+                        st.remote_snapshots.remove(&sid);
+                        st.bump_revision();
+                    }
+                }
+                if let Some(cb) = on_complete {
+                    cb();
+                }
+            });
         }
-    });
+    }
 }
 
 /// Zero-UI domain plugin implementing [`PawshPlugin`] for `"pawsh.containers"`.
@@ -172,11 +542,11 @@ impl PawshPlugin for ContainersPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Containers & Kubernetes",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Docker, Podman, and Kubernetes container browser, interactive exec shell, and streaming logs transport",
+            description: "Local and remote SSH Docker, Podman, and Kubernetes container browser, interactive exec shell, and streaming logs transport",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: containers_capabilities(),
-            optional_dependencies: &[],
+            optional_dependencies: &["pawsh.ssh"],
             enabled_by_default: true,
         }
     }
@@ -188,16 +558,9 @@ impl PawshPlugin for ContainersPlugin {
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         let cfg = ContainersPluginConfig::from_toml(ctx.raw_config());
-        let async_handle = ctx
-            .services()
-            .get::<AsyncRuntimeService>()
-            .map(|svc| svc.handle().clone());
-
         {
             let mut st = self.shared.write();
-            if let Some(handle) = async_handle {
-                st.set_runtime_handle(handle);
-            }
+            st.sync_services(ctx.services());
             st.apply_config(cfg);
             st.active = true;
         }
@@ -236,7 +599,14 @@ impl PawshPlugin for ContainersPlugin {
                 .with_icon(IconName::RefreshCw.asset_path()),
         )?;
 
-        ctx.subscribe_hooks(HookFlags::ON_LOCALE_CHANGED)?;
+        ctx.subscribe_hooks(
+            HookFlags::ON_LOCALE_CHANGED
+                | HookFlags::ON_SESSION_OPENED
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_STATE_CHANGED
+                | HookFlags::ON_ACTIVE_TAB_CHANGED
+                | HookFlags::ON_ACTIVE_PANE_CHANGED,
+        )?;
 
         if !self.skip_auto_discovery_on_activate {
             spawn_background_discovery(Arc::clone(&self.shared), None);
@@ -258,11 +628,34 @@ impl PawshPlugin for ContainersPlugin {
     }
 
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
-        if matches!(event, HostEvent::LocaleChanged(_)) {
-            self.shared.write().bump_revision();
-            return vec![HostAction::NotifyPluginUi];
+        match event {
+            HostEvent::LocaleChanged(_) => {
+                self.shared.write().bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            HostEvent::SessionClosed { session_id } => {
+                if self.shared.write().remove_session(*session_id) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::SessionStateChanged { session_id, state } => {
+                match state {
+                    ConnectionState::Disconnected { .. } | ConnectionState::Failed { .. } => {
+                        if self.shared.write().remove_session(*session_id) {
+                            return vec![HostAction::NotifyPluginUi];
+                        }
+                    }
+                    ConnectionState::Connected if self.shared.read().config.sidebar_open => {
+                        return vec![HostAction::NotifyPluginUi];
+                    }
+                    _ => {}
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
         }
-        Vec::new()
     }
 }
 
@@ -313,5 +706,152 @@ mod tests {
                 .get(&CommandId::from(CMD_TOGGLE_SIDEBAR))
                 .is_none()
         );
+    }
+
+    struct MockPluginRunner {
+        supported: HashSet<SessionId>,
+    }
+
+    impl RemoteCommandRunner for MockPluginRunner {
+        fn supports_session(&self, session_id: SessionId) -> bool {
+            self.supported.contains(&session_id)
+        }
+
+        fn exec<'a>(
+            &'a self,
+            _session_id: SessionId,
+            command: &'a str,
+            _timeout: std::time::Duration,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<String, pawsh_core::TransportError>> + Send + 'a>,
+        > {
+            let out = if command.contains("===PAWSH_CTR_DOCKER_OK===") {
+                "===PAWSH_CTR_DOCKER_OK===\n{\"ID\":\"deadbeef\",\"Names\":\"remote-app\",\"Image\":\"alpine\",\"Status\":\"Up 1m\",\"State\":\"running\",\"Ports\":\"\",\"Labels\":\"\"}\n===PAWSH_CTR_PODMAN_MISSING===\n"
+            } else {
+                "===PAWSH_CTR_K8S_MISSING===\n"
+            }
+            .to_string();
+            Box::pin(async move { Ok(out) })
+        }
+    }
+
+    #[test]
+    fn sync_from_workspace_sessions_auto_follows_pins_stays_on_container_tab_and_cleans_up() {
+        let remote_a = SessionId::new();
+        let remote_b = SessionId::new();
+        let container_tab_sid = SessionId::new();
+
+        let mut st = ContainersSharedState {
+            active: true,
+            remote_runner: Some(Arc::new(MockPluginRunner {
+                supported: HashSet::from([remote_a, remote_b]),
+            })),
+            ..Default::default()
+        };
+        st.snapshot.last_refreshed_epoch_secs = Some(1);
+
+        let ssh_target = SessionTarget::custom("ssh", "prod-a", &serde_json::json!({})).unwrap();
+        let candidates = vec![
+            RemoteSessionCandidate {
+                session_id: remote_a,
+                is_local: false,
+                connected: true,
+                label: "prod-a".to_string(),
+                subtitle: Some("ops@10.0.0.1".to_string()),
+            },
+            RemoteSessionCandidate {
+                session_id: remote_b,
+                is_local: false,
+                connected: true,
+                label: "prod-b".to_string(),
+                subtitle: None,
+            },
+        ];
+
+        // 1. Focusing remote_a auto-switches and requests initial discovery.
+        assert!(st.sync_from_workspace_sessions(
+            Some((remote_a, &ssh_target, true, "prod-a")),
+            &candidates,
+        ));
+        assert_eq!(st.active_source.remote_session_id(), Some(remote_a));
+        assert_eq!(st.available_remote_sessions.len(), 2);
+
+        // 2. Focusing a remote container tab spawned from remote_a keeps active_source on remote_a.
+        let ctr_target = ContainerTargetSpec::Container {
+            runtime: crate::model::ContainerRuntime::Docker,
+            container_id: "c1".to_string(),
+            container_name: "api".to_string(),
+            mode: crate::model::ContainerSessionMode::Exec,
+            shell: None,
+            fallback_shell: None,
+            user: None,
+            tail_lines: 200,
+            follow: true,
+            timestamps: false,
+            remote_session_id: Some(remote_a),
+            remote_label: Some("prod-a".to_string()),
+        }
+        .to_session_target();
+        assert!(!st.sync_from_workspace_sessions(
+            Some((container_tab_sid, &ctr_target, true, "api @ prod-a")),
+            &candidates,
+        ));
+        assert_eq!(st.active_source.remote_session_id(), Some(remote_a));
+
+        // 3. Pinning to remote_b overrides auto-follow even when remote_a is active.
+        let pinned_b = DiscoverySource::Remote(RemoteSessionRef {
+            session_id: remote_b,
+            label: "prod-b".to_string(),
+            subtitle: None,
+        });
+        st.pinned_source = Some(pinned_b);
+        assert!(st.sync_from_workspace_sessions(
+            Some((remote_a, &ssh_target, true, "prod-a")),
+            &candidates,
+        ));
+        assert_eq!(st.active_source.remote_session_id(), Some(remote_b));
+
+        // 4. Closing remote_b unpins and falls back to Local.
+        assert!(st.remove_session(remote_b));
+        assert!(st.pinned_source.is_none());
+        assert_eq!(st.active_source, DiscoverySource::Local);
+    }
+
+    #[tokio::test]
+    async fn spawn_background_discovery_for_remote_populates_remote_snapshot() {
+        let remote_sid = SessionId::new();
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        {
+            let mut st = shared.write();
+            st.active = true;
+            st.runtime_handle = Some(tokio::runtime::Handle::current());
+            st.remote_runner = Some(Arc::new(MockPluginRunner {
+                supported: HashSet::from([remote_sid]),
+            }));
+        }
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        spawn_background_discovery_for_source(
+            Arc::clone(&shared),
+            DiscoverySource::Remote(RemoteSessionRef {
+                session_id: remote_sid,
+                label: "prod-a".to_string(),
+                subtitle: None,
+            }),
+            Some(Box::new(move || {
+                let _ = tx.send(());
+            })),
+        );
+        rx.await.expect("discovery completed");
+
+        let st = shared.read();
+        let snap = st
+            .remote_snapshots
+            .get(&remote_sid)
+            .expect("remote snapshot populated");
+        assert!(snap.docker_available);
+        assert_eq!(snap.docker_containers.len(), 1);
+        assert_eq!(snap.docker_containers[0].name, "remote-app");
+        assert!(!snap.refreshing);
     }
 }

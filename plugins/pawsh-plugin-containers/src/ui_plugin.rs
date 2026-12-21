@@ -1,17 +1,21 @@
 //! GPUI 0.3 [`UiPlugin`] implementation for `"pawsh.containers"`.
 
-use crate::plugin::{ContainersSharedState, containers_capabilities, spawn_background_discovery};
+use crate::model::DiscoverySource;
+use crate::plugin::{
+    ContainersSharedState, RemoteSessionCandidate, containers_capabilities,
+    spawn_background_discovery, spawn_background_discovery_for_source,
+};
 use crate::settings_tab::render_containers_settings_tab;
 use crate::sidebar::render_containers_sidebar;
 use crate::{CMD_REFRESH, CMD_TOGGLE_SIDEBAR, PLUGIN_ID, TAB_CONTAINERS};
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
-    Styled, Task, Window, div,
+    AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, MouseButton,
+    ParentElement, Styled, Task, Window, div,
 };
 use parking_lot::RwLock;
-use pawsh_core::PluginId;
+use pawsh_core::{ConnectionState, PluginId};
 use pawsh_plugin_api::{
-    CommandId, HostAction, PluginCapabilities, SettingsTabDescriptor, TitlebarSlot,
+    CommandId, HostAction, HostEvent, PluginCapabilities, SettingsTabDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
@@ -41,6 +45,8 @@ pub enum ContainersRuntimeFilter {
 pub enum ContainersUiMsg {
     ToggleSidebar,
     RefreshNow,
+    SelectSource(DiscoverySource),
+    FollowActiveSource,
     SetRuntimeFilter(ContainersRuntimeFilter),
     FocusSearch(bool),
     SetSearchSelection {
@@ -56,6 +62,8 @@ pub enum ContainersUiMsg {
     ToggleLogTimestamps,
     SetAutoRefreshSecs(u64),
     ToggleShowStopped,
+    ToggleRemoteDiscovery,
+    ToggleFollowActiveRemote,
 }
 
 /// Foreground GPUI state for the Containers sidebar.
@@ -72,6 +80,7 @@ pub struct ContainersUiPlugin {
     ui_state: ContainersUiState,
     sidebar_presence: PresenceController,
     poll_task: Option<Task<()>>,
+    ui_refresh_task: Option<Task<()>>,
     pending_refresh: bool,
 }
 
@@ -84,6 +93,7 @@ impl ContainersUiPlugin {
             sidebar_presence: PresenceController::new(initially_open, &MotionPolicy::instant())
                 .with_spring(SpringPreset::Smooth),
             poll_task: None,
+            ui_refresh_task: None,
             pending_refresh: false,
         }
     }
@@ -121,6 +131,25 @@ impl ContainersUiPlugin {
                 self.pending_refresh = true;
                 vec![HostAction::NotifyPluginUi]
             }
+            ContainersUiMsg::SelectSource(source) => {
+                {
+                    let mut st = self.shared.write();
+                    st.pinned_source = Some(source.clone());
+                    st.active_source = source;
+                    st.bump_revision();
+                }
+                self.pending_refresh = true;
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::FollowActiveSource => {
+                {
+                    let mut st = self.shared.write();
+                    st.pinned_source = None;
+                    st.bump_revision();
+                }
+                self.pending_refresh = true;
+                vec![HostAction::NotifyPluginUi]
+            }
             ContainersUiMsg::SetRuntimeFilter(filter) => {
                 self.ui_state.runtime_filter = filter;
                 vec![HostAction::NotifyPluginUi]
@@ -139,33 +168,71 @@ impl ContainersUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             ContainersUiMsg::SelectKubeContext(ctx_name) => {
-                {
+                let is_remote = {
                     let mut st = self.shared.write();
-                    st.config.selected_kube_context = Some(ctx_name);
-                    st.config.selected_kube_namespace = None;
-                    st.bump_revision();
-                }
+                    if let Some(remote_sid) = st.active_source.remote_session_id() {
+                        let sel = st.remote_kube_selections.entry(remote_sid).or_default();
+                        sel.selected_context = Some(ctx_name);
+                        sel.selected_namespace = None;
+                        st.bump_revision();
+                        true
+                    } else {
+                        st.config.selected_kube_context = Some(ctx_name);
+                        st.config.selected_kube_namespace = None;
+                        st.bump_revision();
+                        false
+                    }
+                };
                 self.pending_refresh = true;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                if is_remote {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                }
             }
             ContainersUiMsg::SelectKubeNamespace(ns) => {
-                {
+                let is_remote = {
                     let mut st = self.shared.write();
-                    st.config.all_namespaces = false;
-                    st.config.selected_kube_namespace = ns;
-                    st.bump_revision();
-                }
+                    if let Some(remote_sid) = st.active_source.remote_session_id() {
+                        let sel = st.remote_kube_selections.entry(remote_sid).or_default();
+                        sel.all_namespaces = false;
+                        sel.selected_namespace = ns;
+                        st.bump_revision();
+                        true
+                    } else {
+                        st.config.all_namespaces = false;
+                        st.config.selected_kube_namespace = ns;
+                        st.bump_revision();
+                        false
+                    }
+                };
                 self.pending_refresh = true;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                if is_remote {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                }
             }
             ContainersUiMsg::ToggleAllNamespaces => {
-                {
+                let is_remote = {
                     let mut st = self.shared.write();
-                    st.config.all_namespaces = !st.config.all_namespaces;
-                    st.bump_revision();
-                }
+                    if let Some(remote_sid) = st.active_source.remote_session_id() {
+                        let sel = st.remote_kube_selections.entry(remote_sid).or_default();
+                        sel.all_namespaces = !sel.all_namespaces;
+                        st.bump_revision();
+                        true
+                    } else {
+                        st.config.all_namespaces = !st.config.all_namespaces;
+                        st.bump_revision();
+                        false
+                    }
+                };
                 self.pending_refresh = true;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                if is_remote {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                }
             }
             ContainersUiMsg::SetDefaultShell(shell) => {
                 {
@@ -210,7 +277,89 @@ impl ContainersUiPlugin {
                 }
                 vec![self.save_config_action(), HostAction::NotifyPluginUi]
             }
+            ContainersUiMsg::ToggleRemoteDiscovery => {
+                {
+                    let mut st = self.shared.write();
+                    st.config.remote_discovery_enabled = !st.config.remote_discovery_enabled;
+                    if !st.config.remote_discovery_enabled {
+                        st.active_source = DiscoverySource::Local;
+                        if st
+                            .pinned_source
+                            .as_ref()
+                            .is_some_and(DiscoverySource::is_remote)
+                        {
+                            st.pinned_source = None;
+                        }
+                    }
+                    st.bump_revision();
+                }
+                self.pending_refresh = true;
+                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::ToggleFollowActiveRemote => {
+                {
+                    let mut st = self.shared.write();
+                    st.config.follow_active_remote = !st.config.follow_active_remote;
+                    if st.config.follow_active_remote {
+                        st.pinned_source = None;
+                    }
+                    st.bump_revision();
+                }
+                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+            }
         }
+    }
+
+    fn sync_view_state(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        let mut st = self.shared.write();
+        st.sync_services(view.services);
+        let active = view.active_session.map(|sess| {
+            (
+                sess.id,
+                &sess.target,
+                matches!(sess.connection_state, ConnectionState::Connected),
+                sess.title.as_str(),
+            )
+        });
+        let candidates: Vec<RemoteSessionCandidate> = view
+            .all_sessions
+            .iter()
+            .map(|sess| RemoteSessionCandidate {
+                session_id: sess.session_id,
+                is_local: sess.transport_id == pawsh_core::LOCAL_TRANSPORT_ID,
+                connected: matches!(sess.connection_state, ConnectionState::Connected),
+                label: sess.title.clone(),
+                subtitle: (!sess.subtitle.trim().is_empty()).then(|| sess.subtitle.clone()),
+            })
+            .collect();
+        st.sync_from_workspace_sessions(active, &candidates)
+    }
+
+    fn ensure_ui_refresh_task(&mut self, window: &mut Window, cx: &mut App) {
+        if self.ui_refresh_task.is_some() {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        let notify = Arc::clone(&shared.read().ui_notify);
+        self.ui_refresh_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+            let mut last_rev = shared.read().revision;
+            loop {
+                notify.notified().await;
+                let (active, cur_rev) = {
+                    let st = shared.read();
+                    (st.active, st.revision)
+                };
+                if !active {
+                    break;
+                }
+                if cur_rev != last_rev {
+                    last_rev = cur_rev;
+                    if cx.update(|window, _cx| window.refresh()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }));
     }
 
     fn flush_pending_refresh(&mut self, window: &Window, cx: &mut App) {
@@ -260,7 +409,7 @@ impl ContainersUiPlugin {
                     st.active
                         && st.config.sidebar_open
                         && st.config.auto_refresh_secs > 0
-                        && !st.snapshot.refreshing
+                        && !st.is_active_source_refreshing()
                 };
                 if !should_poll {
                     continue;
@@ -307,6 +456,7 @@ impl UiPlugin for ContainersUiPlugin {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<HostAction> {
+        self.ensure_ui_refresh_task(window, cx);
         self.ensure_poll_task(window, cx);
         self.pending_refresh = true;
         self.flush_pending_refresh(window, cx);
@@ -315,7 +465,45 @@ impl UiPlugin for ContainersUiPlugin {
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.poll_task = None;
+        self.ui_refresh_task = None;
         self.ui_state.search_focused = false;
+        Vec::new()
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        match event {
+            HostEvent::SessionClosed { session_id } => {
+                if self.shared.write().remove_session(*session_id) {
+                    return vec![HostAction::NotifyPluginUi];
+                }
+            }
+            HostEvent::SessionStateChanged {
+                session_id,
+                state: ConnectionState::Connected,
+            } => {
+                let target_source = {
+                    let st = self.shared.read();
+                    if st.config.sidebar_open
+                        && st.config.remote_discovery_enabled
+                        && st.active_source.remote_session_id() == Some(*session_id)
+                    {
+                        Some(st.active_source.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(source) = target_source {
+                    spawn_background_discovery_for_source(Arc::clone(&self.shared), source, None);
+                }
+                self.ensure_ui_refresh_task(window, cx);
+            }
+            _ => {}
+        }
         Vec::new()
     }
 
@@ -329,6 +517,7 @@ impl UiPlugin for ContainersUiPlugin {
             return Vec::new();
         };
         let actions = self.process_message(*msg);
+        self.ensure_ui_refresh_task(window, cx);
         self.ensure_poll_task(window, cx);
         self.flush_pending_refresh(window, cx);
         actions
@@ -337,15 +526,17 @@ impl UiPlugin for ContainersUiPlugin {
     fn handle_command(
         &mut self,
         command_id: &CommandId,
-        _view: &WorkspaceRenderView<'_>,
+        view: &WorkspaceRenderView<'_>,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<HostAction> {
+        let _ = self.sync_view_state(view);
         let actions = match command_id.as_str() {
             CMD_TOGGLE_SIDEBAR => self.process_message(ContainersUiMsg::ToggleSidebar),
             CMD_REFRESH => self.process_message(ContainersUiMsg::RefreshNow),
             _ => Vec::new(),
         };
+        self.ensure_ui_refresh_task(window, cx);
         self.ensure_poll_task(window, cx);
         self.flush_pending_refresh(window, cx);
         actions
@@ -423,6 +614,7 @@ impl UiPlugin for ContainersUiPlugin {
         if slot != TitlebarSlot::Left {
             return Vec::new();
         }
+        let _ = self.sync_view_state(view);
         let ct = &view.theme.components;
         let motion = view.effective_motion();
         let open = self.shared.read().config.sidebar_open;
@@ -478,9 +670,21 @@ impl UiPlugin for ContainersUiPlugin {
             return None;
         }
 
-        let (config, snapshot) = {
+        let needs_refresh = self.sync_view_state(view);
+        if needs_refresh {
+            spawn_background_discovery(Arc::clone(&self.shared), None);
+        }
+
+        let (config, snapshot, active_source, pinned_source, available_remotes, kube_selection) = {
             let st = self.shared.read();
-            (st.config.clone(), st.snapshot.clone())
+            (
+                st.config.clone(),
+                st.active_snapshot(),
+                st.active_source.clone(),
+                st.pinned_source.clone(),
+                st.available_remote_sessions.clone(),
+                st.active_kube_selection(),
+            )
         };
         let vw = f32::from(view.viewport_size.width);
         let max_w = if vw.is_finite() && vw > 0.0 {
@@ -489,7 +693,17 @@ impl UiPlugin for ContainersUiPlugin {
             420.0
         };
         let target_width = config.sidebar_width.clamp(220.0_f32.min(max_w), max_w);
-        let panel = render_containers_sidebar(&config, &snapshot, &self.ui_state, view, sink);
+        let panel = render_containers_sidebar(
+            &config,
+            &snapshot,
+            &active_source,
+            pinned_source.as_ref(),
+            &available_remotes,
+            &kube_selection,
+            &self.ui_state,
+            view,
+            sink,
+        );
 
         let is_animating = self.sidebar_presence.is_animating();
         let progress = self.sidebar_presence.clamped_value();
@@ -534,12 +748,21 @@ impl UiPlugin for ContainersUiPlugin {
         if tab_id != TAB_CONTAINERS {
             return None;
         }
-        let (config, snapshot) = {
+        let _ = self.sync_view_state(view);
+        let (config, snapshot, active_source) = {
             let st = self.shared.read();
-            (st.config.clone(), st.snapshot.clone())
+            (
+                st.config.clone(),
+                st.active_snapshot(),
+                st.active_source.clone(),
+            )
         };
         Some(render_containers_settings_tab(
-            &config, &snapshot, view, sink,
+            &config,
+            &snapshot,
+            &active_source,
+            view,
+            sink,
         ))
     }
 }
@@ -594,5 +817,58 @@ mod tests {
         let tabs = ui.settings_tabs();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_CONTAINERS);
+    }
+
+    #[test]
+    fn ui_plugin_isolates_remote_kube_selection_and_source_toggles() {
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        let mut ui = ContainersUiPlugin::new(Arc::clone(&shared));
+        let remote_sid = pawsh_core::SessionId::new();
+        let remote_src = DiscoverySource::Remote(crate::model::RemoteSessionRef {
+            session_id: remote_sid,
+            label: "staging".to_string(),
+            subtitle: None,
+        });
+
+        ui.process_message(ContainersUiMsg::SelectSource(remote_src.clone()));
+        assert_eq!(shared.read().active_source, remote_src);
+        assert_eq!(shared.read().pinned_source.as_ref(), Some(&remote_src));
+
+        // Remote kube changes stay ephemeral and do NOT overwrite persisted local config.
+        let ctx_actions = ui.process_message(ContainersUiMsg::SelectKubeContext("stg-ctx".to_string()));
+        assert!(
+            !ctx_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        let ns_actions =
+            ui.process_message(ContainersUiMsg::SelectKubeNamespace(Some("apps".to_string())));
+        assert!(
+            !ns_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        let all_actions = ui.process_message(ContainersUiMsg::ToggleAllNamespaces);
+        assert!(
+            !all_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(shared.read().config.selected_kube_context.is_none());
+        assert_eq!(
+            shared.read().active_kube_selection(),
+            (Some("stg-ctx".to_string()), Some("apps".to_string()), true)
+        );
+
+        ui.process_message(ContainersUiMsg::ToggleRemoteDiscovery);
+        assert!(!shared.read().config.remote_discovery_enabled);
+        assert_eq!(shared.read().active_source, DiscoverySource::Local);
+        assert!(shared.read().pinned_source.is_none());
+
+        ui.process_message(ContainersUiMsg::ToggleFollowActiveRemote);
+        assert!(!shared.read().config.follow_active_remote);
+        ui.process_message(ContainersUiMsg::ToggleFollowActiveRemote);
+        assert!(shared.read().config.follow_active_remote);
+        assert!(shared.read().pinned_source.is_none());
     }
 }

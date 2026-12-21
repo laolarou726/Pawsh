@@ -118,6 +118,7 @@ pub fn build_container_command(
             tail_lines,
             follow,
             timestamps,
+            ..
         } => {
             let program = config.binary_for_runtime(*runtime).to_string();
             if program.is_empty() {
@@ -189,6 +190,7 @@ pub fn build_container_command(
             tail_lines,
             follow,
             timestamps,
+            ..
         } => {
             let program = config.kubectl_binary.trim().to_string();
             if program.is_empty() {
@@ -274,6 +276,85 @@ fn format_display_command(program: &str, args: &[String]) -> String {
     parts.join(" ")
 }
 
+/// Safely quotes a single POSIX shell argument.
+///
+/// Simple ASCII tokens composed of `[a-zA-Z0-9/._-:@]` pass through unquoted; everything else
+/// is wrapped in single quotes with embedded `'` escaped as `'\''`.
+pub fn shell_quote_posix(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':' | b'@')
+        })
+    {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('\'');
+    for ch in arg.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Normalizes a configured CLI binary name for execution on a **remote** POSIX host.
+///
+/// Drops local absolute/relative paths (`/` or `\`), drive prefixes (`:`), Windows executable
+/// extensions (`.exe`, `.cmd`, `.bat`), and invalid shell names, falling back to `default_name`.
+pub fn remote_binary_name(configured: &str, default_name: &str) -> String {
+    let trimmed = configured.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.contains('/')
+        || trimmed.contains(':')
+    {
+        return default_name.to_string();
+    }
+    if std::path::Path::new(trimmed).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("exe")
+            || ext.eq_ignore_ascii_case("cmd")
+            || ext.eq_ignore_ascii_case("bat")
+    }) {
+        return default_name.to_string();
+    }
+    match validate_shell_path(trimmed) {
+        Ok(valid) => valid,
+        Err(_) => default_name.to_string(),
+    }
+}
+
+/// Builds a validated, single-line POSIX remote shell command suitable for SSH `exec` channels.
+///
+/// Augments `PATH` with common container CLI install locations (`/usr/local/bin`,
+/// `/opt/homebrew/bin`, `/snap/bin`, `$HOME/.local/bin`) and uses `exec "$@"` with strictly
+/// POSIX-quoted positional arguments so no shell interpolation can occur.
+pub fn build_remote_shell_command(
+    spec: &ContainerTargetSpec,
+    config: &ContainersPluginConfig,
+) -> Result<String, TransportError> {
+    let mut remote_cfg = config.clone();
+    remote_cfg.docker_binary = remote_binary_name(&config.docker_binary, "docker");
+    remote_cfg.podman_binary = remote_binary_name(&config.podman_binary, "podman");
+    remote_cfg.kubectl_binary = remote_binary_name(&config.kubectl_binary, "kubectl");
+
+    let cmd = build_container_command(spec, &remote_cfg)?;
+    let valid_program = validate_shell_path(&cmd.program)?;
+
+    let mut line = String::from(
+        "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:/snap/bin:$HOME/.local/bin\"; export PATH; exec \"$@\"' _ ",
+    );
+    line.push_str(&shell_quote_posix(&valid_program));
+    for arg in &cmd.args {
+        line.push(' ');
+        line.push_str(&shell_quote_posix(arg));
+    }
+    Ok(line)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +375,8 @@ mod tests {
             tail_lines: 200,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         let cmd = build_container_command(&exec_spec, &cfg).unwrap();
         assert_eq!(cmd.program, "docker");
@@ -325,6 +408,8 @@ mod tests {
             tail_lines: 200,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         let cmd_sh = build_container_command(&direct_sh, &cfg).unwrap();
         assert_eq!(cmd_sh.program, "podman");
@@ -341,6 +426,8 @@ mod tests {
             tail_lines: 350,
             follow: true,
             timestamps: true,
+            remote_session_id: None,
+            remote_label: None,
         };
         let cmd_logs = build_container_command(&logs_spec, &cfg).unwrap();
         assert_eq!(
@@ -364,6 +451,8 @@ mod tests {
             tail_lines: 200,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         let cmd = build_container_command(&k8s_exec, &cfg).unwrap();
         assert_eq!(cmd.program, "kubectl");
@@ -395,6 +484,8 @@ mod tests {
             tail_lines: 100,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         let cmd_logs = build_container_command(&k8s_logs, &cfg).unwrap();
         assert_eq!(
@@ -420,6 +511,8 @@ mod tests {
             tail_lines: 100,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         assert!(build_container_command(&bad_flag, &cfg).is_err());
 
@@ -434,6 +527,8 @@ mod tests {
             tail_lines: 100,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         assert!(build_container_command(&bad_newline, &cfg).is_err());
 
@@ -448,6 +543,8 @@ mod tests {
             tail_lines: 100,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         assert!(build_container_command(&bad_shell, &cfg).is_err());
 
@@ -462,6 +559,8 @@ mod tests {
             tail_lines: 100,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         assert!(build_container_command(&bad_user, &cfg).is_err());
 
@@ -476,7 +575,61 @@ mod tests {
             tail_lines: 50,
             follow: true,
             timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
         };
         assert!(build_container_command(&bad_pod_subshell, &cfg).is_err());
+    }
+
+    #[test]
+    fn builds_safe_remote_shell_command_and_sanitizes_local_windows_paths() {
+        let cfg = ContainersPluginConfig {
+            docker_binary: r"C:\Program Files\Docker\docker.exe".to_string(),
+            podman_binary: "/opt/local/podman".to_string(),
+            kubectl_binary: "kubectl.exe".to_string(),
+            ..ContainersPluginConfig::default()
+        };
+        assert_eq!(remote_binary_name(&cfg.docker_binary, "docker"), "docker");
+        assert_eq!(remote_binary_name(&cfg.podman_binary, "podman"), "podman");
+        assert_eq!(remote_binary_name(&cfg.kubectl_binary, "kubectl"), "kubectl");
+        assert_eq!(remote_binary_name("nerdctl", "docker"), "nerdctl");
+        assert_eq!(remote_binary_name("docker;id", "docker"), "docker");
+
+        assert_eq!(shell_quote_posix("web-1"), "web-1");
+        assert_eq!(shell_quote_posix("a'b"), "'a'\\''b'");
+
+        let spec = ContainerTargetSpec::Container {
+            runtime: ContainerRuntime::Docker,
+            container_id: "a1b2c3".to_string(),
+            container_name: "web".to_string(),
+            mode: ContainerSessionMode::Exec,
+            shell: Some("/bin/bash".to_string()),
+            fallback_shell: Some("/bin/sh".to_string()),
+            user: None,
+            tail_lines: 200,
+            follow: true,
+            timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
+        };
+        let remote_cmd = build_remote_shell_command(&spec, &cfg).unwrap();
+        assert!(remote_cmd.starts_with("sh -c 'PATH="));
+        assert!(remote_cmd.contains(" _ docker exec -it a1b2c3 /bin/sh -c 'if [ -x \"$1\" ]; then exec \"$1\"; else exec \"$2\"; fi' _ /bin/bash /bin/sh"));
+
+        let bad_spec = ContainerTargetSpec::Container {
+            runtime: ContainerRuntime::Docker,
+            container_id: "web$(id)".to_string(),
+            container_name: "web".to_string(),
+            mode: ContainerSessionMode::Logs,
+            shell: None,
+            fallback_shell: None,
+            user: None,
+            tail_lines: 100,
+            follow: true,
+            timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
+        };
+        assert!(build_remote_shell_command(&bad_spec, &cfg).is_err());
     }
 }

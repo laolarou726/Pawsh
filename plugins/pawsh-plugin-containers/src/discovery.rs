@@ -4,10 +4,13 @@
 //! All subprocess probes run with bounded timeouts and gracefully report unavailability when a
 //! CLI binary is absent or its daemon/cluster is offline.
 
+use crate::argv::{remote_binary_name, shell_quote_posix, validate_identifier};
 use crate::model::{
     ContainerInfo, ContainerRuntime, ContainerState, ContainersPluginConfig, KubeContainerStatus,
-    KubeContext, KubePodInfo, KubePodPhase,
+    KubeContext, KubePodInfo, KubePodPhase, RemoteKubeSelection,
 };
+use pawsh_core::{SessionId, TransportError};
+use pawsh_plugin_api::RemoteCommandRunner;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -15,6 +18,23 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Per-CLI probe timeout so offline daemons or unreachable clusters never stall discovery.
 const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Per-probe timeout for remote SSH exec discovery commands.
+const REMOTE_CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+
+const SENTINEL_PREFIX: &str = "===PAWSH_CTR_";
+const MARKER_DOCKER_MISSING: &str = "===PAWSH_CTR_DOCKER_MISSING===";
+const MARKER_DOCKER_OK: &str = "===PAWSH_CTR_DOCKER_OK===";
+const MARKER_DOCKER_ERR: &str = "===PAWSH_CTR_DOCKER_ERR===";
+const MARKER_PODMAN_MISSING: &str = "===PAWSH_CTR_PODMAN_MISSING===";
+const MARKER_PODMAN_OK: &str = "===PAWSH_CTR_PODMAN_OK===";
+const MARKER_PODMAN_ERR: &str = "===PAWSH_CTR_PODMAN_ERR===";
+const MARKER_K8S_MISSING: &str = "===PAWSH_CTR_K8S_MISSING===";
+const MARKER_K8S_CFG_JSON: &str = "===PAWSH_CTR_K8S_CFG_JSON===";
+const MARKER_K8S_CFG_TEXT: &str = "===PAWSH_CTR_K8S_CFG_TEXT===";
+const MARKER_K8S_CFG_ERR: &str = "===PAWSH_CTR_K8S_CFG_ERR===";
+const MARKER_K8S_PODS_OK: &str = "===PAWSH_CTR_K8S_PODS_OK===";
+const MARKER_K8S_PODS_ERR: &str = "===PAWSH_CTR_K8S_PODS_ERR===";
 
 /// Cached discovery snapshot across Docker, Podman, and Kubernetes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,6 +56,8 @@ pub struct DiscoverySnapshot {
 
     pub last_refreshed_epoch_secs: Option<u64>,
     pub refreshing: bool,
+    /// Top-level remote discovery error (e.g. disconnected SSH session or non-POSIX shell).
+    pub remote_error: Option<String>,
 }
 
 impl DiscoverySnapshot {
@@ -686,7 +708,7 @@ async fn discover_kubernetes(config: &ContainersPluginConfig) -> KubeDiscoveryOu
 
     let mut pod_args: Vec<String> = Vec::new();
     if !active_ctx_name.is_empty()
-        && let Ok(valid_ctx) = crate::argv::validate_identifier("context", &active_ctx_name)
+        && let Ok(valid_ctx) = validate_identifier("context", &active_ctx_name)
     {
         pod_args.push("--context".to_string());
         pod_args.push(valid_ctx);
@@ -700,7 +722,7 @@ async fn discover_kubernetes(config: &ContainersPluginConfig) -> KubeDiscoveryOu
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        && let Ok(valid_ns) = crate::argv::validate_identifier("namespace", ns)
+        && let Ok(valid_ns) = validate_identifier("namespace", ns)
     {
         pod_args.push("-n".to_string());
         pod_args.push(valid_ns);
@@ -775,7 +797,426 @@ pub async fn discover_all(config: &ContainersPluginConfig) -> DiscoverySnapshot 
         kube_pods: kube.pods,
         last_refreshed_epoch_secs: now_secs,
         refreshing: false,
+        remote_error: None,
     }
+}
+
+/// Builds a single-line POSIX remote probe inspecting Docker and Podman containers.
+///
+/// Uses single-quoted `sh -c '...' _ <docker_bin> <podman_bin>` with no embedded newlines or
+/// single quotes inside the body so `bash`, `zsh`, `dash`, `fish`, and `csh` login shells
+/// execute it identically without premature variable or command-substitution expansion.
+pub fn build_remote_oci_probe_command(docker_bin: &str, podman_bin: &str) -> String {
+    let docker = remote_binary_name(docker_bin, "docker");
+    let podman = remote_binary_name(podman_bin, "podman");
+    format!(
+        "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:/snap/bin:$HOME/.local/bin\"; export PATH; \
+if command -v \"$1\" >/dev/null 2>&1; then \
+if out=$(\"$1\" ps -a --format json 2>/dev/null); then \
+printf \"{MARKER_DOCKER_OK}\\n%s\\n\" \"$out\"; \
+else \
+err=$(\"$1\" ps -a --format json 2>&1 >/dev/null); \
+printf \"{MARKER_DOCKER_ERR}\\n%s\\n\" \"$err\"; \
+fi; \
+else printf \"{MARKER_DOCKER_MISSING}\\n\"; fi; \
+if command -v \"$2\" >/dev/null 2>&1; then \
+if out=$(\"$2\" ps -a --format json 2>/dev/null); then \
+printf \"{MARKER_PODMAN_OK}\\n%s\\n\" \"$out\"; \
+else \
+err=$(\"$2\" ps -a --format json 2>&1 >/dev/null); \
+printf \"{MARKER_PODMAN_ERR}\\n%s\\n\" \"$err\"; \
+fi; \
+else printf \"{MARKER_PODMAN_MISSING}\\n\"; fi' _ {} {}",
+        shell_quote_posix(&docker),
+        shell_quote_posix(&podman)
+    )
+}
+
+/// Builds a single-line POSIX remote probe listing Kubernetes contexts via `kubectl`.
+pub fn build_remote_kube_contexts_command(kubectl_bin: &str) -> String {
+    let kubectl = remote_binary_name(kubectl_bin, "kubectl");
+    format!(
+        "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:/snap/bin:$HOME/.local/bin\"; export PATH; \
+if ! command -v \"$1\" >/dev/null 2>&1; then printf \"{MARKER_K8S_MISSING}\\n\"; exit 0; fi; \
+if out=$(\"$1\" config view -o json 2>/dev/null); then \
+printf \"{MARKER_K8S_CFG_JSON}\\n%s\\n\" \"$out\"; \
+elif out=$(\"$1\" config get-contexts --no-headers 2>/dev/null); then \
+printf \"{MARKER_K8S_CFG_TEXT}\\n%s\\n\" \"$out\"; \
+else \
+err=$(\"$1\" config get-contexts --no-headers 2>&1 >/dev/null); \
+printf \"{MARKER_K8S_CFG_ERR}\\n%s\\n\" \"$err\"; \
+fi' _ {}",
+        shell_quote_posix(&kubectl)
+    )
+}
+
+/// Builds a validated single-line POSIX remote probe fetching Kubernetes pods as JSON.
+pub fn build_remote_kube_pods_command(
+    kubectl_bin: &str,
+    context: Option<&str>,
+    namespace: Option<&str>,
+    all_namespaces: bool,
+) -> Result<String, TransportError> {
+    let kubectl = remote_binary_name(kubectl_bin, "kubectl");
+    let mut argv: Vec<String> = vec![kubectl];
+    if let Some(ctx) = context.map(str::trim).filter(|s| !s.is_empty()) {
+        argv.push("--context".to_string());
+        argv.push(validate_identifier("context", ctx)?);
+    }
+    argv.push("get".to_string());
+    argv.push("pods".to_string());
+    if all_namespaces {
+        argv.push("--all-namespaces".to_string());
+    } else if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
+        argv.push("-n".to_string());
+        argv.push(validate_identifier("namespace", ns)?);
+    }
+    argv.push("-o".to_string());
+    argv.push("json".to_string());
+
+    let quoted_args: String = argv
+        .iter()
+        .map(|a| shell_quote_posix(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    Ok(format!(
+        "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:/snap/bin:$HOME/.local/bin\"; export PATH; \
+if out=$(\"$@\" 2>/dev/null); then \
+printf \"{MARKER_K8S_PODS_OK}\\n%s\\n\" \"$out\"; \
+else \
+err=$(\"$@\" 2>&1 >/dev/null); \
+printf \"{MARKER_K8S_PODS_ERR}\\n%s\\n\" \"$err\"; \
+fi' _ {quoted_args}"
+    ))
+}
+
+/// Parsed sections extracted from [`build_remote_oci_probe_command`] output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedRemoteOciProbe {
+    pub recognized: bool,
+    pub docker_available: bool,
+    pub docker_error: Option<String>,
+    pub docker_containers: Vec<ContainerInfo>,
+    pub podman_available: bool,
+    pub podman_error: Option<String>,
+    pub podman_containers: Vec<ContainerInfo>,
+}
+
+/// Parses output emitted by [`build_remote_oci_probe_command`].
+pub fn parse_remote_oci_probe(raw: &str) -> ParsedRemoteOciProbe {
+    let sections = split_sentinel_sections(raw);
+    let recognized = !sections.is_empty();
+
+    let (docker_available, docker_error, docker_containers) = parse_oci_section(
+        ContainerRuntime::Docker,
+        &sections,
+        MARKER_DOCKER_OK,
+        MARKER_DOCKER_ERR,
+    );
+    let (podman_available, podman_error, podman_containers) = parse_oci_section(
+        ContainerRuntime::Podman,
+        &sections,
+        MARKER_PODMAN_OK,
+        MARKER_PODMAN_ERR,
+    );
+
+    ParsedRemoteOciProbe {
+        recognized,
+        docker_available,
+        docker_error,
+        docker_containers,
+        podman_available,
+        podman_error,
+        podman_containers,
+    }
+}
+
+fn parse_oci_section(
+    runtime: ContainerRuntime,
+    sections: &HashMap<&str, String>,
+    ok_marker: &str,
+    err_marker: &str,
+) -> (bool, Option<String>, Vec<ContainerInfo>) {
+    if let Some(body) = sections.get(ok_marker) {
+        match parse_containers_json(runtime, body) {
+            Ok(list) => (true, None, list),
+            Err(err) => (true, Some(err), Vec::new()),
+        }
+    } else if let Some(body) = sections.get(err_marker) {
+        (true, Some(first_non_empty_line(body, "command failed")), Vec::new())
+    } else {
+        (false, None, Vec::new())
+    }
+}
+
+/// Parses output emitted by [`build_remote_kube_contexts_command`].
+///
+/// Returns `(recognized, available, error, contexts)`.
+pub fn parse_remote_kube_contexts_probe(raw: &str) -> (bool, bool, Option<String>, Vec<KubeContext>) {
+    let sections = split_sentinel_sections(raw);
+    if sections.is_empty() {
+        return (false, false, None, Vec::new());
+    }
+    if sections.contains_key(MARKER_K8S_MISSING) {
+        return (true, false, None, Vec::new());
+    }
+    if let Some(body) = sections.get(MARKER_K8S_CFG_JSON) {
+        match parse_kubectl_config_json(body) {
+            Ok(ctxs) => return (true, true, None, ctxs),
+            Err(err) => return (true, true, Some(err), Vec::new()),
+        }
+    }
+    if let Some(body) = sections.get(MARKER_K8S_CFG_TEXT) {
+        return (true, true, None, parse_kubectl_contexts(body));
+    }
+    if let Some(body) = sections.get(MARKER_K8S_CFG_ERR) {
+        return (
+            true,
+            true,
+            Some(first_non_empty_line(body, "failed to read kubeconfig")),
+            Vec::new(),
+        );
+    }
+    (false, false, None, Vec::new())
+}
+
+/// Parses output emitted by [`build_remote_kube_pods_command`].
+///
+/// Returns `(recognized, pods, error)`.
+pub fn parse_remote_kube_pods_probe(
+    context: &str,
+    raw: &str,
+) -> (bool, Vec<KubePodInfo>, Option<String>) {
+    let sections = split_sentinel_sections(raw);
+    if sections.is_empty() {
+        return (false, Vec::new(), None);
+    }
+    if let Some(body) = sections.get(MARKER_K8S_PODS_OK) {
+        match parse_kubectl_pods_json(context, body) {
+            Ok(pods) => (true, pods, None),
+            Err(err) => (true, Vec::new(), Some(err)),
+        }
+    } else if let Some(body) = sections.get(MARKER_K8S_PODS_ERR) {
+        (
+            true,
+            Vec::new(),
+            Some(first_non_empty_line(body, "kubectl get pods failed")),
+        )
+    } else {
+        (false, Vec::new(), None)
+    }
+}
+
+fn split_sentinel_sections(raw: &str) -> HashMap<&str, String> {
+    let mut sections: HashMap<&str, String> = HashMap::new();
+    let mut current: Option<&str> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.starts_with(SENTINEL_PREFIX) && trimmed.ends_with("===") {
+            let marker = match trimmed {
+                MARKER_DOCKER_MISSING => Some(MARKER_DOCKER_MISSING),
+                MARKER_DOCKER_OK => Some(MARKER_DOCKER_OK),
+                MARKER_DOCKER_ERR => Some(MARKER_DOCKER_ERR),
+                MARKER_PODMAN_MISSING => Some(MARKER_PODMAN_MISSING),
+                MARKER_PODMAN_OK => Some(MARKER_PODMAN_OK),
+                MARKER_PODMAN_ERR => Some(MARKER_PODMAN_ERR),
+                MARKER_K8S_MISSING => Some(MARKER_K8S_MISSING),
+                MARKER_K8S_CFG_JSON => Some(MARKER_K8S_CFG_JSON),
+                MARKER_K8S_CFG_TEXT => Some(MARKER_K8S_CFG_TEXT),
+                MARKER_K8S_CFG_ERR => Some(MARKER_K8S_CFG_ERR),
+                MARKER_K8S_PODS_OK => Some(MARKER_K8S_PODS_OK),
+                MARKER_K8S_PODS_ERR => Some(MARKER_K8S_PODS_ERR),
+                _ => None,
+            };
+            if let Some(m) = marker {
+                current = Some(m);
+                sections.entry(m).or_default();
+                continue;
+            }
+        }
+        if let Some(m) = current {
+            let buf = sections.entry(m).or_default();
+            if !buf.is_empty() {
+                buf.push('\n');
+            }
+            buf.push_str(trimmed);
+        }
+    }
+    sections
+}
+
+fn first_non_empty_line(text: &str, fallback: &str) -> String {
+    text.lines()
+        .find(|l| !l.trim().is_empty())
+        .map_or_else(|| fallback.to_string(), |l| l.trim().to_string())
+}
+
+fn now_epoch_secs() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .ok()
+}
+
+/// Runs non-blocking Docker, Podman, and Kubernetes discovery over a connected remote SSH session.
+pub async fn discover_remote_all(
+    session_id: SessionId,
+    runner: &dyn RemoteCommandRunner,
+    config: &ContainersPluginConfig,
+    kube_selection: &RemoteKubeSelection,
+) -> DiscoverySnapshot {
+    if !runner.supports_session(session_id) {
+        return DiscoverySnapshot {
+            last_refreshed_epoch_secs: now_epoch_secs(),
+            refreshing: false,
+            remote_error: Some("remote session is not connected".to_string()),
+            ..DiscoverySnapshot::default()
+        };
+    }
+
+    let oci_cmd = build_remote_oci_probe_command(&config.docker_binary, &config.podman_binary);
+    let k8s_ctx_cmd = build_remote_kube_contexts_command(&config.kubectl_binary);
+
+    let (oci_res, mut k8s_ctx_res) = tokio::join!(
+        runner.exec(session_id, &oci_cmd, REMOTE_CLI_PROBE_TIMEOUT),
+        runner.exec(session_id, &k8s_ctx_cmd, REMOTE_CLI_PROBE_TIMEOUT),
+    );
+
+    // Retry the Kubernetes probe sequentially once if the SSH server rejected concurrent channels
+    // (e.g. strict `MaxSessions` limit).
+    if oci_res.is_ok()
+        && let Err(ref err) = k8s_ctx_res
+        && err.to_string().to_ascii_lowercase().contains("channel")
+    {
+        k8s_ctx_res = runner
+            .exec(session_id, &k8s_ctx_cmd, REMOTE_CLI_PROBE_TIMEOUT)
+            .await;
+    }
+
+    let mut snap = DiscoverySnapshot::default();
+    let mut any_recognized = false;
+    let mut first_exec_error: Option<String> = None;
+
+    match oci_res {
+        Ok(stdout) => {
+            let parsed = parse_remote_oci_probe(&stdout);
+            if parsed.recognized {
+                any_recognized = true;
+            }
+            snap.docker_available = parsed.docker_available;
+            snap.docker_error = parsed.docker_error;
+            snap.docker_containers = parsed.docker_containers;
+            snap.podman_available = parsed.podman_available;
+            snap.podman_error = parsed.podman_error;
+            snap.podman_containers = parsed.podman_containers;
+        }
+        Err(err) => {
+            first_exec_error = Some(err.to_string());
+        }
+    }
+
+    match k8s_ctx_res {
+        Ok(stdout) => {
+            let (recognized, available, err, contexts) = parse_remote_kube_contexts_probe(&stdout);
+            if recognized {
+                any_recognized = true;
+            }
+            snap.kubectl_available = available;
+            snap.kubectl_error = err;
+            snap.kube_contexts = contexts;
+        }
+        Err(err) => {
+            if first_exec_error.is_none() {
+                first_exec_error = Some(err.to_string());
+            }
+            snap.kubectl_error = Some(err.to_string());
+        }
+    }
+
+    if snap.kubectl_available && !snap.kube_contexts.is_empty() {
+        let current_context = kube_selection
+            .selected_context
+            .as_deref()
+            .filter(|sel| snap.kube_contexts.iter().any(|c| c.name == *sel))
+            .map(ToString::to_string)
+            .or_else(|| {
+                snap.kube_contexts
+                    .iter()
+                    .find(|c| c.is_current)
+                    .map(|c| c.name.clone())
+            })
+            .or_else(|| snap.kube_contexts.first().map(|c| c.name.clone()));
+
+        let active_ctx_name = current_context.clone().unwrap_or_default();
+        let default_ctx_ns = snap
+            .kube_contexts
+            .iter()
+            .find(|c| c.name == active_ctx_name)
+            .map_or_else(
+                || "default".to_string(),
+                |c| c.effective_namespace().to_string(),
+            );
+
+        match build_remote_kube_pods_command(
+            &config.kubectl_binary,
+            (!active_ctx_name.is_empty()).then_some(active_ctx_name.as_str()),
+            kube_selection.selected_namespace.as_deref(),
+            kube_selection.all_namespaces,
+        ) {
+            Ok(pods_cmd) => match runner
+                .exec(session_id, &pods_cmd, REMOTE_CLI_PROBE_TIMEOUT)
+                .await
+            {
+                Ok(stdout) => {
+                    let (recognized, pods, err) =
+                        parse_remote_kube_pods_probe(&active_ctx_name, &stdout);
+                    if recognized {
+                        any_recognized = true;
+                        snap.kube_pods = pods;
+                        snap.kubectl_error = err;
+                    } else {
+                        snap.kubectl_error =
+                            Some("unexpected remote kubectl output format".to_string());
+                    }
+                }
+                Err(err) => {
+                    snap.kubectl_error = Some(err.to_string());
+                }
+            },
+            Err(err) => {
+                snap.kubectl_error = Some(err.to_string());
+            }
+        }
+
+        let mut ns_set: BTreeSet<String> = BTreeSet::new();
+        ns_set.insert(default_ctx_ns);
+        if let Some(sel) = kube_selection
+            .selected_namespace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            ns_set.insert(sel.to_string());
+        }
+        for pod in &snap.kube_pods {
+            if !pod.namespace.trim().is_empty() {
+                ns_set.insert(pod.namespace.clone());
+            }
+        }
+        snap.current_context = current_context;
+        snap.kube_namespaces = ns_set.into_iter().collect();
+    }
+
+    if !any_recognized {
+        snap.remote_error = first_exec_error.or_else(|| {
+            Some("remote host did not return POSIX container probe output".to_string())
+        });
+    }
+
+    snap.last_refreshed_epoch_secs = now_epoch_secs();
+    snap.refreshing = false;
+    snap
 }
 
 #[cfg(test)]
@@ -966,5 +1407,142 @@ CURRENT   NAME            CLUSTER         AUTHINFO        NAMESPACE
         assert!(snap.kubectl_error.is_none());
         assert_eq!(snap.total_items(), 0);
         assert!(snap.last_refreshed_epoch_secs.is_some());
+    }
+
+    struct MockRemoteRunner {
+        supported: Option<SessionId>,
+        handler: Box<dyn Fn(&str) -> Result<String, TransportError> + Send + Sync>,
+    }
+
+    impl RemoteCommandRunner for MockRemoteRunner {
+        fn supports_session(&self, session_id: SessionId) -> bool {
+            self.supported == Some(session_id)
+        }
+
+        fn exec<'a>(
+            &'a self,
+            _session_id: SessionId,
+            command: &'a str,
+            _timeout: Duration,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>,
+        > {
+            let res = (self.handler)(command);
+            Box::pin(async move { res })
+        }
+    }
+
+    #[tokio::test]
+    async fn discover_remote_all_parses_oci_and_kube_with_per_session_selection() {
+        let sid = SessionId::new();
+        let runner = MockRemoteRunner {
+            supported: Some(sid),
+            handler: Box::new(|cmd| {
+                if cmd.contains(MARKER_DOCKER_OK) {
+                    Ok(format!(
+                        "{MARKER_DOCKER_OK}\n\
+{{\"ID\":\"1122334455667788\",\"Names\":\"edge-proxy\",\"Image\":\"nginx:1.27\",\"Status\":\"Up 2h\",\"State\":\"running\",\"Ports\":\"80->80/tcp\",\"Labels\":\"\"}}\n\
+{MARKER_PODMAN_ERR}\n\
+permission denied connecting to podman socket\n"
+                    ))
+                } else if cmd.contains(MARKER_K8S_CFG_JSON) {
+                    Ok(format!(
+                        "{MARKER_K8S_CFG_JSON}\n\
+{{\"current-context\":\"dev\",\"contexts\":[\
+{{\"name\":\"dev\",\"context\":{{\"cluster\":\"c1\",\"user\":\"u1\",\"namespace\":\"default\"}}}},\
+{{\"name\":\"prod\",\"context\":{{\"cluster\":\"c2\",\"user\":\"u2\",\"namespace\":\"core\"}}}}\
+]}}\n"
+                    ))
+                } else if cmd.contains(MARKER_K8S_PODS_OK) {
+                    assert!(cmd.contains("--context prod"));
+                    assert!(cmd.contains("-n billing"));
+                    Ok(format!(
+                        "{MARKER_K8S_PODS_OK}\n\
+{{\"apiVersion\":\"v1\",\"kind\":\"List\",\"items\":[{{\"metadata\":{{\"name\":\"api-0\",\"namespace\":\"billing\"}},\"spec\":{{\"containers\":[{{\"name\":\"app\"}}]}},\"status\":{{\"phase\":\"Running\",\"containerStatuses\":[{{\"name\":\"app\",\"ready\":true,\"state\":{{\"running\":{{}}}}}}]}}}}]}}\n"
+                    ))
+                } else {
+                    Err(TransportError::ConnectionFailed(format!("unexpected cmd: {cmd}")))
+                }
+            }),
+        };
+
+        let cfg = ContainersPluginConfig::default();
+        let sel = RemoteKubeSelection {
+            selected_context: Some("prod".to_string()),
+            selected_namespace: Some("billing".to_string()),
+            all_namespaces: false,
+        };
+        let snap = discover_remote_all(sid, &runner, &cfg, &sel).await;
+        assert!(snap.remote_error.is_none());
+        assert!(snap.docker_available);
+        assert!(snap.docker_error.is_none());
+        assert_eq!(snap.docker_containers.len(), 1);
+        assert_eq!(snap.docker_containers[0].name, "edge-proxy");
+        assert!(snap.podman_available);
+        assert_eq!(
+            snap.podman_error.as_deref(),
+            Some("permission denied connecting to podman socket")
+        );
+        assert!(snap.kubectl_available);
+        assert!(snap.kubectl_error.is_none());
+        assert_eq!(snap.current_context.as_deref(), Some("prod"));
+        assert_eq!(snap.kube_pods.len(), 1);
+        assert_eq!(snap.kube_pods[0].pod, "api-0");
+        assert_eq!(snap.kube_pods[0].context, "prod");
+        assert!(snap.kube_namespaces.contains(&"core".to_string()));
+        assert!(snap.kube_namespaces.contains(&"billing".to_string()));
+    }
+
+    #[tokio::test]
+    async fn discover_remote_all_handles_disconnected_missing_and_non_posix() {
+        let sid = SessionId::new();
+        let cfg = ContainersPluginConfig::default();
+        let sel = RemoteKubeSelection::default();
+
+        // Disconnected session
+        let offline = MockRemoteRunner {
+            supported: None,
+            handler: Box::new(|_| Ok(String::new())),
+        };
+        let snap_off = discover_remote_all(sid, &offline, &cfg, &sel).await;
+        assert!(snap_off.remote_error.is_some());
+
+        // Non-POSIX remote output (no sentinel markers)
+        let non_posix = MockRemoteRunner {
+            supported: Some(sid),
+            handler: Box::new(|_| Ok("PowerShell output without markers".to_string())),
+        };
+        let snap_np = discover_remote_all(sid, &non_posix, &cfg, &sel).await;
+        assert!(snap_np.remote_error.is_some());
+
+        // All runtimes missing (recognized markers, no error)
+        let missing = MockRemoteRunner {
+            supported: Some(sid),
+            handler: Box::new(|cmd| {
+                if cmd.contains(MARKER_DOCKER_MISSING) {
+                    Ok(format!("{MARKER_DOCKER_MISSING}\n{MARKER_PODMAN_MISSING}\n"))
+                } else {
+                    Ok(format!("{MARKER_K8S_MISSING}\n"))
+                }
+            }),
+        };
+        let snap_miss = discover_remote_all(sid, &missing, &cfg, &sel).await;
+        assert!(snap_miss.remote_error.is_none());
+        assert_eq!(snap_miss.total_items(), 0);
+        assert!(!snap_miss.docker_available);
+        assert!(!snap_miss.podman_available);
+        assert!(!snap_miss.kubectl_available);
+
+        // Probe commands wrap bodies in single quotes with no embedded newlines.
+        let oci = build_remote_oci_probe_command("docker", "podman");
+        assert!(oci.starts_with("sh -c 'PATH="));
+        assert!(!oci.contains('\n'));
+        let ctx_cmd = build_remote_kube_contexts_command("kubectl");
+        assert!(ctx_cmd.starts_with("sh -c 'PATH="));
+        assert!(!ctx_cmd.contains('\n'));
+        let pods_cmd =
+            build_remote_kube_pods_command("kubectl", Some("prod"), Some("core"), false).unwrap();
+        assert!(pods_cmd.starts_with("sh -c 'PATH="));
+        assert!(!pods_cmd.contains('\n'));
     }
 }
