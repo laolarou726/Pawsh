@@ -13,7 +13,9 @@ pub mod settings;
 pub mod state;
 
 pub use config::MinimapConfig;
-pub use element::{MinimapElement, compute_viewport_slider, extract_mask_runs, y_to_display_offset};
+pub use element::{
+    MinimapElement, compute_viewport_slider, extract_mask_runs, y_to_display_offset,
+};
 pub use state::{MinimapMessage, MinimapState};
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div, px};
@@ -179,7 +181,10 @@ impl UiPlugin for MinimapUiPlugin {
         let mut st = self.shared.write();
         st.active = false;
         st.drag_flags.clear();
-        vec![HostAction::RefreshScrollbarStyle, HostAction::NotifyPluginUi]
+        vec![
+            HostAction::RefreshScrollbarStyle,
+            HostAction::NotifyPluginUi,
+        ]
     }
 
     fn handle_event(

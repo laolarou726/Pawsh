@@ -220,7 +220,8 @@ impl ShortcutsHudConfig {
 
     /// Serializes clamped settings into a `toml::Value` for `HostAction::SavePluginConfig`.
     pub fn to_toml(&self) -> toml::Value {
-        toml::Value::try_from(self.clamped()).unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
+        toml::Value::try_from(self.clamped())
+            .unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
     }
 
     /// Returns the index in [`HOLD_DELAY_PRESETS_MS`] closest to `self.hold_delay_ms`.

@@ -1,12 +1,8 @@
 //! Z5 confirmation modal shown before closing a window (or quitting Pawsh) when one or more
 //! live terminal sessions are active.
 
-use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px,
-};
-use pawsh_components::{
-    Badge, Button, ButtonVariant, Checkbox, ControlSize, Modal, Tone,
-};
+use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
+use pawsh_components::{Badge, Button, ButtonVariant, Checkbox, ControlSize, Modal, Tone};
 use pawsh_core::{I18nSnapshot, PaneId, SessionId, TabId};
 use pawsh_motion::{MotionPolicy, PresencePhase};
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
@@ -81,9 +77,7 @@ pub fn render_close_confirm_modal(
         i18n.t_args("core.close_confirm.subtitle_many", &[("count", &count_str)])
     };
     let confirm_label = match intent {
-        CloseConfirmIntent::CloseWindow => {
-            i18n.t("core.close_confirm.confirm_window").into_owned()
-        }
+        CloseConfirmIntent::CloseWindow => i18n.t("core.close_confirm.confirm_window").into_owned(),
         CloseConfirmIntent::QuitApp => i18n.t("core.close_confirm.confirm_quit").into_owned(),
     };
 
@@ -116,17 +110,19 @@ pub fn render_close_confirm_modal(
             (IconName::Terminal, theme.text_muted)
         };
 
-        row = row.child(render_icon(icon_name, ICON_SM, icon_color)).child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .whitespace_nowrap()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .truncate()
-                .child(item.title.clone()),
-        );
+        row = row
+            .child(render_icon(icon_name, ICON_SM, icon_color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .whitespace_nowrap()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .truncate()
+                    .child(item.title.clone()),
+            );
 
         if item.is_remote {
             row = row.child(

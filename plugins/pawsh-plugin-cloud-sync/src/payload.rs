@@ -333,8 +333,8 @@ fn toml_to_json(val: &toml::Value) -> Result<serde_json::Value, String> {
 }
 
 fn json_to_toml(val: &serde_json::Value) -> Result<toml::Value, String> {
-    let serialized = serde_json::to_string(val)
-        .map_err(|e| format!("failed to serialize JSON value: {e}"))?;
+    let serialized =
+        serde_json::to_string(val).map_err(|e| format!("failed to serialize JSON value: {e}"))?;
     serde_json::from_str::<toml::Value>(&serialized)
         .map_err(|e| format!("failed to convert JSON value to TOML: {e}"))
 }

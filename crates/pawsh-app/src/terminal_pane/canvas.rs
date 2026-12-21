@@ -1161,7 +1161,10 @@ fn paint_scrollbar_search_ticks(
         let frac = (rel / denom).clamp(0.0, 1.0);
         let y = track_top + frac * (track_h - 3.0).max(0.0);
         window.paint_quad(fill(
-            Bounds::new(point(px(tick_x - 1.0), px(y)), size(px(tick_w + 2.0), px(3.0))),
+            Bounds::new(
+                point(px(tick_x - 1.0), px(y)),
+                size(px(tick_w + 2.0), px(3.0)),
+            ),
             active_color,
         ));
     }

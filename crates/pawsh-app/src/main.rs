@@ -487,7 +487,10 @@ mod notification_response_tests {
             Some(NotificationFocusTarget::ActivateApp)
         );
         assert_eq!(parse_notification_target("pawsh.cmd:11:22"), None);
-        assert_eq!(parse_notification_target("pawsh.cmd:11:22:33:44:extra"), None);
+        assert_eq!(
+            parse_notification_target("pawsh.cmd:11:22:33:44:extra"),
+            None
+        );
         assert_eq!(parse_notification_target("pawsh.cmd:bad:22:33:44"), None);
         assert_eq!(parse_notification_target("other.app:1:2:3"), None);
     }

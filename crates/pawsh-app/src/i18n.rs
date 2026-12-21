@@ -608,16 +608,10 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "close_confirm.subtitle_many",
             "当前有 {count} 个活动终端会话正在运行",
         ),
-        (
-            "close_confirm.body",
-            "立即关闭将终止以下活动会话：",
-        ),
+        ("close_confirm.body", "立即关闭将终止以下活动会话："),
         ("close_confirm.badge_ssh", "SSH"),
         ("close_confirm.more_sessions", "另有 {count} 个活动会话"),
-        (
-            "close_confirm.dont_ask_again",
-            "总是直接退出（不再询问）",
-        ),
+        ("close_confirm.dont_ask_again", "总是直接退出（不再询问）"),
         ("close_confirm.cancel", "取消"),
         ("close_confirm.confirm_window", "关闭窗口"),
         ("close_confirm.confirm_quit", "立即退出"),
@@ -991,10 +985,7 @@ pub const APP_CMD_EN: TranslationBundle = TranslationBundle::new(
         ("core.next_tab.title", "Next Tab"),
         ("core.next_tab.desc", "Switch to the next workspace tab"),
         ("core.prev_tab.title", "Previous Tab"),
-        (
-            "core.prev_tab.desc",
-            "Switch to the previous workspace tab",
-        ),
+        ("core.prev_tab.desc", "Switch to the previous workspace tab"),
         ("core.select_tab_1_9.title", "Switch to Tab 1–9"),
         (
             "core.select_tab_1_9.desc",
@@ -1118,10 +1109,7 @@ pub const APP_CMD_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("core.scroll_page_down.title", "向下翻页"),
         ("core.scroll_page_down.desc", "将终端回滚缓冲区向下滚动一页"),
         ("core.scroll_to_bottom.title", "滚动到底部"),
-        (
-            "core.scroll_to_bottom.desc",
-            "将终端视口跳转回最新输出底部",
-        ),
+        ("core.scroll_to_bottom.desc", "将终端视口跳转回最新输出底部"),
         ("core.quit.title", "退出 Pawsh"),
         ("core.quit.desc", "关闭所有窗口并退出 Pawsh"),
         ("cat.terminal", "终端"),

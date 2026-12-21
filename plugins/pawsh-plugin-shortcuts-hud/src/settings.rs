@@ -109,16 +109,15 @@ pub fn render_settings_tab(
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ct.text)
-                                    .child(view.t("shortcuts_hud.settings.trigger.title").into_owned()),
+                                    .child(
+                                        view.t("shortcuts_hud.settings.trigger.title").into_owned(),
+                                    ),
                             )
                             .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(ct.text_muted)
-                                    .child(
-                                        view.t("shortcuts_hud.settings.trigger.subtitle")
-                                            .into_owned(),
-                                    ),
+                                div().text_size(px(11.0)).text_color(ct.text_muted).child(
+                                    view.t("shortcuts_hud.settings.trigger.subtitle")
+                                        .into_owned(),
+                                ),
                             ),
                     )
                     .child(trigger_seg),
@@ -139,17 +138,13 @@ pub fn render_settings_tab(
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ct.text)
-                                    .child(view.t("shortcuts_hud.settings.delay.title").into_owned()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(ct.text_muted)
                                     .child(
-                                        view.t("shortcuts_hud.settings.delay.subtitle")
-                                            .into_owned(),
+                                        view.t("shortcuts_hud.settings.delay.title").into_owned(),
                                     ),
-                            ),
+                            )
+                            .child(div().text_size(px(11.0)).text_color(ct.text_muted).child(
+                                view.t("shortcuts_hud.settings.delay.subtitle").into_owned(),
+                            )),
                     )
                     .child(delay_seg),
             ),
@@ -207,14 +202,18 @@ pub fn render_settings_tab(
                 cfg.enabled,
                 ct,
             )
-            .subtitle(view.t("shortcuts_hud.settings.enabled.subtitle").into_owned())
+            .subtitle(
+                view.t("shortcuts_hud.settings.enabled.subtitle")
+                    .into_owned(),
+            )
             .motion(motion)
             .on_toggle(dispatch_msg(sink, HudMessage::SetEnabled(!cfg.enabled))),
         )
         .child(hold_card)
         .child(
             SectionHeader::new(
-                view.t("shortcuts_hud.settings.section.display").into_owned(),
+                view.t("shortcuts_hud.settings.section.display")
+                    .into_owned(),
                 ct,
             )
             .icon(IconName::Sparkles),

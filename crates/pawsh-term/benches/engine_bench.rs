@@ -779,7 +779,9 @@ fn bench_suite_d_search_and_minimap(c: &mut Criterion) {
                 for _ in 0..iters {
                     let _ = warm.execute_query(&q_prefix, &cancel, 1);
                     let start = Instant::now();
-                    let snap = warm.execute_query(black_box(&q_narrow), &cancel, 1).unwrap();
+                    let snap = warm
+                        .execute_query(black_box(&q_narrow), &cancel, 1)
+                        .unwrap();
                     total += start.elapsed();
                     black_box(snap.matches.len());
                 }
@@ -793,8 +795,9 @@ fn bench_suite_d_search_and_minimap(c: &mut Criterion) {
         let mut inc_engine = populate_engine_grid(size, 120_000, 100_000);
         let mut inc_index = SearchIndex::new();
         inc_index.sync_from_engine(&inc_engine);
-        let tail_chunk = b"[append] INFO session::tail: incremental line update checksum=deadbeef\r\n"
-            .repeat(16);
+        let tail_chunk =
+            b"[append] INFO session::tail: incremental line update checksum=deadbeef\r\n"
+                .repeat(16);
         group.bench_function("incremental_tail_100k", |b| {
             b.iter_custom(|iters| {
                 let mut total = Duration::ZERO;

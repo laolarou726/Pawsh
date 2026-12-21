@@ -711,7 +711,15 @@ mod tests {
         // 1. Uncollapsed block whose header scrolled above viewport must NOT render a sticky pill.
         let clipped = make_span(1, 0, 5, true, false, false, false);
         assert_eq!(
-            resolve_block_pill_top(&clipped, &cfg, line_h, 0.0, pill_h, Some(200.0), f32::NEG_INFINITY),
+            resolve_block_pill_top(
+                &clipped,
+                &cfg,
+                line_h,
+                0.0,
+                pill_h,
+                Some(200.0),
+                f32::NEG_INFINITY
+            ),
             None
         );
         // Its left gutter stripe stays flush at y = 0.0 (covering overscan row cleanly).
@@ -723,7 +731,15 @@ mod tests {
         // 2. Header sitting on overscan top row smoothly glides out while scroll_offset_y > 0.
         let overscan = make_span(2, 0, 5, true, true, false, false);
         assert_eq!(
-            resolve_block_pill_top(&overscan, &cfg, line_h, 0.0, pill_h, Some(200.0), f32::NEG_INFINITY),
+            resolve_block_pill_top(
+                &overscan,
+                &cfg,
+                line_h,
+                0.0,
+                pill_h,
+                Some(200.0),
+                f32::NEG_INFINITY
+            ),
             None
         );
         let gliding = resolve_block_pill_top(
@@ -765,16 +781,9 @@ mod tests {
             f32::NEG_INFINITY,
         )
         .unwrap();
-        let top1 = resolve_block_pill_top(
-            &row1,
-            &cfg,
-            line_h,
-            0.0,
-            pill_h,
-            Some(200.0),
-            top0 + pill_h,
-        )
-        .unwrap();
+        let top1 =
+            resolve_block_pill_top(&row1, &cfg, line_h, 0.0, pill_h, Some(200.0), top0 + pill_h)
+                .unwrap();
         assert!(top1 >= top0 + pill_h + 1.0);
 
         // 5. Explicit overlap guard drops a colliding pill on tight line heights (e.g. line_h = 14).

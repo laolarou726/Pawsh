@@ -332,7 +332,8 @@ impl PawshWorkbench {
                 && key_lower.eq_ignore_ascii_case("c")
                 && self.state.config.terminal.smart_ctrl_c
                 && pane.read(cx).has_selection()
-                && let Some(text) = pane.update(cx, super::TerminalPaneView::copy_selection_and_clear)
+                && let Some(text) =
+                    pane.update(cx, super::TerminalPaneView::copy_selection_and_clear)
             {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 cx.stop_propagation();

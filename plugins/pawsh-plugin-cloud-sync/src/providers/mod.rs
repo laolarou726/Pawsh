@@ -92,16 +92,17 @@ pub fn is_loopback_host(host: &str) -> bool {
 
 /// Parses and validates an endpoint URL, requiring HTTPS unless targeting loopback or explicitly
 /// opted into LAN HTTP (`allow_insecure_http = true`).
-pub fn parse_and_validate_url(
-    raw: &str,
-    allow_insecure_http: bool,
-) -> Result<Url, SyncError> {
+pub fn parse_and_validate_url(raw: &str, allow_insecure_http: bool) -> Result<Url, SyncError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(SyncError::InvalidConfig("endpoint URL must not be empty".to_string()));
+        return Err(SyncError::InvalidConfig(
+            "endpoint URL must not be empty".to_string(),
+        ));
     }
     if trimmed.chars().any(char::is_control) {
-        return Err(SyncError::InvalidConfig("endpoint URL contains control characters".to_string()));
+        return Err(SyncError::InvalidConfig(
+            "endpoint URL contains control characters".to_string(),
+        ));
     }
     let url = Url::parse(trimmed)
         .map_err(|e| SyncError::InvalidConfig(format!("invalid URL '{trimmed}': {e}")))?;

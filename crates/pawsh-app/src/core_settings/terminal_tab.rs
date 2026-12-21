@@ -238,24 +238,19 @@ fn render_clipboard_section(
                 }
             });
 
-    let mut toggles = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            ToggleRow::new(
-                "toggle-copy-on-select",
-                i18n.t("core.toggle.copy_on_select").into_owned(),
-                terminal.copy_on_select,
-                comp,
-            )
-            .subtitle(i18n.t("core.toggle.copy_on_select_desc").into_owned())
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                cb_copy(CoreTerminalAction::SetCopyOnSelect(next_copy), window, cx);
-            }),
-        );
+    let mut toggles = div().w_full().flex().flex_col().gap(px(2.0)).child(
+        ToggleRow::new(
+            "toggle-copy-on-select",
+            i18n.t("core.toggle.copy_on_select").into_owned(),
+            terminal.copy_on_select,
+            comp,
+        )
+        .subtitle(i18n.t("core.toggle.copy_on_select_desc").into_owned())
+        .motion(*motion)
+        .on_toggle(move |window, cx| {
+            cb_copy(CoreTerminalAction::SetCopyOnSelect(next_copy), window, cx);
+        }),
+    );
 
     #[cfg(not(target_os = "macos"))]
     {
@@ -428,7 +423,8 @@ fn render_window_and_title_section(
         .child(
             ToggleRow::new(
                 "toggle-show-running-command-in-title",
-                i18n.t("core.toggle.show_running_command_in_title").into_owned(),
+                i18n.t("core.toggle.show_running_command_in_title")
+                    .into_owned(),
                 terminal.show_running_command_in_title,
                 comp,
             )

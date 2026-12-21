@@ -26,7 +26,10 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
         "Time to keep holding the trigger key before the overlay appears (cancels automatically on any keypress or click).",
     ),
     ("settings.section.display", "Display & Testing"),
-    ("settings.show_unbound.title", "Include Commands Without Shortcuts"),
+    (
+        "settings.show_unbound.title",
+        "Include Commands Without Shortcuts",
+    ),
     (
         "settings.show_unbound.subtitle",
         "Also list active commands that do not currently have a keyboard binding.",
@@ -45,14 +48,23 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
     ("hud.release_to_dismiss", "Release to dismiss"),
     ("hud.pinned_badge", "Pinned"),
     ("hud.pin_btn", "Pin"),
-    ("hud.pin_tooltip", "Keep overlay open to search and run shortcuts"),
+    (
+        "hud.pin_tooltip",
+        "Keep overlay open to search and run shortcuts",
+    ),
     ("hud.settings_tooltip", "Shortcuts HUD Settings"),
     ("hud.close_tooltip", "Close Shortcuts HUD"),
-    ("hud.search_placeholder", "Filter shortcuts by name, category, or key…"),
+    (
+        "hud.search_placeholder",
+        "Filter shortcuts by name, category, or key…",
+    ),
     ("hud.clear_filter", "Clear filter"),
     ("hud.count_badge", "{n} shortcuts"),
     ("hud.unbound_dash", "No key"),
-    ("hud.footer.hold", "Click Pin to keep open & search · Esc to close"),
+    (
+        "hud.footer.hold",
+        "Click Pin to keep open & search · Esc to close",
+    ),
     (
         "hud.footer.pinned",
         "Click any action to run · Hold {trigger} anytime to peek",
@@ -177,9 +189,15 @@ pub const ZH_CN_ENTRIES: &[(&str, &str)] = &[
         "在非全屏 TUI 应用模式下直接粘贴剪贴板文本",
     ),
     ("entry.legacy_copy.title", "复制选区（Insert）"),
-    ("entry.legacy_copy.desc", "使用 Ctrl+Insert 复制终端选中文本"),
+    (
+        "entry.legacy_copy.desc",
+        "使用 Ctrl+Insert 复制终端选中文本",
+    ),
     ("entry.legacy_paste.title", "粘贴剪贴板（Insert）"),
-    ("entry.legacy_paste.desc", "使用 Shift+Insert 粘贴剪贴板文本"),
+    (
+        "entry.legacy_paste.desc",
+        "使用 Shift+Insert 粘贴剪贴板文本",
+    ),
 ];
 
 pub const CMD_EN_ENTRIES: &[(&str, &str)] = &[

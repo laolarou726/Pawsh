@@ -103,7 +103,9 @@ impl TabMotionState {
                 let delta = (old_x - new_x).clamp(-MAX_FLIP_DELTA_PX, MAX_FLIP_DELTA_PX);
                 if delta.abs() > 1.5 {
                     let current_offset = spring.advance_to(now, policy);
-                    spring.snap((current_offset + delta).clamp(-MAX_FLIP_DELTA_PX, MAX_FLIP_DELTA_PX));
+                    spring.snap(
+                        (current_offset + delta).clamp(-MAX_FLIP_DELTA_PX, MAX_FLIP_DELTA_PX),
+                    );
                     spring.set_target(0.0, policy, now);
                 }
             }

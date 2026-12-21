@@ -173,10 +173,14 @@ impl PawshPlugin for TabsPlugin {
         )?;
 
         ctx.register_command(
-            CommandSpec::new(CMD_NEW_GROUP_ACTIVE, PLUGIN_ID, "Add Active Tab to New Group")
-                .with_description("Create a colored Chrome-like tab group for the focused tab")
-                .with_category("Navigation")
-                .with_icon(IconName::Layers.asset_path()),
+            CommandSpec::new(
+                CMD_NEW_GROUP_ACTIVE,
+                PLUGIN_ID,
+                "Add Active Tab to New Group",
+            )
+            .with_description("Create a colored Chrome-like tab group for the focused tab")
+            .with_category("Navigation")
+            .with_icon(IconName::Layers.asset_path()),
         )?;
 
         ctx.register_command(
@@ -185,7 +189,9 @@ impl PawshPlugin for TabsPlugin {
                 PLUGIN_ID,
                 "Toggle Session Watermark",
             )
-            .with_description("Enable or disable the subtle background watermark for the focused session")
+            .with_description(
+                "Enable or disable the subtle background watermark for the focused session",
+            )
             .with_category("Appearance")
             .with_icon(ICON_TAB_WATERMARK),
         )?;
@@ -300,7 +306,10 @@ impl TabsUiPlugin {
                 };
                 let order = st.known_tab_order.clone();
                 let (_, next_order) = st.create_group_with_tab(active, None, None, &order);
-                vec![HostAction::ReorderTabs(next_order), HostAction::NotifyPluginUi]
+                vec![
+                    HostAction::ReorderTabs(next_order),
+                    HostAction::NotifyPluginUi,
+                ]
             }
             TabsMessage::OpenTabContextMenu {
                 tab_id,
@@ -369,10 +378,7 @@ impl TabsUiPlugin {
             }
             TabsMessage::DuplicateTab(tab_id) => {
                 st.context_menu = None;
-                vec![
-                    HostAction::ClosePopover,
-                    HostAction::DuplicateTab(tab_id),
-                ]
+                vec![HostAction::ClosePopover, HostAction::DuplicateTab(tab_id)]
             }
             TabsMessage::CloseOtherTabs(tab_id) => {
                 st.context_menu = None;
@@ -478,7 +484,8 @@ impl TabsUiPlugin {
                 current_color,
             } => {
                 st.context_menu = None;
-                let mut input = TextEditState::new(current_color.unwrap_or_else(|| "#3B82F6".to_string()));
+                let mut input =
+                    TextEditState::new(current_color.unwrap_or_else(|| "#3B82F6".to_string()));
                 input.select_all();
                 st.rename_dialog = Some(RenameDialogState {
                     target: RenameTarget::TabCustomColor(tab_id),
@@ -556,7 +563,11 @@ impl TabsUiPlugin {
                 st.context_menu = None;
                 let existing = session_id
                     .and_then(|sid| st.resolve_watermark(tab_id, sid))
-                    .or_else(|| st.tab_watermarks.get(&tab_id).map(SessionWatermark::clamped));
+                    .or_else(|| {
+                        st.tab_watermarks
+                            .get(&tab_id)
+                            .map(SessionWatermark::clamped)
+                    });
                 let (enabled, text, selected_color, opacity, font_scale) = match existing {
                     Some(wm) => (
                         wm.enabled,
@@ -579,7 +590,8 @@ impl TabsUiPlugin {
                 };
                 let mut text_input = TextEditState::new(text);
                 text_input.select_all();
-                let color_hex_input = TextEditState::new(selected_color.clone().unwrap_or_default());
+                let color_hex_input =
+                    TextEditState::new(selected_color.clone().unwrap_or_default());
                 st.watermark_dialog = Some(WatermarkDialogState {
                     tab_id,
                     session_id,
@@ -687,7 +699,10 @@ impl TabsUiPlugin {
                         &order,
                     ),
                 };
-                vec![HostAction::ReorderTabs(next_order), HostAction::NotifyPluginUi]
+                vec![
+                    HostAction::ReorderTabs(next_order),
+                    HostAction::NotifyPluginUi,
+                ]
             }
             TabsMessage::DropOnGroup {
                 payload,
@@ -712,7 +727,10 @@ impl TabsUiPlugin {
                         &order,
                     ),
                 };
-                vec![HostAction::ReorderTabs(next_order), HostAction::NotifyPluginUi]
+                vec![
+                    HostAction::ReorderTabs(next_order),
+                    HostAction::NotifyPluginUi,
+                ]
             }
             TabsMessage::SetUpdateHintStyle(style) => {
                 st.config.update_hint_style = style;
@@ -829,7 +847,10 @@ impl TabsUiPlugin {
     ) -> Option<&'a TextEditState> {
         match active_overlay.map(OverlayId::as_str) {
             Some(OVERLAY_RENAME_MODAL) => st.rename_dialog.as_ref().map(|d| &d.input),
-            Some(OVERLAY_WATERMARK_MODAL) => st.watermark_dialog.as_ref().map(WatermarkDialogState::active_input),
+            Some(OVERLAY_WATERMARK_MODAL) => st
+                .watermark_dialog
+                .as_ref()
+                .map(WatermarkDialogState::active_input),
             _ => None,
         }
     }
@@ -840,9 +861,10 @@ impl TabsUiPlugin {
     ) -> Option<&'a mut TextEditState> {
         match active_overlay.map(OverlayId::as_str) {
             Some(OVERLAY_RENAME_MODAL) => st.rename_dialog.as_mut().map(|d| &mut d.input),
-            Some(OVERLAY_WATERMARK_MODAL) => {
-                st.watermark_dialog.as_mut().map(WatermarkDialogState::active_input_mut)
-            }
+            Some(OVERLAY_WATERMARK_MODAL) => st
+                .watermark_dialog
+                .as_mut()
+                .map(WatermarkDialogState::active_input_mut),
             _ => None,
         }
     }
@@ -870,7 +892,9 @@ impl UiPlugin for TabsUiPlugin {
     ) -> Vec<HostAction> {
         let mut st = self.shared.write();
         st.activate_with(config);
-        self.motion_state.sidebar_presence.set_immediate(st.sidebar_open);
+        self.motion_state
+            .sidebar_presence
+            .set_immediate(st.sidebar_open);
         vec![HostAction::RefreshSessionVisuals]
     }
 
@@ -1043,7 +1067,12 @@ impl UiPlugin for TabsUiPlugin {
             });
         }
 
-        if !has_cmd && !mods.alt && !mods.function && key == "tab" && overlay_id == Some(OVERLAY_WATERMARK_MODAL) {
+        if !has_cmd
+            && !mods.alt
+            && !mods.function
+            && key == "tab"
+            && overlay_id == Some(OVERLAY_WATERMARK_MODAL)
+        {
             if let Some(dialog) = st.watermark_dialog.as_mut() {
                 dialog.focused_field = match dialog.focused_field {
                     WatermarkField::Text => WatermarkField::ColorHex,
@@ -1059,11 +1088,7 @@ impl UiPlugin for TabsUiPlugin {
                 Some(vec![HostAction::NotifyPluginUi])
             }
             TextEditOutcome::Ignored => {
-                if !has_cmd
-                    && !mods.alt
-                    && !mods.function
-                    && key == "space"
-                    && edit.insert_str(" ")
+                if !has_cmd && !mods.alt && !mods.function && key == "space" && edit.insert_str(" ")
                 {
                     return Some(vec![HostAction::NotifyPluginUi]);
                 }
@@ -1201,10 +1226,7 @@ impl UiPlugin for TabsUiPlugin {
         } else {
             340.0
         };
-        let target_width = st
-            .config
-            .sidebar_width
-            .clamp(196.0_f32.min(max_w), max_w);
+        let target_width = st.config.sidebar_width.clamp(196.0_f32.min(max_w), max_w);
 
         let panel = sidebar::render_tabs_sidebar(&st, view, sink);
         let is_animating = self.motion_state.sidebar_presence.is_animating();

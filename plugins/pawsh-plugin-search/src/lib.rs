@@ -127,7 +127,9 @@ impl PawshPlugin for SearchPlugin {
 
         ctx.register_command(
             CommandSpec::new(CMD_CLOSE, PLUGIN_ID, "Close Console Search")
-                .with_description("Close the active console search bar and free cached search pages")
+                .with_description(
+                    "Close the active console search bar and free cached search pages",
+                )
                 .with_category("Terminal")
                 .with_icon(IconName::Close.asset_path()),
         )?;

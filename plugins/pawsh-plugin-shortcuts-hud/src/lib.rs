@@ -883,7 +883,11 @@ mod tests {
         cx.background_executor
             .advance_clock(Duration::from_millis(700));
         cx.run_until_parked();
-        assert_eq!(*opened_count.borrow(), 0, "Ctrl+C must never open Shortcuts HUD");
+        assert_eq!(
+            *opened_count.borrow(),
+            0,
+            "Ctrl+C must never open Shortcuts HUD"
+        );
         assert_eq!(shared.read().mode, HudMode::Closed);
 
         // Release Ctrl cleanly to disarm.
@@ -917,7 +921,11 @@ mod tests {
         cx.background_executor
             .advance_clock(Duration::from_millis(700));
         cx.run_until_parked();
-        assert_eq!(*opened_count.borrow(), 0, "Ctrl+Click must never open Shortcuts HUD");
+        assert_eq!(
+            *opened_count.borrow(),
+            0,
+            "Ctrl+Click must never open Shortcuts HUD"
+        );
 
         // Release Ctrl cleanly.
         win.update(cx, |_, window, cx| {
@@ -1032,7 +1040,10 @@ mod tests {
                     .any(|a| matches!(a, HostAction::CloseOverlay))
             })
             .unwrap();
-        assert!(stayed_open, "Pinned HUD must stay open after releasing Ctrl");
+        assert!(
+            stayed_open,
+            "Pinned HUD must stay open after releasing Ctrl"
+        );
         assert_eq!(shared.read().mode, HudMode::Pinned);
 
         // 7. Deactivate cleans up subscription & closes active overlay.

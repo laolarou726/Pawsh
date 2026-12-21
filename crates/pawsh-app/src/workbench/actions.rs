@@ -207,15 +207,12 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         registry.register(spec);
     }
 
-    let mut select_tab_spec = CommandSpec::new(
-        "core.select_tab_1_9",
-        owner.clone(),
-        "Switch to Tab 1–9",
-    )
-    .with_description("Jump directly to tab 1 through 9 by position")
-    .with_category("Navigation")
-    .with_icon(IconName::Layers.asset_path())
-    .with_shortcut_hints("⌘1–9", "Alt+1–9");
+    let mut select_tab_spec =
+        CommandSpec::new("core.select_tab_1_9", owner.clone(), "Switch to Tab 1–9")
+            .with_description("Jump directly to tab 1 through 9 by position")
+            .with_category("Navigation")
+            .with_icon(IconName::Layers.asset_path())
+            .with_shortcut_hints("⌘1–9", "Alt+1–9");
     select_tab_spec.show_in_palette = false;
     registry.register(select_tab_spec);
 
@@ -1621,7 +1618,9 @@ impl PawshWorkbench {
     }
 
     pub fn act_select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open || self.state.active_overlay.is_some() || self.state.settings_open
+        if self.close_confirm_open
+            || self.state.active_overlay.is_some()
+            || self.state.settings_open
         {
             return;
         }

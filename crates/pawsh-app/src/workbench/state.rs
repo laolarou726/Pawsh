@@ -615,8 +615,7 @@ impl CoreState {
             return false;
         }
         let original_order: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
-        let mut remaining: Vec<Option<WorkspaceTab>> =
-            self.tabs.drain(..).map(Some).collect();
+        let mut remaining: Vec<Option<WorkspaceTab>> = self.tabs.drain(..).map(Some).collect();
         let mut next = Vec::with_capacity(remaining.len());
 
         for &target_id in ordered_ids {
@@ -629,10 +628,7 @@ impl CoreState {
             }
         }
         next.extend(remaining.into_iter().flatten());
-        let changed = next
-            .iter()
-            .map(|t| t.id)
-            .ne(original_order.iter().copied());
+        let changed = next.iter().map(|t| t.id).ne(original_order.iter().copied());
         self.tabs = next;
         changed
     }
@@ -747,11 +743,7 @@ impl CoreState {
         Some(SessionSummary {
             id: meta.id,
             target: meta.target.clone(),
-            title: format_session_title(
-                &meta.title,
-                meta.running_command.as_deref(),
-                show_running,
-            ),
+            title: format_session_title(&meta.title, meta.running_command.as_deref(), show_running),
             detail_text: meta.target.subtitle.clone(),
             connection_state: meta.connection_state.clone(),
             size: meta.size,
@@ -976,7 +968,10 @@ mod tests {
         state.config.terminal.show_running_command_in_title = false;
         assert_eq!(state.build_tab_summaries()[0].title, "PowerShell");
         assert_eq!(state.build_tab_summaries()[0].running_command, None);
-        assert_eq!(state.build_active_session_summary().unwrap().title, "PowerShell");
+        assert_eq!(
+            state.build_active_session_summary().unwrap().title,
+            "PowerShell"
+        );
         assert_eq!(state.active_window_title(), "PowerShell — Pawsh");
         state.config.terminal.show_running_command_in_title = true;
 
@@ -987,9 +982,7 @@ mod tests {
             CoreSessionMeta::new(s2, SessionTarget::local_default(), TerminalSize::default());
         dead_meta.connection_state = ConnectionState::Disconnected { reason: None };
         state.sessions.insert(s2, dead_meta);
-        state
-            .tabs
-            .push(WorkspaceTab::single_pane("Exited", p2, s2));
+        state.tabs.push(WorkspaceTab::single_pane("Exited", p2, s2));
         state.tabs.push(WorkspaceTab::plugin_view(
             "Tunnels",
             PluginId::new("pawsh.ssh_tunnels"),

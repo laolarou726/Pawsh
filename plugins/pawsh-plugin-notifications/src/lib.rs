@@ -480,9 +480,7 @@ impl UiPlugin for NotificationsUiPlugin {
                 Vec::new()
             }
             HostEvent::SessionTitleChanged { session_id, title } => {
-                self.shared
-                    .write()
-                    .update_session_title(*session_id, title);
+                self.shared.write().update_session_title(*session_id, title);
                 Vec::new()
             }
             HostEvent::ActiveTabChanged(tab_id) => {
@@ -518,9 +516,7 @@ impl UiPlugin for NotificationsUiPlugin {
                 let next = !self.shared.read().config.enabled;
                 self.process_message(&NotificationsMessage::SetEnabled(next), Some(cx))
             }
-            CMD_TEST => {
-                self.process_message(&NotificationsMessage::SendTestNotification, Some(cx))
-            }
+            CMD_TEST => self.process_message(&NotificationsMessage::SendTestNotification, Some(cx)),
             CMD_OPEN_SETTINGS => {
                 vec![HostAction::OpenSettingsTab(TAB_NOTIFICATIONS.to_string())]
             }
@@ -732,8 +728,8 @@ mod tests {
         let pane_id = PaneId::new();
         let cfg = NotificationsConfig::default();
 
-        let make_ev = |cmd: &'static str, exit_code, duration_ms, win_f, pane_f| {
-            CommandFinishedInput {
+        let make_ev =
+            |cmd: &'static str, exit_code, duration_ms, win_f, pane_f| CommandFinishedInput {
                 window_id: 42,
                 tab_id,
                 pane_id,
@@ -744,8 +740,7 @@ mod tests {
                 session_title: "PowerShell",
                 window_focused: win_f,
                 pane_focused: pane_f,
-            }
-        };
+            };
 
         // 1. Duration threshold (default 3s): 2999ms skipped, 3000ms triggers.
         assert!(
@@ -844,7 +839,13 @@ mod tests {
         };
         let priv_note = evaluate_command_finished(
             &no_cmd,
-            &make_ev("curl -H 'Authorization: secret'", Some(2), 5_000, false, false),
+            &make_ev(
+                "curl -H 'Authorization: secret'",
+                Some(2),
+                5_000,
+                false,
+                false,
+            ),
         )
         .unwrap();
         assert!(!priv_note.body.contains("secret"));
@@ -946,7 +947,11 @@ mod tests {
 
     struct EmptyView;
     impl Render for EmptyView {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut Context<Self>,
+        ) -> impl gpui::IntoElement {
             div()
         }
     }

@@ -181,15 +181,7 @@ pub fn render_tabs_sidebar(
         for tab in pinned_tabs {
             let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
             sec = sec.child(render_sidebar_tab_node(
-                tab,
-                true,
-                None,
-                panes,
-                state,
-                view,
-                theme,
-                motion,
-                sink,
+                tab, true, None, panes, state, view, theme, motion, sink,
             ));
         }
         scroll = scroll.child(sec);
@@ -277,15 +269,7 @@ pub fn render_tabs_sidebar(
         for tab in ungrouped_tabs {
             let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
             sec = sec.child(render_sidebar_tab_node(
-                tab,
-                false,
-                None,
-                panes,
-                state,
-                view,
-                theme,
-                motion,
-                sink,
+                tab, false, None, panes, state, view, theme, motion, sink,
             ));
         }
         scroll = scroll.child(sec);
@@ -380,7 +364,9 @@ fn render_sidebar_group_header(
         .on_drag_move::<TabDragPayload>(move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
             let next = match ev.drag(cx) {
                 TabDragPayload::Tab { .. } => DragDropIndicator::IntoGroup(group_id),
-                TabDragPayload::Group { group_id: dragged, .. } => {
+                TabDragPayload::Group {
+                    group_id: dragged, ..
+                } => {
                     if *dragged == group_id {
                         return;
                     }
@@ -389,7 +375,10 @@ fn render_sidebar_group_header(
             };
             if drag_indicator != Some(next) {
                 drag_move_sink(
-                    HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetDragIndicator(Some(next))),
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        TabsMessage::SetDragIndicator(Some(next)),
+                    ),
                     window,
                     cx,
                 );
@@ -444,13 +433,7 @@ fn render_sidebar_group_header(
         );
 
     if unread_count > 0 && group.collapsed {
-        row = row.child(
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(theme.accent),
-        );
+        row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent));
     }
 
     row.into_any_element()
@@ -614,7 +597,11 @@ fn render_sidebar_tab_node(
             } else {
                 FontWeight::MEDIUM
             })
-            .text_color(if tab.is_active { ct.text } else { ct.text_muted })
+            .text_color(if tab.is_active {
+                ct.text
+            } else {
+                ct.text_muted
+            })
             .truncate()
             .child(tab.title.clone()),
     );
@@ -739,13 +726,7 @@ fn render_sidebar_tab_node(
             );
 
         if pane_unread {
-            p_row = p_row.child(
-                div()
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .rounded_full()
-                    .bg(theme.accent),
-            );
+            p_row = p_row.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(theme.accent));
         }
 
         pane_list = pane_list.child(p_row);

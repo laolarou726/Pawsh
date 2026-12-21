@@ -19,9 +19,7 @@ pub use crypto::{
     encrypt_envelope, load_encrypted_credentials, save_encrypted_credentials,
 };
 pub use payload::{SyncPayload, export_payload, merge_payload_into_config, write_custom_themes};
-pub use state::{
-    CloudSyncCoordinator, CloudSyncInputFocus, CloudSyncMessage, SyncOp, SyncStatus,
-};
+pub use state::{CloudSyncCoordinator, CloudSyncInputFocus, CloudSyncMessage, SyncOp, SyncStatus};
 
 use gpui::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
 use pawsh_core::PluginId;
@@ -373,7 +371,10 @@ impl CloudSyncUiPlugin {
         st.secrets = sec;
         if cfg_changed && !focus.is_secret() {
             st.config = cfg;
-            vec![Self::save_config_action(&st.config), HostAction::NotifyPluginUi]
+            vec![
+                Self::save_config_action(&st.config),
+                HostAction::NotifyPluginUi,
+            ]
         } else {
             vec![HostAction::NotifyPluginUi]
         }

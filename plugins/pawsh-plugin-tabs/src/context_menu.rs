@@ -4,8 +4,8 @@
 use crate::PLUGIN_ID;
 use crate::config::TAB_COLOR_PRESETS;
 use crate::state::{
-    ContextMenuState, RenameDialogState, RenameTarget, TabsMessage, TabsState, WatermarkDialogState,
-    WatermarkField, strip_running_command_from_title,
+    ContextMenuState, RenameDialogState, RenameTarget, TabsMessage, TabsState,
+    WatermarkDialogState, WatermarkField, strip_running_command_from_title,
 };
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -37,7 +37,11 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -67,7 +71,12 @@ pub fn render_context_menu_popover(
             let current_group_id = state.tab_group.get(tab_id).copied();
             let current_wm = session_id
                 .and_then(|sid| state.resolve_watermark(*tab_id, sid))
-                .or_else(|| state.tab_watermarks.get(tab_id).map(SessionWatermark::clamped));
+                .or_else(|| {
+                    state
+                        .tab_watermarks
+                        .get(tab_id)
+                        .map(SessionWatermark::clamped)
+                });
             let wm_enabled = current_wm.as_ref().is_some_and(|w| w.enabled);
 
             let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX - 8.0).max(8.0));
@@ -216,8 +225,8 @@ pub fn render_context_menu_popover(
                 for g in &state.groups {
                     let gid = g.id;
                     let is_member = current_group_id == Some(gid);
-                    let gcolor = resolve_color_tag(Some(g.color.as_str()), theme)
-                        .unwrap_or(theme.accent);
+                    let gcolor =
+                        resolve_color_tag(Some(g.color.as_str()), theme).unwrap_or(theme.accent);
                     let assign_sink = Rc::clone(sink);
                     let tid = *tab_id;
                     let label = if g.name.trim().is_empty() {
@@ -254,13 +263,7 @@ pub fn render_context_menu_popover(
                                     cx,
                                 );
                             })
-                            .child(
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(gcolor),
-                            )
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(gcolor))
                             .child(
                                 div()
                                     .max_w(px(84.0))
@@ -439,10 +442,16 @@ pub fn render_rename_modal(
     let motion = view.effective_motion();
 
     let (title_key, placeholder_key, icon) = match dialog.target {
-        RenameTarget::Tab(_) => ("tabs.rename.tab_title", "tabs.rename.placeholder", IconName::Edit),
-        RenameTarget::Group(_) => {
-            ("tabs.rename.group_title", "tabs.rename.placeholder", IconName::Layers)
-        }
+        RenameTarget::Tab(_) => (
+            "tabs.rename.tab_title",
+            "tabs.rename.placeholder",
+            IconName::Edit,
+        ),
+        RenameTarget::Group(_) => (
+            "tabs.rename.group_title",
+            "tabs.rename.placeholder",
+            IconName::Layers,
+        ),
         RenameTarget::TabCustomColor(_) | RenameTarget::GroupCustomColor(_) => (
             "tabs.rename.custom_hex_title",
             "tabs.rename.custom_hex_placeholder",
@@ -451,21 +460,25 @@ pub fn render_rename_modal(
     };
 
     let sel_sink = Rc::clone(sink);
-    let input = TextInput::new("tabs-rename-modal-input", dialog.input.text().to_string(), ct)
-        .selection(dialog.input.selection_anchor(), dialog.input.cursor())
-        .placeholder(view.t(placeholder_key).into_owned())
-        .focused(true)
-        .motion(motion)
-        .on_selection_change(move |anchor, cursor, window, cx| {
-            sel_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::SetRenameSelection { anchor, cursor },
-                ),
-                window,
-                cx,
-            );
-        });
+    let input = TextInput::new(
+        "tabs-rename-modal-input",
+        dialog.input.text().to_string(),
+        ct,
+    )
+    .selection(dialog.input.selection_anchor(), dialog.input.cursor())
+    .placeholder(view.t(placeholder_key).into_owned())
+    .focused(true)
+    .motion(motion)
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        sel_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                TabsMessage::SetRenameSelection { anchor, cursor },
+            ),
+            window,
+            cx,
+        );
+    });
 
     let mut footer = div().flex().items_center().gap(px(8.0));
     if matches!(dialog.target, RenameTarget::Tab(_)) && dialog.has_custom_title {
@@ -534,9 +547,7 @@ pub fn render_rename_modal(
                     div()
                         .text_size(px(11.5))
                         .text_color(ct.text_muted)
-                        .child(
-                            parsed.map_or_else(|| "#RRGGBB".to_string(), format_hex_color),
-                        ),
+                        .child(parsed.map_or_else(|| "#RRGGBB".to_string(), format_hex_color)),
                 ),
         );
     }
@@ -570,7 +581,10 @@ pub fn render_watermark_modal(
         dialog.text_input.text().to_string(),
         ct,
     )
-    .selection(dialog.text_input.selection_anchor(), dialog.text_input.cursor())
+    .selection(
+        dialog.text_input.selection_anchor(),
+        dialog.text_input.cursor(),
+    )
     .placeholder(view.t("tabs.watermark.text_placeholder").into_owned())
     .focused(dialog.focused_field == WatermarkField::Text)
     .motion(motion)
@@ -707,7 +721,11 @@ pub fn render_watermark_modal(
     // Live terminal preview strip
     let wm_preview = dialog.to_watermark();
     let preview_fg = wm_preview.color.map_or_else(
-        || theme.term_fg.alpha((wm_preview.opacity * 2.2).clamp(0.06, 0.65)),
+        || {
+            theme
+                .term_fg
+                .alpha((wm_preview.opacity * 2.2).clamp(0.06, 0.65))
+        },
         |rgb| rgb_to_hsla(rgb, (wm_preview.opacity * 2.4).clamp(0.08, 0.72)),
     );
     let preview_label = if !wm_preview.enabled {
@@ -773,16 +791,12 @@ pub fn render_watermark_modal(
                     .on_click(dispatch_msg(sink, TabsMessage::CancelWatermarkModal)),
                 )
                 .child(
-                    Button::new(
-                        "tabs-wm-save",
-                        view.t("tabs.rename.save").into_owned(),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Primary)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::Check)
-                    .motion(motion)
-                    .on_click(dispatch_msg(sink, TabsMessage::CommitWatermarkModal)),
+                    Button::new("tabs-wm-save", view.t("tabs.rename.save").into_owned(), ct)
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Check)
+                        .motion(motion)
+                        .on_click(dispatch_msg(sink, TabsMessage::CommitWatermarkModal)),
                 ),
         );
 
@@ -818,12 +832,10 @@ pub fn render_watermark_modal(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(
-                            SectionHeader::new(
-                                view.t("tabs.watermark.text_label").into_owned(),
-                                ct,
-                            ),
-                        )
+                        .child(SectionHeader::new(
+                            view.t("tabs.watermark.text_label").into_owned(),
+                            ct,
+                        ))
                         .child(text_input),
                 )
                 .child(render_color_picker_row(
@@ -848,7 +860,9 @@ pub fn render_watermark_modal(
                             )
                             .trailing(op_pct),
                         )
-                        .child(Slider::new("tabs-wm-op-slider", op_norm, ct, op_pick).motion(motion))
+                        .child(
+                            Slider::new("tabs-wm-op-slider", op_norm, ct, op_pick).motion(motion),
+                        )
                         .child(op_presets),
                 )
                 .child(
@@ -856,12 +870,10 @@ pub fn render_watermark_modal(
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
-                        .child(
-                            SectionHeader::new(
-                                view.t("tabs.watermark.scale_label").into_owned(),
-                                ct,
-                            ),
-                        )
+                        .child(SectionHeader::new(
+                            view.t("tabs.watermark.scale_label").into_owned(),
+                            ct,
+                        ))
                         .child(scale_seg),
                 )
                 .child(
@@ -869,12 +881,10 @@ pub fn render_watermark_modal(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(
-                            SectionHeader::new(
-                                view.t("tabs.watermark.preview_label").into_owned(),
-                                ct,
-                            ),
-                        )
+                        .child(SectionHeader::new(
+                            view.t("tabs.watermark.preview_label").into_owned(),
+                            ct,
+                        ))
                         .child(preview_box),
                 ),
         )
@@ -947,8 +957,9 @@ fn render_color_picker_row(
 
     for (idx, preset) in TAB_COLOR_PRESETS.iter().enumerate() {
         let color = resolve_color_tag(Some(preset.hex), theme).unwrap_or(theme.accent);
-        let selected = active_hex
-            .is_some_and(|c| c.eq_ignore_ascii_case(preset.hex) || c.eq_ignore_ascii_case(preset.id));
+        let selected = active_hex.is_some_and(|c| {
+            c.eq_ignore_ascii_case(preset.hex) || c.eq_ignore_ascii_case(preset.id)
+        });
         let msg = make_msg(Some(preset.hex.to_string()));
         let click_sink = Rc::clone(sink);
         let tip = view.t(preset.label_key).into_owned();
@@ -1078,10 +1089,6 @@ fn nearest_index(presets: &[f32], value: f32) -> usize {
     presets
         .iter()
         .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (*a - value)
-                .abs()
-                .total_cmp(&(*b - value).abs())
-        })
+        .min_by(|(_, a), (_, b)| (*a - value).abs().total_cmp(&(*b - value).abs()))
         .map_or(1, |(idx, _)| idx)
 }

@@ -125,8 +125,10 @@ impl GitHubGistProvider {
 
     fn auth_headers(&self) -> Result<HeaderMap, SyncError> {
         let mut headers = HeaderMap::new();
-        let auth_val = HeaderValue::from_str(&format!("Bearer {}", self.token.as_str()))
-            .map_err(|_| SyncError::InvalidConfig("invalid characters in GitHub token".to_string()))?;
+        let auth_val =
+            HeaderValue::from_str(&format!("Bearer {}", self.token.as_str())).map_err(|_| {
+                SyncError::InvalidConfig("invalid characters in GitHub token".to_string())
+            })?;
         headers.insert(AUTHORIZATION, auth_val);
         headers.insert(
             ACCEPT,
@@ -244,10 +246,9 @@ impl SyncProvider for GitHubGistProvider {
         };
 
         let content = if file.truncated {
-            let raw_url = file
-                .raw_url
-                .as_deref()
-                .ok_or_else(|| SyncError::InvalidResponse("truncated gist missing raw_url".to_string()))?;
+            let raw_url = file.raw_url.as_deref().ok_or_else(|| {
+                SyncError::InvalidResponse("truncated gist missing raw_url".to_string())
+            })?;
             let raw_parsed = parse_and_validate_url(raw_url, false)?;
             if !is_trusted_gist_url(&raw_parsed, &self.api_url) {
                 return Err(SyncError::InvalidResponse(format!(
@@ -452,7 +453,10 @@ mod tests {
         assert!(msg.contains("@pawsh-tester"));
         assert!(p_new.fetch_envelope().await.unwrap().is_none());
 
-        let put_res = p_new.put_envelope(br#"{"format":"pawsh-cloud-sync"}"#).await.unwrap();
+        let put_res = p_new
+            .put_envelope(br#"{"format":"pawsh-cloud-sync"}"#)
+            .await
+            .unwrap();
         assert_eq!(put_res.created_gist_id.as_deref(), Some("gist-created-42"));
 
         let p_existing = GitHubGistProvider::with_api_base(
@@ -462,7 +466,11 @@ mod tests {
             "pawsh-sync-v1.json",
         )
         .unwrap();
-        let fetched = p_existing.fetch_envelope().await.unwrap().expect("envelope");
+        let fetched = p_existing
+            .fetch_envelope()
+            .await
+            .unwrap()
+            .expect("envelope");
         assert_eq!(fetched.envelope_json, br#"{"format":"pawsh-cloud-sync"}"#);
         assert_eq!(fetched.etag.as_deref(), Some("\"v1\""));
 
@@ -517,7 +525,9 @@ mod tests {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf).await;
                 let _ = stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
                     .await;
             }
         });
@@ -640,7 +650,11 @@ mod tests {
             "pawsh-sync-v1.json",
         )
         .unwrap();
-        let fetched = p_ok.fetch_envelope().await.unwrap().expect("truncated envelope");
+        let fetched = p_ok
+            .fetch_envelope()
+            .await
+            .unwrap()
+            .expect("truncated envelope");
         assert_eq!(
             fetched.envelope_json,
             br#"{"format":"pawsh-cloud-sync","truncated_ok":true}"#

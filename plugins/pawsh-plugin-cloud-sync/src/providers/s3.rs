@@ -41,7 +41,9 @@ impl S3Provider {
         let parsed = parse_and_validate_url(endpoint, allow_insecure_http)?;
         let region_clean = region.trim();
         if region_clean.is_empty() {
-            return Err(SyncError::InvalidConfig("S3 region is required".to_string()));
+            return Err(SyncError::InvalidConfig(
+                "S3 region is required".to_string(),
+            ));
         }
         let bucket_clean = bucket.trim();
         if bucket_clean.is_empty()
@@ -49,7 +51,9 @@ impl S3Provider {
             || bucket_clean.contains('\\')
             || bucket_clean.contains(' ')
         {
-            return Err(SyncError::InvalidConfig("invalid S3 bucket name".to_string()));
+            return Err(SyncError::InvalidConfig(
+                "invalid S3 bucket name".to_string(),
+            ));
         }
         let key_clean = object_key.trim().trim_start_matches('/');
         if key_clean.is_empty() {
@@ -86,7 +90,11 @@ impl S3Provider {
             .ok_or_else(|| SyncError::InvalidConfig("S3 endpoint missing host".to_string()))?;
 
         let canonical_uri = if self.force_path_style {
-            let mut path = format!("/{}/{}", uri_encode_segment(&self.bucket), uri_encode_path(&self.object_key));
+            let mut path = format!(
+                "/{}/{}",
+                uri_encode_segment(&self.bucket),
+                uri_encode_path(&self.object_key)
+            );
             // Collapse any accidental double slash while keeping leading '/'.
             while path.contains("//") {
                 path = path.replace("//", "/");
@@ -95,8 +103,9 @@ impl S3Provider {
             path
         } else {
             let vhost = format!("{}.{base_host}", self.bucket);
-            url.set_host(Some(&vhost))
-                .map_err(|_| SyncError::InvalidConfig("failed to build virtual-hosted S3 URL".to_string()))?;
+            url.set_host(Some(&vhost)).map_err(|_| {
+                SyncError::InvalidConfig("failed to build virtual-hosted S3 URL".to_string())
+            })?;
             let path = format!("/{}", uri_encode_path(&self.object_key));
             url.set_path(&path);
             path
@@ -448,9 +457,10 @@ mod tests {
                     let path = parts.next().unwrap_or("/");
                     let body = req.split("\r\n\r\n").nth(1).unwrap_or("").as_bytes();
 
-                    let has_sigv4 = req
-                        .lines()
-                        .any(|l| l.to_ascii_lowercase().starts_with("authorization: aws4-hmac-sha256 "));
+                    let has_sigv4 = req.lines().any(|l| {
+                        l.to_ascii_lowercase()
+                            .starts_with("authorization: aws4-hmac-sha256 ")
+                    });
                     let (status, resp_body): (&str, Vec<u8>) = if has_sigv4 {
                         match method {
                             "HEAD" => ("404 Not Found", Vec::new()),

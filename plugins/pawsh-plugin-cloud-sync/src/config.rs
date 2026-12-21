@@ -24,12 +24,7 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
-    pub const ALL: [Self; 4] = [
-        Self::GitHubGist,
-        Self::WebDav,
-        Self::S3,
-        Self::LocalFolder,
-    ];
+    pub const ALL: [Self; 4] = [Self::GitHubGist, Self::WebDav, Self::S3, Self::LocalFolder];
 
     #[inline]
     pub const fn index(self) -> usize {
@@ -249,14 +244,29 @@ impl ProviderSecrets {
 impl fmt::Debug for ProviderSecrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProviderSecrets")
-            .field("github_pat", &if self.github_pat.is_empty() { "<empty>" } else { "<redacted>" })
+            .field(
+                "github_pat",
+                &if self.github_pat.is_empty() {
+                    "<empty>"
+                } else {
+                    "<redacted>"
+                },
+            )
             .field(
                 "webdav_password",
-                &if self.webdav_password.is_empty() { "<empty>" } else { "<redacted>" },
+                &if self.webdav_password.is_empty() {
+                    "<empty>"
+                } else {
+                    "<redacted>"
+                },
             )
             .field(
                 "s3_secret_access_key",
-                &if self.s3_secret_access_key.is_empty() { "<empty>" } else { "<redacted>" },
+                &if self.s3_secret_access_key.is_empty() {
+                    "<empty>"
+                } else {
+                    "<redacted>"
+                },
             )
             .finish()
     }

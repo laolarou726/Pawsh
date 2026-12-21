@@ -12,7 +12,10 @@ const EN: &[(&str, &str)] = &[
     ("search.bar.case_tooltip", "Match Case (Alt+C)"),
     ("search.bar.word_tooltip", "Match Whole Word (Alt+W)"),
     ("search.bar.regex_tooltip", "Use Regular Expression (Alt+R)"),
-    ("search.bar.prev_tooltip", "Previous Match (Shift+Enter / Shift+F3)"),
+    (
+        "search.bar.prev_tooltip",
+        "Previous Match (Shift+Enter / Shift+F3)",
+    ),
     ("search.bar.next_tooltip", "Next Match (Enter / F3)"),
     ("search.bar.close_tooltip", "Close Search (Esc)"),
     ("search.settings.title", "Console Search"),
@@ -26,12 +29,18 @@ const EN: &[(&str, &str)] = &[
         "search.settings.case_default_desc",
         "Start new search bars with Case-Sensitive (Aa) enabled.",
     ),
-    ("search.settings.word_default", "Match whole word by default"),
+    (
+        "search.settings.word_default",
+        "Match whole word by default",
+    ),
     (
         "search.settings.word_default_desc",
         "Start new search bars with Whole-Word (\\b) boundaries enabled.",
     ),
-    ("search.settings.regex_default", "Regular expression by default"),
+    (
+        "search.settings.regex_default",
+        "Regular expression by default",
+    ),
     (
         "search.settings.regex_default_desc",
         "Start new search bars with Regex (.*) matching enabled.",
@@ -42,7 +51,10 @@ const EN: &[(&str, &str)] = &[
         "search.settings.wrap_around_desc",
         "Continue from the first match after reaching the end of scrollback.",
     ),
-    ("search.settings.auto_jump", "Jump to nearest match while typing"),
+    (
+        "search.settings.auto_jump",
+        "Jump to nearest match while typing",
+    ),
     (
         "search.settings.auto_jump_desc",
         "Automatically scroll the viewport to the nearest match as the query updates.",
@@ -51,7 +63,10 @@ const EN: &[(&str, &str)] = &[
     ("search.settings.shortcut_open", "Open / focus search bar"),
     ("search.settings.shortcut_next", "Next match"),
     ("search.settings.shortcut_prev", "Previous match"),
-    ("search.settings.shortcut_close", "Close search bar & free cache"),
+    (
+        "search.settings.shortcut_close",
+        "Close search bar & free cache",
+    ),
     ("search.settings.reset", "Reset Defaults"),
 ];
 
@@ -65,7 +80,10 @@ const ZH_CN: &[(&str, &str)] = &[
     ("search.bar.case_tooltip", "区分大小写 (Alt+C)"),
     ("search.bar.word_tooltip", "全字匹配 (Alt+W)"),
     ("search.bar.regex_tooltip", "使用正则表达式 (Alt+R)"),
-    ("search.bar.prev_tooltip", "上一个匹配项 (Shift+Enter / Shift+F3)"),
+    (
+        "search.bar.prev_tooltip",
+        "上一个匹配项 (Shift+Enter / Shift+F3)",
+    ),
     ("search.bar.next_tooltip", "下一个匹配项 (Enter / F3)"),
     ("search.bar.close_tooltip", "关闭搜索栏 (Esc)"),
     ("search.settings.title", "控制台搜索"),

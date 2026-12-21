@@ -28,7 +28,10 @@ const EN: &[(&str, &str)] = &[
     ("cloud_sync.action.force_push", "Overwrite Remote"),
     ("cloud_sync.action.dismiss", "Dismiss"),
     ("cloud_sync.section.encryption", "Zero-Knowledge Encryption"),
-    ("cloud_sync.field.passphrase", "Sync Passphrase (min 8 chars)"),
+    (
+        "cloud_sync.field.passphrase",
+        "Sync Passphrase (min 8 chars)",
+    ),
     (
         "cloud_sync.placeholder.passphrase",
         "Enter master passphrase (never stored in config.toml)",
@@ -56,10 +59,19 @@ const EN: &[(&str, &str)] = &[
     ("cloud_sync.provider.webdav", "WebDAV"),
     ("cloud_sync.provider.s3", "S3 Compatible"),
     ("cloud_sync.provider.folder", "Sync Folder"),
-    ("cloud_sync.field.github_pat", "GitHub Personal Access Token (gist scope)"),
+    (
+        "cloud_sync.field.github_pat",
+        "GitHub Personal Access Token (gist scope)",
+    ),
     ("cloud_sync.placeholder.github_pat", "ghp_… or github_pat_…"),
-    ("cloud_sync.field.gist_id", "Gist ID (optional — auto-creates private gist)"),
-    ("cloud_sync.placeholder.gist_id", "Leave empty to auto-create"),
+    (
+        "cloud_sync.field.gist_id",
+        "Gist ID (optional — auto-creates private gist)",
+    ),
+    (
+        "cloud_sync.placeholder.gist_id",
+        "Leave empty to auto-create",
+    ),
     ("cloud_sync.field.gist_filename", "Vault Filename"),
     ("cloud_sync.field.webdav_url", "WebDAV Endpoint URL"),
     (
@@ -71,9 +83,15 @@ const EN: &[(&str, &str)] = &[
     ("cloud_sync.auth.basic", "Basic Auth"),
     ("cloud_sync.auth.bearer", "Bearer Token"),
     ("cloud_sync.field.webdav_username", "Username"),
-    ("cloud_sync.field.webdav_password", "Password / App Password"),
+    (
+        "cloud_sync.field.webdav_password",
+        "Password / App Password",
+    ),
     ("cloud_sync.field.webdav_token", "Bearer Token"),
-    ("cloud_sync.toggle.allow_http", "Allow insecure HTTP (trusted LAN only)"),
+    (
+        "cloud_sync.toggle.allow_http",
+        "Allow insecure HTTP (trusted LAN only)",
+    ),
     (
         "cloud_sync.toggle.allow_http_desc",
         "Only enable for local LAN NAS/MinIO servers without HTTPS.",
@@ -115,7 +133,10 @@ const EN: &[(&str, &str)] = &[
         "cloud_sync.scope.plugins_desc",
         "Enabled plugins, SSH host entries (passwords remain in OS vault), tab groups, rules, and notifications.",
     ),
-    ("cloud_sync.toggle.auto_sync", "Auto-push on settings change"),
+    (
+        "cloud_sync.toggle.auto_sync",
+        "Auto-push on settings change",
+    ),
     (
         "cloud_sync.toggle.auto_sync_desc",
         "Automatically encrypts and pushes after settings change while the vault is unlocked.",
@@ -182,9 +203,15 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.provider.webdav", "WebDAV"),
     ("cloud_sync.provider.s3", "S3 兼容存储"),
     ("cloud_sync.provider.folder", "同步文件夹"),
-    ("cloud_sync.field.github_pat", "GitHub 个人访问令牌（需 gist 权限）"),
+    (
+        "cloud_sync.field.github_pat",
+        "GitHub 个人访问令牌（需 gist 权限）",
+    ),
     ("cloud_sync.placeholder.github_pat", "ghp_… 或 github_pat_…"),
-    ("cloud_sync.field.gist_id", "Gist ID（可选——留空将自动创建私有 Gist）"),
+    (
+        "cloud_sync.field.gist_id",
+        "Gist ID（可选——留空将自动创建私有 Gist）",
+    ),
     ("cloud_sync.placeholder.gist_id", "留空自动创建私有 Gist"),
     ("cloud_sync.field.gist_filename", "同步文件名"),
     ("cloud_sync.field.webdav_url", "WebDAV 服务地址"),
@@ -199,7 +226,10 @@ const ZH_CN: &[(&str, &str)] = &[
     ("cloud_sync.field.webdav_username", "用户名"),
     ("cloud_sync.field.webdav_password", "密码 / 应用专用密码"),
     ("cloud_sync.field.webdav_token", "Bearer 令牌"),
-    ("cloud_sync.toggle.allow_http", "允许不安全的 HTTP（仅限可信局域网）"),
+    (
+        "cloud_sync.toggle.allow_http",
+        "允许不安全的 HTTP（仅限可信局域网）",
+    ),
     (
         "cloud_sync.toggle.allow_http_desc",
         "仅建议为无 HTTPS 的内网 NAS / MinIO 开启。",
@@ -250,7 +280,10 @@ const ZH_CN: &[(&str, &str)] = &[
         "cloud_sync.conflict.banner",
         "远端配置已由 {device} 更新（版本 {rev}，{time}）。请选择拉取远端配置或强制覆盖远端。",
     ),
-    ("cloud_sync.meta.last_sync", "上次同步：{time}（版本 {rev}）"),
+    (
+        "cloud_sync.meta.last_sync",
+        "上次同步：{time}（版本 {rev}）",
+    ),
     ("cloud_sync.meta.never_synced", "尚未同步"),
 ];
 
@@ -265,10 +298,7 @@ const CMD_EN: &[(&str, &str)] = &[
         "cloud_sync.pull.desc",
         "Download, decrypt, and live-apply Pawsh settings from the cloud sync provider",
     ),
-    (
-        "cloud_sync.open_settings.title",
-        "Open Cloud Sync Settings",
-    ),
+    ("cloud_sync.open_settings.title", "Open Cloud Sync Settings"),
     (
         "cloud_sync.open_settings.desc",
         "Configure zero-knowledge encrypted settings sync providers and passphrase",

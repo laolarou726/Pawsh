@@ -20,8 +20,8 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, SmoothScrollExt};
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
-    WhenExt, WorkspaceRenderView, render_icon, render_icon_path,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, WhenExt,
+    WorkspaceRenderView, render_icon, render_icon_path,
 };
 use std::rc::Rc;
 
@@ -98,7 +98,11 @@ pub fn render_shortcuts_hud_overlay(
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
-                .child(render_icon_path(ICON_SHORTCUTS_HUD, ICON_TOOLBAR, ct.accent)),
+                .child(render_icon_path(
+                    ICON_SHORTCUTS_HUD,
+                    ICON_TOOLBAR,
+                    ct.accent,
+                )),
         )
         .child(
             div()
@@ -137,15 +141,13 @@ pub fn render_shortcuts_hud_overlay(
         for token in state.config.trigger_key.keycap_tokens() {
             trigger_pills = trigger_pills.child(render_keycap(token, ct, true));
         }
-        header_left = header_left
-            .child(trigger_pills)
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(ct.text_muted)
-                    .whitespace_nowrap()
-                    .child(view.t("shortcuts_hud.hud.release_to_dismiss").into_owned()),
-            );
+        header_left = header_left.child(trigger_pills).child(
+            div()
+                .text_size(px(11.5))
+                .text_color(ct.text_muted)
+                .whitespace_nowrap()
+                .child(view.t("shortcuts_hud.hud.release_to_dismiss").into_owned()),
+        );
     }
 
     let mut header_right = div()
@@ -281,7 +283,12 @@ pub fn render_shortcuts_hud_overlay(
         div().w_full().py(px(28.0)).child(empty)
     } else if two_columns {
         let (left_groups, right_groups) = balance_two_columns(groups);
-        let mut left_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(10.0));
+        let mut left_col = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0));
         let mut row_seq = 0usize;
         for (cat, entries) in left_groups {
             left_col = left_col.child(render_category_card(
@@ -295,7 +302,12 @@ pub fn render_shortcuts_hud_overlay(
                 sink,
             ));
         }
-        let mut right_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(10.0));
+        let mut right_col = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0));
         for (cat, entries) in right_groups {
             right_col = right_col.child(render_category_card(
                 cat,
@@ -469,11 +481,7 @@ pub fn render_shortcuts_hud_overlay(
             (scrim, animated_card)
         } else {
             (
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(ct.scrim)
-                    .into_any_element(),
+                div().absolute().inset_0().bg(ct.scrim).into_any_element(),
                 card.into_any_element(),
             )
         };
@@ -511,7 +519,10 @@ pub fn render_shortcuts_hud_overlay(
             });
     }
 
-    backdrop.child(scrim_layer).child(card_el).into_any_element()
+    backdrop
+        .child(scrim_layer)
+        .child(card_el)
+        .into_any_element()
 }
 
 type ShortcutGroup = (ShortcutCategory, Vec<ShortcutEntry>);
@@ -668,11 +679,7 @@ fn render_shortcut_row(
         .child(keys_group);
 
     if !entry.description.is_empty() && is_pinned {
-        row = row.tooltip(TooltipView::for_text(
-            entry.description.clone(),
-            ct,
-            motion,
-        ));
+        row = row.tooltip(TooltipView::for_text(entry.description.clone(), ct, motion));
     }
 
     if let Some(cmd_id) = clickable_cmd {
@@ -686,7 +693,10 @@ fn render_shortcut_row(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 invoke_sink(
-                    HostAction::plugin_message(PLUGIN_ID, HudMessage::InvokeCommand(cmd_id.clone())),
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        HudMessage::InvokeCommand(cmd_id.clone()),
+                    ),
                     window,
                     cx,
                 );

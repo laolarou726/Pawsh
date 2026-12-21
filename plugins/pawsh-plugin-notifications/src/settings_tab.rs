@@ -117,7 +117,10 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         if let Some(filter) = NotifyStatusFilter::from_index(idx) {
             status_sink(
-                HostAction::plugin_message(PLUGIN_ID, NotificationsMessage::SetStatusFilter(filter)),
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    NotificationsMessage::SetStatusFilter(filter),
+                ),
                 window,
                 cx,
             );
@@ -210,13 +213,10 @@ pub fn render_settings_tab(
                         ),
                 )
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(ct.text_muted)
-                        .child(
-                            view.t("notifications.settings.focus_scope.subtitle")
-                                .into_owned(),
-                        ),
+                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
+                        view.t("notifications.settings.focus_scope.subtitle")
+                            .into_owned(),
+                    ),
                 )
                 .child(div().w_full().pt(px(2.0)).child(focus_control)),
         )
@@ -238,13 +238,10 @@ pub fn render_settings_tab(
                         ),
                 )
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(ct.text_muted)
-                        .child(
-                            view.t("notifications.settings.status_filter.subtitle")
-                                .into_owned(),
-                        ),
+                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
+                        view.t("notifications.settings.status_filter.subtitle")
+                            .into_owned(),
+                    ),
                 )
                 .child(div().w_full().pt(px(2.0)).child(status_control)),
         )
@@ -266,13 +263,10 @@ pub fn render_settings_tab(
                         ),
                 )
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(ct.text_muted)
-                        .child(
-                            view.t("notifications.settings.min_duration.subtitle")
-                                .into_owned(),
-                        ),
+                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
+                        view.t("notifications.settings.min_duration.subtitle")
+                            .into_owned(),
+                    ),
                 )
                 .child(div().w_full().pt(px(2.0)).child(dur_control)),
         );
@@ -312,13 +306,10 @@ pub fn render_settings_tab(
         }
         if state.test_sent_feedback {
             header_badges = header_badges.child(
-                Badge::new(
-                    view.t("notifications.settings.test_sent").into_owned(),
-                    ct,
-                )
-                .tone(Tone::Success)
-                .icon(IconName::Check)
-                .size(ControlSize::Xs),
+                Badge::new(view.t("notifications.settings.test_sent").into_owned(), ct)
+                    .tone(Tone::Success)
+                    .icon(IconName::Check)
+                    .size(ControlSize::Xs),
             );
         }
         general_header = general_header.trailing_element(header_badges);
@@ -468,13 +459,10 @@ pub fn render_settings_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(ct.text_muted)
-                        .child(
-                            view.t("notifications.settings.ignored.subtitle")
-                                .into_owned(),
-                        ),
+                    div().text_size(px(11.0)).text_color(ct.text_muted).child(
+                        view.t("notifications.settings.ignored.subtitle")
+                            .into_owned(),
+                    ),
                 )
                 .child(ignored_input),
         )

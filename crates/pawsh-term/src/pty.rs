@@ -531,12 +531,7 @@ fn executable_on_path(binary: &str) -> bool {
 /// Strips directory prefixes, leading Unix login-shell `-`, and common Windows executable
 /// extensions (`.exe`, `.cmd`, `.bat`, `.com`).
 #[cfg_attr(
-    not(any(
-        target_os = "windows",
-        target_os = "linux",
-        target_os = "macos",
-        test
-    )),
+    not(any(target_os = "windows", target_os = "linux", target_os = "macos", test)),
     allow(dead_code)
 )]
 fn normalize_process_display_name(raw: &str) -> Option<String> {
@@ -555,7 +550,11 @@ fn normalize_process_display_name(raw: &str) -> Option<String> {
     let lower = base.to_ascii_lowercase();
     let stripped = [".exe", ".cmd", ".bat", ".com"]
         .iter()
-        .find_map(|ext| lower.ends_with(ext).then(|| &base[..base.len() - ext.len()]))
+        .find_map(|ext| {
+            lower
+                .ends_with(ext)
+                .then(|| &base[..base.len() - ext.len()])
+        })
         .unwrap_or(base)
         .trim();
     (!stripped.is_empty()).then(|| stripped.to_string())

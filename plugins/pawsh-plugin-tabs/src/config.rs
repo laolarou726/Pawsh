@@ -142,7 +142,8 @@ impl TabsConfig {
     }
 
     pub fn to_toml(&self) -> toml::Value {
-        toml::Value::try_from(self.clamped()).unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
+        toml::Value::try_from(self.clamped())
+            .unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
     }
 
     pub fn clamped(&self) -> Self {
@@ -204,8 +205,14 @@ mod tests {
         assert_eq!(parsed.update_hint_style, UpdateHintStyle::Ring);
         assert!(!parsed.animate_tabs);
         assert_eq!(parsed.sidebar_width, TabsConfig::MAX_SIDEBAR_WIDTH);
-        assert_eq!(parsed.default_watermark_opacity, SessionWatermark::MAX_OPACITY);
-        assert_eq!(parsed.default_watermark_scale, SessionWatermark::DEFAULT_FONT_SCALE);
+        assert_eq!(
+            parsed.default_watermark_opacity,
+            SessionWatermark::MAX_OPACITY
+        );
+        assert_eq!(
+            parsed.default_watermark_scale,
+            SessionWatermark::DEFAULT_FONT_SCALE
+        );
         assert_eq!(parsed.default_watermark_color.as_deref(), Some("#3B82F6"));
     }
 }

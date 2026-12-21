@@ -152,7 +152,9 @@ pub fn build_shortcuts_catalog_for_platform(
         };
         buckets[ShortcutCategory::Tabs.index()].push(ShortcutEntry {
             command_id: None,
-            title: i18n.t("shortcuts_hud.entry.profiles_1_9.title").into_owned(),
+            title: i18n
+                .t("shortcuts_hud.entry.profiles_1_9.title")
+                .into_owned(),
             description: i18n.t("shortcuts_hud.entry.profiles_1_9.desc").into_owned(),
             keycaps: profile_keys,
             category: ShortcutCategory::Tabs,
@@ -166,7 +168,9 @@ pub fn build_shortcuts_catalog_for_platform(
         if terminal_settings.smart_ctrl_c {
             term_bucket.push(ShortcutEntry {
                 command_id: None,
-                title: i18n.t("shortcuts_hud.entry.smart_ctrl_c.title").into_owned(),
+                title: i18n
+                    .t("shortcuts_hud.entry.smart_ctrl_c.title")
+                    .into_owned(),
                 description: i18n.t("shortcuts_hud.entry.smart_ctrl_c.desc").into_owned(),
                 keycaps: vec!["Ctrl".to_string(), "C".to_string()],
                 category: ShortcutCategory::TerminalClipboard,
@@ -176,7 +180,9 @@ pub fn build_shortcuts_catalog_for_platform(
         if terminal_settings.ctrl_v_paste {
             term_bucket.push(ShortcutEntry {
                 command_id: None,
-                title: i18n.t("shortcuts_hud.entry.ctrl_v_paste.title").into_owned(),
+                title: i18n
+                    .t("shortcuts_hud.entry.ctrl_v_paste.title")
+                    .into_owned(),
                 description: i18n.t("shortcuts_hud.entry.ctrl_v_paste.desc").into_owned(),
                 keycaps: vec!["Ctrl".to_string(), "V".to_string()],
                 category: ShortcutCategory::TerminalClipboard,
@@ -193,7 +199,9 @@ pub fn build_shortcuts_catalog_for_platform(
         });
         term_bucket.push(ShortcutEntry {
             command_id: None,
-            title: i18n.t("shortcuts_hud.entry.legacy_paste.title").into_owned(),
+            title: i18n
+                .t("shortcuts_hud.entry.legacy_paste.title")
+                .into_owned(),
             description: i18n.t("shortcuts_hud.entry.legacy_paste.desc").into_owned(),
             keycaps: vec!["Shift".to_string(), "Ins".to_string()],
             category: ShortcutCategory::TerminalClipboard,
@@ -297,10 +305,7 @@ pub fn classify_command(spec: &CommandSpec) -> ShortcutCategory {
 
     if matches!(
         owner,
-        "pawsh.search"
-            | "pawsh.command_palette"
-            | "pawsh.shortcuts_hud"
-            | "pawsh.intellisense"
+        "pawsh.search" | "pawsh.command_palette" | "pawsh.shortcuts_hud" | "pawsh.intellisense"
     ) || id.starts_with("search.")
         || id.starts_with("palette.")
         || id.starts_with("shortcuts_hud.")
@@ -480,10 +485,7 @@ fn format_chord_token(raw: &str, is_macos: bool) -> String {
         "end" => "End".to_string(),
         "insert" => "Ins".to_string(),
         s if s.len() == 1 => s.to_ascii_uppercase(),
-        s if s.starts_with('f')
-            && s.len() <= 3
-            && s[1..].bytes().all(|b| b.is_ascii_digit()) =>
-        {
+        s if s.starts_with('f') && s.len() <= 3 && s[1..].bytes().all(|b| b.is_ascii_digit()) => {
             s.to_ascii_uppercase()
         }
         _ => raw.to_string(),
@@ -523,26 +525,47 @@ mod tests {
 
     #[test]
     fn keycap_parsers_handle_chords_and_hints_across_platforms() {
-        assert_eq!(parse_keybinding_chord("cmd-shift-enter", true), vec!["⌘", "⇧", "↵"]);
+        assert_eq!(
+            parse_keybinding_chord("cmd-shift-enter", true),
+            vec!["⌘", "⇧", "↵"]
+        );
         assert_eq!(
             parse_keybinding_chord("ctrl-shift-enter", false),
             vec!["Ctrl", "Shift", "Enter"]
         );
         assert_eq!(parse_keybinding_chord("cmd--", true), vec!["⌘", "-"]);
-        assert_eq!(parse_keybinding_chord("ctrl-shift--", false), vec!["Ctrl", "Shift", "-"]);
-        assert_eq!(parse_keybinding_chord("ctrl-alt-/", false), vec!["Ctrl", "Alt", "/"]);
-        assert_eq!(parse_keybinding_chord("shift-f3", false), vec!["Shift", "F3"]);
-        assert_eq!(parse_keybinding_chord("cmd-alt-right", true), vec!["⌘", "⌥", "→"]);
+        assert_eq!(
+            parse_keybinding_chord("ctrl-shift--", false),
+            vec!["Ctrl", "Shift", "-"]
+        );
+        assert_eq!(
+            parse_keybinding_chord("ctrl-alt-/", false),
+            vec!["Ctrl", "Alt", "/"]
+        );
+        assert_eq!(
+            parse_keybinding_chord("shift-f3", false),
+            vec!["Shift", "F3"]
+        );
+        assert_eq!(
+            parse_keybinding_chord("cmd-alt-right", true),
+            vec!["⌘", "⌥", "→"]
+        );
 
         assert_eq!(parse_shortcut_hint("Ctrl++", false), vec!["Ctrl", "+"]);
         assert_eq!(parse_shortcut_hint("Ctrl+-", false), vec!["Ctrl", "-"]);
-        assert_eq!(parse_shortcut_hint("Ctrl+Shift+T", false), vec!["Ctrl", "Shift", "T"]);
+        assert_eq!(
+            parse_shortcut_hint("Ctrl+Shift+T", false),
+            vec!["Ctrl", "Shift", "T"]
+        );
         assert_eq!(parse_shortcut_hint("Alt+1–9", false), vec!["Alt", "1–9"]);
         assert_eq!(parse_shortcut_hint("⌘+", true), vec!["⌘", "+"]);
         assert_eq!(parse_shortcut_hint("⌘⇧+", true), vec!["⌘", "⇧", "+"]);
         assert_eq!(parse_shortcut_hint("⌘⇧A", true), vec!["⌘", "⇧", "A"]);
         assert_eq!(parse_shortcut_hint("⌘] / ^Tab", true), vec!["⌘", "]"]);
-        assert_eq!(parse_shortcut_hint("^⇧K", false), vec!["Ctrl", "Shift", "K"]);
+        assert_eq!(
+            parse_shortcut_hint("^⇧K", false),
+            vec!["Ctrl", "Shift", "K"]
+        );
         assert_eq!(parse_shortcut_hint("⇧F3", false), vec!["Shift", "F3"]);
     }
 
@@ -621,8 +644,14 @@ mod tests {
         );
 
         // Unbound commands included when show_unbound == true
-        let with_unbound =
-            build_shortcuts_catalog_for_platform(&cmds, &term_settings, &i18n, true, "about", false);
+        let with_unbound = build_shortcuts_catalog_for_platform(
+            &cmds,
+            &term_settings,
+            &i18n,
+            true,
+            "about",
+            false,
+        );
         assert_eq!(with_unbound.len(), 1);
         assert_eq!(with_unbound[0].1[0].title, "About Pawsh");
     }

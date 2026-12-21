@@ -205,8 +205,8 @@ pub fn render_ssh_sidebar(
             .services
             .get::<Arc<dyn TabOrganizationProvider>>()
             .map(|outer| Arc::clone(&*outer));
-        let tree_mode = tab_org_provider.is_some()
-            && ACTIVE_SESSIONS_TREE_MODE.load(Ordering::Relaxed);
+        let tree_mode =
+            tab_org_provider.is_some() && ACTIVE_SESSIONS_TREE_MODE.load(Ordering::Relaxed);
 
         let mut header = SectionHeader::new(view.t("ssh.sidebar.active_sessions").into_owned(), ct)
             .trailing(format!("{}", filtered_sessions.len()));
@@ -218,17 +218,18 @@ pub fn render_ssh_sidebar(
             } else {
                 view.t("tabs.sidebar.view_tree").into_owned()
             };
-            let tree_btn = IconButton::new("ssh-sidebar-sessions-tree-toggle", IconName::Layers, ct)
-                .variant(ButtonVariant::Ghost)
-                .box_size(22.0)
-                .icon_size(ICON_SM)
-                .active(tree_mode)
-                .tooltip(tooltip)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    ACTIVE_SESSIONS_TREE_MODE.fetch_xor(true, Ordering::Relaxed);
-                    toggle_sink(HostAction::NotifyPluginUi, window, cx);
-                });
+            let tree_btn =
+                IconButton::new("ssh-sidebar-sessions-tree-toggle", IconName::Layers, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(22.0)
+                    .icon_size(ICON_SM)
+                    .active(tree_mode)
+                    .tooltip(tooltip)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        ACTIVE_SESSIONS_TREE_MODE.fetch_xor(true, Ordering::Relaxed);
+                        toggle_sink(HostAction::NotifyPluginUi, window, cx);
+                    });
             header = header.trailing_element(tree_btn);
         }
 
@@ -547,8 +548,8 @@ fn render_active_sessions_tree(
             sink,
         ));
         if !group.collapsed {
-            let group_color = resolve_color_tag(Some(group.color.as_str()), theme)
-                .unwrap_or(theme.accent);
+            let group_color =
+                resolve_color_tag(Some(group.color.as_str()), theme).unwrap_or(theme.accent);
             let mut branch = div()
                 .ml(px(14.0))
                 .pl(px(6.0))
@@ -675,13 +676,7 @@ fn render_ssh_tree_group_header(
         );
 
     if has_unread && group.collapsed {
-        row = row.child(
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(theme.accent),
-        );
+        row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent));
     }
 
     row.into_any_element()
@@ -784,13 +779,7 @@ fn render_tree_tab_branch(
         );
 
     if tab_unread {
-        header = header.child(
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(theme.accent),
-        );
+        header = header.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent));
     }
 
     let mut container = div().flex().flex_col().gap(px(1.0)).child(header);
@@ -807,19 +796,16 @@ fn render_tree_tab_branch(
         let row = render_active_session_row(item, view, theme, motion, sink);
         if has_unread {
             panes = panes.child(
-                div()
-                    .relative()
-                    .child(row)
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(8.0))
-                            .left(px(4.0))
-                            .w(px(5.0))
-                            .h(px(5.0))
-                            .rounded_full()
-                            .bg(theme.accent),
-                    ),
+                div().relative().child(row).child(
+                    div()
+                        .absolute()
+                        .top(px(8.0))
+                        .left(px(4.0))
+                        .w(px(5.0))
+                        .h(px(5.0))
+                        .rounded_full()
+                        .bg(theme.accent),
+                ),
             );
         } else {
             panes = panes.child(row);

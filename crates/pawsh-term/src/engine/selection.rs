@@ -176,9 +176,17 @@ mod tests {
 
         engine.select_all();
         assert!(engine.has_selection());
-        let selected = engine.selected_text().expect("expected non-empty selection");
-        assert!(selected.contains("line_00"), "missing scrollback line: {selected:?}");
-        assert!(selected.contains("line_07"), "missing bottom line: {selected:?}");
+        let selected = engine
+            .selected_text()
+            .expect("expected non-empty selection");
+        assert!(
+            selected.contains("line_00"),
+            "missing scrollback line: {selected:?}"
+        );
+        assert!(
+            selected.contains("line_07"),
+            "missing bottom line: {selected:?}"
+        );
 
         engine.clear_selection();
         assert!(!engine.has_selection());
@@ -198,7 +206,10 @@ mod tests {
 
         // Triple-click first line then drag onto second line (Lines selection includes `\n`).
         engine.select_line(0);
-        assert_eq!(engine.selected_text().as_deref(), Some("alpha beta gamma\n"));
+        assert_eq!(
+            engine.selected_text().as_deref(),
+            Some("alpha beta gamma\n")
+        );
         engine.update_selection_at(3, 1);
         assert_eq!(
             engine.selected_text().as_deref(),

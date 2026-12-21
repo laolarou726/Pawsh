@@ -2,9 +2,7 @@
 
 use crate::PLUGIN_ID;
 use crate::config::{CloudSyncConfig, ProviderKind, WebDavAuthMode};
-use crate::state::{
-    CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, SyncOp, SyncStatus,
-};
+use crate::state::{CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, SyncOp, SyncStatus};
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -37,7 +35,10 @@ pub fn render_settings_tab(
 
     // 1. Status badge & subtitle
     let (status_label, status_tone) = match &snap.status {
-        SyncStatus::Locked => (view.t("cloud_sync.status.locked").into_owned(), Tone::Neutral),
+        SyncStatus::Locked => (
+            view.t("cloud_sync.status.locked").into_owned(),
+            Tone::Neutral,
+        ),
         SyncStatus::Ready(_) => (view.t("cloud_sync.status.ready").into_owned(), Tone::Accent),
         SyncStatus::Busy(op) => (
             match op {
@@ -48,9 +49,10 @@ pub fn render_settings_tab(
             },
             Tone::Accent,
         ),
-        SyncStatus::Synced { .. } => {
-            (view.t("cloud_sync.status.synced").into_owned(), Tone::Success)
-        }
+        SyncStatus::Synced { .. } => (
+            view.t("cloud_sync.status.synced").into_owned(),
+            Tone::Success,
+        ),
         SyncStatus::Conflict { .. } => (
             view.t("cloud_sync.status.conflict").into_owned(),
             Tone::Warning,
@@ -61,7 +63,10 @@ pub fn render_settings_tab(
     let last_sync_line = match &cfg.last_synced_at {
         Some(at) => view.t_args(
             "cloud_sync.meta.last_sync",
-            &[("time", at.as_str()), ("rev", &cfg.last_synced_revision.to_string())],
+            &[
+                ("time", at.as_str()),
+                ("rev", &cfg.last_synced_revision.to_string()),
+            ],
         ),
         None => view.t("cloud_sync.meta.never_synced").into_owned(),
     };
@@ -109,7 +114,10 @@ pub fn render_settings_tab(
             .motion(motion)
             .on_click(move |window, cx| {
                 s_push(
-                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::PushNow { force: false }),
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        CloudSyncMessage::PushNow { force: false },
+                    ),
                     window,
                     cx,
                 );
@@ -925,7 +933,10 @@ fn render_text_field(
             .motion(motion)
             .on_focus(move |window, cx| {
                 f_sink(
-                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::FocusInput(Some(focus))),
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        CloudSyncMessage::FocusInput(Some(focus)),
+                    ),
                     window,
                     cx,
                 );
@@ -1005,7 +1016,10 @@ fn render_secret_field(
             .motion(motion)
             .on_focus(move |window, cx| {
                 f_sink(
-                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::FocusInput(Some(focus))),
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        CloudSyncMessage::FocusInput(Some(focus)),
+                    ),
                     window,
                     cx,
                 );

@@ -658,10 +658,7 @@ impl TabsState {
             .copied()
             .filter(|&id| id != tab_id)
             .collect();
-        let insert_idx = order
-            .iter()
-            .filter(|id| self.is_pinned(**id))
-            .count();
+        let insert_idx = order.iter().filter(|id| self.is_pinned(**id)).count();
         order.insert(insert_idx, tab_id);
         self.normalize_tab_order(&order)
     }
@@ -674,10 +671,7 @@ impl TabsState {
             .copied()
             .filter(|&id| id != tab_id)
             .collect();
-        let insert_idx = order
-            .iter()
-            .filter(|id| self.is_pinned(**id))
-            .count();
+        let insert_idx = order.iter().filter(|id| self.is_pinned(**id)).count();
         order.insert(insert_idx, tab_id);
         self.normalize_tab_order(&order)
     }

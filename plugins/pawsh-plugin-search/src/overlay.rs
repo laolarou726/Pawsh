@@ -79,15 +79,9 @@ pub fn render_search_bar(
     // Status badge: regex error / searching / "3 / 128" / "No results".
     let (status_text, status_color) = if let Some(snap) = &session.last_snapshot {
         if snap.error.is_some() {
-            (
-                view.t("search.bar.regex_error").into_owned(),
-                comp.danger,
-            )
+            (view.t("search.bar.regex_error").into_owned(), comp.danger)
         } else if snap.matches.is_empty() && !session.input.is_empty() {
-            (
-                view.t("search.bar.no_results").into_owned(),
-                comp.warning,
-            )
+            (view.t("search.bar.no_results").into_owned(), comp.warning)
         } else if !snap.matches.is_empty() {
             (
                 format_match_counter(snap.active_index, snap.matches.len(), snap.capped),
@@ -335,7 +329,11 @@ struct SearchTooltip {
 }
 
 impl gpui::Render for SearchTooltip {
-    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
         div()
             .px(px(7.0))
             .py(px(4.0))

@@ -160,11 +160,20 @@ fn sync_relevant_config_hash(table: &toml::Table) -> u64 {
     let mut filtered = table.clone();
     filtered.remove("logging");
     filtered.remove("update");
-    if let Some(plugins) = filtered.get_mut("plugins").and_then(toml::Value::as_table_mut) {
-        if let Some(settings) = plugins.get_mut("settings").and_then(toml::Value::as_table_mut) {
+    if let Some(plugins) = filtered
+        .get_mut("plugins")
+        .and_then(toml::Value::as_table_mut)
+    {
+        if let Some(settings) = plugins
+            .get_mut("settings")
+            .and_then(toml::Value::as_table_mut)
+        {
             settings.remove("pawsh.cloud_sync");
         }
-        if let Some(enabled) = plugins.get_mut("enabled").and_then(toml::Value::as_table_mut) {
+        if let Some(enabled) = plugins
+            .get_mut("enabled")
+            .and_then(toml::Value::as_table_mut)
+        {
             enabled.remove("pawsh.cloud_sync");
         }
     }
@@ -387,9 +396,10 @@ impl PawshWorkbench {
                 services.register_core(Arc::new(trait_arc));
             }
             services.register_core(Arc::clone(&search_overlay_store));
-            let inspector: Arc<dyn TerminalSessionInspector> = Arc::new(WorkbenchSessionInspector {
-                workers: Arc::clone(&session_workers_map),
-            });
+            let inspector: Arc<dyn TerminalSessionInspector> =
+                Arc::new(WorkbenchSessionInspector {
+                    workers: Arc::clone(&session_workers_map),
+                });
             services.register_core(Arc::new(inspector));
             let snapshot_provider: Arc<dyn SettingsSnapshotProvider> =
                 Arc::new(WorkbenchSettingsSnapshotProvider {
@@ -751,9 +761,7 @@ impl PawshWorkbench {
                                     && !meta.has_osc133
                                     && matches!(meta.connection_state, ConnectionState::Connected)
                             })
-                            .filter_map(|(&sid, _)| {
-                                wb.sessions.get(sid).cloned().map(|w| (sid, w))
-                            })
+                            .filter_map(|(&sid, _)| wb.sessions.get(sid).cloned().map(|w| (sid, w)))
                             .collect()
                     })
                     .ok();
@@ -1856,7 +1864,9 @@ impl PawshWorkbench {
         let motion = self.motion;
         let highlighter = self.active_highlighter.clone();
         let env_style = self.resolve_env_style_for_target(target);
-        let tab_id = self.tab_id_for_pane(pane_id).unwrap_or(self.state.active_tab);
+        let tab_id = self
+            .tab_id_for_pane(pane_id)
+            .unwrap_or(self.state.active_tab);
         let session_watermark = self
             .ui_extensions
             .resolve_session_watermark(tab_id, session_id);
@@ -2163,12 +2173,7 @@ impl PawshWorkbench {
         Self::bump_shared_ui_revision(cx);
 
         let mut follow = VecDeque::new();
-        self.broadcast_host_event(
-            &HostEvent::TabClosed { tab_id },
-            &mut follow,
-            window,
-            cx,
-        );
+        self.broadcast_host_event(&HostEvent::TabClosed { tab_id }, &mut follow, window, cx);
         for sid in closed_sessions {
             self.broadcast_host_event(
                 &HostEvent::SessionClosed { session_id: sid },
@@ -2487,11 +2492,7 @@ impl PawshWorkbench {
         window.set_window_title(&self.state.active_window_title());
     }
 
-    fn handle_window_should_close(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn handle_window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.force_closing {
             return true;
         }
@@ -2847,9 +2848,9 @@ impl PawshWorkbench {
                             self.state
                                 .set_session_running_command(session_id, cmd.as_deref(), true)
                         }
-                        Osc133Marker::CommandFinished { .. } | Osc133Marker::PromptStart => {
-                            self.state.set_session_running_command(session_id, None, true)
-                        }
+                        Osc133Marker::CommandFinished { .. } | Osc133Marker::PromptStart => self
+                            .state
+                            .set_session_running_command(session_id, None, true),
                         Osc133Marker::CommandStart => {
                             if let Some(meta) = self.state.sessions.get_mut(&session_id) {
                                 meta.has_osc133 = true;
@@ -2880,37 +2881,37 @@ impl PawshWorkbench {
                             .is_active(HookFlags::ON_COMMAND_FINISHED)
                         && let Some((tab_id, pane_id)) = self.tab_and_pane_for_session(session_id)
                     {
-                        let (command, duration_ms, cwd) = self.sessions.get(session_id).map_or_else(
-                            || (String::new(), 0, None),
-                            |worker| {
-                                worker.with_engine(|engine| {
-                                    let block = engine
-                                        .command_blocks()
-                                        .iter()
-                                        .rev()
-                                        .find(|b| b.id == block_id);
-                                    let cmd =
-                                        block.map_or_default(|b| b.command_text.clone());
-                                    let dur = block.and_then(|b| b.duration_ms).unwrap_or(0);
-                                    let cwd = block
-                                        .and_then(|b| b.cwd.clone())
-                                        .or_else(|| engine.cwd().map(ToOwned::to_owned));
-                                    (cmd, dur, cwd)
-                                })
-                            },
-                        );
+                        let (command, duration_ms, cwd) =
+                            self.sessions.get(session_id).map_or_else(
+                                || (String::new(), 0, None),
+                                |worker| {
+                                    worker.with_engine(|engine| {
+                                        let block = engine
+                                            .command_blocks()
+                                            .iter()
+                                            .rev()
+                                            .find(|b| b.id == block_id);
+                                        let cmd = block.map_or_default(|b| b.command_text.clone());
+                                        let dur = block.and_then(|b| b.duration_ms).unwrap_or(0);
+                                        let cwd = block
+                                            .and_then(|b| b.cwd.clone())
+                                            .or_else(|| engine.cwd().map(ToOwned::to_owned));
+                                        (cmd, dur, cwd)
+                                    })
+                                },
+                            );
                         let session_title = self
                             .state
                             .sessions
                             .get(&session_id)
                             .map_or_default(|m| m.title.clone());
                         let window_focused = window.is_window_active();
-                        let pane_focused = self
-                            .state
-                            .active_pane_and_session()
-                            .is_some_and(|(active_pid, _)| {
-                                tab_id == self.state.active_tab && active_pid == pane_id
-                            });
+                        let pane_focused =
+                            self.state
+                                .active_pane_and_session()
+                                .is_some_and(|(active_pid, _)| {
+                                    tab_id == self.state.active_tab && active_pid == pane_id
+                                });
                         self.broadcast_host_event(
                             &HostEvent::CommandFinished {
                                 window_id: self.state.window_id.as_u64(),
@@ -3058,9 +3059,9 @@ impl Render for PawshWorkbench {
             .settings_motion
             .tick_with_cx(window, cx, &self.motion, true);
         let settings_phase = self.settings_motion.phase();
-        let close_confirm_progress = self
-            .close_confirm_motion
-            .tick_with_cx(window, cx, &self.motion, true);
+        let close_confirm_progress =
+            self.close_confirm_motion
+                .tick_with_cx(window, cx, &self.motion, true);
         let close_confirm_phase = self.close_confirm_motion.phase();
         let popover_progress = self.popover_slot.tick_with_cx(window, cx, &self.motion);
         let overlay_progress = self.overlay_slot.tick_with_cx(window, cx, &self.motion);
@@ -3072,12 +3073,13 @@ impl Render for PawshWorkbench {
         let has_pane_overlays = self.ui_extensions.has_pane_overlays();
         let has_custom_scrollbar = self.ui_extensions.has_pane_scrollbar();
         if has_pane_overlays || has_custom_scrollbar {
-            let active_leaf_panes: Vec<PaneId> = self.state.active_tab_ref().map_or_default(|tab| {
-                tab.terminal_leaves()
-                    .into_iter()
-                    .map(|(pid, _)| pid)
-                    .collect()
-            });
+            let active_leaf_panes: Vec<PaneId> =
+                self.state.active_tab_ref().map_or_default(|tab| {
+                    tab.terminal_leaves()
+                        .into_iter()
+                        .map(|(pid, _)| pid)
+                        .collect()
+                });
             for pid in active_leaf_panes {
                 if let Some(pane_entity) = self.pane_views.get(&pid).cloned()
                     && pane_entity.read(cx).is_scroll_animating()
@@ -3212,49 +3214,50 @@ impl Render for PawshWorkbench {
                 let is_file_drag_over = pane_ref.is_file_drag_over();
                 let focused = pane_id == focused_pane;
 
-                let (overlays, custom_scrollbar) =
-                    if let Some(meta) = self.state.sessions.get(&session_id) {
-                        let pane_env = self
-                            .ui_extensions
-                            .resolve_environment_style(&meta.target)
-                            .map(|s| s.clamped());
-                        let overlay_ctx = PaneOverlayContext {
-                            pane_id,
-                            session_id,
-                            target: &meta.target,
-                            pane_bounds: bounds,
-                            cursor_rect,
-                            cell_width: metrics.cell_width,
-                            line_height: metrics.line_height,
-                            padding,
-                            scroll_offset_y,
-                            display_offset: snap.display_offset,
-                            history_size: snap.history_size,
-                            rows: snap.size.rows as usize,
-                            abs_top_line: snap.abs_top_line,
-                            scroll_pos_lines,
-                            scrollbar_inset_px: scrollbar_visual_inset,
-                            visible_blocks: &snap.visible_blocks,
-                            is_focused: focused,
-                            is_file_drag_over,
-                            active_env_style: pane_env.as_ref(),
-                        };
-                        let ov = if has_pane_overlays {
-                            self.ui_extensions
-                                .render_pane_overlay(&overlay_ctx, &view, &sink)
-                        } else {
-                            Vec::new()
-                        };
-                        let sb = if has_custom_scrollbar {
-                            self.ui_extensions
-                                .render_pane_scrollbar(&overlay_ctx, &view, window, &sink)
-                        } else {
-                            None
-                        };
-                        (ov, sb)
-                    } else {
-                        (Vec::new(), None)
+                let (overlays, custom_scrollbar) = if let Some(meta) =
+                    self.state.sessions.get(&session_id)
+                {
+                    let pane_env = self
+                        .ui_extensions
+                        .resolve_environment_style(&meta.target)
+                        .map(|s| s.clamped());
+                    let overlay_ctx = PaneOverlayContext {
+                        pane_id,
+                        session_id,
+                        target: &meta.target,
+                        pane_bounds: bounds,
+                        cursor_rect,
+                        cell_width: metrics.cell_width,
+                        line_height: metrics.line_height,
+                        padding,
+                        scroll_offset_y,
+                        display_offset: snap.display_offset,
+                        history_size: snap.history_size,
+                        rows: snap.size.rows as usize,
+                        abs_top_line: snap.abs_top_line,
+                        scroll_pos_lines,
+                        scrollbar_inset_px: scrollbar_visual_inset,
+                        visible_blocks: &snap.visible_blocks,
+                        is_focused: focused,
+                        is_file_drag_over,
+                        active_env_style: pane_env.as_ref(),
                     };
+                    let ov = if has_pane_overlays {
+                        self.ui_extensions
+                            .render_pane_overlay(&overlay_ctx, &view, &sink)
+                    } else {
+                        Vec::new()
+                    };
+                    let sb = if has_custom_scrollbar {
+                        self.ui_extensions
+                            .render_pane_scrollbar(&overlay_ctx, &view, window, &sink)
+                    } else {
+                        None
+                    };
+                    (ov, sb)
+                } else {
+                    (Vec::new(), None)
+                };
 
                 let el = if overlays.is_empty() && custom_scrollbar.is_none() {
                     pane_entity.clone().into_any_element()
@@ -3360,7 +3363,11 @@ impl Render for PawshWorkbench {
                         .min_h(px(0.0))
                         .flex()
                         .flex_col()
-                        .child(render_leaf_with_overlays(active_tab.focused_pane, sid, true))
+                        .child(render_leaf_with_overlays(
+                            active_tab.focused_pane,
+                            sid,
+                            true,
+                        ))
                         .into_any_element()
                 } else {
                     div().size_full().bg(self.theme.term_bg).into_any_element()
@@ -3781,9 +3788,16 @@ impl Render for PawshWorkbench {
                             return;
                         }
                         let sink = Self::make_action_sink(cx);
-                        let actions = this.with_render_view(window, cx, |ui_ext, view, window, cx| {
-                            ui_ext.dispatch_modifiers_changed(ev.modifiers, view, window, &sink, cx)
-                        });
+                        let actions =
+                            this.with_render_view(window, cx, |ui_ext, view, window, cx| {
+                                ui_ext.dispatch_modifiers_changed(
+                                    ev.modifiers,
+                                    view,
+                                    window,
+                                    &sink,
+                                    cx,
+                                )
+                            });
                         if !actions.is_empty() {
                             this.dispatch_host_actions(actions, window, cx);
                         }

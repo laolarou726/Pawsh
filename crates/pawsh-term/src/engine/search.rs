@@ -217,7 +217,9 @@ fn extract_text_page(
     scratch.non_ascii.clear();
 
     let count_usize = usize::from(row_count);
-    scratch.bytes.reserve(count_usize.saturating_mul(cols.min(96)));
+    scratch
+        .bytes
+        .reserve(count_usize.saturating_mul(cols.min(96)));
     scratch.offsets.reserve(count_usize + 1);
     scratch.offsets.push(0);
 
@@ -260,10 +262,9 @@ fn extract_text_page(
 
                     for col in 0..occupied {
                         let cell = &row[Column(col)];
-                        if cell
-                            .flags
-                            .intersects(AlacFlags::WIDE_CHAR_SPACER | AlacFlags::LEADING_WIDE_CHAR_SPACER)
-                        {
+                        if cell.flags.intersects(
+                            AlacFlags::WIDE_CHAR_SPACER | AlacFlags::LEADING_WIDE_CHAR_SPACER,
+                        ) {
                             continue;
                         }
                         let col_start = col.min(u16::MAX as usize) as u16;
@@ -478,9 +479,7 @@ impl SearchIndex {
         while self.sync_next_abs <= bottom_abs {
             let expected_start = self.sync_next_abs;
             let page_id = expected_start / page_stride;
-            let page_boundary_end = (page_id + 1)
-                .saturating_mul(page_stride)
-                .saturating_sub(1);
+            let page_boundary_end = (page_id + 1).saturating_mul(page_stride).saturating_sub(1);
             let expected_end = page_boundary_end.min(bottom_abs);
             let expected_count = (expected_end - expected_start + 1) as u16;
             let should_seal = expected_end < abs_line_zero;
@@ -766,11 +765,9 @@ impl CompiledMatcher {
             return None;
         }
         match self {
-            Self::ExactBytes { finder, needle_len } => {
-                finder
-                    .find(&bytes[pos..])
-                    .map(|rel| (pos + rel, pos + rel + *needle_len))
-            }
+            Self::ExactBytes { finder, needle_len } => finder
+                .find(&bytes[pos..])
+                .map(|rel| (pos + rel, pos + rel + *needle_len)),
             Self::AsciiCaseInsensitive(ac) => {
                 let input = Input::new(bytes).span(pos..bytes.len());
                 ac.find(input).map(|m| (m.start(), m.end()))

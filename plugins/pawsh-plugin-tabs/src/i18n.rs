@@ -30,12 +30,18 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
         "settings.compact_pinned.subtitle",
         "Display pinned tabs as compact icon pills locked to the left of the tab strip.",
     ),
-    ("settings.show_sidebar_btn.title", "Titlebar Tab Tree Button"),
+    (
+        "settings.show_sidebar_btn.title",
+        "Titlebar Tab Tree Button",
+    ),
     (
         "settings.show_sidebar_btn.subtitle",
         "Show the Tabs & Groups tree sidebar toggle in the window titlebar.",
     ),
-    ("settings.sidebar_default.title", "Open Tab Tree Sidebar on Launch"),
+    (
+        "settings.sidebar_default.title",
+        "Open Tab Tree Sidebar on Launch",
+    ),
     (
         "settings.sidebar_default.subtitle",
         "Start new windows with the left Tabs & Groups tree view expanded.",
@@ -99,7 +105,10 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
     ),
     ("watermark.enabled_label", "Enable Watermark for Session"),
     ("watermark.text_label", "Watermark Text"),
-    ("watermark.text_placeholder", "e.g. PROD-US-EAST or BUILD SERVER"),
+    (
+        "watermark.text_placeholder",
+        "e.g. PROD-US-EAST or BUILD SERVER",
+    ),
     ("watermark.color_label", "Tint Color"),
     ("watermark.opacity_label", "Opacity"),
     ("watermark.opacity_subtle", "Subtle"),
@@ -267,7 +276,10 @@ pub const CMD_EN_ENTRIES: &[(&str, &str)] = &[
         "tabs.new_group_active.desc",
         "Create a colored Chrome-like tab group for the focused tab",
     ),
-    ("tabs.toggle_watermark_active.title", "Toggle Session Watermark"),
+    (
+        "tabs.toggle_watermark_active.title",
+        "Toggle Session Watermark",
+    ),
     (
         "tabs.toggle_watermark_active.desc",
         "Enable or disable the subtle background watermark for the focused session",
@@ -281,20 +293,35 @@ pub const CMD_EN_ENTRIES: &[(&str, &str)] = &[
 
 pub const CMD_ZH_CN_ENTRIES: &[(&str, &str)] = &[
     ("tabs.toggle_sidebar.title", "切换标签树侧边栏"),
-    ("tabs.toggle_sidebar.desc", "显示或隐藏左侧可折叠的标签与分组树形侧边栏"),
+    (
+        "tabs.toggle_sidebar.desc",
+        "显示或隐藏左侧可折叠的标签与分组树形侧边栏",
+    ),
     ("tabs.pin_active.title", "固定或取消固定当前标签页"),
-    ("tabs.pin_active.desc", "将当前聚焦标签页固定到标签栏左侧或取消固定"),
+    (
+        "tabs.pin_active.desc",
+        "将当前聚焦标签页固定到标签栏左侧或取消固定",
+    ),
     ("tabs.rename_active.title", "重命名当前标签页"),
-    ("tabs.rename_active.desc", "为当前聚焦标签页设置自定义显示名称"),
+    (
+        "tabs.rename_active.desc",
+        "为当前聚焦标签页设置自定义显示名称",
+    ),
     ("tabs.new_group_active.title", "将当前标签页添加到新分组"),
-    ("tabs.new_group_active.desc", "为当前聚焦标签页创建彩色标签分组"),
+    (
+        "tabs.new_group_active.desc",
+        "为当前聚焦标签页创建彩色标签分组",
+    ),
     ("tabs.toggle_watermark_active.title", "切换当前会话水印"),
     (
         "tabs.toggle_watermark_active.desc",
         "为当前聚焦终端会话开启或关闭背景水印",
     ),
     ("tabs.open_settings.title", "打开标签页设置"),
-    ("tabs.open_settings.desc", "配置后台更新提示、动效与默认会话水印"),
+    (
+        "tabs.open_settings.desc",
+        "配置后台更新提示、动效与默认会话水印",
+    ),
 ];
 
 pub const BUNDLES: &[TranslationBundle] = &[
@@ -329,7 +356,10 @@ mod tests {
         reg.register_bundles(&PluginId::from(crate::PLUGIN_ID), BUNDLES);
         let en = reg.snapshot();
         assert_eq!(en.t("tabs.settings.tab_label"), "Tabs");
-        assert_eq!(en.t("cmd.tabs.toggle_sidebar.title"), "Toggle Tabs Tree Sidebar");
+        assert_eq!(
+            en.t("cmd.tabs.toggle_sidebar.title"),
+            "Toggle Tabs Tree Sidebar"
+        );
 
         reg.set_locale(Locale::ZhCn);
         let zh = reg.snapshot();

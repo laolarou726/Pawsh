@@ -42,7 +42,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.focus_scope.subtitle",
             "Choose whether alerts trigger only for background tabs/unfocused windows or always",
         ),
-        ("settings.focus_scope.unfocused_or_tab", "Background / Unfocused"),
+        (
+            "settings.focus_scope.unfocused_or_tab",
+            "Background / Unfocused",
+        ),
         ("settings.focus_scope.unfocused_window", "Unfocused Window"),
         ("settings.focus_scope.always", "Always"),
         ("settings.status_filter.title", "Exit Status Filter"),

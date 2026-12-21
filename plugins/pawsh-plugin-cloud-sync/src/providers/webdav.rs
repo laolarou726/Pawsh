@@ -106,15 +106,18 @@ impl WebDavProvider {
                 if !self.username.is_empty() || !self.password.is_empty() {
                     let raw = format!("{}:{}", self.username, self.password.as_str());
                     let encoded = BASE64.encode(raw.as_bytes());
-                    let val = HeaderValue::from_str(&format!("Basic {encoded}"))
-                        .map_err(|_| SyncError::InvalidConfig("invalid WebDAV Basic credentials".to_string()))?;
+                    let val = HeaderValue::from_str(&format!("Basic {encoded}")).map_err(|_| {
+                        SyncError::InvalidConfig("invalid WebDAV Basic credentials".to_string())
+                    })?;
                     headers.insert(AUTHORIZATION, val);
                 }
             }
             WebDavAuthMode::Bearer => {
                 if !self.password.trim().is_empty() {
                     let val = HeaderValue::from_str(&format!("Bearer {}", self.password.trim()))
-                        .map_err(|_| SyncError::InvalidConfig("invalid WebDAV Bearer token".to_string()))?;
+                        .map_err(|_| {
+                            SyncError::InvalidConfig("invalid WebDAV Bearer token".to_string())
+                        })?;
                     headers.insert(AUTHORIZATION, val);
                 }
             }
@@ -127,8 +130,8 @@ impl WebDavProvider {
 impl SyncProvider for WebDavProvider {
     async fn test_connection(&self) -> Result<String, SyncError> {
         let headers = self.auth_headers()?;
-        let propfind = Method::from_bytes(b"PROPFIND")
-            .map_err(|e| SyncError::InvalidConfig(e.to_string()))?;
+        let propfind =
+            Method::from_bytes(b"PROPFIND").map_err(|e| SyncError::InvalidConfig(e.to_string()))?;
 
         let resp = self
             .client
@@ -294,9 +297,9 @@ mod tests {
 
                     // Verify Basic auth header matches alice:secret.
                     let expected_auth = format!("Basic {}", BASE64.encode(b"alice:secret"));
-                    let has_auth = req
-                        .lines()
-                        .any(|l| l.eq_ignore_ascii_case(&format!("authorization: {expected_auth}")));
+                    let has_auth = req.lines().any(|l| {
+                        l.eq_ignore_ascii_case(&format!("authorization: {expected_auth}"))
+                    });
                     let (status, resp_body): (&str, Vec<u8>) = if has_auth {
                         match method {
                             "PROPFIND" => ("207 Multi-Status", b"<multistatus/>".to_vec()),
@@ -344,20 +347,25 @@ mod tests {
         assert!(provider.test_connection().await.is_ok());
         assert!(provider.fetch_envelope().await.unwrap().is_none());
 
-        provider.put_envelope(br#"{"encrypted":true}"#).await.unwrap();
+        provider
+            .put_envelope(br#"{"encrypted":true}"#)
+            .await
+            .unwrap();
         let fetched = provider.fetch_envelope().await.unwrap().expect("fetched");
         assert_eq!(fetched.envelope_json, br#"{"encrypted":true}"#);
         assert_eq!(fetched.etag.as_deref(), Some("\"dav-1\""));
 
         // Non-loopback HTTP MUST be rejected unless allow_insecure_http = true.
-        assert!(WebDavProvider::new(
-            "http://dav.example.com/remote.php/dav",
-            "vault.json",
-            "u",
-            "p".to_string(),
-            WebDavAuthMode::Basic,
-            false,
-        )
-        .is_err());
+        assert!(
+            WebDavProvider::new(
+                "http://dav.example.com/remote.php/dav",
+                "vault.json",
+                "u",
+                "p".to_string(),
+                WebDavAuthMode::Basic,
+                false,
+            )
+            .is_err()
+        );
     }
 }

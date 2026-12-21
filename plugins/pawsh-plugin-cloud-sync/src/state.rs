@@ -7,9 +7,7 @@ use crate::crypto::{
     EncryptedEnvelope, EnvelopeMetadata, KdfParams, decrypt_envelope, encrypt_envelope,
     load_encrypted_credentials, save_encrypted_credentials, validate_passphrase,
 };
-use crate::payload::{
-    SyncPayload, export_payload, merge_payload_into_config, write_custom_themes,
-};
+use crate::payload::{SyncPayload, export_payload, merge_payload_into_config, write_custom_themes};
 use crate::providers::{SyncProvider, build_provider};
 use jiff::Timestamp;
 use parking_lot::{Mutex, RwLock};
@@ -115,7 +113,9 @@ pub enum CloudSyncMessage {
     LockVault,
     SaveCredentials,
     TestConnection,
-    PushNow { force: bool },
+    PushNow {
+        force: bool,
+    },
     PullNow,
     DismissConflict,
 }
@@ -194,7 +194,8 @@ impl CloudSyncInputs {
 
     pub fn sync_from_secrets(&mut self, secrets: &ProviderSecrets) {
         self.github_pat.set_text(secrets.github_pat.clone());
-        self.webdav_password.set_text(secrets.webdav_password.clone());
+        self.webdav_password
+            .set_text(secrets.webdav_password.clone());
         self.s3_secret_key
             .set_text(secrets.s3_secret_access_key.clone());
     }
@@ -462,8 +463,9 @@ impl CloudSyncCoordinator {
                     st.secrets = merged;
                     st.passphrase = Some(pass);
                     st.inputs.passphrase.clear();
-                    st.status =
-                        SyncStatus::Ready("Unlocked vault & loaded encrypted credentials".to_string());
+                    st.status = SyncStatus::Ready(
+                        "Unlocked vault & loaded encrypted credentials".to_string(),
+                    );
                 }
                 Err(err) => {
                     st.status = SyncStatus::Error(err.to_string());
@@ -523,8 +525,9 @@ impl CloudSyncCoordinator {
             let mut st = coord.inner.write();
             match res {
                 Ok(()) => {
-                    st.status =
-                        SyncStatus::Ready("Encrypted credentials saved to credentials.enc".to_string());
+                    st.status = SyncStatus::Ready(
+                        "Encrypted credentials saved to credentials.enc".to_string(),
+                    );
                 }
                 Err(err) => {
                     st.status = SyncStatus::Error(err.to_string());
@@ -601,8 +604,9 @@ impl CloudSyncCoordinator {
                 return Vec::new();
             }
             let Some(pass) = st.passphrase.clone() else {
-                st.status =
-                    SyncStatus::Error("Unlock the sync vault with your passphrase first".to_string());
+                st.status = SyncStatus::Error(
+                    "Unlock the sync vault with your passphrase first".to_string(),
+                );
                 return vec![HostAction::NotifyPluginUi];
             };
             let Some(snap_provider) = st.snapshot_provider.clone() else {
@@ -617,7 +621,14 @@ impl CloudSyncCoordinator {
             st.secrets = sec.clone();
             st.status = SyncStatus::Busy(SyncOp::Pushing);
             let vault_path = st.credentials_vault_path();
-            (cfg, sec, pass, snap_provider, vault_path, st.runtime.clone())
+            (
+                cfg,
+                sec,
+                pass,
+                snap_provider,
+                vault_path,
+                st.runtime.clone(),
+            )
         };
 
         let Some(rt) = runtime else {
@@ -723,8 +734,9 @@ impl CloudSyncCoordinator {
                 return Vec::new();
             }
             let Some(pass) = st.passphrase.clone() else {
-                st.status =
-                    SyncStatus::Error("Unlock the sync vault with your passphrase first".to_string());
+                st.status = SyncStatus::Error(
+                    "Unlock the sync vault with your passphrase first".to_string(),
+                );
                 return vec![HostAction::NotifyPluginUi];
             };
             let Some(snap_provider) = st.snapshot_provider.clone() else {
@@ -757,14 +769,8 @@ impl CloudSyncCoordinator {
                 }
             };
 
-            let outcome = execute_pull(
-                provider.as_ref(),
-                &cfg,
-                &pass,
-                snap_provider.as_ref(),
-                true,
-            )
-            .await;
+            let outcome =
+                execute_pull(provider.as_ref(), &cfg, &pass, snap_provider.as_ref(), true).await;
 
             match outcome {
                 PullOutcome::Empty => {
@@ -827,13 +833,19 @@ impl CloudSyncCoordinator {
             if matches!(st.status, SyncStatus::Conflict { .. }) {
                 return;
             }
-            (st.config.auto_sync_debounce_secs.clamp(2, 120), st.runtime.clone())
+            (
+                st.config.auto_sync_debounce_secs.clamp(2, 120),
+                st.runtime.clone(),
+            )
         };
         let Some(rt) = runtime else {
             return;
         };
 
-        let seq = self.auto_sync_seq.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let seq = self
+            .auto_sync_seq
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         let seq_ref = Arc::clone(&self.auto_sync_seq);
         let coord = Arc::clone(self);
         rt.spawn(async move {
@@ -934,7 +946,8 @@ pub(crate) async fn execute_push(
     let enc_res = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
         let payload = export_payload(&current_table, &config_root, scopes, exported_at)?;
         let plaintext = Zeroizing::new(
-            serde_json::to_vec(&payload).map_err(|e| format!("failed to serialize payload: {e}"))?,
+            serde_json::to_vec(&payload)
+                .map_err(|e| format!("failed to serialize payload: {e}"))?,
         );
         let env = if kdf_params == KdfParams::PRODUCTION {
             encrypt_envelope(&plaintext, &pass_clone, meta).map_err(|e| e.to_string())?
@@ -1010,7 +1023,8 @@ pub(crate) async fn execute_pull(
             {
                 let _ = write_custom_themes(&config_root, themes)?;
             }
-            let (merged, reload_themes) = merge_payload_into_config(&local_table, &payload, scopes)?;
+            let (merged, reload_themes) =
+                merge_payload_into_config(&local_table, &payload, scopes)?;
             Ok((
                 merged,
                 reload_themes,
@@ -1110,7 +1124,15 @@ active_theme = "nord"
             envelope_hash: hash_1,
             revision: rev_1,
             ..
-        } = execute_push(&provider, &cfg_a, &pass, &snap_a, false, KdfParams::TEST_FAST).await
+        } = execute_push(
+            &provider,
+            &cfg_a,
+            &pass,
+            &snap_a,
+            false,
+            KdfParams::TEST_FAST,
+        )
+        .await
         else {
             panic!("expected initial push to succeed");
         };
@@ -1136,8 +1158,15 @@ active_theme = "dracula"
             root: dev_b_root.clone(),
         };
 
-        let conflict =
-            execute_push(&provider, &cfg_b, &pass, &snap_b, false, KdfParams::TEST_FAST).await;
+        let conflict = execute_push(
+            &provider,
+            &cfg_b,
+            &pass,
+            &snap_b,
+            false,
+            KdfParams::TEST_FAST,
+        )
+        .await;
         assert!(matches!(
             conflict,
             PushOutcome::Conflict {
@@ -1160,7 +1189,10 @@ active_theme = "dracula"
         assert_eq!(pulled_hash, hash_1);
         assert_eq!(pulled_rev, 1);
         assert_eq!(remote_device, "laptop-a");
-        assert_eq!(merged_config["terminal"]["font_size"].as_float(), Some(15.5));
+        assert_eq!(
+            merged_config["terminal"]["font_size"].as_float(),
+            Some(15.5)
+        );
         assert_eq!(
             merged_config["plugins"]["settings"]["pawsh.themes"]["active_theme"].as_str(),
             Some("nord")
@@ -1169,8 +1201,17 @@ active_theme = "dracula"
         // Device B records synced hash and pushes revision 2 without conflict.
         cfg_b.last_synced_hash = Some(pulled_hash);
         cfg_b.last_synced_revision = pulled_rev;
-        let PushOutcome::Pushed { revision: rev_2, .. } =
-            execute_push(&provider, &cfg_b, &pass, &snap_b, false, KdfParams::TEST_FAST).await
+        let PushOutcome::Pushed {
+            revision: rev_2, ..
+        } = execute_push(
+            &provider,
+            &cfg_b,
+            &pass,
+            &snap_b,
+            false,
+            KdfParams::TEST_FAST,
+        )
+        .await
         else {
             panic!("expected rev 2 push to succeed");
         };
@@ -1178,14 +1219,31 @@ active_theme = "dracula"
 
         // Device A (stale hash_1) pushes -> detects conflict, then force-pushes rev 3!
         assert!(matches!(
-            execute_push(&provider, &cfg_a, &pass, &snap_a, false, KdfParams::TEST_FAST).await,
+            execute_push(
+                &provider,
+                &cfg_a,
+                &pass,
+                &snap_a,
+                false,
+                KdfParams::TEST_FAST
+            )
+            .await,
             PushOutcome::Conflict {
                 remote_revision: 2,
                 ..
             }
         ));
-        let PushOutcome::Pushed { revision: rev_3, .. } =
-            execute_push(&provider, &cfg_a, &pass, &snap_a, true, KdfParams::TEST_FAST).await
+        let PushOutcome::Pushed {
+            revision: rev_3, ..
+        } = execute_push(
+            &provider,
+            &cfg_a,
+            &pass,
+            &snap_a,
+            true,
+            KdfParams::TEST_FAST,
+        )
+        .await
         else {
             panic!("expected force push rev 3 to succeed");
         };

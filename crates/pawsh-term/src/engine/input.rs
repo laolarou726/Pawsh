@@ -37,18 +37,18 @@ fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
         // Guard against bracketed-paste escape injection by iteratively stripping both
         // paste-start (`\x1b[200~`) and paste-end (`\x1b[201~`) markers.
-        let sanitized: std::borrow::Cow<'_, str> =
-            if memchr::memchr(0x1b, text.as_bytes()).is_some()
-                && (text.contains("\x1b[200~") || text.contains("\x1b[201~"))
-            {
-                let mut owned = text.to_string();
-                while owned.contains("\x1b[200~") || owned.contains("\x1b[201~") {
-                    owned = owned.replace("\x1b[200~", "").replace("\x1b[201~", "");
-                }
-                std::borrow::Cow::Owned(owned)
-            } else {
-                std::borrow::Cow::Borrowed(text)
-            };
+        let sanitized: std::borrow::Cow<'_, str> = if memchr::memchr(0x1b, text.as_bytes())
+            .is_some()
+            && (text.contains("\x1b[200~") || text.contains("\x1b[201~"))
+        {
+            let mut owned = text.to_string();
+            while owned.contains("\x1b[200~") || owned.contains("\x1b[201~") {
+                owned = owned.replace("\x1b[200~", "").replace("\x1b[201~", "");
+            }
+            std::borrow::Cow::Owned(owned)
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
 
         let mut out = Vec::with_capacity(sanitized.len() + 12);
         out.extend_from_slice(b"\x1b[200~");

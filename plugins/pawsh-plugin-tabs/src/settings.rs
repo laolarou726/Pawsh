@@ -26,7 +26,11 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui::Window, &mut gpui::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), window, cx);
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -99,7 +103,10 @@ pub fn render_settings_tab(
 
     // 2. Default Session Watermark settings
     let op_norm = (cfg.default_watermark_opacity / SessionWatermark::MAX_OPACITY).clamp(0.0, 1.0);
-    let op_pct = format!("{}%", (cfg.default_watermark_opacity * 100.0).round() as u32);
+    let op_pct = format!(
+        "{}%",
+        (cfg.default_watermark_opacity * 100.0).round() as u32
+    );
     let op_sink = Rc::clone(sink);
     let op_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let opacity = t.clamp(0.0, 1.0) * SessionWatermark::MAX_OPACITY;
@@ -245,7 +252,10 @@ pub fn render_settings_tab(
                         )
                         .trailing(op_pct),
                     )
-                    .child(Slider::new("tabs-settings-wm-op-slider", op_norm, ct, op_pick).motion(motion)),
+                    .child(
+                        Slider::new("tabs-settings-wm-op-slider", op_norm, ct, op_pick)
+                            .motion(motion),
+                    ),
             )
             .child(
                 div()

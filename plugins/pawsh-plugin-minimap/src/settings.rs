@@ -69,12 +69,8 @@ pub fn render_settings_tab(
     let s_inc = Rc::clone(sink);
     let inc_w = (config.width_px + 8.0).min(MinimapConfig::MAX_WIDTH_PX);
 
-    let opacity_presets: [(f32, &'static str); 4] = [
-        (0.50, "50%"),
-        (0.75, "75%"),
-        (0.85, "85%"),
-        (1.00, "100%"),
-    ];
+    let opacity_presets: [(f32, &'static str); 4] =
+        [(0.50, "50%"), (0.75, "75%"), (0.85, "85%"), (1.00, "100%")];
     let mut opacity_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
     for (idx, (val, label)) in opacity_presets.into_iter().enumerate() {
         let active = (config.opacity - val).abs() < 0.04;

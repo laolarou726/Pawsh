@@ -261,8 +261,7 @@ impl Element for MinimapElement {
             } else {
                 0.22
             };
-            let slider_border =
-                rgb_to_hsla(self.theme.palette.colors.accent, border_alpha * alpha);
+            let slider_border = rgb_to_hsla(self.theme.palette.colors.accent, border_alpha * alpha);
             window.paint_quad(outline(slider_bounds, slider_border, BorderStyle::Solid));
 
             // 3) Batched GPU quads for strided text density & dominant syntax colors
@@ -281,9 +280,9 @@ impl Element for MinimapElement {
                         continue;
                     }
                     let row_y = track_top + idx as f32 * row_step;
-                    let color = bucket.dominant_color.map_or(default_bar_color, |rgb| {
-                        rgb_to_hsla(rgb, 0.62 * alpha)
-                    });
+                    let color = bucket
+                        .dominant_color
+                        .map_or(default_bar_color, |rgb| rgb_to_hsla(rgb, 0.62 * alpha));
                     let run_count = extract_mask_runs(bucket.occupancy_mask, &mut runs);
                     for &(start_bit, end_bit) in &runs[..run_count] {
                         let x0 = inner_x + (f32::from(start_bit) / 64.0) * inner_w;

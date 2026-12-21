@@ -24,7 +24,10 @@ const EN: &[(&str, &str)] = &[
         "minimap.settings.reserve_space_desc",
         "Wrap terminal columns before the minimap rail instead of floating transparently over text.",
     ),
-    ("minimap.settings.search_markers", "Show search match markers"),
+    (
+        "minimap.settings.search_markers",
+        "Show search match markers",
+    ),
     (
         "minimap.settings.search_markers_desc",
         "Highlight active Console Search match positions along the minimap track.",
@@ -119,6 +122,9 @@ mod tests {
         reg.set_locale(Locale::ZhCn);
         let zh_snap = reg.snapshot();
         assert_eq!(zh_snap.t("minimap.tab.label"), "滚动条与小地图");
-        assert_eq!(zh_snap.t("cmd.minimap.toggle.title"), "切换终端滚动条小地图");
+        assert_eq!(
+            zh_snap.t("cmd.minimap.toggle.title"),
+            "切换终端滚动条小地图"
+        );
     }
 }

@@ -616,11 +616,9 @@ mod tests {
 
         // Close clears overlay store and calls inspector.clear_search_cache.
         let close_actions = coord.close_for_session(sid);
-        assert!(
-            close_actions
-                .iter()
-                .any(|a| matches!(a, HostAction::RefreshSearchOverlay { session_id } if *session_id == sid))
-        );
+        assert!(close_actions.iter().any(
+            |a| matches!(a, HostAction::RefreshSearchOverlay { session_id } if *session_id == sid)
+        ));
         assert!(store.get(sid).is_none());
         assert_eq!(cleared.load(Ordering::Acquire), 1);
     }

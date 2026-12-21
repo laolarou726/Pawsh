@@ -193,25 +193,14 @@ pub fn render_enhanced_tab_strip(
     let mut rendered_groups: HashMap<u64, bool> = HashMap::new();
 
     for (idx, tab) in view.tabs.iter().enumerate() {
-        let badges = tab_badges
-            .get_mut(idx)
-            .map_or_default(std::mem::take);
+        let badges = tab_badges.get_mut(idx).map_or_default(std::mem::take);
         let is_pinned = state.is_pinned(tab.id);
         let flip_dx = flip_offsets.get(&tab.id).copied().unwrap_or(0.0);
 
         if is_pinned {
             had_pinned = true;
             strip = strip.child(render_tab_item(
-                tab,
-                true,
-                None,
-                badges,
-                state,
-                flip_dx,
-                view,
-                &glass,
-                &policy,
-                sink,
+                tab, true, None, badges, state, flip_dx, view, &glass, &policy, sink,
             ));
             continue;
         }
@@ -231,7 +220,9 @@ pub fn render_enhanced_tab_strip(
         if let Some(group) = state.group_for_tab(tab.id) {
             let is_first_in_group = rendered_groups.insert(group.id, true).is_none();
             if is_first_in_group {
-                let member_count = state.group_member_tabs(group.id, &state.known_tab_order).len();
+                let member_count = state
+                    .group_member_tabs(group.id, &state.known_tab_order)
+                    .len();
                 let unread_count = state.group_unread_count(group.id);
                 strip = strip.child(render_group_chip(
                     group,
@@ -248,8 +239,8 @@ pub fn render_enhanced_tab_strip(
             let expand_p = group_expand_progress.get(&group.id).copied().unwrap_or(1.0);
             let show_member = !group.collapsed || tab.is_active || expand_p > 0.04;
             if show_member {
-                let group_color = resolve_color_tag(Some(group.color.as_str()), theme)
-                    .unwrap_or(theme.accent);
+                let group_color =
+                    resolve_color_tag(Some(group.color.as_str()), theme).unwrap_or(theme.accent);
                 let mut item = render_tab_item(
                     tab,
                     false,
@@ -273,16 +264,7 @@ pub fn render_enhanced_tab_strip(
             }
         } else {
             strip = strip.child(render_tab_item(
-                tab,
-                false,
-                None,
-                badges,
-                state,
-                flip_dx,
-                view,
-                &glass,
-                &policy,
-                sink,
+                tab, false, None, badges, state, flip_dx, view, &glass, &policy, sink,
             ));
         }
     }
@@ -403,7 +385,9 @@ fn render_group_chip(
         .on_drag_move::<TabDragPayload>(move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
             let indicator = match ev.drag(cx) {
                 TabDragPayload::Tab { .. } => DragDropIndicator::IntoGroup(group_id),
-                TabDragPayload::Group { group_id: dragged, .. } => {
+                TabDragPayload::Group {
+                    group_id: dragged, ..
+                } => {
                     if *dragged == group_id {
                         return;
                     }
@@ -476,13 +460,7 @@ fn render_group_chip(
                 .child(member_count.to_string()),
         );
         if unread_count > 0 {
-            chip = chip.child(
-                div()
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .rounded_full()
-                    .bg(theme.accent),
-            );
+            chip = chip.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent));
         }
     }
 
@@ -937,12 +915,7 @@ fn render_unread_hint(
     }
 }
 
-fn wrap_with_drop_bars(
-    child: AnyElement,
-    before: bool,
-    after: bool,
-    accent: Hsla,
-) -> AnyElement {
+fn wrap_with_drop_bars(child: AnyElement, before: bool, after: bool, accent: Hsla) -> AnyElement {
     if !before && !after {
         return child;
     }

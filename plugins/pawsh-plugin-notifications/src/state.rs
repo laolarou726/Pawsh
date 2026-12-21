@@ -267,10 +267,7 @@ impl NotificationsState {
         self.active_tab = None;
         self.active_pane = None;
         self.test_sent_feedback = false;
-        self.active_notifications
-            .drain(..)
-            .map(|e| e.tag)
-            .collect()
+        self.active_notifications.drain(..).map(|e| e.tag).collect()
     }
 
     pub fn record_session_binding(
@@ -420,13 +417,8 @@ pub fn bell_notification_tag(window_id: u64, tab_id: TabId, pane_id: PaneId) -> 
 
 /// Normalizes a single program name (strips directory path, quotes, `.exe`/`.cmd`/`.bat`, lowercases).
 pub fn normalize_program_name(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_matches(|c| matches!(c, '"' | '\'' | '`'));
-    let basename = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(trimmed);
+    let trimmed = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+    let basename = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
     let mut lower = basename.to_ascii_lowercase();
     for suffix in [".exe", ".cmd", ".bat", ".com"] {
         if let Some(stripped) = lower.strip_suffix(suffix)
@@ -618,7 +610,10 @@ pub fn evaluate_command_finished(
     if !config.enabled {
         return None;
     }
-    if !config.focus_scope.allows(ev.window_focused, ev.pane_focused) {
+    if !config
+        .focus_scope
+        .allows(ev.window_focused, ev.pane_focused)
+    {
         return None;
     }
     let min_ms = u64::from(config.min_duration_secs).saturating_mul(1_000);
@@ -648,13 +643,9 @@ pub fn evaluate_command_finished(
             let code_s = format_exit_code(code);
             i18n.t_args("notifications.toast.failed_code", &[("code", &code_s)])
         }
-        (Some(_), Some(dur)) => {
-            i18n.t_args("notifications.toast.failed_dur", &[("duration", dur)])
-        }
+        (Some(_), Some(dur)) => i18n.t_args("notifications.toast.failed_dur", &[("duration", dur)]),
         (Some(_), None) => i18n.t("notifications.toast.failed").into_owned(),
-        (None, Some(dur)) => {
-            i18n.t_args("notifications.toast.succeeded_dur", &[("duration", dur)])
-        }
+        (None, Some(dur)) => i18n.t_args("notifications.toast.succeeded_dur", &[("duration", dur)]),
         (None, None) => i18n.t("notifications.toast.succeeded").into_owned(),
     };
 

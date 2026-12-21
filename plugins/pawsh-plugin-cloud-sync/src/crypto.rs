@@ -320,8 +320,8 @@ pub(crate) fn encrypt_envelope_with_kdf(
     };
 
     let subkey = derive_subkey(passphrase, &salt, kdf_params, HKDF_INFO_REMOTE_VAULT)?;
-    let unbound =
-        UnboundKey::new(&AES_256_GCM, subkey.as_ref()).map_err(|_| CryptoError::EncryptionFailed)?;
+    let unbound = UnboundKey::new(&AES_256_GCM, subkey.as_ref())
+        .map_err(|_| CryptoError::EncryptionFailed)?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
     let aad_bytes = env.canonical_aad();
@@ -358,7 +358,9 @@ pub(crate) fn decrypt_envelope_inner(
     if enforce_production_kdf {
         envelope.kdf_params.validate()?;
     } else {
-        envelope.kdf_params.validate_bounds(256, 524_288, 1, 16, 1, 8)?;
+        envelope
+            .kdf_params
+            .validate_bounds(256, 524_288, 1, 16, 1, 8)?;
     }
     if envelope.cipher != CIPHER_AES_256_GCM {
         return Err(CryptoError::UnsupportedCipher(envelope.cipher.clone()));
@@ -385,9 +387,14 @@ pub(crate) fn decrypt_envelope_inner(
         .decode(&envelope.ciphertext_b64)
         .map_err(|_| CryptoError::InvalidEncoding)?;
 
-    let subkey = derive_subkey(passphrase, &salt, envelope.kdf_params, HKDF_INFO_REMOTE_VAULT)?;
-    let unbound =
-        UnboundKey::new(&AES_256_GCM, subkey.as_ref()).map_err(|_| CryptoError::DecryptionFailed)?;
+    let subkey = derive_subkey(
+        passphrase,
+        &salt,
+        envelope.kdf_params,
+        HKDF_INFO_REMOTE_VAULT,
+    )?;
+    let unbound = UnboundKey::new(&AES_256_GCM, subkey.as_ref())
+        .map_err(|_| CryptoError::DecryptionFailed)?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
     let aad_bytes = envelope.canonical_aad();
@@ -460,15 +467,14 @@ pub(crate) fn save_encrypted_credentials_with_kdf(
     };
 
     let subkey = derive_subkey(passphrase, &salt, kdf_params, HKDF_INFO_LOCAL_CREDS)?;
-    let unbound =
-        UnboundKey::new(&AES_256_GCM, subkey.as_ref()).map_err(|_| CryptoError::EncryptionFailed)?;
+    let unbound = UnboundKey::new(&AES_256_GCM, subkey.as_ref())
+        .map_err(|_| CryptoError::EncryptionFailed)?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
     let aad_bytes = env.canonical_aad();
 
-    let mut plain_buf = Zeroizing::new(
-        serde_json::to_vec(secrets).map_err(|_| CryptoError::EncryptionFailed)?,
-    );
+    let mut plain_buf =
+        Zeroizing::new(serde_json::to_vec(secrets).map_err(|_| CryptoError::EncryptionFailed)?);
     key.seal_in_place_append_tag(nonce, Aad::from(aad_bytes.as_slice()), &mut *plain_buf)
         .map_err(|_| CryptoError::EncryptionFailed)?;
     env.ciphertext_b64 = BASE64.encode(plain_buf.as_slice());
@@ -528,8 +534,8 @@ pub(crate) fn load_encrypted_credentials_inner(
         .map_err(|_| CryptoError::InvalidEncoding)?;
 
     let subkey = derive_subkey(passphrase, &salt, env.kdf_params, HKDF_INFO_LOCAL_CREDS)?;
-    let unbound =
-        UnboundKey::new(&AES_256_GCM, subkey.as_ref()).map_err(|_| CryptoError::DecryptionFailed)?;
+    let unbound = UnboundKey::new(&AES_256_GCM, subkey.as_ref())
+        .map_err(|_| CryptoError::DecryptionFailed)?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
     let aad_bytes = env.canonical_aad();
@@ -611,14 +617,12 @@ mod tests {
         let plaintext = br#"{"schema_version":1,"terminal":{"font_size":14.0}}"#;
         let pass = "correct-horse-battery-staple";
 
-        let env =
-            encrypt_envelope_with_kdf(plaintext, pass, sample_meta(), KdfParams::TEST_FAST)
-                .expect("encrypt envelope");
+        let env = encrypt_envelope_with_kdf(plaintext, pass, sample_meta(), KdfParams::TEST_FAST)
+            .expect("encrypt envelope");
 
         // Fresh random salt & nonce guarantee ciphertext differs on every push.
-        let env2 =
-            encrypt_envelope_with_kdf(plaintext, pass, sample_meta(), KdfParams::TEST_FAST)
-                .expect("encrypt envelope 2");
+        let env2 = encrypt_envelope_with_kdf(plaintext, pass, sample_meta(), KdfParams::TEST_FAST)
+            .expect("encrypt envelope 2");
         assert_ne!(env.salt_b64, env2.salt_b64);
         assert_ne!(env.nonce_b64, env2.nonce_b64);
         assert_ne!(env.ciphertext_b64, env2.ciphertext_b64);
