@@ -28,6 +28,16 @@ bitflags! {
         const ON_COMMAND_FINISHED          = 1 << 19;
         const ON_TAB_LIFECYCLE             = 1 << 20;
         const ON_CONFIG_SAVED              = 1 << 21;
+        /// Terminal progress updates (`OSC 9;4`).
+        const ON_TERMINAL_PROGRESS         = 1 << 22;
+        /// Terminal-initiated desktop notifications (`OSC 9`, `OSC 99`, `OSC 777`).
+        const ON_TERMINAL_NOTIFICATION     = 1 << 23;
+        /// Bounded terminal completed-line / stream output observation (`triggers`, `recorder`).
+        const ON_LINE_OUTPUT               = 1 << 24;
+        /// Synchronous pre-execution command guard (`env_isolation` dangerous command guard).
+        const ON_COMMAND_INTERCEPT         = 1 << 25;
+        /// External `config.toml` or `themes/*.toml` hot-reload notifications.
+        const ON_CONFIG_RELOADED           = 1 << 26;
     }
 }
 

@@ -1,8 +1,166 @@
 use pawsh_core::{CursorBlinkStyle, CursorShape};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::path::PathBuf;
 
 /// Cursor rendering style configured in [`TerminalSettings`].
 pub type CursorStyle = CursorShape;
+
+/// Security policy governing OSC 52 clipboard read queries (`OSC 52 ; c ; ?`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardReadPolicy {
+    /// Never respond to OSC 52 clipboard read requests (safe-by-default).
+    #[default]
+    Disabled,
+    /// Prompt the user for explicit approval before sending clipboard contents back to the PTY.
+    Prompt,
+    /// Allow terminal applications to read the system clipboard via OSC 52 automatically.
+    Allow,
+}
+
+/// Audible bell feedback played when a terminal receives BEL (`0x07`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioBellMode {
+    /// Disable audio bell (default).
+    #[default]
+    Off,
+    /// Play the operating system's standard alert sound.
+    System,
+    /// Play a custom audio file from disk.
+    Custom(PathBuf),
+}
+
+impl AudioBellMode {
+    /// Returns a sanitized copy (blank custom paths fall back to [`Self::Off`]).
+    pub fn sanitized(&self) -> Self {
+        match self {
+            Self::Off => Self::Off,
+            Self::System => Self::System,
+            Self::Custom(path) => {
+                if path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
+                {
+                    Self::Off
+                } else {
+                    Self::Custom(path.clone())
+                }
+            }
+        }
+    }
+}
+
+const fn default_confirm_multiline() -> bool {
+    true
+}
+
+const fn default_multiline_threshold() -> usize {
+    PasteSafetySettings::DEFAULT_MULTILINE_THRESHOLD
+}
+
+const fn default_always_confirm_in_protected_env() -> bool {
+    true
+}
+
+/// Multi-line paste safety confirmation settings persisted under `[terminal.paste_safety]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PasteSafetySettings {
+    /// Prompt before pasting text that spans at least [`Self::multiline_threshold`] lines
+    /// (default `true`).
+    #[serde(default = "default_confirm_multiline")]
+    pub confirm_multiline: bool,
+    /// Minimum line count (1-based; `2` means any paste containing a newline) that triggers
+    /// confirmation (`2..=1000`, default `2`).
+    #[serde(default = "default_multiline_threshold")]
+    pub multiline_threshold: usize,
+    /// Skip confirmation when DECSET 2004 bracketed paste mode is active in the target PTY
+    /// (default `false`).
+    #[serde(default)]
+    pub skip_when_bracketed_paste: bool,
+    /// Always confirm multi-line pastes in protected environments (e.g. `prod`/`staging`),
+    /// overriding [`Self::skip_when_bracketed_paste`] (default `true`).
+    #[serde(default = "default_always_confirm_in_protected_env")]
+    pub always_confirm_in_protected_env: bool,
+}
+
+impl Default for PasteSafetySettings {
+    fn default() -> Self {
+        Self {
+            confirm_multiline: default_confirm_multiline(),
+            multiline_threshold: Self::DEFAULT_MULTILINE_THRESHOLD,
+            skip_when_bracketed_paste: false,
+            always_confirm_in_protected_env: default_always_confirm_in_protected_env(),
+        }
+    }
+}
+
+impl PasteSafetySettings {
+    pub const MIN_MULTILINE_THRESHOLD: usize = 2;
+    pub const MAX_MULTILINE_THRESHOLD: usize = 1000;
+    pub const DEFAULT_MULTILINE_THRESHOLD: usize = 2;
+
+    /// Returns a clamped copy with `multiline_threshold` bounded to `2..=1000`.
+    pub fn clamped(&self) -> Self {
+        Self {
+            confirm_multiline: self.confirm_multiline,
+            multiline_threshold: self
+                .multiline_threshold
+                .clamp(Self::MIN_MULTILINE_THRESHOLD, Self::MAX_MULTILINE_THRESHOLD),
+            skip_when_bracketed_paste: self.skip_when_bracketed_paste,
+            always_confirm_in_protected_env: self.always_confirm_in_protected_env,
+        }
+    }
+
+    /// Counts logical terminal lines in `text` (treating `\r\n`, `\n`, and standalone `\r`
+    /// as line breaks, since carriage returns execute shell lines).
+    pub fn count_paste_lines(text: &str) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        let bytes = text.as_bytes();
+        let mut breaks = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\r' => {
+                    breaks += 1;
+                    if bytes.get(i + 1) == Some(&b'\n') {
+                        i += 1;
+                    }
+                }
+                b'\n' => {
+                    breaks += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        breaks + 1
+    }
+
+    /// Evaluates whether pasting `text` requires a safety confirmation prompt.
+    pub fn should_confirm(
+        &self,
+        text: &str,
+        bracketed_paste_active: bool,
+        protected_env: bool,
+    ) -> bool {
+        let threshold = self
+            .multiline_threshold
+            .clamp(Self::MIN_MULTILINE_THRESHOLD, Self::MAX_MULTILINE_THRESHOLD);
+        let lines = Self::count_paste_lines(text);
+        if lines < threshold {
+            return false;
+        }
+        if protected_env && self.always_confirm_in_protected_env {
+            return true;
+        }
+        if !self.confirm_multiline {
+            return false;
+        }
+        !(bracketed_paste_active && self.skip_when_bracketed_paste)
+    }
+}
 
 /// Action taken when right-clicking inside a terminal pane (when terminal mouse reporting
 /// is inactive or bypassed by holding `Shift`).
@@ -53,10 +211,22 @@ pub struct TerminalSettings {
     /// Allow terminal applications (e.g. `tmux`, `vim` over local PTY or SSH) to write the
     /// system clipboard via OSC 52 sequences.
     pub osc52_clipboard: bool,
+    /// Security policy governing OSC 52 clipboard read queries (`disabled`, `prompt`, `allow`).
+    pub clipboard_read_policy: ClipboardReadPolicy,
+    /// Enable OpenType programming font ligatures (`calt`/`liga`) when supported by the active font.
+    pub font_ligatures: bool,
+    /// Explicit OpenType font feature tags (e.g. `["calt", "liga", "ss01", "zero"]`).
+    pub font_features: Vec<String>,
     /// Show the currently executing foreground command in tab, pane, and window titles.
     pub show_running_command_in_title: bool,
     pub visual_bell: bool,
     pub bold_as_bright: bool,
+    /// Audible bell mode (`off`, `system`, or `{ custom = "<path>" }`).
+    ///
+    /// Placed after scalar fields so TOML table serialization stays valid when `Custom` is set.
+    pub audio_bell: AudioBellMode,
+    /// Multi-line paste safety confirmation guards (`[terminal.paste_safety]`).
+    pub paste_safety: PasteSafetySettings,
 }
 
 impl<'de> Deserialize<'de> for TerminalSettings {
@@ -82,9 +252,14 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             right_click_action: RightClickAction,
             middle_click_paste: bool,
             osc52_clipboard: bool,
+            clipboard_read_policy: ClipboardReadPolicy,
+            font_ligatures: bool,
+            font_features: Vec<String>,
             show_running_command_in_title: bool,
             visual_bell: bool,
             bold_as_bright: bool,
+            audio_bell: AudioBellMode,
+            paste_safety: PasteSafetySettings,
         }
 
         impl Default for RawTerminalSettings {
@@ -108,9 +283,14 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     right_click_action: d.right_click_action,
                     middle_click_paste: d.middle_click_paste,
                     osc52_clipboard: d.osc52_clipboard,
+                    clipboard_read_policy: d.clipboard_read_policy,
+                    font_ligatures: d.font_ligatures,
+                    font_features: d.font_features,
                     show_running_command_in_title: d.show_running_command_in_title,
                     visual_bell: d.visual_bell,
                     bold_as_bright: d.bold_as_bright,
+                    audio_bell: d.audio_bell,
+                    paste_safety: d.paste_safety,
                 }
             }
         }
@@ -143,9 +323,14 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             right_click_action: raw.right_click_action,
             middle_click_paste: raw.middle_click_paste,
             osc52_clipboard: raw.osc52_clipboard,
+            clipboard_read_policy: raw.clipboard_read_policy,
+            font_ligatures: raw.font_ligatures,
+            font_features: raw.font_features,
             show_running_command_in_title: raw.show_running_command_in_title,
             visual_bell: raw.visual_bell,
             bold_as_bright: raw.bold_as_bright,
+            audio_bell: raw.audio_bell.sanitized(),
+            paste_safety: raw.paste_safety.clamped(),
         })
     }
 }
@@ -170,9 +355,14 @@ impl Default for TerminalSettings {
             right_click_action: RightClickAction::ContextMenu,
             middle_click_paste: true,
             osc52_clipboard: true,
+            clipboard_read_policy: ClipboardReadPolicy::Disabled,
+            font_ligatures: false,
+            font_features: Vec::new(),
             show_running_command_in_title: true,
             visual_bell: true,
             bold_as_bright: true,
+            audio_bell: AudioBellMode::Off,
+            paste_safety: PasteSafetySettings::default(),
         }
     }
 }
@@ -405,9 +595,14 @@ impl TerminalSettings {
             right_click_action: self.right_click_action,
             middle_click_paste: self.middle_click_paste,
             osc52_clipboard: self.osc52_clipboard,
+            clipboard_read_policy: self.clipboard_read_policy,
+            font_ligatures: self.font_ligatures,
+            font_features: normalize_font_list(self.font_features.clone()),
             show_running_command_in_title: self.show_running_command_in_title,
             visual_bell: self.visual_bell,
             bold_as_bright: self.bold_as_bright,
+            audio_bell: self.audio_bell.sanitized(),
+            paste_safety: self.paste_safety.clamped(),
         }
     }
 }
@@ -616,5 +811,101 @@ cursor_blink_rate_ms = 9999
             let reloaded: TerminalSettings = toml::from_str(&serialized).unwrap();
             assert_eq!(reloaded, clamped);
         }
+    }
+
+    #[test]
+    fn new_terminal_settings_defaults_clamping_and_toml_pretty_roundtrip() {
+        // Legacy configs missing P0.3/P0.4/P0.5/P2.6 keys use safe defaults.
+        let legacy: TerminalSettings = toml::from_str("font_size = 14.0\n").unwrap();
+        assert_eq!(legacy.clipboard_read_policy, ClipboardReadPolicy::Disabled);
+        assert!(!legacy.font_ligatures);
+        assert_eq!(legacy.font_features, Vec::<String>::new());
+        assert_eq!(legacy.audio_bell, AudioBellMode::Off);
+        assert_eq!(legacy.paste_safety, PasteSafetySettings::default());
+        assert!(legacy.paste_safety.confirm_multiline);
+        assert_eq!(legacy.paste_safety.multiline_threshold, 2);
+        assert!(!legacy.paste_safety.skip_when_bracketed_paste);
+        assert!(legacy.paste_safety.always_confirm_in_protected_env);
+
+        for bell in [
+            AudioBellMode::Off,
+            AudioBellMode::System,
+            AudioBellMode::Custom(PathBuf::from("/usr/share/sounds/bell.wav")),
+        ] {
+            let custom = TerminalSettings {
+                clipboard_read_policy: ClipboardReadPolicy::Prompt,
+                font_ligatures: true,
+                font_features: vec![
+                    " calt ".to_string(),
+                    "liga".to_string(),
+                    "CALT".to_string(),
+                    "ss01".to_string(),
+                    String::new(),
+                ],
+                audio_bell: bell,
+                paste_safety: PasteSafetySettings {
+                    confirm_multiline: true,
+                    multiline_threshold: 5,
+                    skip_when_bracketed_paste: true,
+                    always_confirm_in_protected_env: true,
+                },
+                ..Default::default()
+            }
+            .clamped();
+            assert_eq!(
+                custom.font_features,
+                vec!["calt".to_string(), "liga".to_string(), "ss01".to_string()]
+            );
+
+            let app = crate::AppConfig {
+                terminal: custom.clone(),
+                ..crate::AppConfig::default()
+            };
+            let pretty = toml::to_string_pretty(&app).unwrap();
+            let decoded: crate::AppConfig = toml::from_str(&pretty).unwrap();
+            assert_eq!(decoded.terminal, custom);
+        }
+
+        // Blank custom audio bell path sanitizes to Off.
+        assert_eq!(
+            AudioBellMode::Custom(PathBuf::from("   ")).sanitized(),
+            AudioBellMode::Off
+        );
+    }
+
+    #[test]
+    fn paste_safety_evaluates_line_counts_bracketed_paste_and_protected_env() {
+        let safety = PasteSafetySettings::default();
+        assert_eq!(PasteSafetySettings::count_paste_lines(""), 0);
+        assert_eq!(PasteSafetySettings::count_paste_lines("ls -la"), 1);
+        assert_eq!(PasteSafetySettings::count_paste_lines("ls -la\n"), 2);
+        assert_eq!(PasteSafetySettings::count_paste_lines("a\r\nb\r\nc"), 3);
+        assert_eq!(PasteSafetySettings::count_paste_lines("a\rb"), 2);
+
+        // Single line never triggers multiline confirmation.
+        assert!(!safety.should_confirm("echo hello", false, true));
+        // Multi-line triggers by default even with bracketed paste on.
+        assert!(safety.should_confirm("echo a\necho b", false, false));
+        assert!(safety.should_confirm("echo a\necho b", true, false));
+
+        // When skip_when_bracketed_paste = true, skips in non-protected env only.
+        let skip_bp = PasteSafetySettings {
+            skip_when_bracketed_paste: true,
+            ..PasteSafetySettings::default()
+        };
+        assert!(!skip_bp.should_confirm("echo a\necho b", true, false));
+        assert!(skip_bp.should_confirm("echo a\necho b", false, false));
+        assert!(skip_bp.should_confirm("echo a\necho b", true, true));
+
+        // Threshold clamping works cleanly.
+        let low = PasteSafetySettings {
+            multiline_threshold: 0,
+            ..PasteSafetySettings::default()
+        }
+        .clamped();
+        assert_eq!(
+            low.multiline_threshold,
+            PasteSafetySettings::MIN_MULTILINE_THRESHOLD
+        );
     }
 }

@@ -1,15 +1,18 @@
+use crate::keybindings::KeybindingsConfig;
 use crate::logging::LogConfig;
 use crate::plugins::PluginsConfig;
 use crate::terminal::TerminalSettings;
 use crate::ui::UiSettings;
 use crate::update::UpdateSettings;
+use crate::window::WindowSettings;
+use crate::workspace::WorkspaceSettings;
 use serde::{Deserialize, Serialize};
 
 /// Top-level persisted Pawsh configuration (`config.toml`).
 ///
-/// Core owns `[terminal]`, `[ui]`, `[logging]`, `[update]`, and `[plugins]`; all non-core feature
-/// settings (SSH hosts, active theme, acrylic backdrop, status bar visibility, etc.)
-/// live inside `[plugins.settings.*]`.
+/// Core owns `[terminal]`, `[ui]`, `[window]`, `[workspace]`, `[logging]`, `[update]`,
+/// `[keybindings]`, and `[plugins]`; all non-core feature settings (SSH hosts, active theme,
+/// acrylic backdrop, status bar visibility, etc.) live inside `[plugins.settings.*]`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -17,20 +20,29 @@ pub struct AppConfig {
     #[serde(default)]
     pub ui: UiSettings,
     #[serde(default)]
+    pub window: WindowSettings,
+    #[serde(default)]
+    pub workspace: WorkspaceSettings,
+    #[serde(default)]
     pub logging: LogConfig,
     #[serde(default)]
     pub update: UpdateSettings,
+    #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
+    pub keybindings: KeybindingsConfig,
     pub plugins: PluginsConfig,
 }
 
 impl AppConfig {
-    /// Returns a clamped copy with all numeric bounds sanitized.
+    /// Returns a clamped copy with all numeric bounds and overrides sanitized.
     pub fn clamped(&self) -> Self {
         Self {
             terminal: self.terminal.clamped(),
             ui: self.ui.clone(),
+            window: self.window.clamped(),
+            workspace: self.workspace.clamped(),
             logging: self.logging.clamped(),
             update: self.update.clamped(),
+            keybindings: self.keybindings.sanitized(),
             plugins: self.plugins.clone(),
         }
     }

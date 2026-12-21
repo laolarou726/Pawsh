@@ -1,8 +1,10 @@
 use crate::commands::CommandSpec;
-use crate::events::{CliFlagSpec, HostAction, HostEvent};
+use crate::events::{
+    CliFlagSpec, CommandExecutionContext, CommandInterceptDecision, HostAction, HostEvent,
+};
 use crate::hooks::HookFlags;
 use crate::manifest::{PluginCapabilities, PluginManifest};
-use crate::services::ServiceRegistry;
+use crate::services::{ServiceRegistry, SyncContributor, TerminalOutputObserver};
 use crate::transport::{QuickConnectProvider, TransportProvider};
 use pawsh_core::{PluginId, PluginLogger, TranslationBundle};
 use std::any::{Any, TypeId};
@@ -119,6 +121,8 @@ pub struct PluginActivateContext<'a> {
     pub(crate) commands: Vec<CommandSpec>,
     pub(crate) hooks: HookFlags,
     pub(crate) registered_services: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
+    pub(crate) output_observers: Vec<Arc<dyn TerminalOutputObserver>>,
+    pub(crate) sync_contributors: Vec<Arc<dyn SyncContributor>>,
     pub(crate) translations: Vec<TranslationBundle>,
 }
 
@@ -141,6 +145,8 @@ impl<'a> PluginActivateContext<'a> {
             commands: Vec::new(),
             hooks: HookFlags::empty(),
             registered_services: Vec::new(),
+            output_observers: Vec::new(),
+            sync_contributors: Vec::new(),
             translations: Vec::new(),
         }
     }
@@ -254,6 +260,51 @@ impl<'a> PluginActivateContext<'a> {
         self.hooks |= flags;
         Ok(())
     }
+
+    /// Registers a non-blocking bounded [`TerminalOutputObserver`] (for `pawsh.triggers` /
+    /// `pawsh.recorder`; requires `PluginCapabilities::SESSION_HOOKS`).
+    ///
+    /// Automatically activates [`HookFlags::ON_LINE_OUTPUT`] while this plugin is active and
+    /// purges the observer on deactivation.
+    pub fn register_output_observer(
+        &mut self,
+        observer: Arc<dyn TerminalOutputObserver>,
+    ) -> PluginResult<()> {
+        if !self
+            .capabilities
+            .contains(PluginCapabilities::SESSION_HOOKS)
+        {
+            return Err(PluginError::CapabilityDenied {
+                plugin_id: self.plugin_id.clone(),
+                capability: "SESSION_HOOKS",
+            });
+        }
+        self.hooks |= HookFlags::ON_LINE_OUTPUT;
+        self.output_observers.push(observer);
+        Ok(())
+    }
+
+    /// Registers a [`SyncContributor`] so `pawsh.cloud_sync` can include this plugin's data scope
+    /// (e.g. snippets, triggers, vault entries) in encrypted sync cycles
+    /// (requires `PluginCapabilities::CONFIG_STORAGE`).
+    ///
+    /// Automatically purged when this plugin deactivates.
+    pub fn register_sync_contributor(
+        &mut self,
+        contributor: Arc<dyn SyncContributor>,
+    ) -> PluginResult<()> {
+        if !self
+            .capabilities
+            .contains(PluginCapabilities::CONFIG_STORAGE)
+        {
+            return Err(PluginError::CapabilityDenied {
+                plugin_id: self.plugin_id.clone(),
+                capability: "CONFIG_STORAGE",
+            });
+        }
+        self.sync_contributors.push(contributor);
+        Ok(())
+    }
 }
 
 /// Context passed during [`PawshPlugin::deactivate`].
@@ -286,6 +337,15 @@ pub trait PawshPlugin: Send + Sync + 'static {
     /// Called for non-hot-path [`HostEvent`]s matching subscribed [`HookFlags`].
     fn on_host_event(&mut self, _event: &HostEvent) -> Vec<HostAction> {
         Vec::new()
+    }
+
+    /// Optional synchronous pre-execution command guard evaluated before submitting a command
+    /// to a terminal session (e.g. `pawsh.env_isolation` dangerous command guard).
+    ///
+    /// Invoked ONLY when this plugin is active and subscribed to
+    /// [`HookFlags::ON_COMMAND_INTERCEPT`]. Defaults to [`CommandInterceptDecision::Allow`].
+    fn before_command_execute(&self, _ctx: &CommandExecutionContext) -> CommandInterceptDecision {
+        CommandInterceptDecision::Allow
     }
 
     /// Final resource teardown on application exit.

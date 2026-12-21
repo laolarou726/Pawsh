@@ -5,19 +5,36 @@
 //! zero built-in theme catalogs, and zero UI framework dependencies.
 
 pub mod app_config;
+pub mod keybindings;
 pub mod logging;
 pub mod plugins;
 pub mod store;
 pub mod terminal;
 pub mod ui;
 pub mod update;
+pub mod window;
+pub mod workspace;
 
 pub use app_config::{AppConfig, migrate_legacy_v0_table};
+pub use keybindings::{
+    KeybindingConflict, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
+    NormalizedChord, detect_keybinding_conflicts, normalize_chord,
+};
 pub use logging::LogConfig;
 pub use plugins::PluginsConfig;
-pub use store::{ConfigError, ConfigStore};
+pub use store::{
+    ConfigError, ConfigStore, ConfigWatchEvent, ConfigWatchOptions, ConfigWatchState,
+    ConfigWatcherHandle, atomic_write, sha256_bytes,
+};
 pub use terminal::{
-    CursorStyle, RightClickAction, TerminalSettings, default_font_fallbacks, default_font_family,
+    AudioBellMode, ClipboardReadPolicy, CursorStyle, PasteSafetySettings, RightClickAction,
+    TerminalSettings, default_font_fallbacks, default_font_family,
 };
 pub use ui::{UiSettings, WindowCloseBehavior};
 pub use update::{UpdateChannel, UpdateSettings};
+pub use window::{QuakeEdge, QuakeMonitor, QuakeSettings, WindowSettings};
+pub use workspace::{
+    ClosedTabEntry, PersistedLayoutNode, PersistedSessionRef, PersistedTab, PersistedTabGroup,
+    PersistedWindowState, WORKSPACE_STATE_VERSION, WindowBoundsState, WorkspaceSettings,
+    WorkspaceState, WorkspaceStore,
+};

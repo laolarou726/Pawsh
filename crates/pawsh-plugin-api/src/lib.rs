@@ -18,10 +18,16 @@ pub mod manifest;
 pub mod services;
 pub mod transport;
 
-pub use commands::{CommandId, CommandRegistry, CommandSpec, KeybindingSpec};
+pub use commands::{
+    CommandId, CommandRegistry, CommandShortcutMetadata, CommandSpec, EffectiveKeybinding,
+    KeybindingSpec,
+};
 pub use events::{
-    CliFlagSpec, HostAction, HostEvent, OverlayId, SettingsTabDescriptor, StatusAlign,
-    TerminalBarDock, TerminalInputKind, TitlebarSlot,
+    CliFlagSpec, CommandExecutionContext, CommandInterceptDecision, GuardSeverity, HostAction,
+    HostEvent, MAX_TERMINAL_LINE_EVENT_BYTES, NotificationUrgency, OverlayId, SessionCwdUpdate,
+    SettingsTabDescriptor, StatusAlign, TerminalBarDock, TerminalInputKind, TerminalLineEvent,
+    TerminalNotificationPayload, TerminalNotificationSource, TerminalProgressState,
+    TerminalProgressUpdate, TerminalRawChunkEvent, TitlebarSlot,
 };
 pub use hooks::{ActiveHookMask, HookFlags};
 pub use host::PluginHost;
@@ -32,10 +38,16 @@ pub use lifecycle::{
 pub use manifest::{
     PluginCapabilities, PluginCategory, PluginDescriptor, PluginManifest, PluginState,
 };
-pub use pawsh_config::PluginsConfig;
+pub use pawsh_config::{
+    KeybindingConflict, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
+    NormalizedChord, PluginsConfig, detect_keybinding_conflicts, normalize_chord,
+};
 pub use services::{
-    AsyncRuntimeService, BroadcastTargetInfo, CORE_SERVICE_OWNER, RemoteCommandRunner,
-    SearchOverlayStore, ServiceRegistry, SettingsSnapshotProvider, TabGroupSnapshot,
-    TabOrgSnapshot, TabOrganizationProvider, TerminalSessionInspector, WorkspaceHub,
+    AsyncRuntimeService, BroadcastTargetInfo, CORE_SERVICE_OWNER, CommandExecutionInterceptor,
+    KeybindingsSnapshotProvider, RemoteCommandRunner, SearchOverlayStore, ServiceRegistry,
+    SettingsSnapshotProvider, SnippetProvider, SnippetSummary, SyncContributor,
+    SyncContributorRegistry, SyncScopeDescriptor, TabGroupSnapshot, TabOrgSnapshot,
+    TabOrganizationProvider, TerminalOutputObserver, TerminalOutputObserverRegistry,
+    TerminalSessionInspector, WorkspaceHub,
 };
 pub use transport::{QuickConnectEntry, QuickConnectProvider, TransportProvider};

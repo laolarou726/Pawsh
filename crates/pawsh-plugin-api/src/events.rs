@@ -97,6 +97,375 @@ pub enum TerminalInputKind {
     ControlOrPaste,
 }
 
+/// Progress indicator state emitted by terminal programs via `OSC 9;4;<state>;<progress>`
+/// (ConEmu / Windows Terminal / Ghostty standard).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalProgressState {
+    /// Progress indicator hidden / cleared (`state = 0`).
+    #[default]
+    Hidden,
+    /// Normal determinate progress (`state = 1`).
+    Normal,
+    /// Error state progress (`state = 2`).
+    Error,
+    /// Indeterminate / busy progress (`state = 3`).
+    Indeterminate,
+    /// Paused progress (`state = 4`).
+    Paused,
+}
+
+/// Structured terminal progress update emitted for `OSC 9;4` sequences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TerminalProgressUpdate {
+    pub state: TerminalProgressState,
+    /// Progress percentage (`0..=100`) when determinate, or `None` for `Hidden`/`Indeterminate`.
+    pub progress: Option<u8>,
+}
+
+impl TerminalProgressUpdate {
+    pub const fn hidden() -> Self {
+        Self {
+            state: TerminalProgressState::Hidden,
+            progress: None,
+        }
+    }
+
+    pub const fn clamped(self) -> Self {
+        let progress = match (self.state, self.progress) {
+            (TerminalProgressState::Hidden | TerminalProgressState::Indeterminate, _)
+            | (_, None) => None,
+            (_, Some(p)) => Some(if p > 100 { 100 } else { p }),
+        };
+        Self {
+            state: self.state,
+            progress,
+        }
+    }
+}
+
+/// Protocol origin of a terminal-initiated notification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalNotificationSource {
+    /// ConEmu / iTerm2 `OSC 9;<message>`.
+    #[default]
+    Osc9,
+    /// Kitty desktop notification protocol `OSC 99;<params>;<payload>`.
+    Osc99,
+    /// rxvt-unicode / VTE `OSC 777;notify;<title>;<body>`.
+    Osc777,
+}
+
+/// Urgency level attached to a terminal-initiated notification (e.g. Kitty `OSC 99` `u=`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationUrgency {
+    Low,
+    #[default]
+    Normal,
+    Critical,
+}
+
+/// Structured desktop notification payload parsed from `OSC 9`, `OSC 99`, or `OSC 777`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalNotificationPayload {
+    pub source: TerminalNotificationSource,
+    pub title: Option<String>,
+    pub body: String,
+    /// Optional protocol notification ID (e.g. Kitty `OSC 99` `i=` identifier).
+    pub id: Option<String>,
+    pub urgency: NotificationUrgency,
+}
+
+/// Maximum UTF-8 byte length carried in [`TerminalLineEvent::text`] to protect plugin dispatch
+/// from unbounded single-line PTY output bursts.
+pub const MAX_TERMINAL_LINE_EVENT_BYTES: usize = 4096;
+
+/// Bounded completed-line terminal output event consumed by `pawsh.triggers` and `pawsh.recorder`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalLineEvent {
+    pub session_id: SessionId,
+    pub pane_id: Option<PaneId>,
+    /// Monotonic per-session line sequence number.
+    pub line_seq: u64,
+    /// Plain-text completed line (bounded to [`MAX_TERMINAL_LINE_EVENT_BYTES`]).
+    pub text: String,
+    /// `true` when `text` was truncated to fit within [`MAX_TERMINAL_LINE_EVENT_BYTES`].
+    pub truncated: bool,
+    /// Optional bounded raw ANSI bytes for the line when needed by recorders/triggers.
+    pub raw_ansi: Option<Vec<u8>>,
+    /// Unix epoch milliseconds when the line was observed.
+    pub timestamp_ms: u64,
+}
+
+impl TerminalLineEvent {
+    /// Constructs a [`TerminalLineEvent`], safely truncating `text` on a UTF-8 character boundary
+    /// if it exceeds [`MAX_TERMINAL_LINE_EVENT_BYTES`].
+    pub fn new_bounded(
+        session_id: SessionId,
+        pane_id: Option<PaneId>,
+        line_seq: u64,
+        text: &str,
+        raw_ansi: Option<Vec<u8>>,
+        timestamp_ms: u64,
+    ) -> Self {
+        let (bounded_text, truncated) = truncate_utf8_bytes(text, MAX_TERMINAL_LINE_EVENT_BYTES);
+        let bounded_raw = raw_ansi.map(|mut bytes| {
+            if bytes.len() > MAX_TERMINAL_LINE_EVENT_BYTES * 2 {
+                bytes.truncate(MAX_TERMINAL_LINE_EVENT_BYTES * 2);
+            }
+            bytes
+        });
+        Self {
+            session_id,
+            pane_id,
+            line_seq,
+            text: bounded_text,
+            truncated,
+            raw_ansi: bounded_raw,
+            timestamp_ms,
+        }
+    }
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (String, bool) {
+    if s.len() <= max_bytes {
+        return (s.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (s[..end].to_string(), true)
+}
+
+/// Bounded raw terminal I/O chunk event for asciinema v2 (`.cast`) recording (`pawsh.recorder`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalRawChunkEvent {
+    pub session_id: SessionId,
+    /// `true` for terminal output (`"o"`), `false` for user input (`"i"`).
+    pub is_output: bool,
+    pub bytes: Vec<u8>,
+    pub timestamp_ms: u64,
+}
+
+/// Structured working directory update parsed from `OSC 7` (`file://<host>/<path>`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCwdUpdate {
+    pub session_id: SessionId,
+    pub pane_id: Option<PaneId>,
+    /// Decoded working directory path (e.g. `"/srv/app"` or `"C:/Users/dev"`).
+    pub cwd: String,
+    /// Remote/reported hostname from `OSC 7` (`None` when omitted or `"localhost"`).
+    pub hostname: Option<String>,
+    /// Original raw `OSC 7` URI string, if available.
+    pub raw_uri: Option<String>,
+}
+
+impl SessionCwdUpdate {
+    /// Parses a standard `OSC 7` payload (`file://host/encoded%20path`, `file:///C:/path`, or
+    /// plain path fallback) into a structured [`SessionCwdUpdate`].
+    pub fn parse_osc7(
+        session_id: SessionId,
+        pane_id: Option<PaneId>,
+        raw_payload: &str,
+    ) -> Option<Self> {
+        let trimmed = raw_payload.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        if let Some(rest) = trimmed
+            .strip_prefix("file://")
+            .or_else(|| trimmed.strip_prefix("FILE://"))
+        {
+            let idx = rest.find('/')?;
+            let (host_part, path_part) = (&rest[..idx], &rest[idx..]);
+            let decoded_path = percent_decode_utf8(path_part);
+            // Strip leading `/` before Windows drive letters (`file:///C:/Users` -> `C:/Users`).
+            let normalized_path = strip_windows_uri_leading_slash(&decoded_path);
+            if normalized_path.is_empty() {
+                return None;
+            }
+            let host_trimmed = host_part.trim();
+            let hostname = (!host_trimmed.is_empty()
+                && !host_trimmed.eq_ignore_ascii_case("localhost"))
+            .then(|| percent_decode_utf8(host_trimmed));
+
+            Some(Self {
+                session_id,
+                pane_id,
+                cwd: normalized_path,
+                hostname,
+                raw_uri: Some(trimmed.to_string()),
+            })
+        } else {
+            Some(Self {
+                session_id,
+                pane_id,
+                cwd: trimmed.to_string(),
+                hostname: None,
+                raw_uri: None,
+            })
+        }
+    }
+}
+
+fn strip_windows_uri_leading_slash(path: &str) -> String {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        path[1..].to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Context passed to pre-execution command interception hooks (e.g. `pawsh.env_isolation`
+/// dangerous command guard in production sessions).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandExecutionContext {
+    pub session_id: SessionId,
+    pub pane_id: Option<PaneId>,
+    /// Command line text about to be submitted to the PTY.
+    pub command: String,
+    /// Current working directory, if known.
+    pub cwd: Option<String>,
+    /// Transport scheme (`"local"`, `"ssh"`, etc.).
+    pub transport_id: String,
+    /// Session display label (hostname or shell name).
+    pub session_label: String,
+    /// Environment isolation tag (`"prod"`, `"staging"`, `"dev"`, etc.), if any.
+    pub env_tag: Option<String>,
+    /// `true` when the command originated from clipboard paste or snippet insertion.
+    pub from_paste: bool,
+}
+
+/// Severity level for a pre-execution command guard decision.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardSeverity {
+    #[default]
+    Warning,
+    High,
+    Critical,
+}
+
+/// Decision returned by [`crate::PawshPlugin::before_command_execute`] or a
+/// [`crate::CommandExecutionInterceptor`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CommandInterceptDecision {
+    /// Permit the command to execute immediately.
+    #[default]
+    Allow,
+    /// Require explicit user confirmation before submitting the command to the PTY.
+    Confirm {
+        rule_id: String,
+        reason: String,
+        matched_pattern: Option<String>,
+        severity: GuardSeverity,
+        /// Optional confirmation phrase the user must type (e.g. `"prod"` or host name).
+        require_typed_confirmation: Option<String>,
+    },
+    /// Unconditionally block the command from executing.
+    Block {
+        rule_id: String,
+        reason: String,
+        severity: GuardSeverity,
+    },
+}
+
+impl CommandInterceptDecision {
+    #[inline]
+    pub const fn is_allowed(&self) -> bool {
+        matches!(self, Self::Allow)
+    }
+
+    #[inline]
+    pub const fn requires_confirmation(&self) -> bool {
+        matches!(self, Self::Confirm { .. })
+    }
+
+    #[inline]
+    pub const fn is_blocked(&self) -> bool {
+        matches!(self, Self::Block { .. })
+    }
+
+    /// Combines two interception decisions, preserving the stricter one
+    /// (`Block` > higher-severity `Confirm` > `Allow`).
+    pub fn merge_strictest(self, other: Self) -> Self {
+        match (self, other) {
+            (
+                Self::Block {
+                    rule_id: r1,
+                    reason: msg1,
+                    severity: s1,
+                },
+                Self::Block {
+                    rule_id: r2,
+                    reason: msg2,
+                    severity: s2,
+                },
+            ) => {
+                if s2 > s1 {
+                    Self::Block {
+                        rule_id: r2,
+                        reason: msg2,
+                        severity: s2,
+                    }
+                } else {
+                    Self::Block {
+                        rule_id: r1,
+                        reason: msg1,
+                        severity: s1,
+                    }
+                }
+            }
+            (block @ Self::Block { .. }, _) | (_, block @ Self::Block { .. }) => block,
+            (c1 @ Self::Confirm { severity: s1, .. }, c2 @ Self::Confirm { severity: s2, .. }) => {
+                if s2 > s1 {
+                    c2
+                } else {
+                    c1
+                }
+            }
+            (confirm @ Self::Confirm { .. }, Self::Allow)
+            | (Self::Allow, confirm @ Self::Confirm { .. }) => confirm,
+            (Self::Allow, Self::Allow) => Self::Allow,
+        }
+    }
+}
+
 /// Non-hot-path lifecycle & workspace events broadcast by Core to active subscribed plugins.
 ///
 /// Raw PTY output streams are NEVER broadcast on `HostEvent`.
@@ -199,6 +568,39 @@ pub enum HostEvent {
     /// `HookFlags::ON_CONFIG_SAVED`; omitted on cloud-sync's own writes to prevent sync loops).
     ConfigSaved {
         revision: u64,
+    },
+    /// Terminal progress indicator update from `OSC 9;4` (gated by `HookFlags::ON_TERMINAL_PROGRESS`).
+    TerminalProgressChanged {
+        session_id: SessionId,
+        pane_id: Option<PaneId>,
+        tab_id: Option<TabId>,
+        progress: TerminalProgressUpdate,
+    },
+    /// Terminal-initiated desktop notification from `OSC 9`, `OSC 99`, or `OSC 777`
+    /// (gated by `HookFlags::ON_TERMINAL_NOTIFICATION`).
+    TerminalNotification {
+        session_id: SessionId,
+        pane_id: Option<PaneId>,
+        tab_id: Option<TabId>,
+        window_id: Option<u64>,
+        window_focused: bool,
+        pane_focused: bool,
+        notification: TerminalNotificationPayload,
+    },
+    /// Bounded completed-line terminal output event (gated by `HookFlags::ON_LINE_OUTPUT`).
+    TerminalLineOutput(TerminalLineEvent),
+    /// Structured host + path working directory update parsed from `OSC 7`
+    /// (gated by `HookFlags::ON_CWD_CHANGED`).
+    SessionCwdUpdated(SessionCwdUpdate),
+    /// Emitted when `config.toml` was edited externally and hot-reloaded cleanly
+    /// (gated by `HookFlags::ON_CONFIG_RELOADED`).
+    ConfigReloadedExternally {
+        revision: u64,
+    },
+    /// Emitted when one or more custom `themes/*.toml` files changed externally on disk
+    /// (gated by `HookFlags::ON_CONFIG_RELOADED`).
+    ThemesChangedExternally {
+        paths: Vec<PathBuf>,
     },
 }
 
@@ -574,5 +976,110 @@ impl fmt::Debug for HostAction {
                 .field("plugin_id", plugin_id)
                 .finish(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_line_event_bounds_long_utf8_lines_safely() {
+        let sid = SessionId::new();
+        let short = TerminalLineEvent::new_bounded(sid, None, 1, "hello world", None, 100);
+        assert!(!short.truncated);
+        assert_eq!(short.text, "hello world");
+
+        // Multi-byte UTF-8 string exceeding MAX_TERMINAL_LINE_EVENT_BYTES truncates cleanly.
+        let long = "中".repeat(MAX_TERMINAL_LINE_EVENT_BYTES);
+        let bounded = TerminalLineEvent::new_bounded(
+            sid,
+            Some(PaneId::new()),
+            2,
+            &long,
+            Some(vec![b'x'; MAX_TERMINAL_LINE_EVENT_BYTES * 3]),
+            200,
+        );
+        assert!(bounded.truncated);
+        assert!(bounded.text.len() <= MAX_TERMINAL_LINE_EVENT_BYTES);
+        assert!(bounded.text.is_char_boundary(bounded.text.len()));
+        assert_eq!(
+            bounded.raw_ansi.as_ref().map(Vec::len),
+            Some(MAX_TERMINAL_LINE_EVENT_BYTES * 2)
+        );
+    }
+
+    #[test]
+    fn session_cwd_update_parses_osc7_uris_across_platforms() {
+        let sid = SessionId::new();
+
+        let remote =
+            SessionCwdUpdate::parse_osc7(sid, None, "file://prod-web-1/var/www/my%20app").unwrap();
+        assert_eq!(remote.hostname.as_deref(), Some("prod-web-1"));
+        assert_eq!(remote.cwd, "/var/www/my app");
+
+        let local_posix = SessionCwdUpdate::parse_osc7(sid, None, "file://localhost/tmp").unwrap();
+        assert_eq!(local_posix.hostname, None);
+        assert_eq!(local_posix.cwd, "/tmp");
+
+        let windows =
+            SessionCwdUpdate::parse_osc7(sid, None, "file:///C:/Users/Dev%20User/Pawsh").unwrap();
+        assert_eq!(windows.hostname, None);
+        assert_eq!(windows.cwd, "C:/Users/Dev User/Pawsh");
+
+        let plain = SessionCwdUpdate::parse_osc7(sid, None, "/home/ubuntu").unwrap();
+        assert_eq!(plain.hostname, None);
+        assert_eq!(plain.cwd, "/home/ubuntu");
+        assert_eq!(plain.raw_uri, None);
+
+        assert!(SessionCwdUpdate::parse_osc7(sid, None, "   ").is_none());
+    }
+
+    #[test]
+    fn command_intercept_decision_merges_strictest_severity() {
+        let warn = CommandInterceptDecision::Confirm {
+            rule_id: "r1".to_string(),
+            reason: "warn".to_string(),
+            matched_pattern: None,
+            severity: GuardSeverity::Warning,
+            require_typed_confirmation: None,
+        };
+        let crit = CommandInterceptDecision::Confirm {
+            rule_id: "r2".to_string(),
+            reason: "critical".to_string(),
+            matched_pattern: Some("rm -rf /".to_string()),
+            severity: GuardSeverity::Critical,
+            require_typed_confirmation: Some("prod".to_string()),
+        };
+        let block = CommandInterceptDecision::Block {
+            rule_id: "r3".to_string(),
+            reason: "blocked".to_string(),
+            severity: GuardSeverity::High,
+        };
+
+        assert!(CommandInterceptDecision::Allow.is_allowed());
+        assert_eq!(
+            CommandInterceptDecision::Allow.merge_strictest(warn.clone()),
+            warn
+        );
+        assert_eq!(warn.merge_strictest(crit.clone()), crit);
+        assert_eq!(crit.merge_strictest(block.clone()), block);
+    }
+
+    #[test]
+    fn terminal_progress_clamps_bounds_and_clears_indeterminate() {
+        let over = TerminalProgressUpdate {
+            state: TerminalProgressState::Normal,
+            progress: Some(150),
+        }
+        .clamped();
+        assert_eq!(over.progress, Some(100));
+
+        let indet = TerminalProgressUpdate {
+            state: TerminalProgressState::Indeterminate,
+            progress: Some(50),
+        }
+        .clamped();
+        assert_eq!(indet.progress, None);
     }
 }

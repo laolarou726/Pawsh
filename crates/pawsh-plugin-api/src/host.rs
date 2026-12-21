@@ -1,15 +1,18 @@
 use crate::commands::CommandRegistry;
-use crate::events::{CliFlagSpec, HostAction, HostEvent};
+use crate::events::{
+    CliFlagSpec, CommandExecutionContext, CommandInterceptDecision, HostAction, HostEvent,
+    TerminalLineEvent, TerminalRawChunkEvent,
+};
 use crate::hooks::{ActiveHookMask, HookFlags};
 use crate::lifecycle::{
     PawshPlugin, PluginActivateContext, PluginDeactivateContext, PluginError, PluginInitContext,
     PluginResult,
 };
 use crate::manifest::{PluginDescriptor, PluginManifest, PluginState};
-use crate::services::ServiceRegistry;
+use crate::services::{ServiceRegistry, SyncContributorRegistry, TerminalOutputObserverRegistry};
 use crate::transport::{QuickConnectProvider, TransportProvider};
 use pawsh_config::PluginsConfig;
-use pawsh_core::{I18nRegistry, Locale, PluginId, TranslationBundle};
+use pawsh_core::{I18nRegistry, Locale, PluginId, TerminalSize, TranslationBundle};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -41,6 +44,8 @@ pub struct PluginHost {
     svg_assets: Vec<(&'static str, &'static [u8])>,
     i18n: Arc<I18nRegistry>,
     services: Arc<ServiceRegistry>,
+    output_observers: Arc<TerminalOutputObserverRegistry>,
+    sync_contributors: Arc<SyncContributorRegistry>,
 }
 
 impl Default for PluginHost {
@@ -63,6 +68,11 @@ impl PluginHost {
 
     /// Creates a `PluginHost` sharing an existing [`I18nRegistry`] (e.g. `pawsh_core::global_i18n_arc()`).
     pub fn with_i18n(i18n: Arc<I18nRegistry>) -> Self {
+        let services = Arc::new(ServiceRegistry::new());
+        let output_observers = Arc::new(TerminalOutputObserverRegistry::new());
+        let sync_contributors = Arc::new(SyncContributorRegistry::new());
+        services.register_core(Arc::clone(&output_observers));
+        services.register_core(Arc::clone(&sync_contributors));
         Self {
             slots: Vec::new(),
             index_by_id: HashMap::new(),
@@ -74,7 +84,9 @@ impl PluginHost {
             cli_flags: Vec::new(),
             svg_assets: Vec::new(),
             i18n,
-            services: Arc::new(ServiceRegistry::new()),
+            services,
+            output_observers,
+            sync_contributors,
         }
     }
 
@@ -191,6 +203,12 @@ impl PluginHost {
                 }
                 for (type_id, service) in act_ctx.registered_services {
                     self.services.register_raw(type_id, id.clone(), service);
+                }
+                for observer in act_ctx.output_observers {
+                    self.output_observers.register(id.clone(), observer);
+                }
+                for contributor in act_ctx.sync_contributors {
+                    self.sync_contributors.register(id.clone(), contributor);
                 }
                 if !self.slots[idx].init_translations.is_empty() || !act_ctx.translations.is_empty()
                 {
@@ -333,6 +351,69 @@ impl PluginHost {
         actions
     }
 
+    /// Evaluates synchronous pre-execution command guards across all active plugins subscribed
+    /// to [`HookFlags::ON_COMMAND_INTERCEPT`], returning the strictest [`CommandInterceptDecision`].
+    ///
+    /// Zero-cost lock-free fast path when no active plugin subscribes to `ON_COMMAND_INTERCEPT`.
+    pub fn evaluate_command_intercept(
+        &self,
+        ctx: &CommandExecutionContext,
+    ) -> CommandInterceptDecision {
+        if !self.hook_mask.is_active(HookFlags::ON_COMMAND_INTERCEPT) {
+            return CommandInterceptDecision::Allow;
+        }
+        let mut combined = CommandInterceptDecision::Allow;
+        for slot in &self.slots {
+            if slot.state == PluginState::Active
+                && slot.hooks.contains(HookFlags::ON_COMMAND_INTERCEPT)
+            {
+                match catch_unwind(AssertUnwindSafe(|| slot.plugin.before_command_execute(ctx))) {
+                    Ok(decision) => {
+                        combined = combined.merge_strictest(decision);
+                    }
+                    Err(_) => {
+                        tracing::error!(
+                            plugin = %slot.manifest.id,
+                            "plugin panicked during before_command_execute"
+                        );
+                    }
+                }
+            }
+        }
+        combined
+    }
+
+    /// Dispatches a bounded completed terminal line event to active [`TerminalOutputObserver`]s
+    /// and any active plugin subscribed to [`HookFlags::ON_LINE_OUTPUT`].
+    pub fn dispatch_line_output(&mut self, event: &TerminalLineEvent) -> Vec<HostAction> {
+        if !self.hook_mask.is_active(HookFlags::ON_LINE_OUTPUT) {
+            return Vec::new();
+        }
+        let mut actions = self.output_observers.notify_line_output(event);
+        let host_ev = HostEvent::TerminalLineOutput(event.clone());
+        actions.extend(self.dispatch_host_event(&host_ev));
+        actions
+    }
+
+    /// Dispatches a bounded raw terminal I/O chunk to active [`TerminalOutputObserver`]s.
+    pub fn dispatch_raw_chunk(&self, event: &TerminalRawChunkEvent) {
+        if !self.output_observers.is_empty() {
+            self.output_observers.notify_raw_chunk(event);
+        }
+    }
+
+    /// Notifies active [`TerminalOutputObserver`]s of a session grid resize.
+    pub fn dispatch_output_observer_resize(
+        &self,
+        session_id: pawsh_core::SessionId,
+        size: TerminalSize,
+    ) {
+        if !self.output_observers.is_empty() {
+            self.output_observers
+                .notify_session_resize(session_id, size);
+        }
+    }
+
     pub fn is_active(&self, id: &PluginId) -> bool {
         self.index_by_id
             .get(id)
@@ -406,11 +487,23 @@ impl PluginHost {
         &self.services
     }
 
+    /// Returns the shared [`TerminalOutputObserverRegistry`] managed by this host.
+    pub fn output_observers(&self) -> &Arc<TerminalOutputObserverRegistry> {
+        &self.output_observers
+    }
+
+    /// Returns the shared [`SyncContributorRegistry`] managed by this host.
+    pub fn sync_contributors(&self) -> &Arc<SyncContributorRegistry> {
+        &self.sync_contributors
+    }
+
     fn purge_plugin_contributions(&mut self, id: &PluginId) {
         self.transports.retain(|_, (owner, _)| owner != id);
         self.quick_connect.retain(|(owner, _)| owner != id);
         self.commands.unregister_plugin(id);
         self.services.unregister_owner(id);
+        self.output_observers.unregister_owner(id);
+        self.sync_contributors.unregister_owner(id);
         self.i18n.unregister_owner(id);
         self.rebuild_caches();
     }
@@ -488,7 +581,9 @@ fn event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
         HostEvent::SystemAppearanceChanged { .. } | HostEvent::SystemAccentChanged { .. } => {
             Some(HookFlags::ON_SYSTEM_APPEARANCE_CHANGED)
         }
-        HostEvent::CwdChanged { .. } => Some(HookFlags::ON_CWD_CHANGED),
+        HostEvent::CwdChanged { .. } | HostEvent::SessionCwdUpdated(_) => {
+            Some(HookFlags::ON_CWD_CHANGED)
+        }
         HostEvent::CommandBlockUpdated { .. } => Some(HookFlags::ON_COMMAND_BLOCK),
         HostEvent::ExternalFilesHover { .. } | HostEvent::ExternalFilesDropped { .. } => {
             Some(HookFlags::ON_FILE_DROP)
@@ -498,6 +593,12 @@ fn event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
         }
         HostEvent::TerminalInputActivity { .. } => Some(HookFlags::ON_INTELLISENSE),
         HostEvent::ConfigSaved { .. } => Some(HookFlags::ON_CONFIG_SAVED),
+        HostEvent::TerminalProgressChanged { .. } => Some(HookFlags::ON_TERMINAL_PROGRESS),
+        HostEvent::TerminalNotification { .. } => Some(HookFlags::ON_TERMINAL_NOTIFICATION),
+        HostEvent::TerminalLineOutput(_) => Some(HookFlags::ON_LINE_OUTPUT),
+        HostEvent::ConfigReloadedExternally { .. } | HostEvent::ThemesChangedExternally { .. } => {
+            Some(HookFlags::ON_CONFIG_RELOADED)
+        }
         HostEvent::PluginEnabled(_) | HostEvent::PluginDisabled(_) | HostEvent::CliFlag { .. } => {
             None
         }
@@ -801,5 +902,388 @@ mod tests {
         host.deactivate_plugin(&id).unwrap();
         host.dispatch_host_event(&HostEvent::SystemAccentChanged { accent: Some(blue) });
         assert_eq!(seen.lock().len(), 2);
+    }
+
+    #[test]
+    fn wave1_events_command_guard_observers_and_sync_contributors_lifecycle() {
+        use crate::events::{
+            GuardSeverity, NotificationUrgency, SessionCwdUpdate, TerminalNotificationPayload,
+            TerminalNotificationSource, TerminalProgressState, TerminalProgressUpdate,
+        };
+        use crate::services::{SyncContributor, SyncScopeDescriptor, TerminalOutputObserver};
+
+        struct LineObs(Arc<parking_lot::Mutex<Vec<String>>>);
+        impl TerminalOutputObserver for LineObs {
+            fn on_line_output(&self, event: &TerminalLineEvent) -> Vec<HostAction> {
+                self.0.lock().push(event.text.clone());
+                Vec::new()
+            }
+        }
+
+        struct SnippetsSync;
+        impl SyncContributor for SnippetsSync {
+            fn descriptor(&self) -> SyncScopeDescriptor {
+                SyncScopeDescriptor {
+                    scope_id: "pawsh.snippets".to_string(),
+                    owner: PluginId::new("test.wave1"),
+                    label: "Snippets".to_string(),
+                    sensitive: false,
+                    schema_version: 1,
+                }
+            }
+
+            fn export_sync_payload(&self) -> Result<Vec<u8>, String> {
+                Ok(br#"{"snippets":[]}"#.to_vec())
+            }
+        }
+
+        struct Wave1TestPlugin {
+            log: Arc<parking_lot::Mutex<Vec<String>>>,
+            obs_lines: Arc<parking_lot::Mutex<Vec<String>>>,
+        }
+
+        impl PawshPlugin for Wave1TestPlugin {
+            fn manifest(&self) -> PluginManifest {
+                PluginManifest {
+                    id: PluginId::from("test.wave1"),
+                    name: "Wave1 Test",
+                    version: "0.1.0",
+                    description: "Verifies Wave 1 hooks, guard, output observer, sync contributor",
+                    author: "Pawsh",
+                    category: PluginCategory::Utility,
+                    capabilities: PluginCapabilities::SESSION_HOOKS
+                        | PluginCapabilities::CONFIG_STORAGE,
+                    optional_dependencies: &[],
+                    enabled_by_default: true,
+                }
+            }
+
+            fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+                ctx.subscribe_hooks(
+                    HookFlags::ON_TERMINAL_PROGRESS
+                        | HookFlags::ON_TERMINAL_NOTIFICATION
+                        | HookFlags::ON_CWD_CHANGED
+                        | HookFlags::ON_COMMAND_INTERCEPT
+                        | HookFlags::ON_CONFIG_RELOADED,
+                )?;
+                ctx.register_output_observer(Arc::new(LineObs(Arc::clone(&self.obs_lines))))?;
+                ctx.register_sync_contributor(Arc::new(SnippetsSync))?;
+                Ok(())
+            }
+
+            fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+                match event {
+                    HostEvent::TerminalProgressChanged { progress, .. } => {
+                        self.log.lock().push(format!(
+                            "progress:{:?}:{:?}",
+                            progress.state, progress.progress
+                        ));
+                    }
+                    HostEvent::TerminalNotification { notification, .. } => {
+                        self.log
+                            .lock()
+                            .push(format!("notify:{}", notification.body));
+                    }
+                    HostEvent::SessionCwdUpdated(update) => {
+                        self.log.lock().push(format!(
+                            "cwd:{}:{}",
+                            update.hostname.as_deref().unwrap_or("local"),
+                            update.cwd
+                        ));
+                    }
+                    HostEvent::ConfigReloadedExternally { revision } => {
+                        self.log.lock().push(format!("reload:{revision}"));
+                    }
+                    HostEvent::ThemesChangedExternally { paths } => {
+                        self.log.lock().push(format!("themes:{}", paths.len()));
+                    }
+                    _ => {}
+                }
+                Vec::new()
+            }
+
+            fn before_command_execute(
+                &self,
+                ctx: &CommandExecutionContext,
+            ) -> CommandInterceptDecision {
+                if ctx.env_tag.as_deref() == Some("prod") && ctx.command.contains("rm -rf /") {
+                    CommandInterceptDecision::Confirm {
+                        rule_id: "prod.rm_rf".to_string(),
+                        reason: "Dangerous command in prod".to_string(),
+                        matched_pattern: Some("rm -rf /".to_string()),
+                        severity: GuardSeverity::Critical,
+                        require_typed_confirmation: Some("prod".to_string()),
+                    }
+                } else {
+                    CommandInterceptDecision::Allow
+                }
+            }
+        }
+
+        let mut host = PluginHost::new();
+        let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let obs_lines = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let id = host
+            .register(Box::new(Wave1TestPlugin {
+                log: Arc::clone(&log),
+                obs_lines: Arc::clone(&obs_lines),
+            }))
+            .unwrap();
+
+        let cfg = PluginsConfig::default();
+        host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp"))
+            .unwrap();
+
+        // Sync contributor is discoverable via both host accessor and ServiceRegistry.
+        assert_eq!(host.sync_contributors().len(), 1);
+        assert_eq!(
+            host.services()
+                .get::<SyncContributorRegistry>()
+                .unwrap()
+                .list_descriptors()
+                .len(),
+            1
+        );
+
+        let sid = pawsh_core::SessionId::new();
+        host.dispatch_host_event(&HostEvent::TerminalProgressChanged {
+            session_id: sid,
+            pane_id: None,
+            tab_id: None,
+            progress: TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: Some(75),
+            },
+        });
+        host.dispatch_host_event(&HostEvent::TerminalNotification {
+            session_id: sid,
+            pane_id: None,
+            tab_id: None,
+            window_id: Some(1),
+            window_focused: false,
+            pane_focused: false,
+            notification: TerminalNotificationPayload {
+                source: TerminalNotificationSource::Osc99,
+                title: Some("Build".to_string()),
+                body: "Done".to_string(),
+                id: Some("n1".to_string()),
+                urgency: NotificationUrgency::Normal,
+            },
+        });
+        host.dispatch_host_event(&HostEvent::SessionCwdUpdated(
+            SessionCwdUpdate::parse_osc7(sid, None, "file://prod-1/srv/api").unwrap(),
+        ));
+        host.dispatch_host_event(&HostEvent::ConfigReloadedExternally { revision: 3 });
+        host.dispatch_host_event(&HostEvent::ThemesChangedExternally {
+            paths: vec![PathBuf::from("themes/custom.toml")],
+        });
+        host.dispatch_line_output(&TerminalLineEvent::new_bounded(
+            sid,
+            None,
+            1,
+            "deployment ready",
+            None,
+            1000,
+        ));
+
+        assert_eq!(
+            *log.lock(),
+            vec![
+                "progress:Normal:Some(75)",
+                "notify:Done",
+                "cwd:prod-1:/srv/api",
+                "reload:3",
+                "themes:1",
+            ]
+        );
+        assert_eq!(*obs_lines.lock(), vec!["deployment ready"]);
+
+        // Command interception guard triggers in prod, allows in dev.
+        let prod_ctx = CommandExecutionContext {
+            session_id: sid,
+            pane_id: None,
+            command: "rm -rf /var/data".to_string(),
+            cwd: Some("/srv/api".to_string()),
+            transport_id: "ssh".to_string(),
+            session_label: "prod-1".to_string(),
+            env_tag: Some("prod".to_string()),
+            from_paste: false,
+        };
+        assert!(
+            host.evaluate_command_intercept(&prod_ctx)
+                .requires_confirmation()
+        );
+
+        let dev_ctx = CommandExecutionContext {
+            env_tag: Some("dev".to_string()),
+            ..prod_ctx.clone()
+        };
+        assert!(host.evaluate_command_intercept(&dev_ctx).is_allowed());
+
+        // Deactivation purges observers, sync contributors, and hook bits completely.
+        host.deactivate_plugin(&id).unwrap();
+        assert!(host.output_observers().is_empty());
+        assert!(host.sync_contributors().is_empty());
+        assert!(host.hook_mask().is_empty());
+        assert!(host.evaluate_command_intercept(&prod_ctx).is_allowed());
+    }
+
+    #[test]
+    fn command_intercept_isolates_panics_and_enforces_capabilities() {
+        use crate::events::GuardSeverity;
+        use crate::services::{SyncContributor, SyncScopeDescriptor, TerminalOutputObserver};
+
+        struct NoopObs;
+        impl TerminalOutputObserver for NoopObs {}
+
+        struct NoopSync;
+        impl SyncContributor for NoopSync {
+            fn descriptor(&self) -> SyncScopeDescriptor {
+                SyncScopeDescriptor {
+                    scope_id: "test.noop".to_string(),
+                    owner: PluginId::new("test.no_cap"),
+                    label: "Noop".to_string(),
+                    sensitive: false,
+                    schema_version: 1,
+                }
+            }
+
+            fn export_sync_payload(&self) -> Result<Vec<u8>, String> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct MissingCapPlugin(bool);
+        impl PawshPlugin for MissingCapPlugin {
+            fn manifest(&self) -> PluginManifest {
+                PluginManifest {
+                    id: PluginId::from(if self.0 {
+                        "test.missing_obs_cap"
+                    } else {
+                        "test.missing_sync_cap"
+                    }),
+                    name: "Missing Cap",
+                    version: "0.1.0",
+                    description: "Checks capability enforcement",
+                    author: "Pawsh",
+                    category: PluginCategory::Utility,
+                    capabilities: PluginCapabilities::empty(),
+                    optional_dependencies: &[],
+                    enabled_by_default: true,
+                }
+            }
+
+            fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+                if self.0 {
+                    ctx.register_output_observer(Arc::new(NoopObs))
+                } else {
+                    ctx.register_sync_contributor(Arc::new(NoopSync))
+                }
+            }
+        }
+
+        struct PanickingGuard;
+        impl PawshPlugin for PanickingGuard {
+            fn manifest(&self) -> PluginManifest {
+                PluginManifest {
+                    id: PluginId::from("test.panic_guard"),
+                    name: "Panicking Guard",
+                    version: "0.1.0",
+                    description: "Panics during command intercept",
+                    author: "Pawsh",
+                    category: PluginCategory::Utility,
+                    capabilities: PluginCapabilities::SESSION_HOOKS,
+                    optional_dependencies: &[],
+                    enabled_by_default: true,
+                }
+            }
+
+            fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+                ctx.subscribe_hooks(HookFlags::ON_COMMAND_INTERCEPT)
+            }
+
+            fn before_command_execute(
+                &self,
+                _ctx: &CommandExecutionContext,
+            ) -> CommandInterceptDecision {
+                panic!("guard crashed")
+            }
+        }
+
+        struct BlockingGuard;
+        impl PawshPlugin for BlockingGuard {
+            fn manifest(&self) -> PluginManifest {
+                PluginManifest {
+                    id: PluginId::from("test.block_guard"),
+                    name: "Blocking Guard",
+                    version: "0.1.0",
+                    description: "Blocks dd to disk",
+                    author: "Pawsh",
+                    category: PluginCategory::Utility,
+                    capabilities: PluginCapabilities::SESSION_HOOKS,
+                    optional_dependencies: &[],
+                    enabled_by_default: true,
+                }
+            }
+
+            fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+                ctx.subscribe_hooks(HookFlags::ON_COMMAND_INTERCEPT)
+            }
+
+            fn before_command_execute(
+                &self,
+                ctx: &CommandExecutionContext,
+            ) -> CommandInterceptDecision {
+                if ctx.command.contains("dd if=/dev/zero") {
+                    CommandInterceptDecision::Block {
+                        rule_id: "block.dd".to_string(),
+                        reason: "Disk wipe blocked".to_string(),
+                        severity: GuardSeverity::Critical,
+                    }
+                } else {
+                    CommandInterceptDecision::Allow
+                }
+            }
+        }
+
+        let mut host = PluginHost::new();
+        let cfg = PluginsConfig::default();
+
+        let no_obs = host.register(Box::new(MissingCapPlugin(true))).unwrap();
+        assert!(matches!(
+            host.activate_plugin(&no_obs, &cfg, &PathBuf::from("/tmp")),
+            Err(PluginError::CapabilityDenied {
+                capability: "SESSION_HOOKS",
+                ..
+            })
+        ));
+
+        let no_sync = host.register(Box::new(MissingCapPlugin(false))).unwrap();
+        assert!(matches!(
+            host.activate_plugin(&no_sync, &cfg, &PathBuf::from("/tmp")),
+            Err(PluginError::CapabilityDenied {
+                capability: "CONFIG_STORAGE",
+                ..
+            })
+        ));
+
+        let p_id = host.register(Box::new(PanickingGuard)).unwrap();
+        let b_id = host.register(Box::new(BlockingGuard)).unwrap();
+        host.activate_plugin(&p_id, &cfg, &PathBuf::from("/tmp"))
+            .unwrap();
+        host.activate_plugin(&b_id, &cfg, &PathBuf::from("/tmp"))
+            .unwrap();
+
+        let ctx = CommandExecutionContext {
+            session_id: pawsh_core::SessionId::new(),
+            pane_id: None,
+            command: "dd if=/dev/zero of=/dev/sda".to_string(),
+            cwd: None,
+            transport_id: "ssh".to_string(),
+            session_label: "prod".to_string(),
+            env_tag: Some("prod".to_string()),
+            from_paste: false,
+        };
+        assert!(host.evaluate_command_intercept(&ctx).is_blocked());
     }
 }

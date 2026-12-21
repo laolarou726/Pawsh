@@ -5,15 +5,22 @@
 //! with **zero** cross-plugin compile-time dependencies. Services registered by a plugin are
 //! automatically purged when that plugin deactivates.
 
+use crate::events::{
+    CommandExecutionContext, CommandInterceptDecision, HostAction, TerminalLineEvent,
+    TerminalRawChunkEvent,
+};
 use parking_lot::RwLock;
+use pawsh_config::{KeybindingConflict, KeybindingsConfig};
 use pawsh_core::{
     MinimapSnapshot, PaneId, PluginId, SearchMatchSnapshot, SearchQuery, SessionId,
-    SessionScrollMetrics, TabId, TransportError, WindowId,
+    SessionScrollMetrics, TabId, TerminalSize, TransportError, WindowId,
 };
+use serde::{Deserialize, Serialize};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -285,6 +292,262 @@ impl SearchOverlayStore {
     }
 }
 
+/// Core-registered read-only provider exposing active user `[keybindings]` overrides and
+/// detected conflicts to plugins (`pawsh.shortcuts_hud`, `pawsh.command_palette`).
+pub trait KeybindingsSnapshotProvider: Send + Sync {
+    /// Returns the active user keybinding overrides from `config.toml`.
+    fn current_overrides(&self) -> KeybindingsConfig;
+
+    /// Returns currently detected keybinding conflicts on the active platform.
+    fn active_conflicts(&self) -> Vec<KeybindingConflict> {
+        Vec::new()
+    }
+}
+
+/// Non-blocking observer trait implemented by plugins such as `pawsh.triggers` and
+/// `pawsh.recorder` to consume bounded terminal line and raw I/O events without stalling VTE.
+pub trait TerminalOutputObserver: Send + Sync + 'static {
+    /// Invoked when a bounded terminal line completes (default no-op).
+    fn on_line_output(&self, _event: &TerminalLineEvent) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Invoked when a bounded raw terminal output/input chunk arrives (default no-op).
+    fn on_raw_chunk(&self, _event: &TerminalRawChunkEvent) {}
+
+    /// Invoked when a live session changes grid size (for `.cast` resize records; default no-op).
+    fn on_session_resize(&self, _session_id: SessionId, _size: TerminalSize) {}
+}
+
+/// Thread-safe registry of active [`TerminalOutputObserver`] instances managed by [`crate::PluginHost`].
+///
+/// Automatically purges observers when their owning plugin deactivates and isolates observer
+/// panics so terminal output never crashes the workbench.
+#[derive(Default)]
+pub struct TerminalOutputObserverRegistry {
+    observers: RwLock<Vec<(PluginId, Arc<dyn TerminalOutputObserver>)>>,
+}
+
+impl fmt::Debug for TerminalOutputObserverRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TerminalOutputObserverRegistry")
+            .field("count", &self.observers.read().len())
+            .finish()
+    }
+}
+
+impl TerminalOutputObserverRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&self, owner: PluginId, observer: Arc<dyn TerminalOutputObserver>) {
+        self.observers.write().push((owner, observer));
+    }
+
+    pub fn unregister_owner(&self, owner: &PluginId) {
+        self.observers.write().retain(|(o, _)| o != owner);
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.observers.read().len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.observers.read().is_empty()
+    }
+
+    /// Dispatches a bounded line event to every active observer inside panic isolation.
+    pub fn notify_line_output(&self, event: &TerminalLineEvent) -> Vec<HostAction> {
+        let snapshot: Vec<(PluginId, Arc<dyn TerminalOutputObserver>)> =
+            self.observers.read().clone();
+        let mut actions = Vec::new();
+        for (owner, observer) in snapshot {
+            match catch_unwind(AssertUnwindSafe(|| observer.on_line_output(event))) {
+                Ok(mut emitted) => actions.append(&mut emitted),
+                Err(_) => {
+                    tracing::error!(
+                        plugin = %owner,
+                        "terminal output observer panicked in on_line_output"
+                    );
+                }
+            }
+        }
+        actions
+    }
+
+    /// Dispatches a bounded raw I/O chunk to every active observer inside panic isolation.
+    pub fn notify_raw_chunk(&self, event: &TerminalRawChunkEvent) {
+        let snapshot: Vec<(PluginId, Arc<dyn TerminalOutputObserver>)> =
+            self.observers.read().clone();
+        for (owner, observer) in snapshot {
+            if catch_unwind(AssertUnwindSafe(|| observer.on_raw_chunk(event))).is_err() {
+                tracing::error!(
+                    plugin = %owner,
+                    "terminal output observer panicked in on_raw_chunk"
+                );
+            }
+        }
+    }
+
+    /// Dispatches a terminal resize event to every active observer inside panic isolation.
+    pub fn notify_session_resize(&self, session_id: SessionId, size: TerminalSize) {
+        let snapshot: Vec<(PluginId, Arc<dyn TerminalOutputObserver>)> =
+            self.observers.read().clone();
+        for (owner, observer) in snapshot {
+            if catch_unwind(AssertUnwindSafe(|| {
+                observer.on_session_resize(session_id, size);
+            }))
+            .is_err()
+            {
+                tracing::error!(
+                    plugin = %owner,
+                    "terminal output observer panicked in on_session_resize"
+                );
+            }
+        }
+    }
+}
+
+/// Optional service trait for evaluating pre-execution command guards via [`ServiceRegistry`].
+pub trait CommandExecutionInterceptor: Send + Sync {
+    /// Evaluates whether `ctx` should be allowed, confirmed, or blocked (default: `Allow`).
+    fn evaluate(&self, _ctx: &CommandExecutionContext) -> CommandInterceptDecision {
+        CommandInterceptDecision::Allow
+    }
+}
+
+/// Metadata describing a plugin-owned data scope participating in encrypted cloud/vault sync.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncScopeDescriptor {
+    /// Stable unique scope key (e.g. `"pawsh.snippets"`, `"pawsh.triggers"`, `"pawsh.ssh.vault"`).
+    pub scope_id: String,
+    /// Owning plugin ID.
+    pub owner: PluginId,
+    /// Human-readable display label (or i18n key) surfaced in Cloud Sync settings.
+    pub label: String,
+    /// `true` when this scope contains sensitive data requiring end-to-end vault encryption.
+    pub sensitive: bool,
+    /// Schema version of the serialized payload produced by this contributor.
+    pub schema_version: u32,
+}
+
+/// Decoupled trait implemented by plugins (e.g. `pawsh.snippets`, `pawsh.triggers`, `pawsh.ssh`)
+/// to participate in `pawsh.cloud_sync` encrypted push/pull cycles with zero cross-plugin coupling.
+pub trait SyncContributor: Send + Sync + 'static {
+    /// Describes the sync scope owned by this contributor.
+    fn descriptor(&self) -> SyncScopeDescriptor;
+
+    /// Exports the contributor's current state as opaque UTF-8 JSON/TOML bytes for encrypted sync.
+    fn export_sync_payload(&self) -> Result<Vec<u8>, String>;
+
+    /// Imports and live-applies a decrypted payload pulled from remote sync storage.
+    fn import_sync_payload(&self, _payload: &[u8]) -> Result<Vec<HostAction>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// Thread-safe registry of active [`SyncContributor`]s managed by [`crate::PluginHost`] and
+/// exposed to `pawsh.cloud_sync` via [`ServiceRegistry`].
+#[derive(Default)]
+pub struct SyncContributorRegistry {
+    contributors: RwLock<HashMap<String, (PluginId, Arc<dyn SyncContributor>)>>,
+}
+
+impl fmt::Debug for SyncContributorRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncContributorRegistry")
+            .field("count", &self.contributors.read().len())
+            .finish()
+    }
+}
+
+impl SyncContributorRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&self, owner: PluginId, contributor: Arc<dyn SyncContributor>) {
+        let scope_id = contributor.descriptor().scope_id;
+        if !scope_id.trim().is_empty() {
+            self.contributors
+                .write()
+                .insert(scope_id, (owner, contributor));
+        }
+    }
+
+    pub fn unregister_owner(&self, owner: &PluginId) {
+        self.contributors.write().retain(|_, (o, _)| o != owner);
+    }
+
+    pub fn get(&self, scope_id: &str) -> Option<Arc<dyn SyncContributor>> {
+        self.contributors
+            .read()
+            .get(scope_id)
+            .map(|(_, c)| Arc::clone(c))
+    }
+
+    /// Returns all active contributor descriptors sorted deterministically by `scope_id`.
+    pub fn list_descriptors(&self) -> Vec<SyncScopeDescriptor> {
+        let mut list: Vec<SyncScopeDescriptor> = self
+            .contributors
+            .read()
+            .values()
+            .map(|(_, c)| c.descriptor())
+            .collect();
+        list.sort_by(|a, b| a.scope_id.cmp(&b.scope_id));
+        list
+    }
+
+    /// Returns all active contributors sorted deterministically by `scope_id`.
+    pub fn all(&self) -> Vec<Arc<dyn SyncContributor>> {
+        let guard = self.contributors.read();
+        let mut pairs: Vec<(&String, &Arc<dyn SyncContributor>)> =
+            guard.iter().map(|(k, (_, c))| (k, c)).collect();
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        pairs.into_iter().map(|(_, c)| Arc::clone(c)).collect()
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.contributors.read().len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.contributors.read().is_empty()
+    }
+}
+
+/// Reusable command snippet entry surfaced by `pawsh.snippets` to Command Palette and IntelliSense.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetSummary {
+    pub id: String,
+    pub title: String,
+    pub command: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub auto_execute: bool,
+}
+
+/// Read-only snippet discovery service registered by `pawsh.snippets` in [`ServiceRegistry`].
+pub trait SnippetProvider: Send + Sync {
+    /// Searches snippets matching `query` (empty query returns all/top snippets).
+    fn search_snippets(&self, query: &str) -> Vec<SnippetSummary>;
+
+    /// Looks up a single snippet by stable `id`.
+    fn get_snippet(&self, id: &str) -> Option<SnippetSummary> {
+        self.search_snippets("").into_iter().find(|s| s.id == id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,5 +603,113 @@ mod tests {
         store.set(sid, snap);
         store.clear();
         assert!(store.is_empty());
+    }
+
+    struct RecordingObserver {
+        lines: parking_lot::Mutex<Vec<String>>,
+        raw_bytes: parking_lot::Mutex<usize>,
+        resizes: parking_lot::Mutex<Vec<TerminalSize>>,
+    }
+
+    impl TerminalOutputObserver for RecordingObserver {
+        fn on_line_output(&self, event: &TerminalLineEvent) -> Vec<HostAction> {
+            self.lines.lock().push(event.text.clone());
+            vec![HostAction::NotifyPluginUi]
+        }
+
+        fn on_raw_chunk(&self, event: &TerminalRawChunkEvent) {
+            *self.raw_bytes.lock() += event.bytes.len();
+        }
+
+        fn on_session_resize(&self, _session_id: SessionId, size: TerminalSize) {
+            self.resizes.lock().push(size);
+        }
+    }
+
+    #[test]
+    fn output_observer_registry_dispatches_and_purges_by_owner() {
+        let reg = TerminalOutputObserverRegistry::new();
+        let obs = Arc::new(RecordingObserver {
+            lines: parking_lot::Mutex::new(Vec::new()),
+            raw_bytes: parking_lot::Mutex::new(0),
+            resizes: parking_lot::Mutex::new(Vec::new()),
+        });
+        let owner = PluginId::new("pawsh.triggers");
+        reg.register(owner.clone(), obs.clone());
+        assert_eq!(reg.len(), 1);
+
+        let sid = SessionId::new();
+        let line_ev = TerminalLineEvent::new_bounded(sid, None, 1, "ERROR: boom", None, 123);
+        let actions = reg.notify_line_output(&line_ev);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(*obs.lines.lock(), vec!["ERROR: boom".to_string()]);
+
+        reg.notify_raw_chunk(&TerminalRawChunkEvent {
+            session_id: sid,
+            is_output: true,
+            bytes: b"hello".to_vec(),
+            timestamp_ms: 124,
+        });
+        assert_eq!(*obs.raw_bytes.lock(), 5);
+
+        let sz = TerminalSize::new(120, 40);
+        reg.notify_session_resize(sid, sz);
+        assert_eq!(*obs.resizes.lock(), vec![sz]);
+
+        reg.unregister_owner(&owner);
+        assert!(reg.is_empty());
+    }
+
+    struct DummySyncContributor {
+        scope: &'static str,
+        owner: &'static str,
+    }
+
+    impl SyncContributor for DummySyncContributor {
+        fn descriptor(&self) -> SyncScopeDescriptor {
+            SyncScopeDescriptor {
+                scope_id: self.scope.to_string(),
+                owner: PluginId::new(self.owner),
+                label: self.scope.to_string(),
+                sensitive: true,
+                schema_version: 1,
+            }
+        }
+
+        fn export_sync_payload(&self) -> Result<Vec<u8>, String> {
+            Ok(b"{}".to_vec())
+        }
+    }
+
+    #[test]
+    fn sync_contributor_registry_lists_sorts_and_purges_by_owner() {
+        let reg = SyncContributorRegistry::new();
+        let p_snip = PluginId::new("pawsh.snippets");
+        let p_trig = PluginId::new("pawsh.triggers");
+
+        reg.register(
+            p_trig,
+            Arc::new(DummySyncContributor {
+                scope: "pawsh.triggers",
+                owner: "pawsh.triggers",
+            }),
+        );
+        reg.register(
+            p_snip.clone(),
+            Arc::new(DummySyncContributor {
+                scope: "pawsh.snippets",
+                owner: "pawsh.snippets",
+            }),
+        );
+
+        let descs = reg.list_descriptors();
+        assert_eq!(descs.len(), 2);
+        assert_eq!(descs[0].scope_id, "pawsh.snippets");
+        assert_eq!(descs[1].scope_id, "pawsh.triggers");
+        assert!(reg.get("pawsh.snippets").is_some());
+
+        reg.unregister_owner(&p_snip);
+        assert!(reg.get("pawsh.snippets").is_none());
+        assert_eq!(reg.len(), 1);
     }
 }

@@ -1,12 +1,16 @@
 //! Core CLI flag parser supporting built-in core switches and dynamic plugin-registered flags.
 
 use pawsh_plugin_api::CliFlagSpec;
+use std::path::PathBuf;
 
 /// Parsed command-line launch options passed to the Pawsh Core workbench.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CliLaunchOptions {
     /// Optional command sent to the startup local shell immediately after launch (`--cmd`).
     pub initial_command: Option<String>,
+    /// Optional initial working directory for the startup local shell
+    /// (`--cwd <dir>`, `--working-directory <dir>`, or positional `[DIR]`).
+    pub initial_cwd: Option<PathBuf>,
     /// Start in pure Core-only mode with all plugins disabled (`--no-plugins` / `--safe-mode`).
     pub no_plugins: bool,
     /// Explicit plugin IDs forced ON for this launch (`--enable-plugin <id>`).
@@ -30,6 +34,9 @@ pub struct CliLaunchOptions {
     /// True when `-h` or `--help` was requested.
     pub show_help: bool,
 }
+
+/// Convenience alias for [`CliLaunchOptions`].
+pub type CliArgs = CliLaunchOptions;
 
 impl CliLaunchOptions {
     /// Resolves whether the OOBE setup window should open before the main workbench.
@@ -56,10 +63,25 @@ where
     S: AsRef<str>,
 {
     let mut opts = CliLaunchOptions::default();
+    let mut explicit_cwd = false;
+    let mut positional_only = false;
     let mut iter = args.into_iter().peekable();
 
     while let Some(raw_arg) = iter.next() {
         let arg = raw_arg.as_ref();
+
+        if positional_only {
+            if !explicit_cwd && opts.initial_cwd.is_none() && !arg.trim().is_empty() {
+                opts.initial_cwd = Some(PathBuf::from(arg));
+            }
+            continue;
+        }
+
+        if arg == "--" {
+            positional_only = true;
+            continue;
+        }
+
         match arg {
             "-h" | "--help" => {
                 opts.show_help = true;
@@ -112,9 +134,20 @@ where
                     opts.initial_command = Some(val.as_ref().to_string());
                 }
             }
+            "--cwd" | "--working-directory" => {
+                if let Some(val) = iter.next() {
+                    let dir = val.as_ref();
+                    if !dir.trim().is_empty() {
+                        opts.initial_cwd = Some(PathBuf::from(dir));
+                        explicit_cwd = true;
+                    }
+                }
+            }
             _ => {
                 // Support `--flag=value` syntax for both core and plugin flags.
-                if let Some((flag, value)) = arg.split_once('=') {
+                if arg.starts_with("--")
+                    && let Some((flag, value)) = arg.split_once('=')
+                {
                     match flag {
                         "--enable-plugin" if !value.trim().is_empty() => {
                             opts.enable_plugins.push(value.trim().to_string());
@@ -131,6 +164,13 @@ where
                         }
                         "--cmd" => {
                             opts.initial_command = Some(value.to_string());
+                            continue;
+                        }
+                        "--cwd" | "--working-directory" => {
+                            if !value.trim().is_empty() {
+                                opts.initial_cwd = Some(PathBuf::from(value));
+                                explicit_cwd = true;
+                            }
                             continue;
                         }
                         _ => {
@@ -158,6 +198,11 @@ where
                         _ => None,
                     };
                     opts.plugin_flags.push((arg.to_string(), value));
+                } else if !arg.starts_with('-') && !arg.trim().is_empty() {
+                    // Positional working directory argument (explicit `--cwd` always takes precedence).
+                    if !explicit_cwd && opts.initial_cwd.is_none() {
+                        opts.initial_cwd = Some(PathBuf::from(arg));
+                    }
                 }
             }
         }
@@ -171,8 +216,10 @@ pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
     let mut out = String::from(
         "Pawsh — High-Performance Modular GPU Terminal Emulator\n\n\
          USAGE:\n  \
-           pawsh [OPTIONS]\n\n\
+           pawsh [OPTIONS] [DIR]\n\n\
          CORE OPTIONS:\n  \
+           --cwd <dir>, --working-directory <dir>\n                            \
+           Start the initial local shell in <dir>\n  \
            --cmd <command>           Run an initial command in the startup local shell\n  \
            --no-plugins, --safe-mode Launch with all plugins disabled (pure core terminal)\n  \
            --enable-plugin <id>      Enable a plugin for this session\n  \
@@ -255,6 +302,7 @@ mod tests {
         assert!(opts.open_settings);
         assert_eq!(opts.settings_tab.as_deref(), Some("plugins"));
         assert_eq!(opts.initial_command.as_deref(), Some("echo hi"));
+        assert_eq!(opts.initial_cwd, None);
         assert_eq!(
             opts.plugin_flags,
             vec![
@@ -262,6 +310,60 @@ mod tests {
                 ("--open-quick-connect".to_string(), None),
             ]
         );
+    }
+
+    #[test]
+    fn parses_cwd_working_directory_equals_and_positional_dir() {
+        let specs = vec![CliFlagSpec {
+            flag: "--open-quick-connect",
+            takes_value: false,
+            help: "Open command palette",
+            owner: PluginId::new("pawsh.command_palette"),
+        }];
+
+        // `--cwd <dir>`
+        let a = parse_cli_args(["--cwd", "/srv/project"], &specs);
+        assert_eq!(a.initial_cwd, Some(PathBuf::from("/srv/project")));
+
+        // `--cwd=<dir>`
+        let b = parse_cli_args(["--cwd=C:\\Users\\dev\\My App"], &specs);
+        assert_eq!(b.initial_cwd, Some(PathBuf::from("C:\\Users\\dev\\My App")));
+
+        // `--working-directory <dir>` and `--working-directory=<dir>`
+        let c = parse_cli_args(["--working-directory", "/var/log"], &specs);
+        assert_eq!(c.initial_cwd, Some(PathBuf::from("/var/log")));
+
+        let d = parse_cli_args(["--working-directory=/opt/pawsh"], &specs);
+        assert_eq!(d.initial_cwd, Some(PathBuf::from("/opt/pawsh")));
+
+        // Positional directory (including paths containing `=` and after boolean plugin flags)
+        let pos = parse_cli_args(["--open-quick-connect", "/tmp/dir=1"], &specs);
+        assert_eq!(pos.initial_cwd, Some(PathBuf::from("/tmp/dir=1")));
+        assert_eq!(
+            pos.plugin_flags,
+            vec![("--open-quick-connect".to_string(), None)]
+        );
+
+        // Positional after `--` sentinel (even starting with `-`)
+        let dashed = parse_cli_args(["--no-plugins", "--", "-weird-dir"], &specs);
+        assert!(dashed.no_plugins);
+        assert_eq!(dashed.initial_cwd, Some(PathBuf::from("-weird-dir")));
+
+        // Explicit `--cwd` takes precedence over positional directory in either order
+        let explicit_first = parse_cli_args(["--cwd", "/explicit", "/positional"], &specs);
+        assert_eq!(explicit_first.initial_cwd, Some(PathBuf::from("/explicit")));
+
+        let explicit_second =
+            parse_cli_args(["/positional", "--working-directory=/explicit"], &specs);
+        assert_eq!(
+            explicit_second.initial_cwd,
+            Some(PathBuf::from("/explicit"))
+        );
+
+        // Blank `--cwd=` is ignored without leaking into plugin flags
+        let blank = parse_cli_args(["--cwd="], &specs);
+        assert_eq!(blank.initial_cwd, None);
+        assert_eq!(blank.plugin_flags, Vec::new());
     }
 
     #[test]
@@ -273,6 +375,8 @@ mod tests {
             owner: PluginId::new("pawsh.themes"),
         }];
         let help = format_help(&specs);
+        assert!(help.contains("--cwd <dir>"));
+        assert!(help.contains("--working-directory <dir>"));
         assert!(help.contains("--no-plugins"));
         assert!(help.contains("--oobe"));
         assert!(help.contains("--skip-oobe"));
