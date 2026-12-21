@@ -12,14 +12,15 @@ Outputs under assets/icons/:
   - macos/Assets.car                           (Compiled Xcode Asset Catalog for macOS Light/Dark)
   - macos/AppIcon.icns                         (macOS fallback .icns, Light)
   - macos/AppIcon-dark.icns                    (Standalone macOS Dark .icns)
-  - windows/pawsh.ico                          (Multi-resolution 16..256px Windows ICO)
-  - windows/pawsh-256.png                      (256x256 Windows PNG)
+  - windows/pawsh.ico                          (Full-bleed Windows 11 multi-res 16..256px ICO)
+  - windows/pawsh-256.png                      (Full-bleed 256x256 Windows PNG)
   - linux/pawsh.svg                            (Scalable Freedesktop SVG)
   - linux/hicolor/*/apps/pawsh.png             (16, 24, 32, 48, 64, 128, 256, 512px PNGs)
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import math
@@ -30,7 +31,7 @@ import subprocess
 import tempfile
 from io import BytesIO
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ICONS_DIR = REPO_ROOT / "assets" / "icons"
@@ -38,6 +39,9 @@ SOURCE_DIR = ICONS_DIR / "source"
 MACOS_DIR = ICONS_DIR / "macos"
 WINDOWS_DIR = ICONS_DIR / "windows"
 LINUX_DIR = ICONS_DIR / "linux"
+
+WINDOWS_ICO_SIZES: tuple[int, ...] = (16, 20, 24, 30, 32, 36, 40, 48, 64, 96, 128, 256)
+WINDOWS_SQUIRCLE_N: float = 5.2
 
 PAWSH_GLYPH_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" '
@@ -64,14 +68,70 @@ def squircle_polygon(cx: float, cy: float, half: float, n: float = 4.6, steps: i
     return pts
 
 
-def make_squircle_mask(size: int, half: float, n: float = 4.6) -> Image.Image:
-    ss = 2
+def make_squircle_mask(size: int, half: float, n: float = 4.6, ss: int = 2) -> Image.Image:
     S = size * ss
     mask = Image.new("L", (S, S), 0)
     draw = ImageDraw.Draw(mask)
     pts = squircle_polygon(S / 2.0, S / 2.0, half * ss, n=n)
     draw.polygon(pts, fill=255)
     return mask.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def make_gradient_rim(
+    size: int,
+    half: float,
+    *,
+    n: float = WINDOWS_SQUIRCLE_N,
+    width: float = 1.0,
+    top_rgba: tuple[int, int, int, int] = (170, 212, 255, 68),
+    bot_rgba: tuple[int, int, int, int] = (125, 175, 240, 28),
+    ss: int = 8,
+) -> Image.Image:
+    """Create a subtle top-lit hairline inner specular bevel clipped cleanly to the squircle."""
+    outer = make_squircle_mask(size, half, n=n, ss=ss)
+    inner = make_squircle_mask(size, max(1.0, half - width), n=n, ss=ss)
+    ring_mask = ImageChops.subtract(outer, inner)
+
+    col = Image.new("RGBA", (1, size))
+    denom = max(1, size - 1)
+    for y in range(size):
+        t = y / denom
+        col.putpixel(
+            (0, y),
+            (
+                int(round(top_rgba[0] * (1.0 - t) + bot_rgba[0] * t)),
+                int(round(top_rgba[1] * (1.0 - t) + bot_rgba[1] * t)),
+                int(round(top_rgba[2] * (1.0 - t) + bot_rgba[2] * t)),
+                int(round(top_rgba[3] * (1.0 - t) + bot_rgba[3] * t)),
+            ),
+        )
+    grad = col.resize((size, size), Image.Resampling.NEAREST)
+    grad.putalpha(ImageChops.multiply(grad.getchannel("A"), ring_mask))
+    return grad
+
+
+def render_windows_icon(source_full: Image.Image, size: int) -> Image.Image:
+    """Render a full-bleed Windows 11 squircle icon directly at `size`x`size`.
+
+    Windows taskbar/Explorer already provides outer padding inside each icon slot, so standard
+    Windows 11 app icons fill 100% of the canvas (unlike macOS HIG's 824/1024 padded squircle).
+    Rendering per target size also lets us apply a crisp, resolution-aware hairline specular rim
+    and gentle small-size sharpening so the dark tile separates cleanly on dark & light taskbars.
+    """
+    half = size / 2.0
+    fitted = source_full.resize((size, size), Image.Resampling.LANCZOS)
+    if size <= 48:
+        fitted = fitted.filter(ImageFilter.UnsharpMask(radius=0.7, percent=25, threshold=4))
+
+    ss = 8 if size <= 64 else 4
+    mask = make_squircle_mask(size, half, n=WINDOWS_SQUIRCLE_N, ss=ss)
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.paste(fitted, (0, 0), mask)
+
+    rim_width = 0.72 + 0.0045 * size
+    rim = make_gradient_rim(size, half, n=WINDOWS_SQUIRCLE_N, width=rim_width, ss=ss)
+    out.alpha_composite(rim)
+    return out
 
 
 def make_rim_overlay(size: int, half: float, color_rgba: tuple[int, int, int, int], width: float = 3.0) -> Image.Image:
@@ -168,11 +228,15 @@ def build_icns(master_1024: Image.Image, out_icns: Path) -> None:
         subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(out_icns)], check=True)
 
 
-def build_ico(master_1024: Image.Image, out_ico: Path, sizes: tuple[int, ...] = (16, 24, 32, 48, 64, 128, 256)) -> None:
-    """Write a crisp multi-resolution Windows .ico using embedded PNG frames."""
+def build_windows_ico(
+    source_full: Image.Image,
+    out_ico: Path,
+    sizes: tuple[int, ...] = WINDOWS_ICO_SIZES,
+) -> None:
+    """Write a crisp multi-resolution Windows .ico rendered natively at every DPI size."""
     frames: list[tuple[int, bytes]] = []
     for sz in sizes:
-        im = master_1024.resize((sz, sz), Image.Resampling.LANCZOS)
+        im = render_windows_icon(source_full, sz)
         buf = BytesIO()
         im.save(buf, format="PNG", optimize=True)
         frames.append((sz, buf.getvalue()))
@@ -309,7 +373,21 @@ def write_embedded_svg(png_512: Image.Image, out_svg: Path) -> None:
     out_svg.write_text(svg, encoding="utf-8")
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Package Pawsh application icons from master artwork.")
+    parser.add_argument(
+        "--target",
+        choices=("all", "macos", "windows", "linux"),
+        default="all",
+        help="Platform icon set to regenerate (default: all).",
+    )
+    return parser.parse_args()
+
+
 def main() -> None:
+    args = parse_args()
+    target = args.target
+
     light_path = SOURCE_DIR / "pawsh-light-full.png"
     dark_path = SOURCE_DIR / "pawsh-dark-full.png"
     if not light_path.exists() or not dark_path.exists():
@@ -319,63 +397,74 @@ def main() -> None:
     dark_full = Image.open(dark_path).convert("RGBA")
 
     # 1. Save 24x24 monochrome cat-head terminal brand glyph
-    (ICONS_DIR / "pawsh-glyph.svg").write_text(PAWSH_GLYPH_SVG + "\n", encoding="utf-8")
+    if target == "all":
+        (ICONS_DIR / "pawsh-glyph.svg").write_text(PAWSH_GLYPH_SVG + "\n", encoding="utf-8")
 
     # 2. macOS HIG 824x824 squircle masters (Light & Dark) + .icns + adaptive Assets.car
-    macos_light = render_squircle_tile(
-        light_full,
-        tile_half=412.0,
-        zoom=1.0,
-        with_shadow=True,
-        rim_rgba=(185, 200, 224, 145),
-        rim_width=3.0,
-        shadow_alpha=0.22,
-    )
-    macos_dark = render_squircle_tile(
-        dark_full,
-        tile_half=412.0,
-        zoom=1.0,
-        with_shadow=True,
-        rim_rgba=(147, 197, 253, 88),
-        rim_width=3.0,
-        shadow_alpha=0.40,
-    )
-    macos_light.save(ICONS_DIR / "pawsh-light-1024.png", "PNG", optimize=True)
-    macos_dark.save(ICONS_DIR / "pawsh-dark-1024.png", "PNG", optimize=True)
+    if target in ("all", "macos"):
+        macos_light = render_squircle_tile(
+            light_full,
+            tile_half=412.0,
+            zoom=1.0,
+            with_shadow=True,
+            rim_rgba=(185, 200, 224, 145),
+            rim_width=3.0,
+            shadow_alpha=0.22,
+        )
+        macos_dark = render_squircle_tile(
+            dark_full,
+            tile_half=412.0,
+            zoom=1.0,
+            with_shadow=True,
+            rim_rgba=(147, 197, 253, 88),
+            rim_width=3.0,
+            shadow_alpha=0.40,
+        )
+        macos_light.save(ICONS_DIR / "pawsh-light-1024.png", "PNG", optimize=True)
+        macos_dark.save(ICONS_DIR / "pawsh-dark-1024.png", "PNG", optimize=True)
 
-    build_macos_icon_bundle_and_car(light_full, dark_full)
-    build_icns(macos_light, MACOS_DIR / "AppIcon.icns")
-    build_icns(macos_dark, MACOS_DIR / "AppIcon-dark.icns")
-    print(f"Built {MACOS_DIR / 'AppIcon.icns'} & {MACOS_DIR / 'AppIcon-dark.icns'}")
+        has_macos_tools = shutil.which("xcrun") is not None and shutil.which("iconutil") is not None
+        if has_macos_tools:
+            build_macos_icon_bundle_and_car(light_full, dark_full)
+            build_icns(macos_light, MACOS_DIR / "AppIcon.icns")
+            build_icns(macos_dark, MACOS_DIR / "AppIcon-dark.icns")
+            print(f"Built {MACOS_DIR / 'AppIcon.icns'} & {MACOS_DIR / 'AppIcon-dark.icns'}")
+        elif target == "macos":
+            raise RuntimeError("macOS icon compilation requires Xcode 'xcrun' and 'iconutil' on PATH")
+        else:
+            print("Skipping macOS Assets.car & .icns compilation (xcrun/iconutil not available on this OS)")
 
-    # 3. Cross-platform Windows & Linux 896x896 squircle (crisp rim pops on light & dark taskbars)
-    cross_im = render_squircle_tile(
-        dark_full,
-        tile_half=448.0,
-        zoom=1.0,
-        with_shadow=False,
-        rim_rgba=(147, 197, 253, 96),
-        rim_width=3.5,
-    )
+    # 3. Windows 11 full-bleed multi-DPI .ico + 256px PNG
+    if target in ("all", "windows"):
+        build_windows_ico(dark_full, WINDOWS_DIR / "pawsh.ico")
+        render_windows_icon(dark_full, 256).save(
+            WINDOWS_DIR / "pawsh-256.png", "PNG", optimize=True
+        )
+        print(
+            f"Built {WINDOWS_DIR / 'pawsh.ico'} ({(WINDOWS_DIR / 'pawsh.ico').stat().st_size:,} bytes, "
+            f"{len(WINDOWS_ICO_SIZES)} frames: {', '.join(str(s) for s in WINDOWS_ICO_SIZES)}px)"
+        )
 
-    # Windows multi-size .ico + 256px PNG
-    build_ico(cross_im, WINDOWS_DIR / "pawsh.ico")
-    cross_im.resize((256, 256), Image.Resampling.LANCZOS).save(
-        WINDOWS_DIR / "pawsh-256.png", "PNG", optimize=True
-    )
-    print(f"Built {WINDOWS_DIR / 'pawsh.ico'} ({(WINDOWS_DIR / 'pawsh.ico').stat().st_size:,} bytes)")
+    # 4. Linux Freedesktop 896x896 squircle hicolor PNGs (16..512) + scalable SVG
+    if target in ("all", "linux"):
+        linux_im = render_squircle_tile(
+            dark_full,
+            tile_half=448.0,
+            zoom=1.0,
+            with_shadow=False,
+            rim_rgba=(147, 197, 253, 96),
+            rim_width=3.5,
+        )
+        hicolor = LINUX_DIR / "hicolor"
+        for sz in (16, 24, 32, 48, 64, 128, 256, 512):
+            out_png = hicolor / f"{sz}x{sz}" / "apps" / "pawsh.png"
+            out_png.parent.mkdir(parents=True, exist_ok=True)
+            linux_im.resize((sz, sz), Image.Resampling.LANCZOS).save(out_png, "PNG", optimize=True)
 
-    # Linux hicolor PNGs (16..512) + scalable SVG
-    hicolor = LINUX_DIR / "hicolor"
-    for sz in (16, 24, 32, 48, 64, 128, 256, 512):
-        out_png = hicolor / f"{sz}x{sz}" / "apps" / "pawsh.png"
-        out_png.parent.mkdir(parents=True, exist_ok=True)
-        cross_im.resize((sz, sz), Image.Resampling.LANCZOS).save(out_png, "PNG", optimize=True)
-
-    png_512 = cross_im.resize((512, 512), Image.Resampling.LANCZOS)
-    write_embedded_svg(png_512, LINUX_DIR / "pawsh.svg")
-    shutil.copy2(LINUX_DIR / "pawsh.svg", hicolor / "scalable" / "apps" / "pawsh.svg")
-    print(f"Built Linux hicolor PNGs (16..512) + scalable SVG under {hicolor}")
+        png_512 = linux_im.resize((512, 512), Image.Resampling.LANCZOS)
+        write_embedded_svg(png_512, LINUX_DIR / "pawsh.svg")
+        shutil.copy2(LINUX_DIR / "pawsh.svg", hicolor / "scalable" / "apps" / "pawsh.svg")
+        print(f"Built Linux hicolor PNGs (16..512) + scalable SVG under {hicolor}")
 
 
 if __name__ == "__main__":

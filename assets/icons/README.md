@@ -14,9 +14,9 @@ Cross-platform application icon assets featuring Pawsh's **2.5D cartoon tilted p
 | `macos/AppIcon.icns` | macOS 11–15+ | Standard multi-size `.icns` fallback (Light) for Finder and pre-Tahoe macOS. |
 | `macos/AppIcon-dark.icns` | macOS | Standalone Dark `.icns` variant. |
 | `macos/Info.plist` | macOS | App bundle manifest wiring both `CFBundleIconName` (`Assets.car`) and `CFBundleIconFile` (`AppIcon.icns`). |
-| `windows/pawsh.ico` | Windows | Multi-resolution ICO (`16, 24, 32, 48, 64, 128, 256` px) automatically embedded into `pawsh.exe` by `crates/pawsh-app/build.rs`. |
+| `windows/pawsh.ico` | Windows | Full-bleed Windows 11 multi-resolution ICO (`16, 20, 24, 30, 32, 36, 40, 48, 64, 96, 128, 256` px) automatically embedded into `pawsh.exe` by `crates/pawsh-app/build.rs`. |
 | `windows/pawsh.rc` | Windows | Win32 resource script referencing `pawsh.ico`. |
-| `windows/pawsh-256.png` | Windows | `256×256` PNG preview / Store tile asset. |
+| `windows/pawsh-256.png` | Windows | Full-bleed `256×256` Windows PNG preview / Store tile asset. |
 | `linux/pawsh.svg` | Linux | Scalable icon for Freedesktop / GNOME / KDE. |
 | `linux/hicolor/*/apps/pawsh.png` | Linux | Standard Freedesktop `hicolor` PNG sizes (`16, 24, 32, 48, 64, 128, 256, 512` px) + `scalable/apps/pawsh.svg`. |
 | `linux/pawsh.desktop` | Linux | Freedesktop `.desktop` launcher (`Icon=pawsh`, `StartupWMClass=pawsh`, matching GPUI `app_id`). |
@@ -37,4 +37,6 @@ Cross-platform application icon assets featuring Pawsh's **2.5D cartoon tilted p
 - **Re-package all platform icons from `assets/icons/source/`:**
   ```bash
   python3 scripts/generate-icons.py
+  # Or regenerate a single platform (e.g. Windows on a Windows host):
+  python3 scripts/generate-icons.py --target windows
   ```
