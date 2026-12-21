@@ -202,7 +202,7 @@ impl ResolvedTheme {
         let elevation_shadow_alpha = if is_light { 0.12 } else { 0.38 };
 
         let hairline_alpha = if is_light { 0.55 } else { 0.42 };
-        let specular_alpha = if is_light { 0.50 } else { 0.055 };
+        let specular_alpha = if is_light { 0.62 } else { 0.10 };
         let focus_ring_alpha = if surface_style.focus_glow {
             if is_light { 0.65 } else { 0.72 }
         } else {
@@ -253,7 +253,15 @@ impl ResolvedTheme {
         let danger = rgb_to_hsla(c.danger, 1.0);
         let popover_bg = rgb_to_hsla(c.surface, z4_alpha);
         let modal_bg = rgb_to_hsla(c.surface, z5_alpha);
-        let overlay_border = rgb_to_hsla(c.border, if is_light { 0.78 } else { 0.72 });
+        let overlay_border = if surface_style.backdrop_mode == BackdropMode::Acrylic {
+            if is_light {
+                rgb_to_hsla(c.border.lerp(RgbColor::new(24, 28, 42), 0.14), 0.68)
+            } else {
+                rgb_to_hsla(c.border.lerp(RgbColor::WHITE, 0.16), 0.62)
+            }
+        } else {
+            rgb_to_hsla(c.border, if is_light { 0.78 } else { 0.72 })
+        };
         let specular_rim = rgb_to_hsla(RgbColor::WHITE, specular_alpha);
         let focus_ring = rgb_to_hsla(c.accent, focus_ring_alpha);
 

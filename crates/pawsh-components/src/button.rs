@@ -4,18 +4,17 @@
 //! (with `.motion(policy)` override), tactile hover & press detent feedback (`.active()`),
 //! optional GPUI tooltips, and smooth retargetable selection/rotation transitions.
 
-use crate::icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
+use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
-use crate::tokens::{
-    ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, element_group_name, resolve_motion,
-};
+use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion};
 use gpui::{
     App, AppContext, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
     transparent_black,
 };
 use pawsh_motion::{
-    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_motion_value,
+    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_hover_motion,
+    with_motion_value,
 };
 use std::rc::Rc;
 
@@ -289,93 +288,82 @@ impl RenderOnce for Button {
             _ => FontWeight::MEDIUM,
         };
 
-        let hover_tint_changes = !self.disabled && palette.hover_fg != palette.fg;
-        let group = hover_tint_changes.then(|| element_group_name("btn", &self.id));
+        let disabled = self.disabled;
+        let label = self.label;
+        let icon = self.icon;
+        let trailing_icon = self.trailing_icon;
+        let full_width = self.full_width;
+        let size = self.size;
+        let tooltip = self.tooltip;
+        let theme = self.theme;
+        let motion_override = self.motion;
+        let on_click = self.on_click;
 
-        let mut el = div()
-            .id(self.id)
-            .when_some(group.clone(), InteractiveElement::group)
-            .h(px(self.size.height_px()))
-            .px(px(self.size.padding_x_px()))
-            .rounded(px(self.size.radius_px()))
-            .bg(palette.bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(gap_px))
-            .text_size(px(self.size.font_size_px()))
-            .font_weight(font_weight)
-            .text_color(palette.fg)
-            .when(self.full_width, |d| {
-                d.w_full().min_w(px(0.0)).overflow_hidden()
-            })
-            .when(!self.full_width, Styled::flex_shrink_0)
-            .when(palette.has_border, |d| {
-                d.border_1().border_color(palette.border)
-            });
+        with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
+            let bg = lerp_hsla(palette.bg, palette.hover_bg, hover_t);
+            let fg = lerp_hsla(palette.fg, palette.hover_fg, hover_t);
+            let border = lerp_hsla(palette.border, palette.hover_border, hover_t);
 
-        if let Some(ic) = self.icon {
-            el = el.child(match group.clone() {
-                Some(g) => render_svg_icon_hoverable(ic, icon_px, palette.fg, g, palette.hover_fg),
-                None => render_svg_icon(ic, icon_px, palette.fg),
-            });
-        }
+            let mut el = div()
+                .id("btn-body")
+                .h(px(size.height_px()))
+                .px(px(size.padding_x_px()))
+                .rounded(px(size.radius_px()))
+                .bg(bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(gap_px))
+                .text_size(px(size.font_size_px()))
+                .font_weight(font_weight)
+                .text_color(fg)
+                .when(full_width, |d| d.w_full().min_w(px(0.0)).overflow_hidden())
+                .when(!full_width, Styled::flex_shrink_0)
+                .when(palette.has_border, |d| d.border_1().border_color(border));
 
-        el = el.child(
-            div()
-                .min_w(px(0.0))
-                .whitespace_nowrap()
-                .when(self.full_width, Styled::truncate)
-                .child(self.label),
-        );
+            if let Some(ic) = icon {
+                el = el.child(render_svg_icon(ic, icon_px, fg));
+            }
 
-        if let Some(ic) = self.trailing_icon {
-            el = el.child(match group {
-                Some(g) => render_svg_icon_hoverable(ic, icon_px, palette.fg, g, palette.hover_fg),
-                None => render_svg_icon(ic, icon_px, palette.fg),
-            });
-        }
+            el = el.child(
+                div()
+                    .min_w(px(0.0))
+                    .whitespace_nowrap()
+                    .when(full_width, Styled::truncate)
+                    .child(label),
+            );
 
-        if let Some((tip_text, tip_shortcut)) = self.tooltip {
-            let theme = self.theme;
-            let motion_override = self.motion;
-            el = el.tooltip(move |_window, cx| {
-                let p = resolve_motion(motion_override, cx);
-                cx.new(|_| TooltipView::new(tip_text.clone(), tip_shortcut.clone(), &theme, p))
-                    .into()
-            });
-        }
+            if let Some(ic) = trailing_icon {
+                el = el.child(render_svg_icon(ic, icon_px, fg));
+            }
 
-        if !self.disabled {
-            let hover_bg = palette.hover_bg;
-            let hover_fg = palette.hover_fg;
-            let hover_border = palette.hover_border;
-            let has_border = palette.has_border;
-            let active_bg = palette.active_bg;
-            el = el
-                .cursor_pointer()
-                .hover(move |s| {
-                    let s = s.bg(hover_bg).text_color(hover_fg);
-                    if has_border {
-                        s.border_color(hover_border)
-                    } else {
-                        s
-                    }
-                })
-                .active(move |s| {
-                    let styled = s.bg(active_bg);
-                    if allow_detent {
-                        styled.relative().top(px(0.5))
-                    } else {
-                        styled
-                    }
-                })
-                .when_some(self.on_click, |d, handler| {
-                    d.on_click(move |_, window, cx| handler(window, cx))
+            if let Some((tip_text, tip_shortcut)) = tooltip {
+                el = el.tooltip(move |_window, cx| {
+                    let p = resolve_motion(motion_override, cx);
+                    cx.new(|_| TooltipView::new(tip_text.clone(), tip_shortcut.clone(), &theme, p))
+                        .into()
                 });
-        }
+            }
 
-        el
+            if !disabled {
+                let active_bg = palette.active_bg;
+                el = el
+                    .cursor_pointer()
+                    .active(move |s| {
+                        let styled = s.bg(active_bg);
+                        if allow_detent {
+                            styled.relative().top(px(0.5))
+                        } else {
+                            styled
+                        }
+                    })
+                    .when_some(on_click, |d, handler| {
+                        d.on_click(move |_, window, cx| handler(window, cx))
+                    });
+            }
+
+            el
+        })
     }
 }
 
@@ -534,91 +522,79 @@ impl RenderOnce for IconButton {
             palette.active_bg
         };
         let fg = palette.fg;
-        let group =
-            (!self.disabled && hover_fg != fg).then(|| element_group_name("ibtn", &self.id));
+        let disabled = self.disabled;
+        let box_size = self.box_size;
+        let radius = self.radius;
+        let animate_rotation = self.animate_rotation;
+        let rotate_deg = self.rotate_deg;
+        let tooltip = self.tooltip;
+        let theme = self.theme;
+        let motion_override = self.motion;
+        let on_click = self.on_click;
 
-        let mut el = div()
-            .id(self.id)
-            .when_some(group.clone(), InteractiveElement::group)
-            .w(px(self.box_size))
-            .h(px(self.box_size))
-            .flex_shrink_0()
-            .rounded(px(self.radius))
-            .bg(palette.bg)
-            .text_color(fg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(palette.has_border, |d| {
-                d.border_1().border_color(palette.border)
-            });
+        with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
+            let bg = lerp_hsla(palette.bg, hover_bg, hover_t);
+            let cur_fg = lerp_hsla(fg, hover_fg, hover_t);
+            let border = lerp_hsla(palette.border, palette.hover_border, hover_t);
 
-        if self.animate_rotation {
-            el = el.child(
-                with_motion_value(
-                    "icon-btn-rot",
-                    div().flex().items_center().justify_center(),
-                    self.rotate_deg,
-                    &policy,
-                    SpringPreset::Snappy,
-                    MotionTokens::DEFAULT.fast,
-                    move |wrap, deg| {
-                        let ic = Icon::new(icon, icon_size, fg).rotate_deg(deg);
-                        let ic = match group {
-                            Some(g) => ic.hover_color(g, hover_fg),
-                            None => ic,
-                        };
-                        wrap.child(ic)
-                    },
-                )
-                .channel(MotionChannel::Control),
-            );
-        } else {
-            let ic = Icon::new(icon, icon_size, fg).rotate_deg(self.rotate_deg);
-            let ic = match group {
-                Some(g) => ic.hover_color(g, hover_fg),
-                None => ic,
-            };
-            el = el.child(ic);
-        }
+            let mut el = div()
+                .id("ibtn-body")
+                .w(px(box_size))
+                .h(px(box_size))
+                .flex_shrink_0()
+                .rounded(px(radius))
+                .bg(bg)
+                .text_color(cur_fg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(palette.has_border, |d| d.border_1().border_color(border));
 
-        if let Some((tip_text, tip_shortcut)) = self.tooltip {
-            let theme = self.theme;
-            let motion_override = self.motion;
-            el = el.tooltip(move |_window, cx| {
-                let p = resolve_motion(motion_override, cx);
-                cx.new(|_| TooltipView::new(tip_text.clone(), tip_shortcut.clone(), &theme, p))
-                    .into()
-            });
-        }
+            if animate_rotation {
+                el = el.child(
+                    with_motion_value(
+                        "icon-btn-rot",
+                        div().flex().items_center().justify_center(),
+                        rotate_deg,
+                        &policy,
+                        SpringPreset::Snappy,
+                        MotionTokens::DEFAULT.fast,
+                        move |wrap, deg| {
+                            wrap.child(Icon::new(icon, icon_size, cur_fg).rotate_deg(deg))
+                        },
+                    )
+                    .channel(MotionChannel::Control),
+                );
+            } else {
+                el = el.child(Icon::new(icon, icon_size, cur_fg).rotate_deg(rotate_deg));
+            }
 
-        if !self.disabled {
-            let hover_border = palette.hover_border;
-            let has_border = palette.has_border;
-            el = el
-                .cursor_pointer()
-                .hover(move |s| {
-                    let s = s.bg(hover_bg).text_color(hover_fg);
-                    if has_border {
-                        s.border_color(hover_border)
-                    } else {
-                        s
-                    }
-                })
-                .active(move |s| {
-                    let styled = s.bg(active_bg);
-                    if allow_detent {
-                        styled.relative().top(px(0.5))
-                    } else {
-                        styled
-                    }
-                })
-                .when_some(self.on_click, |d, handler| {
-                    d.on_click(move |_, window, cx| handler(window, cx))
+            if let Some((tip_text, tip_shortcut)) = tooltip {
+                el = el.tooltip(move |_window, cx| {
+                    let p = resolve_motion(motion_override, cx);
+                    cx.new(|_| TooltipView::new(tip_text.clone(), tip_shortcut.clone(), &theme, p))
+                        .into()
                 });
-        }
+            }
 
-        el
+            if !disabled {
+                el = el
+                    .cursor_pointer()
+                    .active(move |s| {
+                        let styled = s.bg(active_bg);
+                        if allow_detent {
+                            styled.relative().top(px(0.5))
+                        } else {
+                            styled
+                        }
+                    })
+                    .when_some(on_click, |d, handler| {
+                        d.on_click(move |_, window, cx| handler(window, cx))
+                    });
+            }
+
+            el
+        })
     }
 }
 
@@ -716,99 +692,102 @@ impl RenderOnce for SplitButton {
             _ => self.theme.border_divider,
         };
 
-        let hover_tint_changes = !self.disabled && palette.hover_fg != palette.fg;
-        let primary_group = hover_tint_changes.then(|| element_group_name("sbtn-p", &self.id));
-        let menu_group = hover_tint_changes.then(|| element_group_name("sbtn-m", &self.id));
-
-        let mut primary = div()
-            .id("split-primary")
-            .when_some(primary_group.clone(), InteractiveElement::group)
-            .h_full()
-            .px(px(self.size.padding_x_px()))
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .text_size(px(self.size.font_size_px()))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.fg)
-            .when_some(self.icon, |d, ic| {
-                d.child(match primary_group {
-                    Some(g) => {
-                        render_svg_icon_hoverable(ic, icon_px, palette.fg, g, palette.hover_fg)
-                    }
-                    None => render_svg_icon(ic, icon_px, palette.fg),
-                })
-            })
-            .child(div().min_w(px(0.0)).whitespace_nowrap().child(self.label));
-
+        let disabled = self.disabled;
+        let padding_x = self.size.padding_x_px();
+        let font_size = self.size.font_size_px();
+        let icon = self.icon;
+        let label = self.label;
+        let on_click = self.on_click;
+        let on_menu_click = self.on_menu_click;
+        let menu_open = self.menu_open;
         let chevron = self.chevron_icon;
-        let chevron_fg = palette.fg;
-        let chevron_hover_fg = palette.hover_fg;
-        let chevron_target = if self.menu_open { 180.0 } else { 0.0 };
-        let mut menu_btn = div()
-            .id("split-menu")
-            .when_some(menu_group.clone(), InteractiveElement::group)
-            .h_full()
-            .px(px(7.0))
-            .text_color(palette.fg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(self.menu_open && !self.disabled, |d| d.bg(palette.hover_bg))
-            .child(
-                with_motion_value(
-                    "split-chevron",
-                    div().flex().items_center().justify_center(),
-                    chevron_target,
-                    &policy,
-                    SpringPreset::Snappy,
-                    MotionTokens::DEFAULT.fast,
-                    move |wrap, deg| {
-                        let ic = Icon::new(chevron, icon_px - 1.0, chevron_fg).rotate_deg(deg);
-                        let ic = match menu_group {
-                            Some(g) => ic.hover_color(g, chevron_hover_fg),
-                            None => ic,
-                        };
-                        wrap.child(ic)
-                    },
-                )
-                .channel(MotionChannel::Control),
-            );
+        let chevron_target = if menu_open { 180.0 } else { 0.0 };
+        let menu_rest_bg = if menu_open && !disabled {
+            palette.hover_bg
+        } else {
+            palette.bg
+        };
 
-        if !self.disabled {
-            let hover_bg = palette.hover_bg;
-            let hover_fg = palette.hover_fg;
-            let active_bg = palette.active_bg;
-            primary = primary
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .active(move |s| {
-                    let styled = s.bg(active_bg);
-                    if allow_detent {
-                        styled.relative().top(px(0.5))
-                    } else {
-                        styled
-                    }
-                })
-                .when_some(self.on_click, |d, handler| {
-                    d.on_click(move |_, window, cx| handler(window, cx))
-                });
+        let primary =
+            with_hover_motion("split-primary-hover", !disabled, &policy, move |hover_t| {
+                let bg = lerp_hsla(palette.bg, palette.hover_bg, hover_t);
+                let fg = lerp_hsla(palette.fg, palette.hover_fg, hover_t);
+                let mut el = div()
+                    .id("split-primary")
+                    .h_full()
+                    .px(px(padding_x))
+                    .bg(bg)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(px(font_size))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .when_some(icon, |d, ic| d.child(render_svg_icon(ic, icon_px, fg)))
+                    .child(div().min_w(px(0.0)).whitespace_nowrap().child(label));
+                if !disabled {
+                    let active_bg = palette.active_bg;
+                    el = el
+                        .cursor_pointer()
+                        .active(move |s| {
+                            let styled = s.bg(active_bg);
+                            if allow_detent {
+                                styled.relative().top(px(0.5))
+                            } else {
+                                styled
+                            }
+                        })
+                        .when_some(on_click, |d, handler| {
+                            d.on_click(move |_, window, cx| handler(window, cx))
+                        });
+                }
+                el
+            });
 
-            menu_btn = menu_btn
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .active(move |s| {
-                    let styled = s.bg(active_bg);
-                    if allow_detent {
-                        styled.relative().top(px(0.5))
-                    } else {
-                        styled
-                    }
-                })
-                .when_some(self.on_menu_click, |d, handler| {
-                    d.on_click(move |_, window, cx| handler(window, cx))
-                });
-        }
+        let menu_btn = with_hover_motion("split-menu-hover", !disabled, &policy, move |hover_t| {
+            let bg = lerp_hsla(menu_rest_bg, palette.hover_bg, hover_t);
+            let fg = lerp_hsla(palette.fg, palette.hover_fg, hover_t);
+            let mut el = div()
+                .id("split-menu")
+                .h_full()
+                .px(px(7.0))
+                .bg(bg)
+                .text_color(fg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    with_motion_value(
+                        "split-chevron",
+                        div().flex().items_center().justify_center(),
+                        chevron_target,
+                        &policy,
+                        SpringPreset::Snappy,
+                        MotionTokens::DEFAULT.fast,
+                        move |wrap, deg| {
+                            wrap.child(Icon::new(chevron, icon_px - 1.0, fg).rotate_deg(deg))
+                        },
+                    )
+                    .channel(MotionChannel::Control),
+                );
+            if !disabled {
+                let active_bg = palette.active_bg;
+                el = el
+                    .cursor_pointer()
+                    .active(move |s| {
+                        let styled = s.bg(active_bg);
+                        if allow_detent {
+                            styled.relative().top(px(0.5))
+                        } else {
+                            styled
+                        }
+                    })
+                    .when_some(on_menu_click, |d, handler| {
+                        d.on_click(move |_, window, cx| handler(window, cx))
+                    });
+            }
+            el
+        });
 
         div()
             .id(self.id)
@@ -816,14 +795,21 @@ impl RenderOnce for SplitButton {
             .flex_shrink_0()
             .rounded(px(self.size.radius_px()))
             .overflow_hidden()
-            .bg(palette.bg)
             .flex()
             .items_center()
             .when(palette.has_border, |d| {
                 d.border_1().border_color(palette.border)
             })
             .child(primary)
-            .child(div().w(px(1.0)).h(px(height * 0.56)).bg(divider_color))
+            .child(
+                div()
+                    .h_full()
+                    .w(px(1.0))
+                    .bg(palette.bg)
+                    .flex()
+                    .items_center()
+                    .child(div().w(px(1.0)).h(px(height * 0.56)).bg(divider_color)),
+            )
             .child(menu_btn)
     }
 }
@@ -952,17 +938,12 @@ impl RenderOnce for Chip {
         let inactive_bg = theme.control_bg;
         let inactive_fg = theme.text_muted;
         let inactive_border = theme.border_subtle;
-        let hover_bg = if active {
-            active_fg.alpha(if theme.is_light { 0.19 } else { 0.22 })
-        } else {
-            theme.control_hover
-        };
+        let active_hover_bg = active_fg.alpha(if theme.is_light { 0.19 } else { 0.22 });
         let pressed_bg = if active {
             active_fg.alpha(if theme.is_light { 0.25 } else { 0.28 })
         } else {
             theme.control_active
         };
-        let hover_fg = if active { active_fg } else { theme.text };
 
         let height_px = self.size.height_px();
         let (px_pad, font_px, icon_px, radius_px) = match self.size {
@@ -974,7 +955,6 @@ impl RenderOnce for Chip {
         let has_max_w = max_width.is_some();
 
         let target = if active && !disabled { 1.0 } else { 0.0 };
-        let chip_group = interactive.then(|| element_group_name("chip", &self.id));
 
         with_motion_value(
             self.id,
@@ -992,72 +972,84 @@ impl RenderOnce for Chip {
                     lerp_hsla(inactive_fg, active_fg, t)
                 };
                 let border = lerp_hsla(inactive_border, active_border, t);
+                let target_hover_bg = lerp_hsla(theme.control_hover, active_hover_bg, t);
+                let target_hover_fg = lerp_hsla(theme.text, active_fg, t);
 
-                let mut el = root
-                    .id("chip-body")
-                    .when_some(chip_group.clone(), InteractiveElement::group)
-                    .h(px(height_px))
-                    .flex_shrink_0()
-                    .px(px(px_pad))
-                    .rounded(px(radius_px))
-                    .bg(bg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(5.0))
-                    .text_size(px(font_px))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(fg)
-                    .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
-                    .when(bordered, |d| d.border_1().border_color(border));
+                let chip_el =
+                    with_hover_motion("chip-hover", interactive, &policy, move |hover_t| {
+                        let final_bg = lerp_hsla(bg, target_hover_bg, hover_t);
+                        let final_fg = if disabled {
+                            fg
+                        } else {
+                            lerp_hsla(fg, target_hover_fg, hover_t)
+                        };
 
-                if let Some(ic) = icon {
-                    el = el.child(match chip_group {
-                        Some(g) if hover_fg != fg => {
-                            render_svg_icon_hoverable(ic, icon_px, fg, g, hover_fg)
-                        }
-                        _ => render_svg_icon(ic, icon_px, fg),
-                    });
-                }
-                el = el.child(
-                    div()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .when(has_max_w, Styled::truncate)
-                        .child(label),
-                );
-
-                if let Some((tip_text, tip_shortcut)) = tooltip {
-                    el = el.tooltip(move |_window, cx| {
-                        let p = resolve_motion(motion_override, cx);
-                        cx.new(|_| {
-                            TooltipView::new(tip_text.clone(), tip_shortcut.clone(), &theme, p)
-                        })
-                        .into()
-                    });
-                }
-
-                if interactive {
-                    el = el
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                        .active(move |s| {
-                            let styled = s.bg(pressed_bg);
-                            if allow_detent {
-                                styled.relative().top(px(0.5))
+                        let mut el = root
+                            .id("chip-body")
+                            .h(px(height_px))
+                            .flex_shrink_0()
+                            .px(px(px_pad))
+                            .rounded(px(radius_px))
+                            .bg(final_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(5.0))
+                            .text_size(px(font_px))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
                             } else {
-                                styled
-                            }
-                        })
-                        .when_some(on_click, |d, handler| {
-                            d.on_click(move |_, window, cx| handler(window, cx))
-                        });
-                }
-                div().flex_shrink_0().child(el)
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(final_fg)
+                            .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
+                            .when(bordered, |d| d.border_1().border_color(border));
+
+                        if let Some(ic) = icon {
+                            el = el.child(render_svg_icon(ic, icon_px, final_fg));
+                        }
+                        el = el.child(
+                            div()
+                                .min_w(px(0.0))
+                                .whitespace_nowrap()
+                                .when(has_max_w, Styled::truncate)
+                                .child(label),
+                        );
+
+                        if let Some((tip_text, tip_shortcut)) = tooltip {
+                            el = el.tooltip(move |_window, cx| {
+                                let p = resolve_motion(motion_override, cx);
+                                cx.new(|_| {
+                                    TooltipView::new(
+                                        tip_text.clone(),
+                                        tip_shortcut.clone(),
+                                        &theme,
+                                        p,
+                                    )
+                                })
+                                .into()
+                            });
+                        }
+
+                        if interactive {
+                            el = el
+                                .cursor_pointer()
+                                .active(move |s| {
+                                    let styled = s.bg(pressed_bg);
+                                    if allow_detent {
+                                        styled.relative().top(px(0.5))
+                                    } else {
+                                        styled
+                                    }
+                                })
+                                .when_some(on_click, |d, handler| {
+                                    d.on_click(move |_, window, cx| handler(window, cx))
+                                });
+                        }
+                        el
+                    });
+
+                div().flex_shrink_0().child(chip_el)
             },
         )
         .channel(MotionChannel::Control)

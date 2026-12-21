@@ -8,7 +8,7 @@
 //! - [`BreadcrumbBar`]: clickable path segments with icon separators
 
 use crate::button::{ButtonVariant, IconButton};
-use crate::icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
+use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::tokens::{ClickHandler, ComponentTheme, WhenExt, element_group_name, resolve_motion};
 use gpui::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -17,7 +17,7 @@ use gpui::{
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
-    lerp_hsla, with_motion_value,
+    lerp_hsla, with_hover_motion, with_motion_value,
 };
 use std::rc::Rc;
 
@@ -164,7 +164,6 @@ impl RenderOnce for TabPill {
         let allow_detent = !policy.effective_reduced_motion();
         let target = if active { 1.0 } else { 0.0 };
         let enter_id = self.id.clone();
-        let tab_group = element_group_name("tab-pill", &self.id);
         let close_btn_id = element_group_name("tab-close", &self.id);
 
         let body = with_motion_value(
@@ -176,150 +175,141 @@ impl RenderOnce for TabPill {
             MotionTokens::DEFAULT.fast,
             move |root, t| {
                 let clamped = t.clamp(0.0, 1.0);
-                let bg = lerp_hsla(transparent_black(), theme.elevated, clamped);
-                let fg = lerp_hsla(theme.text_muted, theme.text, clamped);
-                let icon_fg = lerp_hsla(theme.text_muted, theme.accent, clamped);
+                let base_bg = lerp_hsla(transparent_black(), theme.elevated, clamped);
+                let base_fg = lerp_hsla(theme.text_muted, theme.text, clamped);
+                let base_icon_fg = lerp_hsla(theme.text_muted, theme.accent, clamped);
                 let border = lerp_hsla(transparent_black(), theme.border_subtle, clamped);
+                let hover_bg_target = lerp_hsla(theme.control_hover, theme.elevated, clamped);
+                let hover_icon_target = lerp_hsla(theme.text, theme.accent, clamped);
 
-                let mut el = root
-                    .id("tab-pill-body")
-                    .group(tab_group.clone())
-                    .relative()
-                    .h(px(height))
-                    .when_some(min_width, |d, w| d.min_w(px(w)))
-                    .max_w(px(max_width))
-                    .px(px(9.0))
-                    .rounded(px(theme.radius_sm))
-                    .bg(bg)
-                    .text_color(fg)
-                    .border_1()
-                    .border_color(border)
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .cursor_pointer()
-                    .when(active, |d| d.shadow(theme.control_shadow()))
-                    .when(!active, |d| {
-                        let hover_bg = theme.control_hover;
-                        let hover_fg = theme.text;
-                        d.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                    })
-                    .active(move |s| {
-                        if allow_detent {
-                            s.relative().top(px(0.5))
-                        } else {
-                            s
-                        }
-                    })
-                    .when_some(on_select, |d, handler| {
-                        d.on_click(move |_, window, cx| handler(window, cx))
-                    });
+                let tab_el = with_hover_motion("tab-pill-hover", true, &policy, move |hover_t| {
+                    let bg = lerp_hsla(base_bg, hover_bg_target, hover_t);
+                    let fg = lerp_hsla(base_fg, theme.text, hover_t);
+                    let icon_fg = lerp_hsla(base_icon_fg, hover_icon_target, hover_t);
 
-                // Subtle specular top rim when active
-                if clamped > 0.05 {
-                    el = el.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(6.0))
-                            .right(px(6.0))
-                            .h(px(1.0))
-                            .bg(theme.specular_rim.alpha(theme.specular_rim.a * clamped)),
-                    );
-                }
-
-                // Animated bottom accent underline bar
-                if clamped > 0.02 {
-                    el = el.child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left(px(8.0))
-                            .right(px(8.0))
-                            .h(px(2.0))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(clamped))
-                                    .rounded_full()
-                                    .bg(theme.accent.alpha(clamped)),
-                            ),
-                    );
-                }
-
-                if let Some(dot_color) = status_color {
-                    el = el.child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(dot_color),
-                    );
-                }
-
-                if let Some(ic) = icon {
-                    if active {
-                        el = el.child(render_svg_icon(ic, 13.0, icon_fg));
-                    } else {
-                        el = el.child(render_svg_icon_hoverable(
-                            ic,
-                            13.0,
-                            icon_fg,
-                            tab_group.clone(),
-                            theme.text,
-                        ));
-                    }
-                }
-
-                el = el.child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .truncate()
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
+                    let mut el = root
+                        .id("tab-pill-body")
+                        .relative()
+                        .h(px(height))
+                        .when_some(min_width, |d, w| d.min_w(px(w)))
+                        .max_w(px(max_width))
+                        .px(px(9.0))
+                        .rounded(px(theme.radius_sm))
+                        .bg(bg)
+                        .text_color(fg)
+                        .border_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .when(active, |d| d.shadow(theme.control_shadow()))
+                        .active(move |s| {
+                            if allow_detent {
+                                s.relative().top(px(0.5))
+                            } else {
+                                s
+                            }
                         })
-                        .child(title),
-                );
+                        .when_some(on_select, |d, handler| {
+                            d.on_click(move |_, window, cx| handler(window, cx))
+                        });
 
-                if let Some(b) = badge {
-                    el = el.child(div().flex_shrink_0().child(b));
-                }
-
-                if let (Some(close_ic), Some(close_cb)) = (close_icon, on_close) {
-                    let mut close_btn = IconButton::new(close_btn_id, close_ic, &theme)
-                        .variant(ButtonVariant::Ghost)
-                        .danger_hover(true)
-                        .box_size(18.0)
-                        .icon_size(11.0)
-                        .radius(4.0)
-                        .motion(policy)
-                        .on_click(move |w, cx| close_cb(w, cx));
-                    if let Some((tip, shortcut)) = close_tooltip {
-                        close_btn = match shortcut {
-                            Some(s) => close_btn.tooltip_with_shortcut(tip, s),
-                            None => close_btn.tooltip(tip),
-                        };
+                    // Subtle specular top rim when active
+                    if clamped > 0.05 {
+                        el = el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(6.0))
+                                .right(px(6.0))
+                                .h(px(1.0))
+                                .bg(theme.specular_rim.alpha(theme.specular_rim.a * clamped)),
+                        );
                     }
-                    let close_group = tab_group;
+
+                    // Animated bottom accent underline bar
+                    if clamped > 0.02 {
+                        el = el.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(8.0))
+                                .right(px(8.0))
+                                .h(px(2.0))
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(clamped))
+                                        .rounded_full()
+                                        .bg(theme.accent.alpha(clamped)),
+                                ),
+                        );
+                    }
+
+                    if let Some(dot_color) = status_color {
+                        el = el.child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(dot_color),
+                        );
+                    }
+
+                    if let Some(ic) = icon {
+                        el = el.child(render_svg_icon(ic, 13.0, icon_fg));
+                    }
+
                     el = el.child(
                         div()
-                            .flex_shrink_0()
-                            .when(!active, |d| {
-                                d.opacity(0.0).group_hover(close_group, |s| s.opacity(1.0))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
                             })
-                            .child(close_btn),
+                            .child(title),
                     );
-                }
 
-                div().flex_shrink_0().child(el)
+                    if let Some(b) = badge {
+                        el = el.child(div().flex_shrink_0().child(b));
+                    }
+
+                    if let (Some(close_ic), Some(close_cb)) = (close_icon, on_close) {
+                        let mut close_btn = IconButton::new(close_btn_id, close_ic, &theme)
+                            .variant(ButtonVariant::Ghost)
+                            .danger_hover(true)
+                            .box_size(18.0)
+                            .icon_size(11.0)
+                            .radius(4.0)
+                            .motion(policy)
+                            .on_click(move |w, cx| close_cb(w, cx));
+                        if let Some((tip, shortcut)) = close_tooltip {
+                            close_btn = match shortcut {
+                                Some(s) => close_btn.tooltip_with_shortcut(tip, s),
+                                None => close_btn.tooltip(tip),
+                            };
+                        }
+                        el = el.child(
+                            div()
+                                .flex_shrink_0()
+                                .opacity(if active { 1.0 } else { hover_t })
+                                .child(close_btn),
+                        );
+                    }
+
+                    el
+                });
+
+                div().flex_shrink_0().child(tab_el)
             },
         )
         .channel(MotionChannel::Control);
@@ -441,7 +431,6 @@ impl RenderOnce for NavRailItem {
         let on_click = self.on_click;
         let allow_detent = !disabled && !policy.effective_reduced_motion();
         let target = if active && !disabled { 1.0 } else { 0.0 };
-        let nav_group = (!active && !disabled).then(|| element_group_name("nav-rail", &self.id));
 
         with_motion_value(
             self.id,
@@ -452,110 +441,119 @@ impl RenderOnce for NavRailItem {
             MotionTokens::DEFAULT.fast,
             move |root, t| {
                 let clamped = t.clamp(0.0, 1.0);
-                let bg = lerp_hsla(transparent_black(), theme.accent_subtle, clamped);
-                let fg = if disabled {
+                let base_bg = lerp_hsla(transparent_black(), theme.accent_subtle, clamped);
+                let base_fg = if disabled {
                     theme.disabled_text()
                 } else {
                     lerp_hsla(theme.text_muted, theme.text, clamped)
                 };
-                let icon_fg = if disabled {
+                let base_icon_fg = if disabled {
                     theme.disabled_text()
                 } else {
                     lerp_hsla(theme.text_muted, theme.accent, clamped)
                 };
                 let bar_h = lerp_f32(0.0, 16.0, clamped);
+                let hover_bg_target =
+                    lerp_hsla(theme.control_hover, theme.accent_subtle_hover(), clamped);
+                let hover_icon_target = lerp_hsla(theme.text, theme.accent, clamped);
 
-                let mut el = root
-                    .id("nav-rail-body")
-                    .when_some(nav_group.clone(), InteractiveElement::group)
-                    .relative()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .h(px(30.0))
-                    .pl(px(11.0))
-                    .pr(px(8.0))
-                    .rounded(px(theme.radius_sm))
-                    .bg(bg)
-                    .text_color(fg)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0));
-
-                // Animated left active accent bar
-                if clamped > 0.02 {
-                    el = el.child(
-                        div()
-                            .absolute()
-                            .left(px(2.0))
-                            .top(px((30.0 - bar_h) * 0.5))
-                            .w(px(3.0))
-                            .h(px(bar_h))
-                            .rounded_full()
-                            .bg(theme.accent.alpha(clamped)),
-                    );
-                }
-
-                if let Some(ic) = icon {
-                    el = el.child(match nav_group {
-                        Some(g) => render_svg_icon_hoverable(ic, 14.0, icon_fg, g, theme.text),
-                        None => render_svg_icon(ic, 14.0, icon_fg),
-                    });
-                }
-
-                el = el.child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .truncate()
-                        .text_size(px(12.0))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
+                let nav_el =
+                    with_hover_motion("nav-rail-hover", !disabled, &policy, move |hover_t| {
+                        let bg = lerp_hsla(base_bg, hover_bg_target, hover_t);
+                        let fg = if disabled {
+                            base_fg
                         } else {
-                            FontWeight::MEDIUM
-                        })
-                        .child(label),
-                );
+                            lerp_hsla(base_fg, theme.text, hover_t)
+                        };
+                        let icon_fg = if disabled {
+                            base_icon_fg
+                        } else {
+                            lerp_hsla(base_icon_fg, hover_icon_target, hover_t)
+                        };
 
-                if let Some(b) = badge {
-                    el = el.child(
-                        div()
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .px(px(5.0))
-                            .py(px(1.0))
-                            .rounded(px(theme.radius_xs))
-                            .bg(theme.pill_bg)
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text_muted)
-                            .child(b),
-                    );
-                }
+                        let mut el = root
+                            .id("nav-rail-body")
+                            .relative()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .h(px(30.0))
+                            .pl(px(11.0))
+                            .pr(px(8.0))
+                            .rounded(px(theme.radius_sm))
+                            .bg(bg)
+                            .text_color(fg)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0));
 
-                if !disabled {
-                    let hover_bg = if active {
-                        theme.accent_subtle_hover()
-                    } else {
-                        theme.control_hover
-                    };
-                    let hover_fg = theme.text;
-                    el = el
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                        .active(move |s| {
-                            if allow_detent {
-                                s.relative().top(px(0.5))
-                            } else {
-                                s
-                            }
-                        })
-                        .when_some(on_click, |d, handler| {
-                            d.on_click(move |_, window, cx| handler(window, cx))
-                        });
-                }
+                        // Animated left active accent bar
+                        if clamped > 0.02 {
+                            el = el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(2.0))
+                                    .top(px((30.0 - bar_h) * 0.5))
+                                    .w(px(3.0))
+                                    .h(px(bar_h))
+                                    .rounded_full()
+                                    .bg(theme.accent.alpha(clamped)),
+                            );
+                        }
 
-                div().w_full().min_w(px(0.0)).child(el)
+                        if let Some(ic) = icon {
+                            el = el.child(render_svg_icon(ic, 14.0, icon_fg));
+                        }
+
+                        el = el.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(px(12.0))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .child(label),
+                        );
+
+                        if let Some(b) = badge {
+                            el = el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(theme.radius_xs))
+                                    .bg(theme.pill_bg)
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text_muted)
+                                    .child(b),
+                            );
+                        }
+
+                        if !disabled {
+                            el = el
+                                .cursor_pointer()
+                                .active(move |s| {
+                                    if allow_detent {
+                                        s.relative().top(px(0.5))
+                                    } else {
+                                        s
+                                    }
+                                })
+                                .when_some(on_click, |d, handler| {
+                                    d.on_click(move |_, window, cx| handler(window, cx))
+                                });
+                        }
+
+                        el
+                    });
+
+                div().w_full().min_w(px(0.0)).child(nav_el)
             },
         )
         .channel(MotionChannel::Control)
@@ -736,39 +734,49 @@ impl RenderOnce for Stepper {
                 theme.text_muted
             };
 
-            let mut step_btn = div()
-                .id(("step-item", idx))
-                .flex_shrink_0()
-                .px(px(4.0))
-                .py(px(2.0))
-                .rounded(px(theme.radius_sm))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(circle)
-                .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_size(px(11.5))
-                        .font_weight(if is_active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(label_color)
-                        .child(step.label),
-                );
+            let clickable = !step.disabled && on_step_click.is_some();
+            let step_cb = on_step_click.clone();
+            let step_label = step.label;
+            let step_btn = with_hover_motion(
+                ("step-item-hover", idx),
+                clickable,
+                &policy,
+                move |hover_t| {
+                    let bg = lerp_hsla(transparent_black(), theme.control_hover, hover_t);
+                    let mut el = div()
+                        .id(("step-item", idx))
+                        .flex_shrink_0()
+                        .px(px(4.0))
+                        .py(px(2.0))
+                        .rounded(px(theme.radius_sm))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(circle)
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .text_size(px(11.5))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(label_color)
+                                .child(step_label),
+                        );
 
-            if !step.disabled
-                && let Some(ref handler) = on_step_click
-            {
-                let cb = Rc::clone(handler);
-                let hover_bg = theme.control_hover;
-                step_btn = step_btn
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(move |_, window, cx| cb(idx, window, cx));
-            }
+                    if clickable && let Some(ref handler) = step_cb {
+                        let cb = Rc::clone(handler);
+                        el = el
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| cb(idx, window, cx));
+                    }
+
+                    el
+                },
+            );
 
             row = row.child(step_btn);
 
@@ -904,6 +912,7 @@ pub struct BreadcrumbBar {
     segment_max_width: Option<f32>,
     clip: bool,
     theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
     on_click: Option<IndexClickHandler>,
 }
 
@@ -921,6 +930,7 @@ impl BreadcrumbBar {
             segment_max_width: None,
             clip: true,
             theme: *theme,
+            motion: None,
             on_click: None,
         }
     }
@@ -937,6 +947,11 @@ impl BreadcrumbBar {
         self
     }
 
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
@@ -944,9 +959,12 @@ impl BreadcrumbBar {
 }
 
 impl RenderOnce for BreadcrumbBar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let policy = resolve_motion(self.motion, cx);
+        let theme = self.theme;
         let count = self.items.len();
         let has_seg_max = self.segment_max_width.is_some();
+        let seg_max_w = self.segment_max_width;
         let mut row = div()
             .id(self.id)
             .min_w(px(0.0))
@@ -957,50 +975,54 @@ impl RenderOnce for BreadcrumbBar {
 
         for (idx, item) in self.items.into_iter().enumerate() {
             let is_last = idx + 1 == count;
-            let mut seg = div()
-                .id(("crumb", idx))
-                .flex_shrink_0()
-                .when_some(self.segment_max_width, |d, w| {
-                    d.max_w(px(w)).overflow_hidden()
-                })
-                .px(px(5.0))
-                .py(px(2.0))
-                .rounded(px(self.theme.radius_xs))
-                .text_size(px(11.5))
-                .font_weight(if is_last {
-                    FontWeight::SEMIBOLD
+            let clickable = !is_last && self.on_click.is_some();
+            let seg_cb = self.on_click.clone();
+            let seg = with_hover_motion(("crumb-hover", idx), clickable, &policy, move |hover_t| {
+                let bg = lerp_hsla(transparent_black(), theme.control_hover, hover_t);
+                let fg = if is_last {
+                    theme.text
                 } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if is_last {
-                    self.theme.text
-                } else {
-                    self.theme.text_muted
-                })
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .when(has_seg_max, Styled::truncate)
-                        .child(item),
-                );
+                    lerp_hsla(theme.text_muted, theme.text, hover_t)
+                };
+                let mut el = div()
+                    .id(("crumb", idx))
+                    .flex_shrink_0()
+                    .when_some(seg_max_w, |d, w| d.max_w(px(w)).overflow_hidden())
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(theme.radius_xs))
+                    .bg(bg)
+                    .text_size(px(11.5))
+                    .font_weight(if is_last {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(fg)
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .whitespace_nowrap()
+                            .when(has_seg_max, Styled::truncate)
+                            .child(item),
+                    );
 
-            if !is_last && let Some(ref handler) = self.on_click {
-                let cb = Rc::clone(handler);
-                let hover_bg = self.theme.control_hover;
-                let hover_fg = self.theme.text;
-                seg = seg
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                    .on_click(move |_, window, cx| cb(idx, window, cx));
-            }
+                if clickable && let Some(ref handler) = seg_cb {
+                    let cb = Rc::clone(handler);
+                    el = el
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| cb(idx, window, cx));
+                }
+
+                el
+            });
 
             row = row.child(seg);
             if !is_last {
                 row = row.child(render_svg_icon(
                     self.separator_icon.clone(),
                     11.0,
-                    self.theme.text_muted.alpha(0.65),
+                    theme.text_muted.alpha(0.65),
                 ));
             }
         }

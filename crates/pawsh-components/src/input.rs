@@ -25,7 +25,7 @@ use gpui::{
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset,
-    cursor_breathing_opacity, lerp_hsla, with_motion_value,
+    cursor_breathing_opacity, lerp_hsla, with_hover_motion, with_motion_value,
 };
 use std::cell::Cell;
 use std::ops::Range;
@@ -1612,70 +1612,89 @@ impl RenderOnce for TextInput {
                         on_selection_change,
                     });
 
-                let mut field = root
-                    .id("text-input-box")
-                    .w_full()
-                    .min_w(px(0.0))
-                    .h(px(height))
-                    .px(px(9.0))
-                    .rounded(px(radius))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .when(policy.allows_animated_shadows() && clamped > 0.01, |d| {
-                        d.shadow(theme.focus_halo_shadow_color(halo_color, clamped))
-                    })
-                    .when_some(leading_icon, |d, ic| {
-                        d.child(render_svg_icon(ic, icon_px, icon_color))
-                    })
-                    .child(text_viewport);
+                let hover_enabled = !disabled && !focused;
+                let field =
+                    with_hover_motion("text-input-hover", hover_enabled, &policy, move |hover_t| {
+                        let cur_border = if hover_enabled {
+                            lerp_hsla(border, hover_border, hover_t)
+                        } else {
+                            border
+                        };
+                        let mut field = root
+                            .id("text-input-box")
+                            .w_full()
+                            .min_w(px(0.0))
+                            .h(px(height))
+                            .px(px(9.0))
+                            .rounded(px(radius))
+                            .bg(bg)
+                            .border_1()
+                            .border_color(cur_border)
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .when(policy.allows_animated_shadows() && clamped > 0.01, |d| {
+                                d.shadow(theme.focus_halo_shadow_color(halo_color, clamped))
+                            })
+                            .when_some(leading_icon, |d, ic| {
+                                d.child(render_svg_icon(ic, icon_px, icon_color))
+                            })
+                            .child(text_viewport);
 
-                if !is_empty
-                    && !disabled
-                    && let (Some(ic), Some(clear_cb)) = (clear_icon, on_clear)
-                {
-                    let mut btn = IconButton::new(clear_btn_id, ic, &theme)
-                        .variant(ButtonVariant::Ghost)
-                        .box_size(clear_box)
-                        .icon_size(12.0)
-                        .radius(4.0)
-                        .motion(policy)
-                        .on_click(move |w, cx| clear_cb(w, cx));
-                    if let Some(tip) = clear_tooltip {
-                        btn = btn.tooltip(tip);
-                    }
-                    field = field.child(
-                        div()
-                            .flex_shrink_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(btn)
-                            .motion_enter("input-clear-enter", &policy, TransitionPreset::Fade),
-                    );
-                }
-
-                if let Some(extra) = trailing {
-                    field = field.child(
-                        div()
-                            .flex_shrink_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(extra),
-                    );
-                }
-
-                if !disabled {
-                    field = field
-                        .cursor_text()
-                        .when(!focused, |d| d.hover(move |s| s.border_color(hover_border)))
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            if !focused && let Some(ref handler) = on_focus {
-                                handler(window, cx);
+                        if !is_empty
+                            && !disabled
+                            && let (Some(ic), Some(clear_cb)) = (clear_icon, on_clear)
+                        {
+                            let mut btn = IconButton::new(clear_btn_id, ic, &theme)
+                                .variant(ButtonVariant::Ghost)
+                                .box_size(clear_box)
+                                .icon_size(12.0)
+                                .radius(4.0)
+                                .motion(policy)
+                                .on_click(move |w, cx| clear_cb(w, cx));
+                            if let Some(tip) = clear_tooltip {
+                                btn = btn.tooltip(tip);
                             }
-                        });
-                }
+                            field = field.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(btn)
+                                    .motion_enter(
+                                        "input-clear-enter",
+                                        &policy,
+                                        TransitionPreset::Fade,
+                                    ),
+                            );
+                        }
+
+                        if let Some(extra) = trailing {
+                            field = field.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(extra),
+                            );
+                        }
+
+                        if !disabled {
+                            field = field.cursor_text().on_mouse_down(
+                                MouseButton::Left,
+                                move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    if !focused && let Some(ref handler) = on_focus {
+                                        handler(window, cx);
+                                    }
+                                },
+                            );
+                        }
+
+                        field
+                    });
 
                 div().w_full().min_w(px(0.0)).child(field)
             },

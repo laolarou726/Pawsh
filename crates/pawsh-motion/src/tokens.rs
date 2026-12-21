@@ -7,6 +7,10 @@ use std::time::Duration;
 pub struct MotionTokens {
     /// Tactile micro-interactions (hover tints, active press detents, focus rings).
     pub micro: Duration,
+    /// Hover color fade-in duration (snappy pointer acknowledgment).
+    pub hover_enter: Duration,
+    /// Hover color fade-out duration (smooth trailing release).
+    pub hover_exit: Duration,
     /// Snappy control state changes (switches, checkboxes, tabs, segmented pills).
     pub fast: Duration,
     /// Standard component reveals and cards.
@@ -45,6 +49,8 @@ impl MotionTokens {
     /// Default desktop motion token ramp tuned for crisp, low-latency responsiveness.
     pub const DEFAULT: Self = Self {
         micro: Duration::from_millis(90),
+        hover_enter: Duration::from_millis(120),
+        hover_exit: Duration::from_millis(165),
         fast: Duration::from_millis(140),
         normal: Duration::from_millis(200),
         page: Duration::from_millis(260),

@@ -95,6 +95,10 @@ struct SliderInternalState {
     target: f32,
     tween_start: f32,
     tween_started_at: Instant,
+    hover_current: f32,
+    hover_target: f32,
+    hover_tween_start: f32,
+    hover_tween_started_at: Instant,
     updated_at: Instant,
     wake: Option<(Instant, Task<()>)>,
 }
@@ -149,7 +153,7 @@ impl Element for SliderTrackElement {
         let disabled = self.disabled;
         let policy = self.policy;
 
-        let (visual_frac, is_dragging, is_hovered, dragging_rc, hovered_rc, last_emitted_rc) =
+        let (visual_frac, is_dragging, hover_emphasis, dragging_rc, hovered_rc, last_emitted_rc) =
             window.with_element_state(global_id, |prev: Option<SliderInternalState>, window| {
                 let now = cx.background_executor().now();
                 let mut state = prev.unwrap_or_else(|| SliderInternalState {
@@ -161,6 +165,10 @@ impl Element for SliderTrackElement {
                     target,
                     tween_start: target,
                     tween_started_at: now,
+                    hover_current: 0.0,
+                    hover_target: 0.0,
+                    hover_tween_start: 0.0,
+                    hover_tween_started_at: now,
                     updated_at: now,
                     wake: None,
                 });
@@ -179,14 +187,13 @@ impl Element for SliderTrackElement {
                 let use_springs = control_active && policy.allows_springs();
                 let instant = dragging || !control_active || (!use_springs && scaled_dur.is_zero());
 
-                let done = if instant {
+                let value_done = if instant {
                     state.current = target;
                     state.velocity = 0.0;
                     state.target = target;
                     state.tween_start = target;
                     state.tween_started_at = now;
                     state.updated_at = now;
-                    state.wake = None;
                     true
                 } else if use_springs {
                     let dt = now
@@ -219,7 +226,6 @@ impl Element for SliderTrackElement {
                     if settled {
                         state.current = state.target;
                         state.velocity = 0.0;
-                        state.wake = None;
                     }
                     settled
                 } else {
@@ -241,23 +247,67 @@ impl Element for SliderTrackElement {
                     if settled {
                         state.current = state.target;
                         state.tween_start = state.target;
-                        state.wake = None;
                     }
                     settled
                 };
 
-                if !done {
-                    if let Some(interval) = policy.frame_interval() {
-                        schedule_slider_wake(&mut state.wake, now + interval, window, cx);
-                    } else {
-                        window.request_animation_frame();
+                let desired_hover = if !disabled && (dragging || hovered) {
+                    1.0
+                } else {
+                    0.0
+                };
+                let hover_base_dur = if desired_hover > 0.5 {
+                    MotionTokens::DEFAULT.hover_enter
+                } else {
+                    MotionTokens::DEFAULT.hover_exit
+                };
+                let hover_scaled_dur = policy.scale_duration(hover_base_dur);
+                let hover_done = if dragging || !control_active || hover_scaled_dur.is_zero() {
+                    state.hover_current = desired_hover;
+                    state.hover_target = desired_hover;
+                    state.hover_tween_start = desired_hover;
+                    state.hover_tween_started_at = now;
+                    true
+                } else {
+                    if (state.hover_target - desired_hover).abs() > f32::EPSILON {
+                        state.hover_tween_start = state.hover_current;
+                        state.hover_tween_started_at = now;
+                        state.hover_target = desired_hover;
                     }
+                    let dist = (state.hover_target - state.hover_tween_start)
+                        .abs()
+                        .clamp(0.25, 1.0);
+                    let total = (hover_scaled_dur.as_secs_f32() * dist).max(1e-4);
+                    let elapsed = now
+                        .saturating_duration_since(state.hover_tween_started_at)
+                        .as_secs_f32();
+                    let raw_t = (elapsed / total).clamp(0.0, 1.0);
+                    let eased = EasingCurve::EaseOutCubic.evaluate(raw_t);
+                    state.hover_current =
+                        lerp_f32(state.hover_tween_start, state.hover_target, eased)
+                            .clamp(0.0, 1.0);
+                    let settled =
+                        raw_t >= 1.0 || (state.hover_current - state.hover_target).abs() <= 0.002;
+                    if settled {
+                        state.hover_current = state.hover_target;
+                        state.hover_tween_start = state.hover_target;
+                    }
+                    settled
+                };
+
+                let done = value_done && hover_done;
+                if done {
+                    state.wake = None;
+                } else if let Some(interval) = policy.frame_interval() {
+                    schedule_slider_wake(&mut state.wake, now + interval, window, cx);
+                } else {
+                    window.request_animation_frame();
                 }
 
                 let out = (
                     state.current.clamp(0.0, 1.0),
                     dragging,
-                    hovered,
+                    state.hover_current,
                     Rc::clone(&state.dragging),
                     Rc::clone(&state.hovered),
                     Rc::clone(&state.last_emitted),
@@ -265,16 +315,16 @@ impl Element for SliderTrackElement {
                 (out, state)
             });
 
-        let emphasized = !disabled && (is_dragging || is_hovered);
-        let thumb_d = if emphasized { 16.0_f32 } else { 14.0_f32 };
+        let thumb_d = lerp_f32(14.0, 16.0, hover_emphasis);
         let half_thumb = thumb_d * 0.5;
         let mut thumb_shadows = self.theme.thumb_shadow();
-        if emphasized && policy.allows_animated_shadows() {
-            thumb_shadows.extend(self.theme.focus_halo_shadow(if is_dragging {
-                1.0
-            } else {
-                0.65
-            }));
+        if hover_emphasis > 0.01 && policy.allows_animated_shadows() {
+            let max_intensity = if is_dragging { 1.0 } else { 0.65 };
+            thumb_shadows.extend(self.theme.focus_halo_shadow(lerp_f32(
+                0.0,
+                max_intensity,
+                hover_emphasis,
+            )));
         }
 
         let track_el = match &self.mode {

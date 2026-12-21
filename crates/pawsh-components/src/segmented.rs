@@ -5,18 +5,17 @@
 //!   layout thrash** and smooth text/icon color handoff as the pill crosses segments.
 //! - [`SegmentedOption`]: standalone segment pill for custom/legacy segmented tracks.
 
-use crate::icon::{IconSource, render_svg_icon, render_svg_icon_hoverable};
+use crate::icon::{IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
-use crate::tokens::{
-    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion,
-};
+use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
 use gpui::{
     AnyElement, App, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
     relative, transparent_black,
 };
 use pawsh_motion::{
-    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_motion_value,
+    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_hover_motion,
+    with_motion_value,
 };
 use std::rc::Rc;
 
@@ -207,7 +206,6 @@ impl RenderOnce for SegmentedControl {
             theme.control_shadow()
         };
         let hover_bg = theme.control_hover.alpha(0.65);
-        let seg_id_prefix = element_group_name("seg", &self.id);
 
         with_motion_value(
             self.id,
@@ -245,85 +243,98 @@ impl RenderOnce for SegmentedControl {
                     let is_active = idx == clamped_idx;
                     let item_disabled = all_disabled || item.disabled;
                     let focus = (1.0 - (pos - idx as f32).abs()).clamp(0.0, 1.0);
-                    let fg = if item_disabled {
+                    let base_fg = if item_disabled {
                         theme.disabled_text()
                     } else {
                         lerp_hsla(theme.text_muted, active_text, focus)
                     };
-                    let icon_fg = if item_disabled {
+                    let base_icon_fg = if item_disabled {
                         theme.disabled_text()
                     } else {
                         lerp_hsla(theme.text_muted, active_icon, focus)
                     };
-                    let seg_group = (!is_active && !item_disabled)
-                        .then(|| SharedString::from(format!("{seg_id_prefix}-{idx}")));
+                    let hover_enabled = !item_disabled && !is_active;
+                    let on_select = item.on_select;
+                    let on_change = on_change.clone();
+                    let leading = item.leading;
+                    let icon = item.icon;
+                    let label = item.label;
+                    let tip = item.tooltip;
 
-                    let mut seg = div()
-                        .id(("seg-item", idx))
-                        .when_some(seg_group.clone(), InteractiveElement::group)
-                        .relative()
-                        .flex_1()
-                        .h_full()
-                        .when(full_width, |d| d.min_w(px(0.0)).overflow_hidden())
-                        .when(!full_width, Styled::flex_shrink_0)
-                        .px(px(8.0))
-                        .rounded(px(inner_radius))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(5.0))
-                        .text_size(px(font_px))
-                        .font_weight(if is_active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(fg)
-                        .when_some(item.leading, |d, el| {
-                            d.child(div().flex_shrink_0().child(el))
-                        })
-                        .when_some(item.icon, |d, ic| {
-                            d.child(match seg_group {
-                                Some(g) => {
-                                    render_svg_icon_hoverable(ic, icon_px, icon_fg, g, theme.text)
-                                }
-                                None => render_svg_icon(ic, icon_px, icon_fg),
-                            })
-                        })
-                        .child(
-                            div()
-                                .min_w(px(0.0))
-                                .whitespace_nowrap()
-                                .when(full_width, Styled::truncate)
-                                .child(item.label),
-                        );
+                    let seg = with_hover_motion(
+                        ("seg-item-hover", idx),
+                        hover_enabled,
+                        &policy,
+                        move |hover_t| {
+                            let bg = lerp_hsla(transparent_black(), hover_bg, hover_t);
+                            let fg = if hover_enabled {
+                                lerp_hsla(base_fg, theme.text, hover_t)
+                            } else {
+                                base_fg
+                            };
+                            let icon_fg = if hover_enabled {
+                                lerp_hsla(base_icon_fg, theme.text, hover_t)
+                            } else {
+                                base_icon_fg
+                            };
 
-                    if let Some(tip) = item.tooltip {
-                        seg = seg.tooltip(move |_window, cx| {
-                            let p = resolve_motion(motion_override, cx);
-                            cx.new(|_| TooltipView::new(tip.clone(), None, &theme, p))
-                                .into()
-                        });
-                    }
+                            let mut seg = div()
+                                .id(("seg-item", idx))
+                                .relative()
+                                .flex_1()
+                                .h_full()
+                                .when(full_width, |d| d.min_w(px(0.0)).overflow_hidden())
+                                .when(!full_width, Styled::flex_shrink_0)
+                                .px(px(8.0))
+                                .rounded(px(inner_radius))
+                                .bg(bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(5.0))
+                                .text_size(px(font_px))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(fg)
+                                .when_some(leading, |d, el| {
+                                    d.child(div().flex_shrink_0().child(el))
+                                })
+                                .when_some(icon, |d, ic| {
+                                    d.child(render_svg_icon(ic, icon_px, icon_fg))
+                                })
+                                .child(
+                                    div()
+                                        .min_w(px(0.0))
+                                        .whitespace_nowrap()
+                                        .when(full_width, Styled::truncate)
+                                        .child(label),
+                                );
 
-                    if !item_disabled {
-                        let on_select = item.on_select;
-                        let on_change = on_change.clone();
-                        let hover_fg = theme.text;
-                        seg = seg
-                            .cursor_pointer()
-                            .when(!is_active, |d| {
-                                d.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                            })
-                            .on_click(move |_, window, cx| {
-                                if let Some(ref f) = on_select {
-                                    f(window, cx);
-                                }
-                                if let Some(ref f) = on_change {
-                                    f(idx, window, cx);
-                                }
-                            });
-                    }
+                            if let Some(tip) = tip {
+                                seg = seg.tooltip(move |_window, cx| {
+                                    let p = resolve_motion(motion_override, cx);
+                                    cx.new(|_| TooltipView::new(tip.clone(), None, &theme, p))
+                                        .into()
+                                });
+                            }
+
+                            if !item_disabled {
+                                seg = seg.cursor_pointer().on_click(move |_, window, cx| {
+                                    if let Some(ref f) = on_select {
+                                        f(window, cx);
+                                    }
+                                    if let Some(ref f) = on_change {
+                                        f(idx, window, cx);
+                                    }
+                                });
+                            }
+
+                            seg
+                        },
+                    );
 
                     inner = inner.child(seg);
                 }
@@ -423,7 +434,6 @@ impl RenderOnce for SegmentedOption {
         let icon_px = size.icon_size_px();
         let radius_px = size.radius_px();
         let target = if active && !disabled { 1.0 } else { 0.0 };
-        let opt_group = (!active && !disabled).then(|| element_group_name("seg-opt", &self.id));
 
         with_motion_value(
             self.id,
@@ -434,68 +444,72 @@ impl RenderOnce for SegmentedOption {
             MotionTokens::DEFAULT.micro,
             move |root, t| {
                 let t = t.clamp(0.0, 1.0);
-                let bg = lerp_hsla(transparent_black(), active_bg, t);
-                let fg = if disabled {
+                let base_bg = lerp_hsla(transparent_black(), active_bg, t);
+                let base_fg = if disabled {
                     theme.disabled_text()
                 } else {
                     lerp_hsla(theme.text_muted, theme.text, t)
                 };
-                let icon_fg = if disabled {
+                let base_icon_fg = if disabled {
                     theme.disabled_text()
                 } else {
                     lerp_hsla(theme.text_muted, theme.accent, t)
                 };
+                let hover_bg_target = lerp_hsla(hover_bg, active_bg, t);
+                let hover_icon_target = lerp_hsla(theme.text, theme.accent, t);
 
-                let mut el = root
-                    .id("seg-opt-body")
-                    .when_some(opt_group.clone(), InteractiveElement::group)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h(px(height_px))
-                    .px(px(6.0))
-                    .rounded(px(radius_px))
-                    .overflow_hidden()
-                    .bg(bg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(5.0))
-                    .text_size(px(font_px))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(fg)
-                    .when_some(icon, |d, ic| {
-                        d.child(match opt_group {
-                            Some(g) => {
-                                render_svg_icon_hoverable(ic, icon_px, icon_fg, g, theme.text)
-                            }
-                            None => render_svg_icon(ic, icon_px, icon_fg),
-                        })
-                    })
-                    .child(
-                        div()
+                let opt_el =
+                    with_hover_motion("seg-opt-hover", !disabled, &policy, move |hover_t| {
+                        let bg = lerp_hsla(base_bg, hover_bg_target, hover_t);
+                        let fg = if disabled {
+                            base_fg
+                        } else {
+                            lerp_hsla(base_fg, theme.text, hover_t)
+                        };
+                        let icon_fg = if disabled {
+                            base_icon_fg
+                        } else {
+                            lerp_hsla(base_icon_fg, hover_icon_target, hover_t)
+                        };
+
+                        let mut el = root
+                            .id("seg-opt-body")
+                            .flex_1()
                             .min_w(px(0.0))
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(label),
-                    );
+                            .h(px(height_px))
+                            .px(px(6.0))
+                            .rounded(px(radius_px))
+                            .overflow_hidden()
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(5.0))
+                            .text_size(px(font_px))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(fg)
+                            .when_some(icon, |d, ic| d.child(render_svg_icon(ic, icon_px, icon_fg)))
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(label),
+                            );
 
-                if !disabled {
-                    let hover_fg = theme.text;
-                    el = el
-                        .cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(if active { active_bg } else { hover_bg })
-                                .text_color(hover_fg)
-                        })
-                        .when_some(on_select, |d, handler| {
-                            d.on_click(move |_, window, cx| handler(window, cx))
-                        });
-                }
-                div().flex_1().min_w(px(0.0)).child(el)
+                        if !disabled {
+                            el = el.cursor_pointer().when_some(on_select, |d, handler| {
+                                d.on_click(move |_, window, cx| handler(window, cx))
+                            });
+                        }
+                        el
+                    });
+
+                div().flex_1().min_w(px(0.0)).child(opt_el)
             },
         )
         .channel(MotionChannel::Control)

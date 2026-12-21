@@ -37,12 +37,14 @@ pub use pawsh_components::{
     AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, CardRow, ComponentTheme, ControlSize,
     Elevation, IconSource, TextEditOutcome, TextEditState, TextSelectionHandler, Tone,
     WindowBackdropBlurMap, acrylic_noise_image, build_blurred_backdrop_image,
-    build_blurred_backdrop_image_padded, contrast_fg_for, hsla_relative_luminance,
+    build_blurred_backdrop_image_padded, build_vibrant_backdrop_image_padded, contrast_fg_for,
+    hsla_relative_luminance,
 };
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, detect_system_accent, parse_gnome_accent_name,
     parse_kde_globals_accent, parse_macos_accent_id, parse_windows_abgr_accent,
-    parse_windows_argb_colorization, spawn_system_accent_watcher,
+    parse_windows_accent_palette, parse_windows_argb_colorization, parse_xdg_portal_accent,
+    spawn_system_accent_watcher,
 };
 pub use theme_runtime::{
     GlassTokens, ResolvedTheme, accent_foreground_rgb, resolve_color_tag, rgb_to_gpui, rgb_to_hsla,

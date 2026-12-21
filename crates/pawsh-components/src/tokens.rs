@@ -493,12 +493,12 @@ impl ComponentTheme {
                 inset: false,
             }];
         }
-        vec![
+        let mut shadows = vec![
             BoxShadow {
                 color: self.shadow_ink(self.shadow_alpha),
-                offset: point(px(-4.0), px(10.0)),
-                blur_radius: px(28.0),
-                spread_radius: px(-2.0),
+                offset: point(px(0.0), px(12.0)),
+                blur_radius: px(30.0),
+                spread_radius: px(-3.0),
                 inset: false,
             },
             BoxShadow {
@@ -508,7 +508,17 @@ impl ComponentTheme {
                 spread_radius: px(0.0),
                 inset: false,
             },
-        ]
+        ];
+        if !self.is_light {
+            shadows.push(BoxShadow {
+                color: self.shadow_ink(0.55),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(1.0),
+                spread_radius: px(0.5),
+                inset: false,
+            });
+        }
+        shadows
     }
 
     /// Policy-aware deep elevation shadow for Z5 blocking modals.
@@ -523,11 +533,11 @@ impl ComponentTheme {
                 inset: false,
             }];
         }
-        vec![
+        let mut shadows = vec![
             BoxShadow {
                 color: self.shadow_ink(self.shadow_alpha * 1.35),
-                offset: point(px(0.0), px(24.0)),
-                blur_radius: px(56.0),
+                offset: point(px(0.0), px(22.0)),
+                blur_radius: px(52.0),
                 spread_radius: px(-6.0),
                 inset: false,
             },
@@ -538,7 +548,17 @@ impl ComponentTheme {
                 spread_radius: px(0.0),
                 inset: false,
             },
-        ]
+        ];
+        if !self.is_light {
+            shadows.push(BoxShadow {
+                color: self.shadow_ink(0.55),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(1.0),
+                spread_radius: px(0.5),
+                inset: false,
+            });
+        }
+        shadows
     }
 
     /// Resolves elevation shadow for `elevation` respecting `policy`.
@@ -587,7 +607,7 @@ pub fn overlay_shadow(theme: &ComponentTheme) -> Vec<BoxShadow> {
     vec![
         BoxShadow {
             color: theme.shadow_ink(theme.shadow_alpha),
-            offset: point(px(-8.0), px(8.0)),
+            offset: point(px(0.0), px(12.0)),
             blur_radius: px(28.0),
             spread_radius: px(0.0),
             inset: false,

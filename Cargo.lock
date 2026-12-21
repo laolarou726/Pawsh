@@ -4923,12 +4923,14 @@ dependencies = [
  "criterion",
  "dirs 7.0.0",
  "gpui",
+ "memchr",
  "parking_lot 0.13.0",
  "pawsh-config",
  "pawsh-core",
  "pawsh-plugin-api",
  "pawsh-ui",
  "serde",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
@@ -5231,6 +5233,7 @@ dependencies = [
  "raw-window-handle",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

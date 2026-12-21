@@ -16,7 +16,7 @@ use gpui::{
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
-    lerp_hsla, with_motion_value,
+    lerp_hsla, with_hover_motion, with_motion_value,
 };
 use std::f32::consts::TAU;
 use std::rc::Rc;
@@ -342,16 +342,8 @@ impl RenderOnce for SelectableCard {
         let (sel_bg, sel_fg, sel_border) = theme.tone_colors(tone);
         let rest_bg = theme.control_bg;
         let rest_border = theme.border_subtle;
-        let hover_bg = if selected {
-            sel_fg.alpha(if theme.is_light { 0.16 } else { 0.21 })
-        } else {
-            theme.control_hover
-        };
-        let hover_border = if selected {
-            sel_fg.alpha(if theme.is_light { 0.60 } else { 0.64 })
-        } else {
-            theme.border_overlay
-        };
+        let sel_hover_bg = sel_fg.alpha(if theme.is_light { 0.16 } else { 0.21 });
+        let sel_hover_border = sel_fg.alpha(if theme.is_light { 0.60 } else { 0.64 });
         let check_fg = theme.solid_tone_fg(tone);
         let check_box_px = if compact_check { 16.0 } else { 18.0 };
         let check_icon_px = if compact_check { 10.0 } else { 11.0 };
@@ -366,68 +358,81 @@ impl RenderOnce for SelectableCard {
             MotionTokens::DEFAULT.fast,
             move |root, t| {
                 let clamped = t.clamp(0.0, 1.0);
-                let bg = lerp_hsla(rest_bg, sel_bg, clamped);
-                let border = lerp_hsla(rest_border, sel_border, clamped);
+                let base_bg = lerp_hsla(rest_bg, sel_bg, clamped);
+                let base_border = lerp_hsla(rest_border, sel_border, clamped);
+                let hover_bg_target = lerp_hsla(theme.control_hover, sel_hover_bg, clamped);
+                let hover_border_target =
+                    lerp_hsla(theme.border_overlay, sel_hover_border, clamped);
 
-                let mut card = root
-                    .id("selectable-card-body")
-                    .relative()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .when(fill_height, Styled::h_full)
-                    .when_some(min_height, |d, h| d.min_h(px(h)))
-                    .flex()
-                    .flex_col()
-                    .p(px(padding))
-                    .rounded(px(radius))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .when(disabled, |d| d.opacity(0.55))
-                    .when(policy.allows_animated_shadows() && clamped > 0.05, |d| {
-                        d.shadow(theme.tone_focus_halo_shadow(tone, clamped * 0.55))
-                    })
-                    .children(children);
+                let card = with_hover_motion(
+                    "selectable-card-hover",
+                    !disabled,
+                    &policy,
+                    move |hover_t| {
+                        let bg = lerp_hsla(base_bg, hover_bg_target, hover_t);
+                        let border = lerp_hsla(base_border, hover_border_target, hover_t);
 
-                if let Some(ic) = check_icon
-                    && clamped > 0.02
-                {
-                    let badge_scale = lerp_f32(0.55, 1.0, t.clamp(0.0, 1.12));
-                    card = card.child(
-                        div()
-                            .absolute()
-                            .top(px(8.0))
-                            .right(px(8.0))
-                            .w(px(check_box_px))
-                            .h(px(check_box_px))
-                            .rounded_full()
-                            .bg(sel_fg.alpha(clamped))
+                        let mut card = root
+                            .id("selectable-card-body")
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .when(fill_height, Styled::h_full)
+                            .when_some(min_height, |d, h| d.min_h(px(h)))
                             .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                Icon::new(ic, check_icon_px, check_fg)
-                                    .scale(badge_scale)
-                                    .alpha(clamped),
-                            ),
-                    );
-                }
+                            .flex_col()
+                            .p(px(padding))
+                            .rounded(px(radius))
+                            .bg(bg)
+                            .border_1()
+                            .border_color(border)
+                            .when(disabled, |d| d.opacity(0.55))
+                            .when(policy.allows_animated_shadows() && clamped > 0.05, |d| {
+                                d.shadow(theme.tone_focus_halo_shadow(tone, clamped * 0.55))
+                            })
+                            .children(children);
 
-                if !disabled {
-                    card = card
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                        .active(move |s| {
-                            if allow_detent {
-                                s.relative().top(px(0.5))
-                            } else {
-                                s
-                            }
-                        })
-                        .when_some(on_click, |d, handler| {
-                            d.on_click(move |_, window, cx| handler(window, cx))
-                        });
-                }
+                        if let Some(ic) = check_icon
+                            && clamped > 0.02
+                        {
+                            let badge_scale = lerp_f32(0.55, 1.0, t.clamp(0.0, 1.12));
+                            card = card.child(
+                                div()
+                                    .absolute()
+                                    .top(px(8.0))
+                                    .right(px(8.0))
+                                    .w(px(check_box_px))
+                                    .h(px(check_box_px))
+                                    .rounded_full()
+                                    .bg(sel_fg.alpha(clamped))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(ic, check_icon_px, check_fg)
+                                            .scale(badge_scale)
+                                            .alpha(clamped),
+                                    ),
+                            );
+                        }
+
+                        if !disabled {
+                            card = card
+                                .cursor_pointer()
+                                .active(move |s| {
+                                    if allow_detent {
+                                        s.relative().top(px(0.5))
+                                    } else {
+                                        s
+                                    }
+                                })
+                                .when_some(on_click, |d, handler| {
+                                    d.on_click(move |_, window, cx| handler(window, cx))
+                                });
+                        }
+                        card
+                    },
+                );
 
                 div()
                     .w_full()
@@ -1208,10 +1213,17 @@ impl RenderOnce for SwatchPill {
             MotionTokens::DEFAULT.fast,
             move |root, t| {
                 let clamped = t.clamp(0.0, 1.0);
-                let pill_bg = lerp_hsla(theme.control_bg, theme.accent_subtle, clamped);
-                let pill_border = lerp_hsla(
+                let base_bg = lerp_hsla(theme.control_bg, theme.accent_subtle, clamped);
+                let base_border = lerp_hsla(
                     theme.border_subtle,
                     theme.accent.alpha(if theme.is_light { 0.55 } else { 0.60 }),
+                    clamped,
+                );
+                let hover_bg_target =
+                    lerp_hsla(theme.control_hover, theme.accent_subtle_hover(), clamped);
+                let hover_border_target = lerp_hsla(
+                    theme.border_overlay,
+                    theme.accent.alpha(if theme.is_light { 0.65 } else { 0.70 }),
                     clamped,
                 );
                 let text_fg = if disabled {
@@ -1220,98 +1232,94 @@ impl RenderOnce for SwatchPill {
                     lerp_hsla(theme.text_muted, theme.text, clamped)
                 };
 
-                let mut swatch = div()
-                    .w(px(dot_px))
-                    .h(px(dot_px))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(color)
-                    .border_1()
-                    .border_color(ring_color)
-                    .flex()
-                    .items_center()
-                    .justify_center();
+                let el =
+                    with_hover_motion("swatch-pill-hover", !disabled, &policy, move |hover_t| {
+                        let pill_bg = lerp_hsla(base_bg, hover_bg_target, hover_t);
+                        let pill_border = lerp_hsla(base_border, hover_border_target, hover_t);
 
-                if let Some(ic) = check_icon
-                    && clamped > 0.02
-                {
-                    swatch = swatch.child(
-                        Icon::new(ic, check_px, check_fg)
-                            .scale(lerp_f32(0.55, 1.0, t.clamp(0.0, 1.12)))
-                            .alpha(clamped),
-                    );
-                }
+                        let mut swatch = div()
+                            .w(px(dot_px))
+                            .h(px(dot_px))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(color)
+                            .border_1()
+                            .border_color(ring_color)
+                            .flex()
+                            .items_center()
+                            .justify_center();
 
-                let mut el = root
-                    .id("swatch-pill-body")
-                    .h(px(height_px))
-                    .when(full_width, |d| d.w_full().min_w(px(0.0)).justify_center())
-                    .when(!full_width, Styled::flex_shrink_0)
-                    .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
-                    .px(px(if label.is_some() {
-                        px_with_label
-                    } else {
-                        px_no_label
-                    }))
-                    .rounded(px(radius_px))
-                    .bg(pill_bg)
-                    .border_1()
-                    .border_color(pill_border)
-                    .when(disabled, |d| d.opacity(0.55))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(swatch)
-                    .when_some(label, |d, text| {
-                        d.child(
-                            div()
-                                .min_w(px(0.0))
-                                .whitespace_nowrap()
-                                .when(full_width || max_width.is_some(), Styled::truncate)
-                                .text_size(px(font_px))
-                                .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(text_fg)
-                                .child(text),
-                        )
-                    });
+                        if let Some(ic) = check_icon
+                            && clamped > 0.02
+                        {
+                            swatch = swatch.child(
+                                Icon::new(ic, check_px, check_fg)
+                                    .scale(lerp_f32(0.55, 1.0, t.clamp(0.0, 1.12)))
+                                    .alpha(clamped),
+                            );
+                        }
 
-                if let Some(tip) = tooltip {
-                    el = el.tooltip(move |_window, cx| {
-                        let p = resolve_motion(motion_override, cx);
-                        cx.new(|_| TooltipView::new(tip.clone(), None, &theme, p))
-                            .into()
-                    });
-                }
-
-                if !disabled {
-                    let hover_bg = if selected {
-                        theme.accent_subtle_hover()
-                    } else {
-                        theme.control_hover
-                    };
-                    let hover_border = if selected {
-                        theme.accent.alpha(if theme.is_light { 0.65 } else { 0.70 })
-                    } else {
-                        theme.border_overlay
-                    };
-                    el = el
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                        .active(move |s| {
-                            if allow_detent {
-                                s.relative().top(px(0.5))
+                        let mut el = root
+                            .id("swatch-pill-body")
+                            .h(px(height_px))
+                            .when(full_width, |d| d.w_full().min_w(px(0.0)).justify_center())
+                            .when(!full_width, Styled::flex_shrink_0)
+                            .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
+                            .px(px(if label.is_some() {
+                                px_with_label
                             } else {
-                                s
-                            }
-                        })
-                        .when_some(on_click, |d, handler| {
-                            d.on_click(move |_, window, cx| handler(window, cx))
-                        });
-                }
+                                px_no_label
+                            }))
+                            .rounded(px(radius_px))
+                            .bg(pill_bg)
+                            .border_1()
+                            .border_color(pill_border)
+                            .when(disabled, |d| d.opacity(0.55))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(swatch)
+                            .when_some(label, |d, text| {
+                                d.child(
+                                    div()
+                                        .min_w(px(0.0))
+                                        .whitespace_nowrap()
+                                        .when(full_width || max_width.is_some(), Styled::truncate)
+                                        .text_size(px(font_px))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(text_fg)
+                                        .child(text),
+                                )
+                            });
+
+                        if let Some(tip) = tooltip {
+                            el = el.tooltip(move |_window, cx| {
+                                let p = resolve_motion(motion_override, cx);
+                                cx.new(|_| TooltipView::new(tip.clone(), None, &theme, p))
+                                    .into()
+                            });
+                        }
+
+                        if !disabled {
+                            el = el
+                                .cursor_pointer()
+                                .active(move |s| {
+                                    if allow_detent {
+                                        s.relative().top(px(0.5))
+                                    } else {
+                                        s
+                                    }
+                                })
+                                .when_some(on_click, |d, handler| {
+                                    d.on_click(move |_, window, cx| handler(window, cx))
+                                });
+                        }
+                        el
+                    });
 
                 if full_width {
                     div().w_full().min_w(px(0.0)).child(el)

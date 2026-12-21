@@ -12,7 +12,7 @@
 
 use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind};
 use crate::button::{Button, ButtonVariant, IconButton};
-use crate::icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
+use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::surface::ProgressBar;
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, element_group_name, resolve_motion,
@@ -24,7 +24,7 @@ use gpui::{
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, PopoverEdge, PrepaintMotionElement,
-    PresencePhase, SpringPreset, TransitionPreset, lerp_hsla, with_motion_value,
+    PresencePhase, SpringPreset, TransitionPreset, lerp_hsla, with_hover_motion, with_motion_value,
 };
 use std::rc::Rc;
 
@@ -1026,64 +1026,76 @@ impl RenderOnce for CollapsibleSection {
         let chevron_fg = self.theme.text_muted;
         let rot_target = if self.open { 90.0 } else { 0.0 };
 
-        let header = div()
-            .id("collapsible-header")
-            .w_full()
-            .px(px(6.0))
-            .py(px(6.0))
-            .rounded(px(self.theme.radius_sm))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .when_some(self.on_toggle, |d, cb| {
-                d.on_click(move |_, window, cx| cb(window, cx))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        with_motion_value(
-                            "collapsible-chevron",
-                            div().flex().items_center().justify_center(),
-                            rot_target,
-                            &policy,
-                            SpringPreset::Snappy,
-                            MotionTokens::DEFAULT.fast,
-                            move |wrap, deg| {
-                                wrap.child(Icon::new(chevron_ic, 13.0, chevron_fg).rotate_deg(deg))
-                            },
-                        )
-                        .channel(MotionChannel::Control),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .whitespace_nowrap()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.text)
-                            .truncate()
-                            .child(self.title),
-                    ),
-            )
-            .when_some(self.trailing, |d, right| {
-                d.child(
+        let radius_sm = self.theme.radius_sm;
+        let text_color = self.theme.text;
+        let text_muted = self.theme.text_muted;
+        let title = self.title;
+        let trailing = self.trailing;
+        let on_toggle = self.on_toggle;
+
+        let header = with_hover_motion("collapsible-header-hover", true, &policy, move |hover_t| {
+            let bg = lerp_hsla(transparent_black(), hover_bg, hover_t);
+            div()
+                .id("collapsible-header")
+                .w_full()
+                .px(px(6.0))
+                .py(px(6.0))
+                .rounded(px(radius_sm))
+                .bg(bg)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .when_some(on_toggle, |d, cb| {
+                    d.on_click(move |_, window, cx| cb(window, cx))
+                })
+                .child(
                     div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_size(px(11.0))
-                        .text_color(self.theme.text_muted)
-                        .child(right),
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            with_motion_value(
+                                "collapsible-chevron",
+                                div().flex().items_center().justify_center(),
+                                rot_target,
+                                &policy,
+                                SpringPreset::Snappy,
+                                MotionTokens::DEFAULT.fast,
+                                move |wrap, deg| {
+                                    wrap.child(
+                                        Icon::new(chevron_ic, 13.0, chevron_fg).rotate_deg(deg),
+                                    )
+                                },
+                            )
+                            .channel(MotionChannel::Control),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .whitespace_nowrap()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_color)
+                                .truncate()
+                                .child(title),
+                        ),
                 )
-            });
+                .when_some(trailing, |d, right| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(11.0))
+                            .text_color(text_muted)
+                            .child(right),
+                    )
+                })
+        });
 
         let mut root = div()
             .id(self.id)
@@ -1211,7 +1223,6 @@ impl RenderOnce for ListRow {
         let on_click = self.on_click;
         let allow_detent = !disabled && !policy.effective_reduced_motion();
         let target = if selected && !disabled { 1.0 } else { 0.0 };
-        let row_group = (!selected && !disabled).then(|| element_group_name("list-row", &self.id));
 
         with_motion_value(
             self.id,
@@ -1222,106 +1233,107 @@ impl RenderOnce for ListRow {
             MotionTokens::DEFAULT.micro,
             move |root, t| {
                 let clamped = t.clamp(0.0, 1.0);
-                let bg = lerp_hsla(transparent_black(), theme.accent_subtle, clamped);
+                let base_bg = lerp_hsla(transparent_black(), theme.accent_subtle, clamped);
                 let title_fg = if disabled {
                     theme.disabled_text()
                 } else {
                     lerp_hsla(theme.text, theme.accent, clamped * 0.35)
                 };
-                let icon_fg = if disabled {
+                let base_icon_fg = if disabled {
                     theme.disabled_text()
                 } else {
                     lerp_hsla(theme.text_muted, theme.accent, clamped)
                 };
+                let hover_bg_target =
+                    lerp_hsla(theme.control_hover, theme.accent_subtle_hover(), clamped);
+                let hover_icon_target = lerp_hsla(theme.text, theme.accent, clamped);
+                let active_bg = if selected {
+                    theme.accent_subtle_pressed()
+                } else {
+                    theme.control_active
+                };
 
-                let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(1.5));
-                text_col = text_col.child(
-                    div()
-                        .text_size(px(if compact { 11.5 } else { 12.5 }))
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(title_fg)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(title),
-                );
-                if let Some(sub) = subtitle {
+                let row = with_hover_motion("list-row-hover", !disabled, &policy, move |hover_t| {
+                    let bg = lerp_hsla(base_bg, hover_bg_target, hover_t);
+                    let icon_fg = if disabled {
+                        base_icon_fg
+                    } else {
+                        lerp_hsla(base_icon_fg, hover_icon_target, hover_t)
+                    };
+
+                    let mut text_col = div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(1.5));
                     text_col = text_col.child(
                         div()
-                            .text_size(px(10.5))
-                            .text_color(if disabled {
-                                theme.disabled_text()
+                            .text_size(px(if compact { 11.5 } else { 12.5 }))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
                             } else {
-                                theme.text_muted
+                                FontWeight::MEDIUM
                             })
+                            .text_color(title_fg)
                             .whitespace_nowrap()
                             .truncate()
-                            .child(sub),
+                            .child(title),
                     );
-                }
-
-                let mut row = root
-                    .id("list-row-body")
-                    .when_some(row_group.clone(), InteractiveElement::group)
-                    .w_full()
-                    .min_w(px(0.0))
-                    .px(px(if compact { 7.0 } else { 9.0 }))
-                    .py(px(if compact { 5.0 } else { 7.0 }))
-                    .rounded(px(theme.radius_sm))
-                    .bg(bg)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .when_some(status_color, |d, color| {
-                        d.child(
+                    if let Some(sub) = subtitle {
+                        text_col = text_col.child(
                             div()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .bg(if disabled { color.alpha(0.45) } else { color }),
-                        )
-                    })
-                    .when_some(icon, |d, ic| {
-                        d.child(match row_group {
-                            Some(g) => render_svg_icon_hoverable(ic, 14.0, icon_fg, g, theme.text),
-                            None => render_svg_icon(ic, 14.0, icon_fg),
-                        })
-                    })
-                    .child(text_col)
-                    .when_some(trailing, |d, extra| {
-                        d.child(div().flex_shrink_0().child(extra))
-                    });
+                                .text_size(px(10.5))
+                                .text_color(if disabled {
+                                    theme.disabled_text()
+                                } else {
+                                    theme.text_muted
+                                })
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(sub),
+                        );
+                    }
 
-                if !disabled {
-                    let hover_bg = if selected {
-                        theme.accent_subtle_hover()
-                    } else {
-                        theme.control_hover
-                    };
-                    let active_bg = if selected {
-                        theme.accent_subtle_pressed()
-                    } else {
-                        theme.control_active
-                    };
-                    row = row
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| {
-                            let styled = s.bg(active_bg);
-                            if allow_detent {
-                                styled.relative().top(px(0.5))
-                            } else {
-                                styled
-                            }
+                    let mut row = root
+                        .id("list-row-body")
+                        .w_full()
+                        .min_w(px(0.0))
+                        .px(px(if compact { 7.0 } else { 9.0 }))
+                        .py(px(if compact { 5.0 } else { 7.0 }))
+                        .rounded(px(theme.radius_sm))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when_some(status_color, |d, color| {
+                            d.child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(if disabled { color.alpha(0.45) } else { color }),
+                            )
                         })
-                        .when_some(on_click, |d, handler| {
-                            d.on_click(move |_, window, cx| handler(window, cx))
+                        .when_some(icon, |d, ic| d.child(render_svg_icon(ic, 14.0, icon_fg)))
+                        .child(text_col)
+                        .when_some(trailing, |d, extra| {
+                            d.child(div().flex_shrink_0().child(extra))
                         });
-                }
+
+                    if !disabled {
+                        row = row
+                            .cursor_pointer()
+                            .active(move |s| {
+                                let styled = s.bg(active_bg);
+                                if allow_detent {
+                                    styled.relative().top(px(0.5))
+                                } else {
+                                    styled
+                                }
+                            })
+                            .when_some(on_click, |d, handler| {
+                                d.on_click(move |_, window, cx| handler(window, cx))
+                            });
+                    }
+                    row
+                });
 
                 div().w_full().min_w(px(0.0)).child(row)
             },

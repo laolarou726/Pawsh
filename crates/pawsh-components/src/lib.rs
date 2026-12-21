@@ -21,6 +21,7 @@ pub mod tokens;
 pub use acrylic::{
     AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, WindowBackdropBlurMap,
     acrylic_noise_image, build_blurred_backdrop_image, build_blurred_backdrop_image_padded,
+    build_vibrant_backdrop_image_padded,
 };
 pub use button::{Button, ButtonVariant, Chip, IconButton, SplitButton};
 pub use icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
@@ -74,8 +75,10 @@ mod tests {
         let low_end = MotionPolicy::low_end();
         let off = MotionPolicy::instant();
 
-        assert_eq!(dark.popover_shadow(&ultra).len(), 2);
-        assert_eq!(dark.modal_shadow(&ultra).len(), 2);
+        assert_eq!(dark.popover_shadow(&ultra).len(), 3);
+        assert_eq!(dark.modal_shadow(&ultra).len(), 3);
+        assert_eq!(light.popover_shadow(&ultra).len(), 2);
+        assert_eq!(light.modal_shadow(&ultra).len(), 2);
         assert_eq!(dark.popover_shadow(&low_end).len(), 1);
         assert_eq!(dark.modal_shadow(&low_end).len(), 1);
         assert_eq!(dark.popover_shadow(&off).len(), 1);
@@ -999,6 +1002,82 @@ mod tests {
                 (f32::from(rb.size.height) - 22.0).abs() < 0.5 && f32::from(rb.size.width) > 200.0,
                 "Slider inside flex_row must stay 22px tall and fill remaining width, got {:?}",
                 rb.size
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn buttons_animate_hover_on_ultra_and_snap_with_zero_frames_on_low_end_and_off(
+        cx: &mut TestAppContext,
+    ) {
+        struct HoverButtonsView {
+            policy: MotionPolicy,
+        }
+
+        impl Render for HoverButtonsView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                div()
+                    .size_full()
+                    .relative()
+                    .child(
+                        div().absolute().left(px(20.0)).top(px(20.0)).child(
+                            Button::new("hover-btn", "Save", &theme)
+                                .variant(ButtonVariant::Secondary)
+                                .motion(self.policy),
+                        ),
+                    )
+                    .child(
+                        div().absolute().left(px(140.0)).top(px(20.0)).child(
+                            IconButton::new("hover-ibtn", "icons/settings.svg", &theme)
+                                .motion(self.policy),
+                        ),
+                    )
+            }
+        }
+
+        // Ultra: hovering Button triggers hover transition frames.
+        let ultra_win = cx.open_window(size(px(300.0), px(120.0)), |_, _| HoverButtonsView {
+            policy: MotionPolicy::ultra(),
+        });
+        cx.run_until_parked();
+        ultra_win
+            .update(cx, |_, window, cx| {
+                window.simulate_mouse_move(gpui::point(px(35.0), px(35.0)), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(32));
+        let ultra_frames = ultra_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert!(
+            ultra_frames > 0,
+            "expected hover animation frames on Button under Ultra"
+        );
+
+        // LowEnd and Off: hovering schedules zero animation frames.
+        for policy in [MotionPolicy::low_end(), MotionPolicy::instant()] {
+            let win = cx.open_window(size(px(300.0), px(120.0)), move |_, _| HoverButtonsView {
+                policy,
+            });
+            cx.run_until_parked();
+            win.update(cx, |_, window, cx| {
+                window.simulate_mouse_move(gpui::point(px(35.0), px(35.0)), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let raf = win
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            assert_eq!(
+                raf, 0,
+                "expected zero hover frames under {:?} policy",
+                policy.preset
             );
         }
     }

@@ -34,8 +34,8 @@ pub use easing::{
     ease_out_quint, lerp_f32, lerp_f32_clamped, lerp_hsla, lerp_px, linear,
 };
 pub use elements::{
-    MotionChannel, MotionValueElement, PrepaintMotionElement, schedule_frame_wake,
-    with_motion_value,
+    HoverMotionElement, MotionChannel, MotionValueElement, PrepaintMotionElement,
+    schedule_frame_wake, with_hover_motion, with_hover_motion_cx, with_motion_value,
 };
 pub use policy::{
     CURSOR_BINARY_TICK, CURSOR_BREATHING_TICK, MotionPolicy, binary_cursor_blink,
@@ -63,8 +63,8 @@ pub use tokens::MotionTokens;
 mod gpui_tests {
     use super::*;
     use gpui::{
-        Bounds, Context, Pixels, Render, TestAppContext, Window, canvas, div, point, prelude::*,
-        px, size,
+        Bounds, Context, InputEvent, Pixels, Render, TestAppContext, Window, canvas, div, point,
+        prelude::*, px, size,
     };
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -435,5 +435,250 @@ mod gpui_tests {
             fresh_frames, 0,
             "fresh reduced-motion window should schedule 0 frames"
         );
+    }
+
+    struct HoverMotionTestView {
+        enabled: bool,
+        policy: MotionPolicy,
+        recorded: Rc<RefCell<Vec<f32>>>,
+    }
+
+    impl Render for HoverMotionTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let recorded = Rc::clone(&self.recorded);
+            div()
+                .size_full()
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(20.0))
+                        .top(px(20.0))
+                        .child(with_hover_motion(
+                            "test-hover-scalar",
+                            self.enabled,
+                            &self.policy,
+                            move |t| {
+                                recorded.borrow_mut().push(t);
+                                div().w(px(60.0)).h(px(30.0)).opacity(t.clamp(0.0, 1.0))
+                            },
+                        )),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn hover_motion_animates_enter_exit_retarget_and_mouse_exit(cx: &mut TestAppContext) {
+        use gpui::MouseExitEvent;
+
+        let recorded = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.open_window(size(px(200.0), px(120.0)), {
+            let recorded = Rc::clone(&recorded);
+            move |_, _| HoverMotionTestView {
+                enabled: true,
+                policy: MotionPolicy::ultra(),
+                recorded,
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(*recorded.borrow().last().unwrap(), 0.0);
+
+        // Move pointer into element bounds (20..80, 20..50).
+        window
+            .update(cx, |_, window, cx| {
+                window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.executor().advance_clock(Duration::from_millis(40));
+        let ran = window
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert!(ran > 0, "expected hover-in transition frame");
+        cx.run_until_parked();
+        let mid_in = *recorded.borrow().last().unwrap();
+        assert!(
+            mid_in > 0.05 && mid_in < 0.99,
+            "expected mid-flight hover-in {mid_in}"
+        );
+
+        // Reverse mid-flight by leaving bounds -> smoothly returns to 0.0.
+        window
+            .update(cx, |_, window, cx| {
+                window.simulate_mouse_move(point(px(150.0), px(90.0)), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(250));
+        for _ in 0..8 {
+            let r = window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            if r == 0 {
+                break;
+            }
+        }
+        assert!(
+            *recorded.borrow().last().unwrap() <= 0.005,
+            "expected hover to settle back to 0.0, got {}",
+            recorded.borrow().last().unwrap()
+        );
+
+        // Hover again and settle to 1.0, then dispatch MouseExitEvent -> smoothly returns to 0.0.
+        window
+            .update(cx, |_, window, cx| {
+                window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(250));
+        for _ in 0..8 {
+            let r = window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            if r == 0 {
+                break;
+            }
+        }
+        assert!(
+            *recorded.borrow().last().unwrap() >= 0.995,
+            "expected hover to settle at 1.0, got {}",
+            recorded.borrow().last().unwrap()
+        );
+
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseExitEvent {
+                        position: point(px(40.0), px(30.0)),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(40));
+        let exit_ran = window
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert!(exit_ran > 0, "expected MouseExitEvent to animate hover out");
+        cx.run_until_parked();
+        let mid_out = *recorded.borrow().last().unwrap();
+        assert!(
+            mid_out > 0.0 && mid_out < 0.99,
+            "expected mid-flight hover-out {mid_out}"
+        );
+    }
+
+    #[gpui::test]
+    fn hover_motion_snaps_with_zero_frames_on_low_end_off_and_reduce_motion_and_throttles_max_fps(
+        cx: &mut TestAppContext,
+    ) {
+        // LowEnd disables control_transitions -> snaps to 1.0 immediately with 0 RAFs.
+        for policy in [MotionPolicy::low_end(), MotionPolicy::instant()] {
+            let recorded = Rc::new(RefCell::new(Vec::new()));
+            let window = cx.open_window(size(px(200.0), px(120.0)), {
+                let recorded = Rc::clone(&recorded);
+                move |_, _| HoverMotionTestView {
+                    enabled: true,
+                    policy,
+                    recorded,
+                }
+            });
+            cx.run_until_parked();
+            window
+                .update(cx, |_, window, cx| {
+                    window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(*recorded.borrow().last().unwrap(), 1.0);
+            let raf = window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            assert_eq!(raf, 0);
+        }
+
+        // Disabled hover stays at 0.0 even when pointer is inside bounds.
+        let disabled_rec = Rc::new(RefCell::new(Vec::new()));
+        let disabled_win = cx.open_window(size(px(200.0), px(120.0)), {
+            let disabled_rec = Rc::clone(&disabled_rec);
+            move |_, _| HoverMotionTestView {
+                enabled: false,
+                policy: MotionPolicy::ultra(),
+                recorded: disabled_rec,
+            }
+        });
+        cx.run_until_parked();
+        disabled_win
+            .update(cx, |_, window, cx| {
+                window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(*disabled_rec.borrow().last().unwrap(), 0.0);
+
+        // Custom capped policy: control_transitions=true, max_fps=30 -> timer wakeup, not vsync RAF.
+        let mut capped = MotionPolicy::ultra();
+        capped.max_fps = Some(30.0);
+        let capped_rec = Rc::new(RefCell::new(Vec::new()));
+        let capped_win = cx.open_window(size(px(200.0), px(120.0)), {
+            let capped_rec = Rc::clone(&capped_rec);
+            move |_, _| HoverMotionTestView {
+                enabled: true,
+                policy: capped,
+                recorded: capped_rec,
+            }
+        });
+        cx.run_until_parked();
+        capped_win
+            .update(cx, |_, window, cx| {
+                window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let vsync_raf = capped_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert_eq!(
+            vsync_raf, 0,
+            "max_fps cap should schedule timer, not vsync RAF"
+        );
+        cx.executor().advance_clock(Duration::from_millis(45));
+        cx.run_until_parked();
+        let capped_mid = *capped_rec.borrow().last().unwrap();
+        assert!(
+            capped_mid > 0.05 && capped_mid < 1.0,
+            "expected timer-driven hover mid value {capped_mid}"
+        );
+
+        // Global reduce_motion forces instant snap with 0 frames.
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let rm_rec = Rc::new(RefCell::new(Vec::new()));
+        let rm_win = cx.open_window(size(px(200.0), px(120.0)), {
+            let rm_rec = Rc::clone(&rm_rec);
+            move |_, _| HoverMotionTestView {
+                enabled: true,
+                policy: MotionPolicy::ultra(),
+                recorded: rm_rec,
+            }
+        });
+        cx.run_until_parked();
+        rm_win
+            .update(cx, |_, window, cx| {
+                window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(*rm_rec.borrow().last().unwrap(), 1.0);
+        let rm_raf = rm_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert_eq!(rm_raf, 0);
     }
 }
