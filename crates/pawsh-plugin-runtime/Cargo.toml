@@ -1,0 +1,24 @@
+[package]
+name = "pawsh-plugin-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Layer 2 pure-Rust sandboxed external plugin runtime (WASM + Lua VMs, capability enforcement, fault isolation, and live hot-reload) for Pawsh"
+
+[dependencies]
+aho-corasick.workspace = true
+arc-swap.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
