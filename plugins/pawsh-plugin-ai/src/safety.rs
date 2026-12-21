@@ -1,0 +1,441 @@
+//! Strict never-auto-execute safety contract and elevated environment (`PROD`/`STAGING`)
+//! confirmation enforcement for `pawsh.ai`.
+//!
+//! Guarantees:
+//! 1. **Zero auto-execution**: Every AI-generated or fix command produces a preview-only
+//!    [`AiCommandProposal`] (`auto_execute` is permanently `false`!).
+//! 2. **Safe prompt insertion**: `InsertIntoPrompt` ALWAYS strips trailing CR/LF and flattens or
+//!    rejects embedded newlines so pasting into a terminal prompt can NEVER press Enter!
+//! 3. **Explicit Run confirmation**: `RunWithExplicitConfirmation` refuses unless `confirmed == true`.
+//! 4. **Elevated PROD/STAGING guard**: When `env_tier` is `Prod` (Red) or `Staging` (Amber),
+//!    BOTH inserting AND running require `elevated_confirmed == true`.
+
+use crate::config::EnvironmentTier;
+use pawsh_core::SessionId;
+use pawsh_plugin_api::HostAction;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+use thiserror::Error;
+
+/// Severity level of the elevated environment banner shown on AI command preview cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ElevatedWarningBanner {
+    None,
+    /// Amber warning banner for `STAGING` sessions.
+    StagingAmber,
+    /// Prominent red warning banner for `PROD` sessions.
+    ProductionRed,
+}
+
+impl ElevatedWarningBanner {
+    #[inline]
+    pub const fn for_tier(tier: EnvironmentTier) -> Self {
+        match tier {
+            EnvironmentTier::Prod => Self::ProductionRed,
+            EnvironmentTier::Staging => Self::StagingAmber,
+            _ => Self::None,
+        }
+    }
+
+    #[inline]
+    pub const fn requires_elevated_confirmation(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+/// Preview-only AI command proposal.
+///
+/// Structurally enforces the **never-auto-execute** contract: there is no mechanism to run
+/// a proposal without passing through [`evaluate_command_action`] with explicit user intent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiCommandProposal {
+    pub command: String,
+    pub explanation: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub env_tier: EnvironmentTier,
+    /// Always `false` — exposed as a read-only invariant check for tests and callers.
+    #[serde(default)]
+    auto_execute: bool,
+}
+
+impl AiCommandProposal {
+    /// Creates a preview-only proposal, automatically scanning for hazardous shell patterns
+    /// and guaranteeing `auto_execute == false`.
+    pub fn new(
+        command: impl Into<String>,
+        explanation: impl Into<String>,
+        mut warnings: Vec<String>,
+        env_tier: EnvironmentTier,
+    ) -> Self {
+        let cmd = sanitize_proposed_command(&command.into());
+        for detected in detect_command_risk_warnings(&cmd) {
+            if !warnings.iter().any(|w| w == &detected) {
+                warnings.push(detected);
+            }
+        }
+        Self {
+            command: cmd,
+            explanation: explanation.into().trim().to_string(),
+            warnings,
+            env_tier,
+            auto_execute: false,
+        }
+    }
+
+    /// Always returns `false`: `pawsh.ai` NEVER auto-executes generated commands.
+    #[inline]
+    pub const fn auto_execute(&self) -> bool {
+        let _ = self.auto_execute;
+        false
+    }
+
+    #[inline]
+    pub const fn warning_banner(&self) -> ElevatedWarningBanner {
+        ElevatedWarningBanner::for_tier(self.env_tier)
+    }
+
+    #[inline]
+    pub const fn requires_elevated_confirmation(&self) -> bool {
+        self.env_tier.is_elevated()
+    }
+}
+
+/// Explicit user action taken on an [`AiCommandProposal`] preview card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserCommandIntent {
+    /// Insert the command text into the focused terminal prompt WITHOUT pressing Enter.
+    InsertIntoPrompt { elevated_confirmed: bool },
+    /// Copy the command text into the OS clipboard.
+    CopyToClipboard,
+    /// Send the command with Enter ONLY after explicit confirmation (plus elevated confirmation on PROD/STAGING).
+    RunWithExplicitConfirmation {
+        confirmed: bool,
+        elevated_confirmed: bool,
+    },
+}
+
+/// Violations rejected by [`evaluate_command_action`].
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum SafetyViolation {
+    #[error("proposed command is empty")]
+    EmptyCommand,
+    #[error("explicit user confirmation is required before running an AI-generated command")]
+    RunConfirmationRequired,
+    #[error(
+        "elevated {tier} environment requires explicit confirmation before inserting or running"
+    )]
+    ElevatedConfirmationRequired { tier: &'static str },
+    #[error("refusing to insert multi-line command with raw line breaks without flattening")]
+    ContainsRawNewline,
+}
+
+/// Concrete validated output ready to dispatch to the Pawsh workbench.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreparedCommandAction {
+    /// Bytes written to the terminal WITHOUT trailing CR/LF (does NOT press Enter).
+    InsertBytes(Vec<u8>),
+    /// Plain text copied to clipboard.
+    CopyText(String),
+    /// Confirmed bytes written to the terminal WITH trailing `\r` to execute.
+    ExecuteBytes(Vec<u8>),
+}
+
+impl PreparedCommandAction {
+    pub fn into_host_action(self, session_id: Option<SessionId>) -> Option<HostAction> {
+        match self {
+            Self::InsertBytes(bytes) | Self::ExecuteBytes(bytes) => {
+                session_id.map(|sid| HostAction::SendSessionInput {
+                    session_id: sid,
+                    bytes,
+                })
+            }
+            Self::CopyText(text) => Some(HostAction::WriteClipboard(text)),
+        }
+    }
+}
+
+/// Evaluates `intent` against `proposal`, strictly enforcing never-auto-execute, no-Enter prompt
+/// insertion, explicit Run confirmation, and PROD/STAGING elevated confirmation gates.
+pub fn evaluate_command_action(
+    proposal: &AiCommandProposal,
+    intent: UserCommandIntent,
+) -> Result<PreparedCommandAction, SafetyViolation> {
+    let trimmed = proposal.command.trim();
+    if trimmed.is_empty() {
+        return Err(SafetyViolation::EmptyCommand);
+    }
+
+    match intent {
+        UserCommandIntent::CopyToClipboard => {
+            Ok(PreparedCommandAction::CopyText(trimmed.to_string()))
+        }
+        UserCommandIntent::InsertIntoPrompt { elevated_confirmed } => {
+            if proposal.requires_elevated_confirmation() && !elevated_confirmed {
+                return Err(SafetyViolation::ElevatedConfirmationRequired {
+                    tier: proposal.env_tier.label(),
+                });
+            }
+            let safe_single_line = strip_all_line_breaks(trimmed);
+            if safe_single_line.contains('\r') || safe_single_line.contains('\n') {
+                return Err(SafetyViolation::ContainsRawNewline);
+            }
+            Ok(PreparedCommandAction::InsertBytes(
+                safe_single_line.into_bytes(),
+            ))
+        }
+        UserCommandIntent::RunWithExplicitConfirmation {
+            confirmed,
+            elevated_confirmed,
+        } => {
+            if !confirmed {
+                return Err(SafetyViolation::RunConfirmationRequired);
+            }
+            if proposal.requires_elevated_confirmation() && !elevated_confirmed {
+                return Err(SafetyViolation::ElevatedConfirmationRequired {
+                    tier: proposal.env_tier.label(),
+                });
+            }
+            let mut bytes = strip_all_line_breaks(trimmed).into_bytes();
+            bytes.push(b'\r');
+            Ok(PreparedCommandAction::ExecuteBytes(bytes))
+        }
+    }
+}
+
+/// Strips markdown backticks / trailing CR/LF from model-proposed commands.
+pub fn sanitize_proposed_command(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("```") {
+        // Drop optional language fence (`bash`, `sh`, `powershell`, `pwsh`, etc.)
+        if let Some(idx) = rest.find('\n') {
+            s = &rest[idx + 1..];
+        } else {
+            s = rest;
+        }
+        if let Some(end) = s.rfind("```") {
+            s = &s[..end];
+        }
+    }
+    let s = s.trim().trim_matches('`').trim();
+    s.trim_end_matches(['\r', '\n']).to_string()
+}
+
+/// Replaces embedded CR/LF with spaces so inserting into a prompt NEVER submits Enter.
+fn strip_all_line_breaks(cmd: &str) -> String {
+    cmd.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" && ")
+        .replace(['\r', '\n'], " ")
+}
+
+struct HazardRule {
+    regex: Regex,
+    message: &'static str,
+}
+
+static HAZARD_RULES: OnceLock<Vec<HazardRule>> = OnceLock::new();
+
+fn hazard_rules() -> &'static [HazardRule] {
+    HAZARD_RULES.get_or_init(|| {
+        let specs: &[(&str, &str)] = &[
+            (
+                r"(?i)\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\bRemove-Item\b.*-Recurse.*-Force",
+                "Recursive forced file deletion detected",
+            ),
+            (
+                r"(?i)\b(drop\s+table|drop\s+database|truncate\s+table)\b",
+                "Destructive SQL schema/data mutation detected",
+            ),
+            (
+                r"(?i)\b(mkfs|fdisk|parted|dd\s+if=)\b",
+                "Low-level disk/filesystem overwrite detected",
+            ),
+            (
+                r"(?i)\b(shutdown|reboot|poweroff|halt|Stop-Computer|Restart-Computer)\b",
+                "Host power or reboot command detected",
+            ),
+            (
+                r"(?i)\bkubectl\s+delete\b",
+                "Kubernetes resource deletion detected",
+            ),
+            (
+                r"(?i)\bgit\s+push\b.*(--force|-f\b)|\bgit\s+reset\s+--hard\b",
+                "Destructive Git history overwrite detected",
+            ),
+            (
+                r"(?i)\bchmod\s+-R\s+777\b",
+                "Overly permissive recursive chmod 777 detected",
+            ),
+            (
+                r"(?i)(curl|wget)[^\r\n|]+\|\s*(sudo\s+)?(sh|bash|zsh|pwsh|iex)\b",
+                "Piping remote script directly into shell detected",
+            ),
+        ];
+        specs
+            .iter()
+            .map(|(pat, message)| HazardRule {
+                regex: Regex::new(pat).expect("hazard regex compiles"),
+                message,
+            })
+            .collect()
+    })
+}
+
+/// Scans a proposed shell command for destructive or high-risk patterns to surface on the preview card.
+pub fn detect_command_risk_warnings(command: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for rule in hazard_rules() {
+        if rule.regex.is_match(command) {
+            out.push(rule.message.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_auto_executes_and_insert_never_emits_newline_or_carriage_return() {
+        let proposal = AiCommandProposal::new(
+            "ls -la /var/log\r\n",
+            "List log files",
+            Vec::new(),
+            EnvironmentTier::Local,
+        );
+        assert!(!proposal.auto_execute());
+        assert_eq!(proposal.warning_banner(), ElevatedWarningBanner::None);
+
+        // Insert into prompt MUST NOT include \r or \n
+        let inserted = evaluate_command_action(
+            &proposal,
+            UserCommandIntent::InsertIntoPrompt {
+                elevated_confirmed: false,
+            },
+        )
+        .expect("insert allowed on local");
+        match inserted {
+            PreparedCommandAction::InsertBytes(bytes) => {
+                assert_eq!(bytes, b"ls -la /var/log");
+                assert!(!bytes.contains(&b'\r'));
+                assert!(!bytes.contains(&b'\n'));
+            }
+            other => panic!("expected InsertBytes, got {other:?}"),
+        }
+
+        // Run WITHOUT explicit confirmation MUST FAIL
+        let unconfirmed = evaluate_command_action(
+            &proposal,
+            UserCommandIntent::RunWithExplicitConfirmation {
+                confirmed: false,
+                elevated_confirmed: false,
+            },
+        );
+        assert_eq!(unconfirmed, Err(SafetyViolation::RunConfirmationRequired));
+
+        // Run WITH explicit confirmation succeeds and appends \r
+        let confirmed = evaluate_command_action(
+            &proposal,
+            UserCommandIntent::RunWithExplicitConfirmation {
+                confirmed: true,
+                elevated_confirmed: false,
+            },
+        )
+        .expect("confirmed run allowed on local");
+        assert_eq!(
+            confirmed,
+            PreparedCommandAction::ExecuteBytes(b"ls -la /var/log\r".to_vec())
+        );
+    }
+
+    #[test]
+    fn prod_and_staging_environments_enforce_elevated_warning_and_confirmation_before_insert_or_run()
+     {
+        let prod = AiCommandProposal::new(
+            "rm -rf /tmp/cache",
+            "Clean cache directory",
+            Vec::new(),
+            EnvironmentTier::Prod,
+        );
+        assert!(!prod.auto_execute());
+        assert_eq!(prod.warning_banner(), ElevatedWarningBanner::ProductionRed);
+        assert_eq!(prod.warnings.len(), 1);
+
+        // Inserting into PROD without elevated_confirmed MUST FAIL
+        assert_eq!(
+            evaluate_command_action(
+                &prod,
+                UserCommandIntent::InsertIntoPrompt {
+                    elevated_confirmed: false
+                }
+            ),
+            Err(SafetyViolation::ElevatedConfirmationRequired { tier: "PROD" })
+        );
+
+        // Running on PROD even with confirmed=true but elevated_confirmed=false MUST FAIL
+        assert_eq!(
+            evaluate_command_action(
+                &prod,
+                UserCommandIntent::RunWithExplicitConfirmation {
+                    confirmed: true,
+                    elevated_confirmed: false,
+                }
+            ),
+            Err(SafetyViolation::ElevatedConfirmationRequired { tier: "PROD" })
+        );
+
+        // Copy to clipboard remains safe without elevated confirmation
+        assert!(matches!(
+            evaluate_command_action(&prod, UserCommandIntent::CopyToClipboard),
+            Ok(PreparedCommandAction::CopyText(_))
+        ));
+
+        // Inserting and running succeed ONLY after elevated_confirmed = true
+        assert!(
+            evaluate_command_action(
+                &prod,
+                UserCommandIntent::InsertIntoPrompt {
+                    elevated_confirmed: true
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            evaluate_command_action(
+                &prod,
+                UserCommandIntent::RunWithExplicitConfirmation {
+                    confirmed: true,
+                    elevated_confirmed: true,
+                }
+            )
+            .is_ok()
+        );
+
+        // Staging shows Amber warning and enforces elevated confirmation too
+        let staging = AiCommandProposal::new(
+            "kubectl rollout restart deploy/api",
+            "Restart deployment",
+            Vec::new(),
+            EnvironmentTier::Staging,
+        );
+        assert_eq!(
+            staging.warning_banner(),
+            ElevatedWarningBanner::StagingAmber
+        );
+        assert_eq!(
+            evaluate_command_action(
+                &staging,
+                UserCommandIntent::InsertIntoPrompt {
+                    elevated_confirmed: false
+                }
+            ),
+            Err(SafetyViolation::ElevatedConfirmationRequired { tier: "STAGING" })
+        );
+    }
+}

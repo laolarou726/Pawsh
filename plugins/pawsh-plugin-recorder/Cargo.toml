@@ -1,0 +1,27 @@
+[package]
+name = "pawsh-plugin-recorder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Session logging, secret redaction, one-click transcript export, and asciinema v2 (.cast) recording & replay viewer plugin for Pawsh"
+
+[dependencies]
+dirs.workspace = true
+gpui.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-term.workspace = true
+pawsh-ui.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

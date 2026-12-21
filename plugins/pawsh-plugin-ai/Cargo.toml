@@ -1,0 +1,30 @@
+[package]
+name = "pawsh-plugin-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Optional zero-overhead BYOK AI Assistant plugin (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama) with OS keychain credentials and strict never-auto-execute safety contract for Pawsh"
+
+[dependencies]
+async-trait.workspace = true
+gpui.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ssh.workspace = true
+pawsh-ui.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
