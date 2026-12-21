@@ -48,7 +48,7 @@ pub fn render_acrylic_popover(
                 .on_select(make_mode(BackdropMode::Acrylic)),
             SegmentedItem::new(i18n.t("window_effects.mode.glass").into_owned())
                 .on_select(make_mode(BackdropMode::Transparent)),
-            SegmentedItem::new(i18n.t("window_effects.mode.opaque").into_owned())
+            SegmentedItem::new(i18n.t("window_effects.badge.opaque").into_owned())
                 .on_select(make_mode(BackdropMode::Opaque)),
         ],
         backdrop_mode_index(config.backdrop_mode),
@@ -64,8 +64,10 @@ pub fn render_acrylic_popover(
         SurfaceStyle::MIN_WINDOW_OPACITY,
         SurfaceStyle::MAX_OPACITY,
         &[0.60, 0.75, 0.85, 1.00],
-        None,
+        Some(theme.palette.default_window_opacity),
         is_opaque,
+        true,
+        i18n,
         theme,
         motion,
         WindowEffectsMessage::SetWindowOpacity,
@@ -82,19 +84,9 @@ pub fn render_acrylic_popover(
         272.0
     };
 
-    let header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .child(
-            div().flex_1().min_w(px(0.0)).child(
-                SectionHeader::new(i18n.t("window_effects.popover.title").into_owned(), ct)
-                    .icon(IconName::Layers),
-            ),
-        )
-        .child(
+    let header = SectionHeader::new(i18n.t("window_effects.popover.title").into_owned(), ct)
+        .icon(IconName::Layers)
+        .trailing_element(
             IconButton::new("acrylic-popover-close", IconName::Close, ct)
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
@@ -124,13 +116,24 @@ pub fn render_acrylic_popover(
         );
     });
 
-    let popover = Popover::new("acrylic-popover-card", ct)
+    let mut popover = Popover::new("acrylic-popover-card", ct)
         .edge(PopoverEdge::Bottom)
         .width(card_w)
         .padding(10.0)
         .motion(motion)
         .child(header)
-        .child(mode_row)
+        .child(mode_row);
+
+    if is_opaque {
+        popover = popover.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(ct.text_muted)
+                .child(i18n.t("window_effects.hint.opaque_disabled").into_owned()),
+        );
+    }
+
+    let popover = popover
         .child(opacity_bar)
         .child(Divider::horizontal(ct))
         .child(settings_btn);

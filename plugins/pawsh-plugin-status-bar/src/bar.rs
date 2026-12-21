@@ -7,20 +7,11 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, ButtonVariant, Chip, ControlSize, Divider, Icon, IconButton, IconSource, StatusDot, Tone,
 };
-use pawsh_ui::motion::{MotionExt, MotionPolicy, TransitionPreset};
+use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_SM, IconName,
     STATUSBAR_HEIGHT, WorkspaceRenderView, status_dot_color, status_label_i18n,
 };
-
-#[inline]
-fn active_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
-}
 
 /// Formats the compact terminal dimensions segment (`·  149×38`).
 #[inline]
@@ -39,7 +30,7 @@ pub fn render_status_bar(
 ) -> AnyElement {
     let theme = view.theme;
     let components = &theme.components;
-    let policy = active_motion(view);
+    let policy = view.effective_motion();
     let glass = GlassTokens::from_theme(theme);
 
     let (is_remote, icon_path, session_label, detail_text, connection_state, dimensions) =
@@ -105,6 +96,7 @@ pub fn render_status_bar(
 
     // Left cluster: quiet dot + 14px SVG icon + concise label + cols×rows + status/detail + plugin segments
     let mut left = div()
+        .h_full()
         .flex_1()
         .min_w(px(0.0))
         .overflow_hidden()
@@ -143,20 +135,22 @@ pub fn render_status_bar(
         left = left.child(
             div()
                 .min_w(px(0.0))
-                .overflow_hidden()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .child(
                     Badge::new(status_label_i18n(&connection_state, view.i18n), components)
                         .tone(status_tone)
-                        .size(ControlSize::Xs),
+                        .size(ControlSize::Xs)
+                        .max_width(140.0),
                 ),
         );
     } else if let Some(detail) = detail_text {
         left = left.child(
             div()
-                .flex_1()
+                .flex_shrink(1.0)
                 .min_w(px(0.0))
+                .max_w(px(320.0))
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
                 .whitespace_nowrap()
@@ -177,46 +171,56 @@ pub fn render_status_bar(
         }
     }
 
-    // Right cluster: optional font zoom chip + plugin segments + Settings quick icon
+    // Right cluster: clipped optional font zoom chip + plugin segments, followed by pinned
+    // divider + Settings quick icon so Settings never clips off on narrow viewports.
     let vw = f32::from(view.viewport_size.width);
+    let has_leading_right = view.font_zoom_percent.is_some() || !right_segments.is_empty();
+
     let mut right = div()
+        .h_full()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(4.0))
-        .flex_shrink_0()
-        .overflow_hidden();
-    if vw > 1.0 {
-        right = right.max_w(px((vw - 120.0).max(160.0)));
-    }
-
-    let has_leading_right = view.font_zoom_percent.is_some() || !right_segments.is_empty();
-
-    if let Some(zoom_pct) = view.font_zoom_percent {
-        let zoom_sink = sink.clone();
-        right = right.child(
-            div()
-                .flex_shrink_0()
-                .child(
-                    Chip::new("statusbar-font-zoom", format!("{zoom_pct}%"), components)
-                        .active(true)
-                        .tone(Tone::Accent)
-                        .size(ControlSize::Xs)
-                        .motion(policy)
-                        .on_click(move |window, cx| {
-                            zoom_sink(HostAction::ResetFontZoom, window, cx);
-                        }),
-                )
-                .motion_enter("statusbar-font-zoom-enter", &policy, TransitionPreset::Fade),
-        );
-    }
-
-    for seg in right_segments {
-        right = right.child(seg);
-    }
+        .flex_shrink_0();
 
     if has_leading_right {
-        right = right.child(
+        let mut right_items = div()
+            .h_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .overflow_hidden();
+        if vw > 1.0 {
+            right_items = right_items.max_w(px((vw - 156.0).max(120.0)));
+        }
+
+        if let Some(zoom_pct) = view.font_zoom_percent {
+            let zoom_sink = sink.clone();
+            right_items = right_items.child(
+                div()
+                    .flex_shrink_0()
+                    .child(
+                        Chip::new("statusbar-font-zoom", format!("{zoom_pct}%"), components)
+                            .active(true)
+                            .tone(Tone::Accent)
+                            .size(ControlSize::Xs)
+                            .tooltip(view.t("status_bar.reset_zoom_tooltip").into_owned())
+                            .motion(policy)
+                            .on_click(move |window, cx| {
+                                zoom_sink(HostAction::ResetFontZoom, window, cx);
+                            }),
+                    )
+                    .motion_enter("statusbar-font-zoom-enter", &policy, TransitionPreset::Fade),
+            );
+        }
+
+        for seg in right_segments {
+            right_items = right_items.child(seg);
+        }
+
+        right = right.child(right_items).child(
             div()
                 .h(px(12.0))
                 .flex_shrink_0()

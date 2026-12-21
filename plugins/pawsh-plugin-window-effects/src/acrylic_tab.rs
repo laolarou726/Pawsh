@@ -5,11 +5,11 @@
 use crate::state::{WindowEffectsConfig, WindowEffectsMessage};
 use crate::{PLUGIN_ID, effective_motion};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
-use pawsh_core::{BackdropMode, SurfaceStyle};
+use pawsh_core::{BackdropMode, I18nSnapshot, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, ButtonVariant, Card, Chip, Divider, IconButton, NumericStepper, SectionHeader,
-    SegmentedControl, SegmentedItem, Slider, ToggleRow,
+    Badge, Banner, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
+    SegmentedItem, Slider, ToggleRow,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, MotionPolicy, ResolvedTheme, SliderPickHandler,
@@ -96,6 +96,8 @@ pub fn render_acrylic_tab(
         &[0.60, 0.75, 0.85, 0.95, 1.00],
         Some(theme.palette.default_window_opacity),
         is_opaque,
+        false,
+        i18n,
         theme,
         motion,
         WindowEffectsMessage::SetWindowOpacity,
@@ -112,6 +114,8 @@ pub fn render_acrylic_tab(
         &[0.60, 0.75, 0.85, 0.95, 1.00],
         Some(theme.palette.default_chrome_opacity),
         is_opaque,
+        false,
+        i18n,
         theme,
         motion,
         WindowEffectsMessage::SetChromeOpacity,
@@ -122,121 +126,63 @@ pub fn render_acrylic_tab(
     let blur_radius_section =
         render_blur_radius_control(config.blur_radius, !is_acrylic, i18n, theme, motion, sink);
 
-    // 4. Terminal inner padding (8 / 12 / 16 / 20 / 24 px + NumericStepper)
-    let padding_presets: [f32; 5] = [8.0, 12.0, 16.0, 20.0, 24.0];
-    let mut padding_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
-    for pad in padding_presets {
-        let is_active = (config.terminal_padding - pad).abs() < 0.5;
-        padding_chips = padding_chips.child(
-            Chip::new(
-                format!("term-pad-{}", pad as u32),
-                format!("{} px", pad as u32),
-                ct,
-            )
-            .active(is_active)
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_click(dispatch_msg(
-                sink,
-                WindowEffectsMessage::SetTerminalPadding(pad),
-            )),
-        );
-    }
+    // 4. Terminal inner padding (0..=32 px continuous slider + step buttons + 0/8/12/16/20/24 presets)
+    let padding_section =
+        render_terminal_padding_control(config.terminal_padding, i18n, theme, motion, sink);
 
-    let padding_stepper = NumericStepper::new(
-        "term-pad-stepper",
-        format!("{:.0} px", config.terminal_padding),
-        IconName::Minimize,
-        IconName::Plus,
-        ct,
-    )
-    .size(ControlSize::Xs)
-    .min_value_width(42.0)
-    .can_decrement(config.terminal_padding > SurfaceStyle::MIN_TERMINAL_PADDING)
-    .can_increment(config.terminal_padding < SurfaceStyle::MAX_TERMINAL_PADDING)
-    .tooltips(
-        i18n.t("window_effects.tooltip.decrease").into_owned(),
-        i18n.t("window_effects.tooltip.increase").into_owned(),
-    )
-    .motion(motion)
-    .on_decrement(dispatch_msg(
-        sink,
-        WindowEffectsMessage::SetTerminalPadding(
-            (config.terminal_padding - 2.0).max(SurfaceStyle::MIN_TERMINAL_PADDING),
-        ),
-    ))
-    .on_increment(dispatch_msg(
-        sink,
-        WindowEffectsMessage::SetTerminalPadding(
-            (config.terminal_padding + 2.0).min(SurfaceStyle::MAX_TERMINAL_PADDING),
-        ),
-    ));
-
-    let padding_section = div()
+    // 5. Surface effect toggles inside a clean Card with SectionHeader
+    let toggles = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(7.0))
+        .child(SectionHeader::new(
+            i18n.t("window_effects.section.pane_effects").into_owned(),
+            ct,
+        ))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
-                        i18n.t("window_effects.section.terminal_padding")
-                            .into_owned(),
-                        ct,
-                    )),
-                )
-                .child(padding_stepper),
-        )
-        .child(padding_chips);
-
-    // 5. Surface effect toggles inside a clean Card
-    let toggles = Card::new(ct).padding(6.0).motion(motion).child(
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                ToggleRow::new(
-                    "toggle-focus-glow",
-                    i18n.t("window_effects.toggle.focus_glow.title")
-                        .into_owned(),
-                    config.focus_glow,
-                    ct,
-                )
-                .subtitle(i18n.t("window_effects.toggle.focus_glow.desc").into_owned())
-                .motion(motion)
-                .on_toggle(dispatch_msg(
-                    sink,
-                    WindowEffectsMessage::SetFocusGlow(!config.focus_glow),
-                )),
-            )
-            .child(Divider::horizontal(ct).margin(1.0))
-            .child(
-                ToggleRow::new(
-                    "toggle-dim-unfocused",
-                    i18n.t("window_effects.toggle.dim_unfocused.title")
-                        .into_owned(),
-                    config.dim_unfocused_panes,
-                    ct,
-                )
-                .subtitle(
-                    i18n.t("window_effects.toggle.dim_unfocused.desc")
-                        .into_owned(),
-                )
-                .motion(motion)
-                .on_toggle(dispatch_msg(
-                    sink,
-                    WindowEffectsMessage::SetDimUnfocusedPanes(!config.dim_unfocused_panes),
-                )),
+            Card::new(ct).padding(6.0).motion(motion).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        ToggleRow::new(
+                            "toggle-focus-glow",
+                            i18n.t("window_effects.toggle.focus_glow.title")
+                                .into_owned(),
+                            config.focus_glow,
+                            ct,
+                        )
+                        .subtitle(i18n.t("window_effects.toggle.focus_glow.desc").into_owned())
+                        .motion(motion)
+                        .on_toggle(dispatch_msg(
+                            sink,
+                            WindowEffectsMessage::SetFocusGlow(!config.focus_glow),
+                        )),
+                    )
+                    .child(Divider::horizontal(ct).margin(1.0))
+                    .child(
+                        ToggleRow::new(
+                            "toggle-dim-unfocused",
+                            i18n.t("window_effects.toggle.dim_unfocused.title")
+                                .into_owned(),
+                            config.dim_unfocused_panes,
+                            ct,
+                        )
+                        .subtitle(
+                            i18n.t("window_effects.toggle.dim_unfocused.desc")
+                                .into_owned(),
+                        )
+                        .motion(motion)
+                        .on_toggle(dispatch_msg(
+                            sink,
+                            WindowEffectsMessage::SetDimUnfocusedPanes(!config.dim_unfocused_panes),
+                        )),
+                    ),
             ),
-    );
+        );
 
     let mut container = div().w_full().flex().flex_col().gap(px(14.0)).child(
         div()
@@ -292,11 +238,152 @@ pub fn render_acrylic_tab(
         .into_any_element()
 }
 
+/// Interactive terminal inner padding slider (`0..=32 px`, step `2 px`) + step buttons + preset chips.
+fn render_terminal_padding_control(
+    value: f32,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    const PRESETS: [f32; 6] = [0.0, 8.0, 12.0, 16.0, 20.0, 24.0];
+
+    let ct = &theme.components;
+    let min_pad = SurfaceStyle::MIN_TERMINAL_PADDING;
+    let max_pad = SurfaceStyle::MAX_TERMINAL_PADDING;
+    let default_pad = SurfaceStyle::acrylic_default().terminal_padding;
+    let clamped = value.clamp(min_pad, max_pad);
+    let rounded = (clamped / 2.0).round() * 2.0;
+    let normalized = ((clamped - min_pad) / (max_pad - min_pad)).clamp(0.0, 1.0);
+
+    let sink_slider = Rc::clone(sink);
+    let on_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
+        let raw = min_pad + t.clamp(0.0, 1.0) * (max_pad - min_pad);
+        let snapped = ((raw / 2.0).round() * 2.0).clamp(min_pad, max_pad);
+        sink_slider(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                WindowEffectsMessage::SetTerminalPadding(snapped),
+            ),
+            window,
+            cx,
+        );
+    });
+    let slider = Slider::new("term-pad-slider", normalized, ct, on_pick).motion(motion);
+
+    let mut header_right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
+    if (clamped - default_pad).abs() > 0.5 {
+        header_right = header_right.child(
+            IconButton::new("term-pad-reset-default", IconName::RotateCcw, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(i18n.t("window_effects.tooltip.reset_default").into_owned())
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    WindowEffectsMessage::SetTerminalPadding(default_pad),
+                )),
+        );
+    }
+    header_right = header_right.child(
+        div()
+            .min_w(px(46.0))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .child(
+                Badge::new(format!("{clamped:.0} px"), ct)
+                    .size(ControlSize::Sm)
+                    .monospace(true)
+                    .tone(Tone::Accent),
+            ),
+    );
+
+    let mut chip_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0));
+    for pad in PRESETS {
+        let active = (clamped - pad).abs() < 0.5;
+        chip_row = chip_row.child(
+            Chip::new(
+                format!("term-pad-{}", pad as u32),
+                format!("{} px", pad as u32),
+                ct,
+            )
+            .active(active)
+            .bordered(true)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                WindowEffectsMessage::SetTerminalPadding(pad),
+            )),
+        );
+    }
+
+    let dec_val = (rounded - 2.0).max(min_pad);
+    let inc_val = (rounded + 2.0).min(max_pad);
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            SectionHeader::new(
+                i18n.t("window_effects.section.terminal_padding")
+                    .into_owned(),
+                ct,
+            )
+            .trailing_element(header_right),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    IconButton::new("term-pad-dec", IconName::Minimize, ct)
+                        .variant(ButtonVariant::Secondary)
+                        .box_size(22.0)
+                        .icon_size(12.0)
+                        .disabled(clamped <= min_pad + 0.1)
+                        .tooltip(i18n.t("window_effects.tooltip.decrease").into_owned())
+                        .motion(motion)
+                        .on_click(dispatch_msg(
+                            sink,
+                            WindowEffectsMessage::SetTerminalPadding(dec_val),
+                        )),
+                )
+                .child(slider)
+                .child(
+                    IconButton::new("term-pad-inc", IconName::Plus, ct)
+                        .variant(ButtonVariant::Secondary)
+                        .box_size(22.0)
+                        .icon_size(12.0)
+                        .disabled(clamped >= max_pad - 0.1)
+                        .tooltip(i18n.t("window_effects.tooltip.increase").into_owned())
+                        .motion(motion)
+                        .on_click(dispatch_msg(
+                            sink,
+                            WindowEffectsMessage::SetTerminalPadding(inc_val),
+                        )),
+                ),
+        )
+        .child(chip_row)
+        .into_any_element()
+}
+
 /// Interactive in-app acrylic blur radius slider + step buttons + preset chips (`8..=48 px`).
 fn render_blur_radius_control(
     value: f32,
     disabled: bool,
-    i18n: &pawsh_core::I18nSnapshot,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -328,7 +415,7 @@ fn render_blur_radius_control(
         header_right = header_right.child(
             IconButton::new("blur-radius-reset-default", IconName::RotateCcw, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
+                .box_size(22.0)
                 .icon_size(ICON_SM)
                 .tooltip(i18n.t("window_effects.tooltip.reset_default").into_owned())
                 .motion(motion)
@@ -339,13 +426,21 @@ fn render_blur_radius_control(
         );
     }
     header_right = header_right.child(
-        Badge::new(format!("{rounded:.0} px"), ct)
-            .size(ControlSize::Sm)
-            .tone(if disabled {
-                Tone::Neutral
-            } else {
-                Tone::Accent
-            }),
+        div()
+            .min_w(px(46.0))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .child(
+                Badge::new(format!("{rounded:.0} px"), ct)
+                    .size(ControlSize::Sm)
+                    .monospace(true)
+                    .tone(if disabled {
+                        Tone::Neutral
+                    } else {
+                        Tone::Accent
+                    }),
+            ),
     );
 
     let mut chip_row = div()
@@ -364,6 +459,7 @@ fn render_blur_radius_control(
             )
             .active(active)
             .disabled(disabled)
+            .bordered(true)
             .size(ControlSize::Sm)
             .motion(motion)
             .on_click(dispatch_msg(sink, WindowEffectsMessage::SetBlurRadius(p))),
@@ -372,34 +468,28 @@ fn render_blur_radius_control(
 
     let dec_val = (rounded - 2.0).max(MIN_BLUR);
     let inc_val = (rounded + 2.0).min(MAX_BLUR);
-    div()
+    let mut col = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(6.0))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
-                    i18n.t("window_effects.section.blur_radius").into_owned(),
-                    ct,
-                )))
-                .child(header_right),
+            SectionHeader::new(
+                i18n.t("window_effects.section.blur_radius").into_owned(),
+                ct,
+            )
+            .trailing_element(header_right),
         )
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(px(6.0))
                 .child(
                     IconButton::new("blur-radius-dec", IconName::Minimize, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .box_size(20.0)
+                        .variant(ButtonVariant::Secondary)
+                        .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(disabled || rounded <= MIN_BLUR + 0.1)
                         .tooltip(i18n.t("window_effects.tooltip.decrease").into_owned())
@@ -412,8 +502,8 @@ fn render_blur_radius_control(
                 .child(slider)
                 .child(
                     IconButton::new("blur-radius-inc", IconName::Plus, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .box_size(20.0)
+                        .variant(ButtonVariant::Secondary)
+                        .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(disabled || rounded >= MAX_BLUR - 0.1)
                         .tooltip(i18n.t("window_effects.tooltip.increase").into_owned())
@@ -424,8 +514,18 @@ fn render_blur_radius_control(
                         )),
                 ),
         )
-        .child(chip_row)
-        .into_any_element()
+        .child(chip_row);
+
+    if disabled {
+        col = col.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(ct.text_muted)
+                .child(i18n.t("window_effects.hint.blur_acrylic_only").into_owned()),
+        );
+    }
+
+    col.into_any_element()
 }
 
 /// Sleek continuous 6px opacity slider + step buttons + preset chips + theme-default reset.
@@ -439,6 +539,8 @@ pub fn render_opacity_control(
     presets: &[f32],
     theme_default: Option<f32>,
     disabled: bool,
+    compact_chips: bool,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     make_msg: impl Fn(f32) -> WindowEffectsMessage + Copy + 'static,
@@ -462,11 +564,11 @@ pub fn render_opacity_control(
         .disabled(disabled)
         .motion(motion);
 
-    // Header right: optional theme-default reset button + semantic % Badge
+    // Header right: optional theme-default reset button + fixed-width monospace % Badge
     let mut header_right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
     if let Some(def_val) = theme_default
         && !disabled
-        && (clamped - def_val).abs() > 0.015
+        && (clamped - def_val).abs() > 0.005
     {
         header_right = header_right.child(
             IconButton::new(
@@ -475,24 +577,37 @@ pub fn render_opacity_control(
                 ct,
             )
             .variant(ButtonVariant::Ghost)
-            .box_size(20.0)
+            .box_size(22.0)
             .icon_size(ICON_SM)
-            .tooltip(pawsh_core::t("window_effects.tooltip.reset_default").into_owned())
+            .tooltip(i18n.t("window_effects.tooltip.reset_default").into_owned())
             .motion(motion)
             .on_click(dispatch_msg(sink, make_msg(def_val))),
         );
     }
     header_right = header_right.child(
-        Badge::new(format!("{pct}%"), ct)
-            .size(ControlSize::Sm)
-            .tone(if disabled {
-                Tone::Neutral
-            } else {
-                Tone::Accent
-            }),
+        div()
+            .min_w(px(46.0))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .child(
+                Badge::new(format!("{pct}%"), ct)
+                    .size(ControlSize::Sm)
+                    .monospace(true)
+                    .tone(if disabled {
+                        Tone::Neutral
+                    } else {
+                        Tone::Accent
+                    }),
+            ),
     );
 
     // Preset stop chips
+    let chip_size = if compact_chips {
+        ControlSize::Xs
+    } else {
+        ControlSize::Sm
+    };
     let mut chip_row = div()
         .w_full()
         .flex()
@@ -510,7 +625,8 @@ pub fn render_opacity_control(
             )
             .active(active)
             .disabled(disabled)
-            .size(ControlSize::Sm)
+            .bordered(true)
+            .size(chip_size)
             .motion(motion)
             .on_click(dispatch_msg(sink, make_msg(p))),
         );
@@ -524,45 +640,31 @@ pub fn render_opacity_control(
         .flex()
         .flex_col()
         .gap(px(6.0))
+        .child(SectionHeader::new(title, ct).trailing_element(header_right))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(SectionHeader::new(title, ct)),
-                )
-                .child(header_right),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
+                .gap(px(6.0))
                 .child(
                     IconButton::new(format!("{id_prefix}-dec"), IconName::Minimize, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .box_size(20.0)
+                        .variant(ButtonVariant::Secondary)
+                        .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(disabled || clamped <= min_val + 0.001)
-                        .tooltip(pawsh_core::t("window_effects.tooltip.decrease").into_owned())
+                        .tooltip(i18n.t("window_effects.tooltip.decrease").into_owned())
                         .motion(motion)
                         .on_click(dispatch_msg(sink, make_msg(dec_val))),
                 )
                 .child(slider)
                 .child(
                     IconButton::new(format!("{id_prefix}-inc"), IconName::Plus, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .box_size(20.0)
+                        .variant(ButtonVariant::Secondary)
+                        .box_size(22.0)
                         .icon_size(12.0)
                         .disabled(disabled || clamped >= max_val - 0.001)
-                        .tooltip(pawsh_core::t("window_effects.tooltip.increase").into_owned())
+                        .tooltip(i18n.t("window_effects.tooltip.increase").into_owned())
                         .motion(motion)
                         .on_click(dispatch_msg(sink, make_msg(inc_val))),
                 ),

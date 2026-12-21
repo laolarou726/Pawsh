@@ -16,8 +16,12 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("section.sandbox", "Live Preview Sandbox"),
         ("section.system", "System & Frame Pacing"),
         ("section.effects", "Animation Effects"),
+        ("section.effects.core", "Core Physics & Controls"),
+        ("section.effects.transitions", "Transitions & Layout"),
+        ("section.effects.rendering", "Rendering & Low-End"),
         ("badge.custom", "Custom"),
         ("badge.default", "Default"),
+        ("badge.requires_pages", "Needs Page Transitions"),
         ("badge.os_reduced", "OS: Reduced"),
         ("badge.os_normal", "OS: Normal"),
         ("badge.native_hz", "Native Hz"),
@@ -31,6 +35,12 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("action.replay", "Replay"),
         ("action.ignore_os", "Ignore OS Setting"),
         ("action.open_acrylic", "Acrylic Settings →"),
+        (
+            "tooltip.reset_defaults",
+            "Reset all motion settings to Balanced defaults",
+        ),
+        ("tooltip.decrease", "Decrease"),
+        ("tooltip.increase", "Increase"),
         ("preset.ultra.name", "Ultra"),
         ("preset.ultra.tag", "Native Hz"),
         (
@@ -78,6 +88,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         (
             "reduced.override_desc",
             "Animations are currently paused because reduced motion is active. Choose Ignore OS to override.",
+        ),
+        (
+            "reduced.paused_desc",
+            "Animations are paused by the active preset or reduced-motion setting. Speed, FPS cap, and effect toggles are inactive.",
         ),
         ("speed.label", "Animation Speed"),
         (
@@ -173,8 +187,12 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("section.sandbox", "实时交互预览"),
         ("section.system", "系统与帧率控制"),
         ("section.effects", "动效细分开关"),
+        ("section.effects.core", "核心物理与控件"),
+        ("section.effects.transitions", "过渡与面板展开"),
+        ("section.effects.rendering", "渲染与低配优化"),
         ("badge.custom", "自定义"),
         ("badge.default", "默认"),
+        ("badge.requires_pages", "需开启页面过渡"),
         ("badge.os_reduced", "系统：减弱动效"),
         ("badge.os_normal", "系统：正常"),
         ("badge.native_hz", "原生刷新率"),
@@ -187,7 +205,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("action.reset", "恢复默认"),
         ("action.replay", "重播预览"),
         ("action.ignore_os", "忽略系统设置"),
-        ("action.open_acrylic", "前往毛玻璃设置 →"),
+        ("action.open_acrylic", "前往亚克力设置 →"),
+        ("tooltip.reset_defaults", "将所有动效选项恢复为“均衡”默认值"),
+        ("tooltip.decrease", "减小"),
+        ("tooltip.increase", "增大"),
         ("preset.ultra.name", "极致"),
         ("preset.ultra.tag", "原生高刷"),
         ("preset.ultra.desc", "完整物理弹簧、滑动、交错入场与阴影"),
@@ -223,6 +244,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "reduced.override_desc",
             "当前动效因减弱动态效果而暂停。如需强制启用动画，请选择“忽略系统”。",
+        ),
+        (
+            "reduced.paused_desc",
+            "当前预设或减弱动态效果设置已暂停动画，下方速度、帧率上限与细分开关暂不生效。",
         ),
         ("speed.label", "动画速度倍率"),
         (

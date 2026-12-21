@@ -18,7 +18,7 @@ use pawsh_core::I18nSnapshot;
 use pawsh_plugin_api::{CommandId, CommandSpec, HostAction, QuickConnectEntry};
 use pawsh_ui::components::{
     Badge, ButtonVariant, ControlSize, EmptyState, Icon, IconButton, IconSource, ListRow,
-    SearchInput, SectionHeader, Tone,
+    SearchInput, SectionHeader, TextEditState, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, SmoothScrollExt};
 use pawsh_ui::{
@@ -26,15 +26,6 @@ use pawsh_ui::{
     ResolvedTheme, WhenExt, WorkspaceRenderView, resolve_color_tag,
 };
 use std::cell::Cell;
-
-#[inline]
-fn active_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
-}
 
 /// Renders the quiet Search button in `TitlebarSlot::Right` toggling the Command Palette.
 pub fn render_titlebar_search_button(
@@ -44,7 +35,7 @@ pub fn render_titlebar_search_button(
     let is_open = view
         .active_overlay
         .is_some_and(|id| id.as_str() == OVERLAY_ID);
-    let policy = active_motion(view);
+    let policy = view.effective_motion();
     let toggle_sink = sink.clone();
     let title = view.t("cmd.palette.toggle.title").into_owned();
     let shortcut = view
@@ -95,13 +86,21 @@ pub fn render_command_palette_modal(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    render_command_palette_modal_with_scroll(query, selected, input_focused, None, view, sink)
+    let query_state = TextEditState::new(query);
+    render_command_palette_modal_with_scroll(
+        &query_state,
+        selected,
+        input_focused,
+        None,
+        view,
+        sink,
+    )
 }
 
 /// Renders the full-window scrim and motion-aware responsive Command Palette modal with
 /// keyboard selection scroll tracking.
 pub fn render_command_palette_modal_with_scroll(
-    query: &str,
+    query_state: &TextEditState,
     selected: usize,
     input_focused: bool,
     scroll: Option<(&ScrollHandle, &Cell<bool>)>,
@@ -110,8 +109,9 @@ pub fn render_command_palette_modal_with_scroll(
 ) -> AnyElement {
     let theme = view.theme;
     let components = &theme.components;
-    let policy = active_motion(view);
+    let policy = view.effective_motion();
     let i18n = view.i18n.as_ref();
+    let query = query_state.text();
     let trimmed = query.trim();
     let has_providers = !view.quick_connect.is_empty();
     let items = build_palette_items_i18n(trimmed, view.commands, view.quick_connect, Some(i18n));
@@ -134,7 +134,7 @@ pub fn render_command_palette_modal_with_scroll(
         84.0
     };
     let results_max_h = if vh > 1.0 {
-        (vh - top_pad - 54.0 - 30.0 - 24.0).clamp(120.0, 340.0)
+        (vh - top_pad - 56.0 - 30.0 - 20.0).clamp(80.0, 340.0)
     } else {
         340.0
     };
@@ -153,15 +153,18 @@ pub fn render_command_palette_modal_with_scroll(
         i18n.t("palette.placeholder.commands_only").into_owned()
     };
 
+    let empty_title = i18n.t("palette.empty.title").into_owned();
     let empty_hint = if has_providers {
         i18n.t("palette.empty.with_providers").into_owned()
     } else {
         i18n.t("palette.empty.commands_only").into_owned()
     };
+    let clear_label = i18n.t("palette.tooltip.clear").into_owned();
 
     let dismiss_sink = sink.clone();
     let dismiss_right_sink = sink.clone();
     let focus_sink = sink.clone();
+    let select_sink = sink.clone();
     let clear_sink = sink.clone();
 
     let mut search_input = SearchInput::new(
@@ -170,15 +173,23 @@ pub fn render_command_palette_modal_with_scroll(
         leading_icon,
         components,
     )
+    .state(query_state)
     .placeholder(placeholder)
     .focused(input_focused)
     .size(ControlSize::Lg)
     .clear_icon(IconName::Close)
-    .clear_tooltip(i18n.t("palette.tooltip.clear").into_owned())
+    .clear_tooltip(clear_label.clone())
     .motion(policy)
     .on_focus(move |window, cx| {
         focus_sink(
             HostAction::plugin_message(PLUGIN_ID, PaletteMsg::FocusInput),
+            window,
+            cx,
+        );
+    })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        select_sink(
+            HostAction::plugin_message(PLUGIN_ID, PaletteMsg::SetSelection { anchor, cursor }),
             window,
             cx,
         );
@@ -220,7 +231,14 @@ pub fn render_command_palette_modal_with_scroll(
 
     let mut selected_child_ix = None;
     if items.is_empty() {
-        results = results.child(render_empty_state(empty_hint, theme, policy));
+        results = results.child(render_empty_state(
+            empty_title,
+            empty_hint,
+            (!trimmed.is_empty()).then_some(clear_label),
+            theme,
+            policy,
+            sink,
+        ));
     } else {
         let mut last_section: Option<PaletteSection> = None;
         let mut child_ix = 0usize;
@@ -270,12 +288,13 @@ pub fn render_command_palette_modal_with_scroll(
         i18n.t("palette.footer.commands_only").into_owned()
     };
 
-    let footer = div()
+    let mut footer = div()
         .h(px(30.0))
         .w_full()
         .flex_shrink_0()
         .overflow_hidden()
         .px(px(14.0))
+        .bg(components.control_bg)
         .border_t_1()
         .border_color(components.border_divider)
         .flex()
@@ -292,15 +311,19 @@ pub fn render_command_palette_modal_with_scroll(
                 .whitespace_nowrap()
                 .truncate()
                 .child(footer_left),
-        )
-        .child(
+        );
+
+    if card_w >= 380.0 {
+        footer = footer.child(
             Badge::new(
                 i18n.t("palette.footer.commands_prefix").into_owned(),
                 components,
             )
             .tone(Tone::Neutral)
+            .bordered(true)
             .size(ControlSize::Xs),
         );
+    }
 
     // Elevated frosted modal card (top-anchored, responsive up to 560px)
     let exiting = view
@@ -344,8 +367,8 @@ pub fn render_command_palette_modal_with_scroll(
                 div()
                     .absolute()
                     .top_0()
-                    .left(px(14.0))
-                    .right(px(14.0))
+                    .left_0()
+                    .right_0()
                     .h(px(1.0))
                     .bg(components.specular_rim),
             )
@@ -424,12 +447,29 @@ pub fn render_command_palette_modal_with_scroll(
     scrim.child(scrim_layer).child(card_el).into_any_element()
 }
 
-fn render_empty_state(empty_hint: String, theme: &ResolvedTheme, policy: MotionPolicy) -> Div {
-    div().w_full().flex_shrink_0().child(
-        EmptyState::new(empty_hint, &theme.components)
-            .icon(IconName::Search)
-            .motion(policy),
-    )
+fn render_empty_state(
+    empty_title: String,
+    empty_hint: String,
+    clear_label: Option<String>,
+    theme: &ResolvedTheme,
+    policy: MotionPolicy,
+    sink: &HostActionSink,
+) -> Div {
+    let mut empty = EmptyState::new(empty_title, &theme.components)
+        .description(empty_hint)
+        .icon(IconName::Search)
+        .motion(policy);
+    if let Some(label) = clear_label {
+        let clear_sink = sink.clone();
+        empty = empty.action(label, move |window, cx| {
+            clear_sink(
+                HostAction::plugin_message(PLUGIN_ID, PaletteMsg::ClearQuery),
+                window,
+                cx,
+            );
+        });
+    }
+    div().w_full().flex_shrink_0().child(empty)
 }
 
 fn render_section_header(label: String, is_first: bool, theme: &ResolvedTheme) -> Div {
@@ -484,7 +524,7 @@ fn render_split_action_button(
                 &theme.components,
             )
             .variant(ButtonVariant::Ghost)
-            .box_size(24.0)
+            .box_size(22.0)
             .icon_size(ICON_SM)
             .radius(5.0)
             .tooltip_with_shortcut(i18n.t("palette.tooltip.open_in_split").into_owned(), "⇧↵")
@@ -517,10 +557,11 @@ fn render_command_row(
     let desc_text = localized_command_description(spec, Some(i18n)).into_owned();
     let cat_text = localized_command_category(spec, Some(i18n)).into_owned();
 
-    let badge = spec
-        .shortcut_hint()
-        .map(str::to_string)
-        .or_else(|| (!cat_text.is_empty()).then_some(cat_text));
+    let shortcut_hint = spec.shortcut_hint().map(str::to_string);
+    let badge = shortcut_hint
+        .as_ref()
+        .map(|s| (s.clone(), true))
+        .or_else(|| (!cat_text.is_empty()).then_some((cat_text, false)));
 
     let mut row = ListRow::new(("cp-item", idx), title_text, &theme.components)
         .icon(icon_source)
@@ -539,10 +580,13 @@ fn render_command_row(
         row = row.subtitle(desc_text);
     }
 
-    if let Some(hint) = badge {
+    if let Some((hint, is_shortcut)) = badge {
         row = row.trailing(
             Badge::new(hint, &theme.components)
                 .tone(Tone::Neutral)
+                .bordered(is_shortcut)
+                .monospace(is_shortcut)
+                .max_width(140.0)
                 .size(ControlSize::Xs),
         );
     }
@@ -632,6 +676,7 @@ fn render_quick_connect_row(
                 } else {
                     Tone::Neutral
                 })
+                .max_width(110.0)
                 .size(ControlSize::Xs),
         );
     }
@@ -696,9 +741,16 @@ mod tests {
         let sink: HostActionSink = Rc::new(|_, _, _| {});
 
         assert_eq!(
-            render_empty_state("empty".to_string(), &theme, policy)
-                .style()
-                .flex_shrink,
+            render_empty_state(
+                "No results".to_string(),
+                "empty".to_string(),
+                Some("Clear".to_string()),
+                &theme,
+                policy,
+                &sink
+            )
+            .style()
+            .flex_shrink,
             Some(0.0)
         );
         assert_eq!(

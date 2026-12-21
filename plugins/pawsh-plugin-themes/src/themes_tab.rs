@@ -9,7 +9,7 @@ use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{I18nSnapshot, RgbColor, ThemePalette, ThemeTone, relative_luminance};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Divider, EmptyState, SectionHeader,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Divider, EmptyState, SectionHeader,
     SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, StatusDot, SwatchPill,
     ToggleRow,
 };
@@ -99,6 +99,8 @@ pub(crate) fn render_system_accent_card(
             .child(
                 Badge::new(rgb.to_hex(), ct)
                     .size(ControlSize::Sm)
+                    .monospace(true)
+                    .bordered(true)
                     .tone(if enabled { Tone::Accent } else { Tone::Neutral }),
             )
     } else {
@@ -123,7 +125,7 @@ pub(crate) fn render_system_accent_card(
     };
 
     Card::new(ct)
-        .tone(if enabled { Tone::Accent } else { Tone::Neutral })
+        .tone(Tone::Neutral)
         .padding(6.0)
         .motion(motion)
         .child(
@@ -154,6 +156,7 @@ pub(crate) fn render_system_accent_card(
 /// Renders an inline status/error toast banner when `toast_message` is set.
 pub fn render_toast_banner(
     toast: Option<&(String, bool)>,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -173,6 +176,7 @@ pub fn render_toast_banner(
                 IconName::Close,
                 dispatch_msg(sink, ThemesMessage::ClearToast),
             )
+            .dismiss_tooltip(i18n.t("themes.tooltip.close").into_owned())
             .motion(motion)
             .into_any_element(),
     )
@@ -233,20 +237,25 @@ pub fn render_themes_tab(
     .pill_style(SegmentedPillStyle::Elevated)
     .motion(motion);
 
-    // 2-column theme selector grid (SelectableCard with check badge + 7-swatch bar)
+    // 2-column theme selector grid (equal-height CardRow + SelectableCard with 7-swatch strip)
     let mut grid = div().w_full().flex().flex_col().gap(px(8.0));
     if filtered.is_empty() {
+        let empty_dup_id = active_theme_id.to_string();
         grid = grid.child(
             Card::new(ct).padding(4.0).motion(motion).child(
                 EmptyState::new(i18n.t("themes.empty.custom.title").into_owned(), ct)
                     .description(i18n.t("themes.empty.custom.desc").into_owned())
                     .icon(IconName::Palette)
+                    .action(
+                        i18n.t("themes.empty.custom.action").into_owned(),
+                        dispatch_msg(sink, ThemesMessage::DuplicateTheme(empty_dup_id)),
+                    )
                     .motion(motion),
             ),
         );
     } else {
         for (row_idx, pair) in filtered.chunks(2).enumerate() {
-            let mut row = div().w_full().flex().items_stretch().gap(px(8.0));
+            let mut row = CardRow::new().gap(8.0);
             for (col_idx, preset) in pair.iter().enumerate() {
                 let card_idx = row_idx * 2 + col_idx;
                 let is_active = preset.id == active_theme_id;
@@ -255,7 +264,7 @@ pub fn render_themes_tab(
                 ));
             }
             if pair.len() == 1 {
-                row = row.child(div().flex_1().min_w(px(0.0)));
+                row = row.child(div().w_full());
             }
             grid = grid.child(row);
         }
@@ -265,6 +274,11 @@ pub fn render_themes_tab(
     let active_id_dup = active_theme_id.to_string();
     let active_id_reset = active_theme_id.to_string();
     let is_custom_active = !ThemeRegistry::is_builtin_id(active_theme_id);
+    let is_modified_builtin = registry.is_modified_builtin(active_theme_id);
+    let can_reset = is_custom_active || is_modified_builtin || shared.use_system_accent;
+    let active_theme_name = registry
+        .get(active_theme_id)
+        .map_or_else(|| theme.palette.name.clone(), |t| t.name.clone());
     let reset_label = if is_custom_active {
         i18n.t("themes.btn.delete").into_owned()
     } else {
@@ -295,7 +309,7 @@ pub fn render_themes_tab(
             )
             .variant(ButtonVariant::Subtle)
             .size(ControlSize::Sm)
-            .icon(IconName::Copy)
+            .icon(IconName::Plus)
             .motion(motion)
             .on_click(dispatch_msg(
                 sink,
@@ -307,6 +321,7 @@ pub fn render_themes_tab(
                 .variant(reset_variant)
                 .size(ControlSize::Sm)
                 .icon(reset_icon)
+                .disabled(!can_reset)
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -350,8 +365,21 @@ pub fn render_themes_tab(
             .on_click(dispatch_msg(sink, ThemesMessage::ImportThemeFromClipboard)),
         );
 
+    let mut active_header =
+        SectionHeader::new(i18n.t("themes.section.active_theme").into_owned(), ct)
+            .trailing(active_theme_name);
+    if is_custom_active {
+        active_header = active_header
+            .badge(Badge::new(i18n.t("themes.badge.custom").into_owned(), ct).tone(Tone::Accent));
+    } else if is_modified_builtin {
+        active_header = active_header.badge(
+            Badge::new(i18n.t("themes.badge.modified").into_owned(), ct).tone(Tone::Warning),
+        );
+    }
+
     let mut root = div().w_full().flex().flex_col().gap(px(12.0));
-    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), theme, motion, sink) {
+    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), i18n, theme, motion, sink)
+    {
         root = root.child(banner);
     }
 
@@ -366,10 +394,7 @@ pub fn render_themes_tab(
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(SectionHeader::new(
-                    i18n.t("themes.section.active_theme").into_owned(),
-                    ct,
-                ))
+                .child(active_header)
                 .child(actions_row),
         )
         .into_any_element()
@@ -398,26 +423,20 @@ fn render_follow_system_section(
         ));
     }
 
-    let mut section = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(header)
-        .child(
-            ToggleRow::new(
-                "theme-toggle-follow-system",
-                i18n.t("themes.follow_system.title").into_owned(),
-                shared.follow_system,
-                ct,
-            )
-            .subtitle(i18n.t("themes.follow_system.desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                ThemesMessage::SetFollowSystem(!shared.follow_system),
-            )),
-        );
+    let mut follow_card_body = div().w_full().flex().flex_col().gap(px(6.0)).child(
+        ToggleRow::new(
+            "theme-toggle-follow-system",
+            i18n.t("themes.follow_system.title").into_owned(),
+            shared.follow_system,
+            ct,
+        )
+        .subtitle(i18n.t("themes.follow_system.desc").into_owned())
+        .motion(motion)
+        .on_toggle(dispatch_msg(
+            sink,
+            ThemesMessage::SetFollowSystem(!shared.follow_system),
+        )),
+    );
 
     if shared.follow_system {
         let light_themes: Vec<&ThemePalette> =
@@ -441,6 +460,8 @@ fn render_follow_system_section(
                     ct,
                 )
                 .label(preset.name.clone())
+                .max_width(152.0)
+                .tooltip(preset.name.clone())
                 .check_icon(IconName::Check)
                 .motion(motion)
                 .on_click(dispatch_msg(
@@ -466,6 +487,8 @@ fn render_follow_system_section(
                     ct,
                 )
                 .label(preset.name.clone())
+                .max_width(152.0)
+                .tooltip(preset.name.clone())
                 .check_icon(IconName::Check)
                 .motion(motion)
                 .on_click(dispatch_msg(
@@ -475,10 +498,13 @@ fn render_follow_system_section(
             );
         }
 
-        section = section.child(
-            Card::new(ct).padding(10.0).motion(motion).child(
+        follow_card_body = follow_card_body
+            .child(Divider::horizontal(ct).margin(1.0))
+            .child(
                 div()
                     .w_full()
+                    .px(px(6.0))
+                    .pb(px(4.0))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
@@ -507,22 +533,32 @@ fn render_follow_system_section(
                             ))
                             .child(dark_swatches),
                     ),
-            ),
-        );
+            );
     }
 
     let detected_accent = view.system_accent.or(shared.system_accent);
-    section = section.child(render_system_accent_card(
-        "themes-system-accent",
-        shared.use_system_accent,
-        detected_accent,
-        i18n,
-        theme,
-        motion,
-        sink,
-    ));
-
-    section.into_any_element()
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(header)
+        .child(
+            Card::new(ct)
+                .padding(6.0)
+                .motion(motion)
+                .child(follow_card_body),
+        )
+        .child(render_system_accent_card(
+            "themes-system-accent",
+            shared.use_system_accent,
+            detected_accent,
+            i18n,
+            theme,
+            motion,
+            sink,
+        ))
+        .into_any_element()
 }
 
 /// Renders a theme card with animated [`SelectableCard`], check badge, and 7-swatch strip.
@@ -552,10 +588,10 @@ fn render_theme_card(
     let mut swatch_bar = div()
         .w_full()
         .h(px(14.0))
-        .rounded(px(5.0))
+        .rounded(px(ct.radius_xs))
         .overflow_hidden()
         .border_1()
-        .border_color(ct.border_subtle)
+        .border_color(ct.border_overlay)
         .flex();
     for sw in swatches {
         swatch_bar = swatch_bar.child(div().flex_1().h_full().bg(rgb_to_hsla(sw, 1.0)));
@@ -570,61 +606,64 @@ fn render_theme_card(
         i18n.t_args("themes.meta.dark", &[("pct", &pct)])
     };
 
-    div()
-        .flex_1()
-        .min_w(px(0.0))
+    SelectableCard::new(("theme-card", card_idx), is_active, ct)
+        .padding(10.0)
+        .fill_height(true)
+        .compact_check(true)
+        .check_icon(IconName::Check)
+        .motion(motion)
+        .on_click(move |window, cx| {
+            sink_click(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    ThemesMessage::SelectTheme(preset_id.clone()),
+                ),
+                window,
+                cx,
+            );
+        })
         .child(
-            SelectableCard::new(("theme-card", card_idx), is_active, ct)
-                .padding(10.0)
-                .check_icon(IconName::Check)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    sink_click(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            ThemesMessage::SelectTheme(preset_id.clone()),
-                        ),
-                        window,
-                        cx,
-                    );
-                })
+            div()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
                         .w_full()
+                        .min_w(px(0.0))
+                        .pr(px(24.0))
                         .flex()
                         .flex_col()
-                        .gap(px(8.0))
+                        .gap(px(1.5))
                         .child(
                             div()
-                                .w_full()
-                                .pr(px(22.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.5))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(if is_active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(app_theme.text)
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .child(preset.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(app_theme.text_muted)
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .child(meta_caption),
-                                ),
+                                .min_w(px(0.0))
+                                .text_size(px(12.5))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(app_theme.text)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(preset.name.clone()),
                         )
-                        .child(swatch_bar),
-                ),
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .text_size(px(10.5))
+                                .text_color(app_theme.text_muted)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(meta_caption),
+                        ),
+                )
+                .child(swatch_bar),
         )
         .into_any_element()
 }

@@ -47,7 +47,7 @@ use pawsh_plugin_api::{
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
     SettingsTabDescriptor, StatusAlign,
 };
-use pawsh_ui::components::StatusDot;
+use pawsh_ui::components::{StatusDot, TooltipView};
 use pawsh_ui::{
     GlassTokens, HostActionSink, IconName, MotionPolicy, UiPlugin, WorkspaceRenderView,
 };
@@ -95,11 +95,7 @@ pub fn default_themes_dir(config_root: &Path) -> PathBuf {
 /// Resolves the effective [`MotionPolicy`] for a render frame, honoring `view.reduce_motion`.
 #[inline]
 pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
+    view.effective_motion()
 }
 
 fn plugin_capabilities() -> PluginCapabilities {
@@ -242,6 +238,9 @@ impl PawshPlugin for ThemesPlugin {
         if let Ok(mut guard) = self.shared.write()
             && guard.active
         {
+            if let Ok(reloaded) = ThemeRegistry::load_from_dir(&guard.themes_dir) {
+                guard.registry = reloaded;
+            }
             guard.follow_system = cfg.follow_system;
             guard.use_system_accent = cfg.use_system_accent;
             if let Some(id) = guard
@@ -552,12 +551,32 @@ impl UiPlugin for ThemesUiPlugin {
         drop(guard);
 
         let theme = view.theme.as_ref();
+        let ct = &theme.components;
         let glass = GlassTokens::from_theme(theme);
+        let motion = effective_motion(view);
         let popover_open = view
             .active_popover
             .is_some_and(|id| id.as_str() == OVERLAY_THEME_POPOVER);
-        let hover_bg = glass.control_hover_bg;
-        let hover_fg = theme.text;
+        let fg = if popover_open {
+            theme.accent
+        } else {
+            theme.text_muted
+        };
+        let hover_bg = if popover_open {
+            glass.control_active_bg
+        } else {
+            glass.control_hover_bg
+        };
+        let hover_fg = if popover_open {
+            theme.accent
+        } else {
+            theme.text
+        };
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘⌥T"
+        } else {
+            "Ctrl+Alt+T"
+        };
         let sink_click = Rc::clone(sink);
 
         vec![
@@ -565,7 +584,7 @@ impl UiPlugin for ThemesUiPlugin {
                 .id("statusbar-theme-popover")
                 .h(px(20.0))
                 .px(px(6.0))
-                .rounded(px(4.0))
+                .rounded(px(ct.radius_xs))
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -579,12 +598,14 @@ impl UiPlugin for ThemesUiPlugin {
                 .items_center()
                 .gap(px(5.0))
                 .text_size(px(11.0))
-                .text_color(if popover_open {
-                    theme.text
-                } else {
-                    theme.text_muted
-                })
+                .text_color(fg)
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .tooltip(TooltipView::for_shortcut(
+                    view.t("themes.statusbar.tooltip").into_owned(),
+                    shortcut,
+                    ct,
+                    motion,
+                ))
                 .on_click(move |_ev, window, cx| {
                     sink_click(
                         HostAction::TogglePopover(OverlayId::from(OVERLAY_THEME_POPOVER)),
@@ -818,8 +839,14 @@ impl UiPlugin for ThemesUiPlugin {
             ThemesMessage::SetHexFocus(focused) => {
                 self.ui.hex_focused = focused;
                 if !focused {
+                    self.ui.hex_input.collapse_selection();
                     self.sync_ui_from_active(false);
                 }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ThemesMessage::SetHexSelection { anchor, cursor } => {
+                self.ui.hex_focused = true;
+                self.ui.hex_input.set_selection(anchor, cursor);
                 vec![HostAction::NotifyPluginUi]
             }
             ThemesMessage::SetThemeColor { slot, color } => self.apply_live_color(slot, color),
@@ -1071,7 +1098,7 @@ impl UiPlugin for ThemesUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         // 1. Quick Theme Switcher popover navigation (`Up`/`Down`, `Enter`/`Escape`)
         let popover_open = view
@@ -1109,7 +1136,7 @@ impl UiPlugin for ThemesUiPlugin {
         // 2. Inline Hex color input while Settings -> Colors tab is open and focused
         if view.settings_open && view.active_settings_tab == Some(TAB_COLORS) && self.ui.hex_focused
         {
-            return match self.ui.handle_hex_key(keystroke) {
+            return match self.ui.handle_hex_key_with_cx(keystroke, cx) {
                 HexInputOutcome::Ignored => None,
                 HexInputOutcome::UpdatedUi => Some(vec![HostAction::NotifyPluginUi]),
                 HexInputOutcome::ApplyColor { slot, color } => {
@@ -1118,6 +1145,14 @@ impl UiPlugin for ThemesUiPlugin {
             };
         }
 
+        None
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if view.settings_open && view.active_settings_tab == Some(TAB_COLORS) && self.ui.hex_focused
+        {
+            return Some(self.ui.hex_input.copy_text(false).unwrap_or_default());
+        }
         None
     }
 
@@ -1160,7 +1195,7 @@ impl UiPlugin for ThemesUiPlugin {
         {
             return None;
         }
-        match self.ui.handle_hex_paste(text) {
+        match self.ui.handle_hex_text_input(text) {
             HexInputOutcome::Ignored => None,
             HexInputOutcome::UpdatedUi => Some(vec![HostAction::NotifyPluginUi]),
             HexInputOutcome::ApplyColor { slot, color } => Some(self.apply_live_color(slot, color)),
@@ -1723,7 +1758,7 @@ mod tests {
                     v.ui.slider_mode = ColorSliderMode::Hsl;
                     v.ui.hex_focused = true;
                     v.ui.hex_invalid = true;
-                    v.ui.hex_input = "#ZZ".to_string();
+                    v.ui.hex_input.set_text("#ZZ");
                     v.ui.set_toast("Invalid color", true);
                     v.shared.follow_system = false;
                     v.shared.use_system_accent = false;
@@ -1742,5 +1777,167 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn hex_input_supports_selection_copy_cut_paste_and_handle_copy(cx: &mut gpui::TestAppContext) {
+        use gpui::{ClipboardItem, Keystroke, Modifiers, px, size};
+
+        let dir = TempDir::new().unwrap();
+        let (domain, mut ui) = create_plugin(dir.path().join("themes"));
+        let mut host = PluginHost::new();
+        host.register(domain).unwrap();
+        let i18n = host.i18n().snapshot();
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = MotionPolicy::instant();
+        let term_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let window_id = pawsh_core::WindowId::new();
+        let tab_id = pawsh_core::TabId::new();
+
+        let make_view = || WorkspaceRenderView {
+            window_id,
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            tabs: &[],
+            active_tab: tab_id,
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1024.0), px(720.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_COLORS),
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let primary_mods = if cfg!(target_os = "macos") {
+            Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            }
+        } else {
+            Modifiers {
+                control: true,
+                ..Modifiers::default()
+            }
+        };
+
+        let window = cx.open_window(size(px(400.0), px(300.0)), |_, _| gpui::Empty);
+        window
+            .update(cx, |_, window, cx| {
+                ui.on_activate(None, dir.path(), window, cx);
+                let view = make_view();
+
+                // Unfocused: handle_copy returns None so terminal copy runs normally.
+                assert_eq!(ui.handle_copy(&view), None);
+
+                // Focus & select bytes 1..3 ("60" in "#60A5FA").
+                ui.handle_message(
+                    Box::new(ThemesMessage::SetHexSelection {
+                        anchor: Some(1),
+                        cursor: 3,
+                    }),
+                    window,
+                    cx,
+                );
+                assert_eq!(ui.handle_copy(&view).as_deref(), Some("60"));
+
+                // Ctrl/Cmd+C copies selection directly without leaking to terminal.
+                let copy_ks = Keystroke {
+                    modifiers: primary_mods,
+                    key: "c".to_string(),
+                    key_char: None,
+                };
+                assert!(ui.handle_key_down(&copy_ks, &view, window, cx).is_some());
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("60")
+                );
+
+                // Ctrl/Cmd+X cuts "60" -> "#A5FA", caret at 1; typing "ff" inserts at caret -> "#FFA5FA".
+                let cut_ks = Keystroke {
+                    modifiers: primary_mods,
+                    key: "x".to_string(),
+                    key_char: None,
+                };
+                assert!(ui.handle_key_down(&cut_ks, &view, window, cx).is_some());
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("60")
+                );
+                let typed = ui.handle_text_input("ff", &view).expect("consumed typing");
+                assert!(
+                    typed
+                        .iter()
+                        .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+                );
+                assert_eq!(
+                    ui.provide_theme_palette().unwrap().colors.accent,
+                    RgbColor::from_u32(0xFFA5FA)
+                );
+
+                // Collapsed caret while focused: handle_copy returns Some("") (consumes shortcut).
+                ui.handle_message(
+                    Box::new(ThemesMessage::SetHexSelection {
+                        anchor: None,
+                        cursor: 3,
+                    }),
+                    window,
+                    cx,
+                );
+                assert_eq!(ui.handle_copy(&view).as_deref(), Some(""));
+
+                // Ctrl/Cmd+A selects all, then Ctrl/Cmd+V pastes "#12AB34" live.
+                let select_all_ks = Keystroke {
+                    modifiers: primary_mods,
+                    key: "a".to_string(),
+                    key_char: None,
+                };
+                assert!(
+                    ui.handle_key_down(&select_all_ks, &view, window, cx)
+                        .is_some()
+                );
+                assert_eq!(ui.handle_copy(&view).as_deref(), Some("#FFA5FA"));
+
+                cx.write_to_clipboard(ClipboardItem::new_string("#12AB34".to_string()));
+                let paste_ks = Keystroke {
+                    modifiers: primary_mods,
+                    key: "v".to_string(),
+                    key_char: None,
+                };
+                let pasted = ui
+                    .handle_key_down(&paste_ks, &view, window, cx)
+                    .expect("consumed paste");
+                assert!(
+                    pasted
+                        .iter()
+                        .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+                );
+                assert_eq!(
+                    ui.provide_theme_palette().unwrap().colors.accent,
+                    RgbColor::from_u32(0x12AB34)
+                );
+            })
+            .unwrap();
     }
 }

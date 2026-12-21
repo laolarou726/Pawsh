@@ -12,6 +12,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("section.chrome_opacity", "CHROME OPACITY"),
         ("section.blur_radius", "IN-APP BLUR RADIUS"),
         ("section.terminal_padding", "TERMINAL PADDING"),
+        ("section.pane_effects", "PANE EFFECTS"),
         ("mode.acrylic", "Acrylic"),
         ("mode.transparent", "Transparent"),
         ("mode.glass", "Glass"),
@@ -19,6 +20,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         (
             "hint.opaque_disabled",
             "Opacity controls apply in Acrylic or Transparent mode.",
+        ),
+        (
+            "hint.blur_acrylic_only",
+            "In-app blur radius applies in Acrylic mode.",
         ),
         (
             "hint.low_legibility",
@@ -36,6 +41,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         ("popover.title", "BACKDROP & OPACITY"),
         ("popover.open_settings", "Appearance Settings…"),
+        ("statusbar.tooltip", "Backdrop & Opacity"),
         ("badge.glass", "Glass {pct}%"),
         ("badge.opaque", "Opaque"),
         ("tooltip.close", "Close"),
@@ -55,6 +61,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("section.chrome_opacity", "界面不透明度"),
         ("section.blur_radius", "应用内模糊半径"),
         ("section.terminal_padding", "终端内边距"),
+        ("section.pane_effects", "窗格视觉效果"),
         ("mode.acrylic", "亚克力"),
         ("mode.transparent", "透明玻璃"),
         ("mode.glass", "玻璃"),
@@ -62,6 +69,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "hint.opaque_disabled",
             "不透明度选项仅在亚克力或透明玻璃模式下生效。",
+        ),
+        (
+            "hint.blur_acrylic_only",
+            "应用内模糊半径仅在亚克力模式下生效。",
         ),
         (
             "hint.low_legibility",
@@ -79,6 +90,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         ("popover.title", "背景与透明度"),
         ("popover.open_settings", "外观与特效设置…"),
+        ("statusbar.tooltip", "背景材质与不透明度"),
         ("badge.glass", "玻璃 {pct}%"),
         ("badge.opaque", "纯色"),
         ("tooltip.close", "关闭"),

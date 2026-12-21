@@ -1,6 +1,7 @@
 //! Compact Z4 Quick Theme Switcher popover anchored above the bottom status bar.
 
 use crate::state::{ThemesMessage, ThemesSharedState};
+use crate::themes_tab::swatch_dot_border;
 use crate::{PLUGIN_ID, effective_motion};
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
@@ -13,7 +14,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, PopoverEdge, ResolvedTheme, STATUSBAR_HEIGHT,
-    WorkspaceRenderView, render_icon, rgb_to_hsla,
+    Tone, WorkspaceRenderView, render_icon, rgb_to_hsla,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -59,19 +60,19 @@ pub fn render_theme_popover_with_scroll(
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
     let card_w = if vw > 1.0 {
-        (vw - 24.0).clamp(200.0, 256.0)
+        (vw - 24.0).clamp(220.0, 288.0)
     } else {
-        256.0
+        288.0
     };
     let list_max_h = if vh > 1.0 {
-        (vh - STATUSBAR_HEIGHT - 196.0).clamp(96.0, 248.0)
+        (vh - STATUSBAR_HEIGHT - 208.0).clamp(96.0, 248.0)
     } else {
         248.0
     };
     let right_offset = if vw > 1.0 {
-        96.0_f32.min((vw - card_w - 12.0).max(12.0))
+        92.0_f32.min((vw - card_w - 12.0).max(12.0))
     } else {
-        96.0
+        92.0
     };
 
     let mut list = div()
@@ -97,7 +98,7 @@ pub fn render_theme_popover_with_scroll(
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(2.5))
             .child(
                 div()
                     .w(px(7.5))
@@ -105,21 +106,25 @@ pub fn render_theme_popover_with_scroll(
                     .rounded_full()
                     .bg(rgb_to_hsla(preset.colors.term_bg, 1.0))
                     .border_1()
-                    .border_color(ct.border_subtle),
+                    .border_color(swatch_dot_border(preset.colors.term_bg, theme)),
             )
             .child(
                 div()
                     .w(px(7.5))
                     .h(px(7.5))
                     .rounded_full()
-                    .bg(rgb_to_hsla(preset.colors.accent, 1.0)),
+                    .bg(rgb_to_hsla(preset.colors.accent, 1.0))
+                    .border_1()
+                    .border_color(swatch_dot_border(preset.colors.accent, theme)),
             )
             .child(
                 div()
                     .w(px(7.5))
                     .h(px(7.5))
                     .rounded_full()
-                    .bg(rgb_to_hsla(preset.colors.success, 1.0)),
+                    .bg(rgb_to_hsla(preset.colors.success, 1.0))
+                    .border_1()
+                    .border_color(swatch_dot_border(preset.colors.success, theme)),
             );
 
         let tone_label = if preset.is_light {
@@ -132,7 +137,7 @@ pub fn render_theme_popover_with_scroll(
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(5.0))
+            .gap(px(4.0))
             .child(mini_swatches)
             .child(Badge::new(tone_label, ct).size(ControlSize::Xs))
             .child(active_check_slot(is_active, theme));
@@ -168,19 +173,9 @@ pub fn render_theme_popover_with_scroll(
     let sink_follow = Rc::clone(sink);
     let sink_accent = Rc::clone(sink);
 
-    let header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .child(
-            div().flex_1().min_w(px(0.0)).child(
-                SectionHeader::new(i18n.t("themes.popover.title").into_owned(), ct)
-                    .icon(IconName::Palette),
-            ),
-        )
-        .child(
+    let header = SectionHeader::new(i18n.t("themes.popover.title").into_owned(), ct)
+        .icon(IconName::Palette)
+        .trailing_element(
             IconButton::new("theme-popover-close", IconName::Close, ct)
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
@@ -192,6 +187,22 @@ pub fn render_theme_popover_with_scroll(
                 }),
         );
 
+    let follow_badge = Badge::new(
+        i18n.t(if follow_system {
+            "themes.popover.on"
+        } else {
+            "themes.popover.off"
+        })
+        .into_owned(),
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .tone(if follow_system {
+        Tone::Accent
+    } else {
+        Tone::Neutral
+    });
+
     let follow_row = ListRow::new(
         "theme-popover-follow-system",
         i18n.t("themes.popover.follow_system").into_owned(),
@@ -200,7 +211,7 @@ pub fn render_theme_popover_with_scroll(
     .icon(IconName::Sparkles)
     .selected(follow_system)
     .compact(true)
-    .trailing(active_check_slot(follow_system, theme))
+    .trailing(follow_badge)
     .motion(motion)
     .on_click(move |window, cx| {
         sink_follow(
@@ -212,15 +223,46 @@ pub fn render_theme_popover_with_scroll(
 
     let mut accent_right = div().flex_shrink_0().flex().items_center().gap(px(5.0));
     if let Some(rgb) = detected_accent {
-        accent_right = accent_right.child(Badge::new(rgb.to_hex(), ct).size(ControlSize::Xs));
+        accent_right = accent_right.child(
+            div()
+                .w(px(10.0))
+                .h(px(10.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(rgb_to_hsla(rgb, 1.0))
+                .border_1()
+                .border_color(swatch_dot_border(rgb, theme)),
+        );
+        accent_right = accent_right.child(
+            Badge::new(rgb.to_hex(), ct)
+                .size(ControlSize::Xs)
+                .monospace(true),
+        );
     }
-    accent_right = accent_right.child(active_check_slot(use_system_accent, theme));
+    accent_right = accent_right.child(
+        Badge::new(
+            i18n.t(if use_system_accent {
+                "themes.popover.on"
+            } else {
+                "themes.popover.off"
+            })
+            .into_owned(),
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .tone(if use_system_accent {
+            Tone::Accent
+        } else {
+            Tone::Neutral
+        }),
+    );
 
-    let mut system_accent_row = ListRow::new(
+    let system_accent_row = ListRow::new(
         "theme-popover-system-accent",
         i18n.t("themes.popover.system_accent").into_owned(),
         ct,
     )
+    .icon(IconName::Palette)
     .selected(use_system_accent)
     .compact(true)
     .trailing(accent_right)
@@ -235,12 +277,6 @@ pub fn render_theme_popover_with_scroll(
             cx,
         );
     });
-
-    system_accent_row = if let Some(rgb) = detected_accent {
-        system_accent_row.status_color(rgb_to_hsla(rgb, 1.0))
-    } else {
-        system_accent_row.icon(IconName::Palette)
-    };
 
     let customize_btn = Button::new(
         "theme-popover-open-settings",
@@ -268,6 +304,7 @@ pub fn render_theme_popover_with_scroll(
         .child(header)
         .child(follow_row)
         .child(system_accent_row)
+        .child(Divider::horizontal(ct))
         .child(list.smooth_scroll_opt(scroll.map(|(h, _)| h)))
         .child(Divider::horizontal(ct))
         .child(customize_btn);

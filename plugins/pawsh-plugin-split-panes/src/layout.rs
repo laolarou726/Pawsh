@@ -6,9 +6,9 @@
 
 use crate::{CMD_SPLIT_DOWN, CMD_SPLIT_RIGHT};
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Empty, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px, rgba,
+    AnyElement, AppContext, Bounds, BoxShadow, Context, Empty, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
 };
 use pawsh_core::{
     ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, SessionId, SessionTarget,
@@ -16,7 +16,7 @@ use pawsh_core::{
 };
 use pawsh_plugin_api::{CommandId, CommandSpec, HostAction};
 use pawsh_ui::components::{
-    Badge, ButtonVariant, ControlSize, Divider, Icon, IconButton, IconSource, StatusDot, Tone,
+    Badge, ButtonVariant, ControlSize, Icon, IconButton, IconSource, StatusDot, Tone,
 };
 use pawsh_ui::motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset,
@@ -26,15 +26,6 @@ use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
     PANE_HEADER_HEIGHT, ResolvedTheme, TabSummary, WorkspaceRenderView, status_dot_color,
 };
-
-#[inline]
-fn active_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
-}
 
 /// Active drag state for a 1px split divider inside a specific tab and binary tree path.
 #[derive(Clone, Debug)]
@@ -88,7 +79,7 @@ pub fn render_titlebar_split_buttons(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> Vec<AnyElement> {
-    let policy = active_motion(view);
+    let policy = view.effective_motion();
     let split_right_sink = sink.clone();
     let split_down_sink = sink.clone();
 
@@ -206,7 +197,8 @@ pub fn render_split_workspace_layout(
     let glass = GlassTokens::from_theme(view.theme);
     let total_panes = layout.pane_count();
 
-    // Zoomed single-pane mode: display only the zoomed pane with an unzoom banner/control.
+    // Zoomed single-pane mode: display only the zoomed pane with an unzoom banner/control
+    // (no outer multi-pane focus ring when zoomed to full viewport).
     if let Some(zoom_id) = view.zoomed_pane
         && let Some(session_id) = layout.session_for_pane(zoom_id)
     {
@@ -215,7 +207,7 @@ pub fn render_split_workspace_layout(
             session_id,
             focused_pane,
             true,
-            true,
+            false,
             true,
             view,
             &glass,
@@ -311,7 +303,9 @@ fn render_node(
 
             let tab_id = view.active_tab;
             let split_path = path.clone();
+            let divider_hairline = view.theme.components.border_divider;
             let divider_hover = view.theme.focus_ring;
+            let divider_group = SharedString::from(format!("split-div-{tree_key:x}"));
 
             let drag_payload = SplitDividerDrag {
                 tab_id,
@@ -332,6 +326,7 @@ fn render_node(
                     .min_h(px(0.0))
                     .flex()
                     .flex_row()
+                    .items_stretch()
                     .on_drag_move::<SplitDividerDrag>(move |ev, window, cx| {
                         let drag = ev.drag(cx);
                         if drag.tab_id != tab_id || drag.path != move_path {
@@ -363,15 +358,15 @@ fn render_node(
                     .child(
                         div()
                             .id(("split-divider", tree_key))
-                            .w(px(5.0))
+                            .group(divider_group.clone())
+                            .w(px(6.0))
                             .h_full()
-                            .px(px(2.0))
                             .flex_shrink_0()
-                            .bg(view.theme.window_bg)
                             .flex()
+                            .flex_row()
+                            .justify_center()
                             .items_stretch()
                             .cursor_col_resize()
-                            .hover(move |s| s.bg(divider_hover))
                             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                                 cx.stop_propagation();
                                 if ev.click_count >= 2 {
@@ -387,7 +382,15 @@ fn render_node(
                                 }
                             })
                             .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-                            .child(Divider::vertical(&view.theme.components).margin(0.0)),
+                            .child(
+                                div()
+                                    .w(px(1.0))
+                                    .h_full()
+                                    .bg(divider_hairline)
+                                    .group_hover(divider_group, move |s| {
+                                        s.w(px(2.0)).bg(divider_hover)
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -407,6 +410,7 @@ fn render_node(
                     .min_h(px(0.0))
                     .flex()
                     .flex_col()
+                    .items_stretch()
                     .on_drag_move::<SplitDividerDrag>(move |ev, window, cx| {
                         let drag = ev.drag(cx);
                         if drag.tab_id != tab_id || drag.path != move_path {
@@ -438,16 +442,15 @@ fn render_node(
                     .child(
                         div()
                             .id(("split-divider", tree_key))
-                            .h(px(5.0))
+                            .group(divider_group.clone())
+                            .h(px(6.0))
                             .w_full()
-                            .py(px(2.0))
                             .flex_shrink_0()
-                            .bg(view.theme.window_bg)
                             .flex()
                             .flex_col()
+                            .justify_center()
                             .items_stretch()
                             .cursor_row_resize()
-                            .hover(move |s| s.bg(divider_hover))
                             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                                 cx.stop_propagation();
                                 if ev.click_count >= 2 {
@@ -463,7 +466,15 @@ fn render_node(
                                 }
                             })
                             .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-                            .child(Divider::horizontal(&view.theme.components).margin(0.0)),
+                            .child(
+                                div()
+                                    .h(px(1.0))
+                                    .w_full()
+                                    .bg(divider_hairline)
+                                    .group_hover(divider_group, move |s| {
+                                        s.h(px(2.0)).bg(divider_hover)
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -582,10 +593,19 @@ fn render_leaf_pane(
         container = container.group(group_name.clone());
     }
 
-    // Subtle 1px focus accent ring in multi-pane layouts
-    if multi_pane {
+    // Subtle 1px focus accent ring (+ optional inset glow) in multi-pane layouts
+    if multi_pane && !is_zoomed {
         if is_focused && view.window_focused {
             container = container.border_1().border_color(theme.focus_ring);
+            if theme.surface_style.focus_glow && theme.focus_glow.a > 0.0 {
+                container = container.shadow(vec![BoxShadow {
+                    color: theme.focus_glow,
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(8.0),
+                    spread_radius: px(0.0),
+                    inset: true,
+                }]);
+            }
         } else {
             container = container.border_1().border_color(rgba(0x00000000));
         }
@@ -611,14 +631,17 @@ fn render_leaf_pane(
     let content_el = render_leaf(pane_id, session_id, is_focused);
     let mut content_wrapper = div()
         .flex_1()
+        .min_w(px(0.0))
         .min_h(px(0.0))
         .w_full()
         .overflow_hidden()
         .relative()
         .child(content_el);
 
+    // Subtle non-interactive dimming veil on unfocused panes (preserves acrylic backdrop parity)
     if multi_pane && !is_focused && theme.surface_style.dim_unfocused_panes {
-        content_wrapper = content_wrapper.opacity(0.90);
+        content_wrapper =
+            content_wrapper.child(div().absolute().inset_0().bg(theme.unfocused_pane_veil));
     }
 
     container.child(content_wrapper).into_any_element()
@@ -637,7 +660,7 @@ fn render_pane_header(
     sink: &HostActionSink,
 ) -> AnyElement {
     let pane_key = pane_id.as_u64();
-    let policy = active_motion(view);
+    let policy = view.effective_motion();
     let components = theme.components;
     let dot_color = status_dot_color(&meta.connection_state, theme);
     let is_connecting = matches!(
@@ -683,6 +706,7 @@ fn render_pane_header(
             ("pane-sr", pane_key),
             IconName::SplitHorizontal,
             false,
+            false,
             view.t("cmd.split.right.title").into_owned(),
             &components,
             policy,
@@ -701,6 +725,7 @@ fn render_pane_header(
         .child(pane_micro_btn(
             ("pane-sd", pane_key),
             IconName::SplitVertical,
+            false,
             false,
             view.t("cmd.split.down.title").into_owned(),
             &components,
@@ -725,6 +750,7 @@ fn render_pane_header(
                 IconName::Maximize
             },
             is_zoomed,
+            false,
             view.t("cmd.split.toggle_zoom.title").into_owned(),
             &components,
             policy,
@@ -736,6 +762,7 @@ fn render_pane_header(
             ("pane-cl", pane_key),
             IconName::Close,
             false,
+            true,
             view.t("cmd.split.close_pane.title").into_owned(),
             &components,
             policy,
@@ -803,6 +830,7 @@ fn render_pane_header(
                     .h(px(PANE_HEADER_HEIGHT))
                     .w_full()
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .px(px(8.0))
                     .flex()
                     .flex_row()
@@ -813,8 +841,13 @@ fn render_pane_header(
                     .border_b_1()
                     .border_color(divider_color)
                     .cursor_pointer()
-                    .on_click(move |_ev, window, cx| {
-                        focus_hdr(HostAction::FocusPane(pane_id), window, cx);
+                    .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count >= 2 {
+                            focus_hdr(HostAction::TogglePaneZoom(pane_id), window, cx);
+                        } else {
+                            focus_hdr(HostAction::FocusPane(pane_id), window, cx);
+                        }
                     })
                     .child(left)
                     .child(controls),
@@ -834,10 +867,12 @@ fn render_pane_header(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pane_micro_btn(
     id: (&'static str, u64),
     icon: IconName,
     active: bool,
+    danger_hover: bool,
     tooltip: String,
     components: &pawsh_ui::ComponentTheme,
     policy: MotionPolicy,
@@ -853,6 +888,7 @@ fn pane_micro_btn(
         .child(
             IconButton::new(id, icon, components)
                 .variant(ButtonVariant::Ghost)
+                .danger_hover(danger_hover)
                 .box_size(19.0)
                 .icon_size(13.0)
                 .radius(4.0)

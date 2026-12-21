@@ -30,6 +30,7 @@ use pawsh_plugin_api::{
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
     PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor, StatusAlign,
 };
+use pawsh_ui::components::TooltipView;
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, IconName, MotionPolicy, UiPlugin, WorkspaceRenderView,
     apply_opaque_surface, apply_surface_backdrop, render_icon,
@@ -60,11 +61,7 @@ pub const TAB_ACRYLIC: &str = "acrylic";
 /// Resolves the effective [`MotionPolicy`] for a render frame, honoring `view.reduce_motion`.
 #[inline]
 pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
+    view.effective_motion()
 }
 
 fn plugin_capabilities() -> PluginCapabilities {
@@ -295,7 +292,9 @@ impl UiPlugin for WindowEffectsUiPlugin {
         }
 
         let theme = view.theme.as_ref();
+        let ct = &theme.components;
         let glass = GlassTokens::from_theme(theme);
+        let motion = effective_motion(view);
         let popover_open = view
             .active_popover
             .is_some_and(|id| id.as_str() == OVERLAY_ACRYLIC_POPOVER);
@@ -309,8 +308,21 @@ impl UiPlugin for WindowEffectsUiPlugin {
         } else {
             theme.text_muted
         };
-        let hover_bg = glass.control_hover_bg;
-        let hover_fg = theme.text;
+        let hover_bg = if popover_open {
+            glass.control_active_bg
+        } else {
+            glass.control_hover_bg
+        };
+        let hover_fg = if popover_open {
+            theme.accent
+        } else {
+            theme.text
+        };
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘⌥U"
+        } else {
+            "Ctrl+Alt+U"
+        };
         let sink_click = Rc::clone(sink);
 
         vec![
@@ -318,7 +330,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
                 .id("statusbar-acrylic-popover")
                 .h(px(20.0))
                 .px(px(6.0))
-                .rounded(px(4.0))
+                .rounded(px(ct.radius_xs))
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -334,6 +346,12 @@ impl UiPlugin for WindowEffectsUiPlugin {
                 .text_size(px(11.0))
                 .text_color(fg)
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .tooltip(TooltipView::for_shortcut(
+                    view.t("window_effects.statusbar.tooltip").into_owned(),
+                    shortcut,
+                    ct,
+                    motion,
+                ))
                 .on_click(move |_ev, window, cx| {
                     sink_click(
                         HostAction::TogglePopover(OverlayId::from(OVERLAY_ACRYLIC_POPOVER)),
@@ -793,8 +811,16 @@ terminal_padding = 99.0
             });
             cx.run_until_parked();
 
-            // Switch to Opaque (triggers opaque disabled banner + disables opacity controls)
-            // and toggle focus glow / dim unfocused / padding bounds.
+            // Switch to Transparent (disables blur radius with acrylic-only caption) and then
+            // Opaque (triggers opaque disabled banner + disables opacity controls).
+            window
+                .update(cx, |v, _, cx| {
+                    v.config.backdrop_mode = BackdropMode::Transparent;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+
             window
                 .update(cx, |v, _, cx| {
                     v.config.backdrop_mode = BackdropMode::Opaque;

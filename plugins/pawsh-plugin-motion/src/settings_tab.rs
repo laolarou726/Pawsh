@@ -11,9 +11,9 @@ use pawsh_motion::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, Divider, Elevation, SectionHeader,
-    SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, Slider, SliderPickHandler,
-    Switch, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, Elevation, IconButton,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, Slider,
+    SliderPickHandler, Switch, ToggleRow, Tone,
 };
 use pawsh_ui::{ControlSize, HostActionSink, IconName, ResolvedTheme};
 use std::rc::Rc;
@@ -77,9 +77,8 @@ pub fn render_motion_tab(
     let is_default = *settings == MotionSettings::default();
     let animations_suppressed = effective_policy.effective_reduced_motion();
 
-    // 1. Performance Preset Cards (5 presets in clean 3 + 2 rows)
+    // 1. Performance Preset Cards (5 presets in balanced equal-height 3 + 2 CardRows)
     let preset_header = render_presets_section(
-        settings,
         matched_preset,
         is_default,
         effective_policy,
@@ -159,7 +158,6 @@ pub fn render_motion_tab(
 }
 
 fn render_presets_section(
-    settings: &MotionSettings,
     matched_preset: Option<MotionPreset>,
     is_default: bool,
     policy: MotionPolicy,
@@ -181,43 +179,26 @@ fn render_presets_section(
         Badge::new(i18n.t("motion.badge.custom").into_owned(), ct).tone(Tone::Warning)
     };
 
-    let header_row = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(SectionHeader::new(
-                    i18n.t("motion.section.presets").into_owned(),
-                    ct,
-                ))
-                .child(status_badge),
-        )
-        .child(
-            Button::new(
-                "motion-reset-defaults",
-                i18n.t("motion.action.reset").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Xs)
-            .icon(IconName::RefreshCw)
-            .disabled(is_default)
-            .motion(policy)
-            .on_click(dispatch_msg(sink, MotionMessage::ResetDefaults)),
-        );
+    let reset_btn = Button::new(
+        "motion-reset-defaults",
+        i18n.t("motion.action.reset").into_owned(),
+        ct,
+    )
+    .variant(ButtonVariant::Secondary)
+    .size(ControlSize::Xs)
+    .icon(IconName::RotateCcw)
+    .disabled(is_default)
+    .tooltip(i18n.t("motion.tooltip.reset_defaults").into_owned())
+    .motion(policy)
+    .on_click(dispatch_msg(sink, MotionMessage::ResetDefaults));
+
+    let header_row = SectionHeader::new(i18n.t("motion.section.presets").into_owned(), ct)
+        .badge(status_badge)
+        .trailing_element(reset_btn);
 
     let make_card = |preset: MotionPreset| {
         let (name_key, tag_key, desc_key) = preset_copy_keys(preset);
         let selected = matched_preset == Some(preset);
-        let is_selected_base = selected || (matched_preset.is_none() && settings.preset == preset);
         let tone = match preset {
             MotionPreset::LowEnd | MotionPreset::Minimal => Tone::Success,
             MotionPreset::Off => Tone::Warning,
@@ -226,89 +207,69 @@ fn render_presets_section(
 
         SelectableCard::new(format!("motion-preset-{}", preset.slug()), selected, ct)
             .tone(tone)
-            .padding(10.0)
+            .padding(11.0)
+            .min_height(78.0)
+            .fill_height(true)
+            .compact_check(true)
             .check_icon(IconName::Check)
             .motion(policy)
             .on_click(dispatch_msg(sink, MotionMessage::ApplyPreset(preset)))
             .child(
                 div()
+                    .flex_1()
                     .w_full()
+                    .min_w(px(0.0))
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .child(
                         div()
                             .w_full()
-                            .pr(px(18.0))
+                            .min_w(px(0.0))
+                            .pr(px(22.0))
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap_x(px(6.0))
+                            .gap_y(px(3.0))
                             .child(
                                 div()
+                                    .min_w(px(0.0))
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ct.text)
                                     .whitespace_nowrap()
+                                    .truncate()
                                     .child(i18n.t(name_key).into_owned()),
                             )
-                            .child(Badge::new(i18n.t(tag_key).into_owned(), ct).tone(
-                                if is_selected_base {
-                                    tone
-                                } else {
-                                    Tone::Neutral
-                                },
-                            )),
+                            .child(
+                                Badge::new(i18n.t(tag_key).into_owned(), ct)
+                                    .size(ControlSize::Xs)
+                                    .tone(if selected { tone } else { Tone::Neutral }),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .w_full()
+                            .min_w(px(0.0))
+                            .text_size(px(11.0))
+                            .line_height(px(15.5))
                             .text_color(ct.text_muted)
                             .child(i18n.t(desc_key).into_owned()),
                     ),
             )
     };
 
-    let row_top = div()
-        .w_full()
-        .flex()
-        .items_stretch()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(make_card(MotionPreset::Ultra)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(make_card(MotionPreset::Balanced)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(make_card(MotionPreset::LowEnd)),
-        );
+    let row_top = CardRow::new()
+        .gap(8.0)
+        .child(make_card(MotionPreset::Ultra))
+        .child(make_card(MotionPreset::Balanced))
+        .child(make_card(MotionPreset::LowEnd));
 
-    let row_bottom = div()
-        .w_full()
-        .flex()
-        .items_stretch()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(make_card(MotionPreset::Minimal)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(make_card(MotionPreset::Off)),
-        );
+    let row_bottom = CardRow::new()
+        .gap(8.0)
+        .child(make_card(MotionPreset::Minimal))
+        .child(make_card(MotionPreset::Off));
 
     div()
         .w_full()
@@ -401,8 +362,10 @@ fn render_preview_sandbox(
     let sandbox_controls = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(px(10.0))
+        .gap_x(px(10.0))
+        .gap_y(px(6.0))
         .child(
             div()
                 .flex_shrink_0()
@@ -424,7 +387,7 @@ fn render_preview_sandbox(
                 ),
         )
         .child(
-            div().flex_1().min_w(px(0.0)).child(
+            div().flex_1().min_w(px(176.0)).child(
                 SegmentedControl::new(
                     "motion-sandbox-segment",
                     vec![
@@ -435,7 +398,7 @@ fn render_preview_sandbox(
                     preview.segment_idx,
                     ct,
                 )
-                .size(ControlSize::Xs)
+                .size(ControlSize::Sm)
                 .pill_style(SegmentedPillStyle::Accent)
                 .motion(policy)
                 .on_change(move |idx, window, cx| {
@@ -462,7 +425,7 @@ fn render_preview_sandbox(
         i18n.t("motion.sandbox.chip_2").into_owned(),
         i18n.t("motion.sandbox.chip_3").into_owned(),
     ];
-    let mut stagger_row = div().flex().items_center().gap(px(6.0));
+    let mut stagger_row = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (idx, label) in chip_labels.into_iter().enumerate() {
         let tone = match idx {
             0 => Tone::Accent,
@@ -503,6 +466,7 @@ fn render_preview_sandbox(
         .child(
             div()
                 .text_size(px(10.5))
+                .line_height(px(15.0))
                 .text_color(ct.text_muted)
                 .child(i18n.t("motion.sandbox.card_desc").into_owned()),
         )
@@ -513,17 +477,8 @@ fn render_preview_sandbox(
             TransitionPreset::PageEnter { direction },
         );
 
-    let sandbox_header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(SectionHeader::new(
-            i18n.t("motion.section.sandbox").into_owned(),
-            ct,
-        ))
-        .child(
+    let sandbox_header = SectionHeader::new(i18n.t("motion.section.sandbox").into_owned(), ct)
+        .trailing_element(
             Button::new(
                 "motion-sandbox-replay",
                 i18n.t("motion.action.replay").into_owned(),
@@ -596,12 +551,14 @@ fn render_system_and_pacing_section(
         );
     });
 
-    // Optional notice banner when OS reduced motion overrides a non-Off preset
-    let os_override_banner = (animations_suppressed
+    // Optional notice banner when animations are paused (OS reduced motion vs Off/AlwaysReduce)
+    let suppressed_banner = if animations_suppressed
         && settings.preset != MotionPreset::Off
-        && os_reduce_motion)
-        .then(|| {
-            let ignore_sink = Rc::clone(sink);
+        && os_reduce_motion
+        && settings.reduced_motion_mode == ReducedMotionMode::FollowSystem
+    {
+        let ignore_sink = Rc::clone(sink);
+        Some(
             Banner::new(
                 "motion-os-reduced-banner",
                 i18n.t("motion.reduced.override_desc").into_owned(),
@@ -622,10 +579,24 @@ fn render_system_and_pacing_section(
                         cx,
                     );
                 },
+            ),
+        )
+    } else if animations_suppressed {
+        Some(
+            Banner::new(
+                "motion-paused-banner",
+                i18n.t("motion.reduced.paused_desc").into_owned(),
+                ct,
             )
-        });
+            .tone(Tone::Neutral)
+            .icon(IconName::Sparkles)
+            .motion(policy),
+        )
+    } else {
+        None
+    };
 
-    // Animation speed slider (`0.25x..=2.0x`) + quick chips
+    // Animation speed slider (`0.25x..=2.0x`) + fine steppers + quick chips
     let clamped_scale = settings
         .duration_scale
         .clamp(MIN_DURATION_SCALE, MAX_DURATION_SCALE);
@@ -643,6 +614,8 @@ fn render_system_and_pacing_section(
             cx,
         );
     });
+    let dec_scale = (((clamped_scale - 0.05).max(MIN_DURATION_SCALE)) * 20.0).round() / 20.0;
+    let inc_scale = (((clamped_scale + 0.05).min(MAX_DURATION_SCALE)) * 20.0).round() / 20.0;
 
     let speed_readout = if animations_suppressed {
         "0×".to_string()
@@ -662,7 +635,7 @@ fn render_system_and_pacing_section(
             .active(active)
             .disabled(animations_suppressed)
             .bordered(true)
-            .size(ControlSize::Xs)
+            .size(ControlSize::Sm)
             .motion(policy)
             .on_click(dispatch_msg(
                 sink,
@@ -682,36 +655,82 @@ fn render_system_and_pacing_section(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ct.text)
+                        .whitespace_nowrap()
+                        .truncate()
                         .child(i18n.t("motion.speed.label").into_owned()),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if animations_suppressed {
-                            ct.text_muted
-                        } else {
-                            ct.accent
-                        })
-                        .child(speed_readout),
+                        .min_w(px(46.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            Badge::new(speed_readout, ct)
+                                .size(ControlSize::Sm)
+                                .monospace(true)
+                                .tone(if animations_suppressed {
+                                    Tone::Neutral
+                                } else {
+                                    Tone::Accent
+                                }),
+                        ),
                 ),
         )
         .child(
-            div().w_full().flex().items_center().child(
-                Slider::new(
-                    "motion-duration-scale-slider",
-                    normalized_speed,
-                    ct,
-                    on_speed_pick,
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    IconButton::new("motion-speed-dec", IconName::Minimize, ct)
+                        .variant(ButtonVariant::Secondary)
+                        .box_size(22.0)
+                        .icon_size(12.0)
+                        .disabled(
+                            animations_suppressed || clamped_scale <= MIN_DURATION_SCALE + 0.01,
+                        )
+                        .tooltip(i18n.t("motion.tooltip.decrease").into_owned())
+                        .motion(policy)
+                        .on_click(dispatch_msg(
+                            sink,
+                            MotionMessage::SetDurationScale(dec_scale),
+                        )),
                 )
-                .disabled(animations_suppressed)
-                .motion(policy),
-            ),
+                .child(
+                    Slider::new(
+                        "motion-duration-scale-slider",
+                        normalized_speed,
+                        ct,
+                        on_speed_pick,
+                    )
+                    .disabled(animations_suppressed)
+                    .motion(policy),
+                )
+                .child(
+                    IconButton::new("motion-speed-inc", IconName::Plus, ct)
+                        .variant(ButtonVariant::Secondary)
+                        .box_size(22.0)
+                        .icon_size(12.0)
+                        .disabled(
+                            animations_suppressed || clamped_scale >= MAX_DURATION_SCALE - 0.01,
+                        )
+                        .tooltip(i18n.t("motion.tooltip.increase").into_owned())
+                        .motion(policy)
+                        .on_click(dispatch_msg(
+                            sink,
+                            MotionMessage::SetDurationScale(inc_scale),
+                        )),
+                ),
         )
         .child(speed_chips)
         .child(
@@ -743,6 +762,7 @@ fn render_system_and_pacing_section(
         ct,
     )
     .size(ControlSize::Sm)
+    .disabled(animations_suppressed)
     .motion(policy)
     .on_change(move |idx, window, cx| {
         let cap = FPS_CHOICES.get(idx).copied().flatten();
@@ -784,7 +804,7 @@ fn render_system_and_pacing_section(
                 .child(reduced_control),
         );
 
-    if let Some(banner) = os_override_banner {
+    if let Some(banner) = suppressed_banner {
         col = col.child(banner);
     }
 
@@ -828,112 +848,169 @@ fn render_granular_toggles_section(
                        desc_key: &'static str,
                        checked: bool,
                        disabled: bool,
+                       badge_key: Option<&'static str>,
                        msg: MotionMessage| {
-        ToggleRow::new(id, i18n.t(title_key).into_owned(), checked, ct)
+        let mut row = ToggleRow::new(id, i18n.t(title_key).into_owned(), checked, ct)
             .subtitle(i18n.t(desc_key).into_owned())
             .disabled(disabled)
             .motion(policy)
-            .on_toggle(dispatch_msg(sink, msg))
+            .on_toggle(dispatch_msg(sink, msg));
+        if let Some(bk) = badge_key {
+            row = row.badge(i18n.t(bk).into_owned());
+        }
+        row
+    };
+
+    let group_card = |heading_key: &'static str, rows: Vec<ToggleRow>| -> AnyElement {
+        let mut inner = div().w_full().flex().flex_col().gap(px(2.0));
+        for (idx, row) in rows.into_iter().enumerate() {
+            if idx > 0 {
+                inner = inner.child(Divider::horizontal(ct).margin(1.0));
+            }
+            inner = inner.child(row);
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(SectionHeader::new(i18n.t(heading_key).into_owned(), ct))
+            .child(Card::new(ct).padding(6.0).motion(policy).child(inner))
+            .into_any_element()
     };
 
     let slides_disabled = animations_suppressed || !settings.page_transitions;
+    let slides_badge = (!animations_suppressed && !settings.page_transitions)
+        .then_some("motion.badge.requires_pages");
+
+    let core_group = group_card(
+        "motion.section.effects.core",
+        vec![
+            make_toggle(
+                "motion-toggle-springs",
+                "motion.toggle.springs.title",
+                "motion.toggle.springs.desc",
+                settings.springs_enabled,
+                animations_suppressed,
+                None,
+                MotionMessage::SetSpringsEnabled(!settings.springs_enabled),
+            ),
+            make_toggle(
+                "motion-toggle-smooth-scroll",
+                "motion.toggle.smooth_scroll.title",
+                "motion.toggle.smooth_scroll.desc",
+                settings.smooth_scrolling,
+                animations_suppressed,
+                None,
+                MotionMessage::SetSmoothScrolling(!settings.smooth_scrolling),
+            ),
+            make_toggle(
+                "motion-toggle-controls",
+                "motion.toggle.controls.title",
+                "motion.toggle.controls.desc",
+                settings.control_transitions,
+                animations_suppressed,
+                None,
+                MotionMessage::SetControlTransitions(!settings.control_transitions),
+            ),
+        ],
+    );
+
+    let transitions_group = group_card(
+        "motion.section.effects.transitions",
+        vec![
+            make_toggle(
+                "motion-toggle-pages",
+                "motion.toggle.pages.title",
+                "motion.toggle.pages.desc",
+                settings.page_transitions,
+                animations_suppressed,
+                None,
+                MotionMessage::SetPageTransitions(!settings.page_transitions),
+            ),
+            make_toggle(
+                "motion-toggle-slides",
+                "motion.toggle.slides.title",
+                "motion.toggle.slides.desc",
+                settings.page_slide_motion,
+                slides_disabled,
+                slides_badge,
+                MotionMessage::SetPageSlideMotion(!settings.page_slide_motion),
+            ),
+            make_toggle(
+                "motion-toggle-stagger",
+                "motion.toggle.stagger.title",
+                "motion.toggle.stagger.desc",
+                settings.stagger_enabled,
+                animations_suppressed,
+                None,
+                MotionMessage::SetStaggerEnabled(!settings.stagger_enabled),
+            ),
+            make_toggle(
+                "motion-toggle-panels",
+                "motion.toggle.panels.title",
+                "motion.toggle.panels.desc",
+                settings.panel_animations,
+                animations_suppressed,
+                None,
+                MotionMessage::SetPanelAnimations(!settings.panel_animations),
+            ),
+            make_toggle(
+                "motion-toggle-overlays",
+                "motion.toggle.overlays.title",
+                "motion.toggle.overlays.desc",
+                settings.overlay_animations,
+                animations_suppressed,
+                None,
+                MotionMessage::SetOverlayAnimations(!settings.overlay_animations),
+            ),
+        ],
+    );
+
+    let rendering_group = group_card(
+        "motion.section.effects.rendering",
+        vec![
+            make_toggle(
+                "motion-toggle-oobe",
+                "motion.toggle.oobe.title",
+                "motion.toggle.oobe.desc",
+                settings.oobe_simplified,
+                animations_suppressed,
+                None,
+                MotionMessage::SetOobeSimplified(!settings.oobe_simplified),
+            ),
+            make_toggle(
+                "motion-toggle-shadows",
+                "motion.toggle.shadows.title",
+                "motion.toggle.shadows.desc",
+                settings.animated_shadows,
+                animations_suppressed,
+                None,
+                MotionMessage::SetAnimatedShadows(!settings.animated_shadows),
+            ),
+            make_toggle(
+                "motion-toggle-cursor",
+                "motion.toggle.cursor.title",
+                "motion.toggle.cursor.desc",
+                settings.smooth_cursor_breathing,
+                animations_suppressed,
+                None,
+                MotionMessage::SetSmoothCursorBreathing(!settings.smooth_cursor_breathing),
+            ),
+        ],
+    );
 
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(10.0))
         .child(SectionHeader::new(
             i18n.t("motion.section.effects").into_owned(),
             ct,
         ))
-        .child(make_toggle(
-            "motion-toggle-springs",
-            "motion.toggle.springs.title",
-            "motion.toggle.springs.desc",
-            settings.springs_enabled,
-            animations_suppressed,
-            MotionMessage::SetSpringsEnabled(!settings.springs_enabled),
-        ))
-        .child(make_toggle(
-            "motion-toggle-smooth-scroll",
-            "motion.toggle.smooth_scroll.title",
-            "motion.toggle.smooth_scroll.desc",
-            settings.smooth_scrolling,
-            animations_suppressed,
-            MotionMessage::SetSmoothScrolling(!settings.smooth_scrolling),
-        ))
-        .child(make_toggle(
-            "motion-toggle-controls",
-            "motion.toggle.controls.title",
-            "motion.toggle.controls.desc",
-            settings.control_transitions,
-            animations_suppressed,
-            MotionMessage::SetControlTransitions(!settings.control_transitions),
-        ))
-        .child(make_toggle(
-            "motion-toggle-pages",
-            "motion.toggle.pages.title",
-            "motion.toggle.pages.desc",
-            settings.page_transitions,
-            animations_suppressed,
-            MotionMessage::SetPageTransitions(!settings.page_transitions),
-        ))
-        .child(make_toggle(
-            "motion-toggle-slides",
-            "motion.toggle.slides.title",
-            "motion.toggle.slides.desc",
-            settings.page_slide_motion,
-            slides_disabled,
-            MotionMessage::SetPageSlideMotion(!settings.page_slide_motion),
-        ))
-        .child(make_toggle(
-            "motion-toggle-stagger",
-            "motion.toggle.stagger.title",
-            "motion.toggle.stagger.desc",
-            settings.stagger_enabled,
-            animations_suppressed,
-            MotionMessage::SetStaggerEnabled(!settings.stagger_enabled),
-        ))
-        .child(make_toggle(
-            "motion-toggle-panels",
-            "motion.toggle.panels.title",
-            "motion.toggle.panels.desc",
-            settings.panel_animations,
-            animations_suppressed,
-            MotionMessage::SetPanelAnimations(!settings.panel_animations),
-        ))
-        .child(make_toggle(
-            "motion-toggle-overlays",
-            "motion.toggle.overlays.title",
-            "motion.toggle.overlays.desc",
-            settings.overlay_animations,
-            animations_suppressed,
-            MotionMessage::SetOverlayAnimations(!settings.overlay_animations),
-        ))
-        .child(make_toggle(
-            "motion-toggle-oobe",
-            "motion.toggle.oobe.title",
-            "motion.toggle.oobe.desc",
-            settings.oobe_simplified,
-            animations_suppressed,
-            MotionMessage::SetOobeSimplified(!settings.oobe_simplified),
-        ))
-        .child(make_toggle(
-            "motion-toggle-shadows",
-            "motion.toggle.shadows.title",
-            "motion.toggle.shadows.desc",
-            settings.animated_shadows,
-            animations_suppressed,
-            MotionMessage::SetAnimatedShadows(!settings.animated_shadows),
-        ))
-        .child(make_toggle(
-            "motion-toggle-cursor",
-            "motion.toggle.cursor.title",
-            "motion.toggle.cursor.desc",
-            settings.smooth_cursor_breathing,
-            animations_suppressed,
-            MotionMessage::SetSmoothCursorBreathing(!settings.smooth_cursor_breathing),
-        ))
+        .child(core_group)
+        .child(transitions_group)
+        .child(rendering_group)
         .into_any_element()
 }

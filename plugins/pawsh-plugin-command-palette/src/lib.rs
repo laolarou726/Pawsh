@@ -16,6 +16,7 @@ use pawsh_plugin_api::{
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory, PluginInitContext,
     PluginManifest, PluginResult, QuickConnectProvider, TitlebarSlot,
 };
+use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use search::{PaletteItem, build_palette_items_i18n};
 use std::any::Any;
@@ -37,12 +38,18 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
 #[derive(Debug)]
 pub(crate) enum PaletteMsg {
     FocusInput,
+    SetSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
     ClearQuery,
     Close,
     ExecuteOpenTab(SessionTarget),
     ExecuteSplit(SessionTarget),
     ExecuteCommand(CommandId),
-    ExecuteLocalTab { split: bool },
+    ExecuteLocalTab {
+        split: bool,
+    },
 }
 
 /// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
@@ -111,7 +118,7 @@ impl PawshPlugin for CommandPalettePlugin {
 /// clipboard paste, titlebar search trigger, and `--open-quick-connect` startup flag.
 #[derive(Debug, Default)]
 pub struct CommandPaletteUiPlugin {
-    query: String,
+    query: TextEditState,
     selected: usize,
     input_focused: bool,
     scroll_handle: ScrollHandle,
@@ -124,6 +131,10 @@ impl CommandPaletteUiPlugin {
     }
 
     pub fn query(&self) -> &str {
+        self.query.text()
+    }
+
+    pub fn query_state(&self) -> &TextEditState {
         &self.query
     }
 
@@ -209,7 +220,7 @@ impl CommandPaletteUiPlugin {
             return Some(vec![HostAction::CloseOverlay]);
         }
 
-        let items = build_palette_items_i18n(&self.query, commands, providers, i18n);
+        let items = build_palette_items_i18n(self.query.text(), commands, providers, i18n);
 
         // Downward navigation (`↓`, `Ctrl+N`, `Tab`)
         if key == "down"
@@ -239,6 +250,22 @@ impl CommandPaletteUiPlugin {
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
+        // Page navigation (`PageUp` / `PageDown`)
+        if key == "pageup" && !mods.control && !mods.platform && !mods.alt {
+            if !items.is_empty() {
+                self.selected = self.selected.saturating_sub(6);
+                self.scroll_pending.set(true);
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+        if key == "pagedown" && !mods.control && !mods.platform && !mods.alt {
+            if !items.is_empty() {
+                self.selected = (self.selected + 6).min(items.len() - 1);
+                self.scroll_pending.set(true);
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
         // Submit (`Enter` / `Shift+Enter`)
         if key == "enter" {
             if let Some(item) = items.get(self.selected).or_else(|| items.first()) {
@@ -250,10 +277,8 @@ impl CommandPaletteUiPlugin {
             return Some(Vec::new());
         }
 
-        // Clear query (`Cmd+Backspace`, `Ctrl+Backspace`, `Ctrl+U`)
-        if (key == "backspace" && (mods.platform || mods.control))
-            || (key == "u" && mods.control && !mods.platform)
-        {
+        // Clear query (`Ctrl+U`)
+        if key == "u" && mods.control && !mods.platform {
             if !self.query.is_empty() {
                 self.query.clear();
                 self.selected = 0;
@@ -263,22 +288,103 @@ impl CommandPaletteUiPlugin {
             return Some(Vec::new());
         }
 
-        // Single-character backspace
-        if key == "backspace" {
-            if self.query.pop().is_some() {
-                self.selected = 0;
-                self.scroll_pending.set(true);
-                return Some(vec![HostAction::NotifyPluginUi]);
-            }
-            return Some(Vec::new());
+        // Select all (`Ctrl+A` / `Cmd+A`)
+        let primary = if cfg!(target_os = "macos") {
+            mods.platform && !mods.control && !mods.alt
+        } else {
+            mods.control && !mods.platform && !mods.alt
+        };
+        if primary && !mods.shift && key == "a" {
+            self.query.select_all();
+            self.input_focused = true;
+            return Some(vec![HostAction::NotifyPluginUi]);
         }
 
-        // Let global Cmd/Ctrl shortcuts (e.g. Cmd+K toggle, Cmd+V paste) pass through to GPUI.
+        // Caret & selection movement (`Left` / `Right` / `Home` / `End` + `Shift` / word-jump)
+        let word_mod = if cfg!(target_os = "macos") {
+            mods.alt && !mods.platform && !mods.control
+        } else {
+            mods.control && !mods.platform && !mods.alt
+        };
+        if !mods.function && (!mods.platform || cfg!(target_os = "macos")) {
+            #[cfg(target_os = "macos")]
+            if mods.platform && !mods.control && !mods.alt {
+                match key {
+                    "left" => {
+                        self.query.move_home(mods.shift);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    "right" => {
+                        self.query.move_end(mods.shift);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    "backspace" => {
+                        if self.query.delete_to_line_start() {
+                            self.selected = 0;
+                            self.scroll_pending.set(true);
+                            return Some(vec![HostAction::NotifyPluginUi]);
+                        }
+                        return Some(Vec::new());
+                    }
+                    _ => {}
+                }
+            }
+
+            if !mods.platform && (!mods.alt || cfg!(target_os = "macos")) {
+                match key {
+                    "left" => {
+                        self.query.move_left(mods.shift, word_mod);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    "right" => {
+                        self.query.move_right(mods.shift, word_mod);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    "home" => {
+                        self.query.move_home(mods.shift);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    "end" => {
+                        self.query.move_end(mods.shift);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    "backspace" => {
+                        let changed = if word_mod {
+                            self.query.delete_word_backward()
+                        } else {
+                            self.query.backspace()
+                        };
+                        if changed {
+                            self.selected = 0;
+                            self.scroll_pending.set(true);
+                            return Some(vec![HostAction::NotifyPluginUi]);
+                        }
+                        return Some(Vec::new());
+                    }
+                    "delete" => {
+                        let changed = if word_mod {
+                            self.query.delete_word_forward()
+                        } else {
+                            self.query.delete()
+                        };
+                        if changed {
+                            self.selected = 0;
+                            self.scroll_pending.set(true);
+                            return Some(vec![HostAction::NotifyPluginUi]);
+                        }
+                        return Some(Vec::new());
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Let remaining global Cmd/Ctrl shortcuts (e.g. Cmd+K toggle, Cmd+V paste) pass through to GPUI.
         if mods.platform || mods.control {
             return None;
         }
 
-        // Printable text insertion
+        // Printable text insertion (replaces active selection)
         let text_to_insert: Option<&str> = if let Some(ch) = keystroke.key_char.as_deref() {
             if !ch.is_empty() && !ch.chars().all(char::is_control) {
                 Some(ch)
@@ -294,7 +400,7 @@ impl CommandPaletteUiPlugin {
         };
 
         if let Some(text) = text_to_insert {
-            self.query.push_str(text);
+            self.query.insert_str(text);
             self.selected = 0;
             self.input_focused = true;
             self.scroll_pending.set(true);
@@ -318,7 +424,7 @@ impl CommandPaletteUiPlugin {
         if cleaned.is_empty() {
             return Some(Vec::new());
         }
-        self.query.push_str(&cleaned);
+        self.query.insert_str(&cleaned);
         self.selected = 0;
         self.input_focused = true;
         self.scroll_pending.set(true);
@@ -345,7 +451,7 @@ impl CommandPaletteUiPlugin {
         if cleaned.is_empty() {
             return Some(Vec::new());
         }
-        self.query.push_str(&cleaned);
+        self.query.insert_str(&cleaned);
         self.selected = 0;
         self.input_focused = true;
         self.scroll_pending.set(true);
@@ -442,6 +548,11 @@ impl UiPlugin for CommandPaletteUiPlugin {
                 self.input_focused = true;
                 vec![HostAction::NotifyPluginUi]
             }
+            PaletteMsg::SetSelection { anchor, cursor } => {
+                self.input_focused = true;
+                self.query.set_selection(anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
             PaletteMsg::ClearQuery => {
                 self.query.clear();
                 self.selected = 0;
@@ -514,8 +625,29 @@ impl UiPlugin for CommandPaletteUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
+        if !Self::overlay_matches(view.active_overlay) {
+            return None;
+        }
+
+        // First let `TextEditState` handle native clipboard (`Ctrl/Cmd+C/V/X/A`), selection,
+        // caret navigation, and word deletion while keeping `Escape`/`Enter`/`Up`/`Down`/`Tab`
+        // and global toggle shortcuts (`Cmd+K`/`Ctrl+Shift+K`) flowing to palette logic below.
+        match self.query.handle_keystroke(keystroke, cx, false) {
+            TextEditOutcome::TextChanged => {
+                self.selected = 0;
+                self.input_focused = true;
+                self.scroll_pending.set(true);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            TextEditOutcome::SelectionChanged => {
+                self.input_focused = true;
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            TextEditOutcome::Ignored => {}
+        }
+
         self.process_key_down_i18n(
             keystroke,
             view.active_overlay,
@@ -523,6 +655,13 @@ impl UiPlugin for CommandPaletteUiPlugin {
             view.quick_connect,
             Some(view.i18n.as_ref()),
         )
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if !Self::overlay_matches(view.active_overlay) {
+            return None;
+        }
+        Some(self.query.copy_text(false).unwrap_or_default())
     }
 
     fn handle_paste(
@@ -948,5 +1087,28 @@ mod tests {
         ui.query.clear();
         assert!(ui.process_paste("split   ", Some(&overlay)).is_some());
         assert_eq!(ui.query(), "split");
+    }
+
+    #[test]
+    fn query_selection_copy_and_replace_via_paste_and_ime_work() {
+        let mut ui = CommandPaletteUiPlugin::new();
+        let overlay = OverlayId::new(OVERLAY_ID);
+
+        assert!(
+            ui.process_text_input("hello world", Some(&overlay))
+                .is_some()
+        );
+        ui.query.set_selection(Some(6), 11);
+        assert_eq!(ui.query.copy_text(false).as_deref(), Some("world"));
+
+        // Paste replaces active selection
+        assert!(ui.process_paste("pawsh", Some(&overlay)).is_some());
+        assert_eq!(ui.query(), "hello pawsh");
+
+        // Select all + IME input replaces entire buffer cleanly
+        ui.query.select_all();
+        assert_eq!(ui.query.copy_text(false).as_deref(), Some("hello pawsh"));
+        assert!(ui.process_text_input("分屏", Some(&overlay)).is_some());
+        assert_eq!(ui.query(), "分屏");
     }
 }

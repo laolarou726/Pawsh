@@ -1114,4 +1114,149 @@ smooth_cursor_breathing = false
         assert!(!overridden.enabled);
         assert!(overridden.effective_reduced_motion());
     }
+
+    #[gpui::test]
+    fn zh_cn_motion_tab_and_equal_height_preset_cards_render_cleanly(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{
+            AppContext as _, Bounds, IntoElement, ParentElement, Pixels, Styled, canvas, div, px,
+            size,
+        };
+        use pawsh_ui::components::{CardRow, SelectableCard};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        // 1. Render full Motion tab in zh-CN at narrow 520px content width across presets.
+        struct ZhMotionHarness {
+            settings: MotionSettings,
+        }
+        impl gpui::Render for ZhMotionHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let reg = pawsh_core::I18nRegistry::new();
+                reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+                reg.set_locale(pawsh_core::Locale::ZhCn);
+                let i18n_snap = reg.snapshot();
+                let theme = pawsh_ui::ResolvedTheme::core_default();
+                let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+                let policy = MotionPolicy::from_settings(&self.settings, false);
+                settings_tab::render_motion_tab(
+                    &self.settings,
+                    &MotionPreviewState::default(),
+                    policy,
+                    false,
+                    &i18n_snap,
+                    &theme,
+                    &sink,
+                )
+            }
+        }
+
+        // 2. Verify CardRow + SelectableCard::fill_height(true) produces exact equal card body
+        //    heights AND identical description top baselines when a 1-line middle card ("均衡")
+        //    sits beside 2-line siblings ("极致", "低配优化").
+        struct PresetHeightProbeView {
+            heights: Rc<RefCell<[f32; 3]>>,
+            desc_ys: Rc<RefCell<[f32; 3]>>,
+        }
+        impl gpui::Render for PresetHeightProbeView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let theme = pawsh_ui::ResolvedTheme::core_default();
+                let ct = &theme.components;
+                let desc_heights = [31.0_f32, 15.5_f32, 31.0_f32];
+                let mut row = CardRow::new().gap(8.0);
+                for (idx, dh) in desc_heights.into_iter().enumerate() {
+                    let heights = Rc::clone(&self.heights);
+                    let desc_ys = Rc::clone(&self.desc_ys);
+                    row = row.child(
+                        SelectableCard::new(("probe-preset", idx), idx == 1, ct)
+                            .padding(11.0)
+                            .min_height(78.0)
+                            .fill_height(true)
+                            .compact_check(true)
+                            .motion(MotionPolicy::instant())
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(div().h(px(18.0)))
+                                    .child(
+                                        div().relative().h(px(dh)).child(
+                                            canvas(
+                                                move |bounds: Bounds<Pixels>, _, _| {
+                                                    desc_ys.borrow_mut()[idx] =
+                                                        f32::from(bounds.origin.y);
+                                                },
+                                                |_, (), _, _| {},
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        ),
+                                    )
+                                    .child(
+                                        canvas(
+                                            move |bounds: Bounds<Pixels>, _, _| {
+                                                heights.borrow_mut()[idx] =
+                                                    f32::from(bounds.size.height);
+                                            },
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            ),
+                    );
+                }
+                div().w(px(520.0)).p(px(12.0)).child(row)
+            }
+        }
+
+        let mut custom = MotionSettings::from_preset(MotionPreset::Balanced);
+        custom.page_transitions = false;
+        let _zh_win = cx.open_window(size(px(520.0), px(900.0)), move |_, _| ZhMotionHarness {
+            settings: custom,
+        });
+        cx.run_until_parked();
+
+        let heights = Rc::new(RefCell::new([0.0_f32; 3]));
+        let heights_ref = Rc::clone(&heights);
+        let desc_ys = Rc::new(RefCell::new([0.0_f32; 3]));
+        let desc_ys_ref = Rc::clone(&desc_ys);
+        let probe_win = cx.open_window(size(px(560.0), px(300.0)), move |_, _| {
+            PresetHeightProbeView {
+                heights: heights_ref,
+                desc_ys: desc_ys_ref,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(probe_win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let h = *heights.borrow();
+        let dy = *desc_ys.borrow();
+        assert!(
+            h[0] > 50.0,
+            "expected realistic inner card height, got {h:?}"
+        );
+        assert!(
+            (h[0] - h[1]).abs() < 0.5 && (h[1] - h[2]).abs() < 0.5,
+            "1-line middle preset card must match 2-line sibling heights: {h:?}"
+        );
+        assert!(
+            (dy[0] - dy[1]).abs() < 0.5 && (dy[1] - dy[2]).abs() < 0.5,
+            "description top baselines must align across 1-line and 2-line cards: {dy:?}"
+        );
+    }
 }

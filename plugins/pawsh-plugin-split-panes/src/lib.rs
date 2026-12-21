@@ -122,7 +122,7 @@ impl PawshPlugin for SplitPanesPlugin {
                     "Move keyboard focus to the previous split pane in the active tab",
                 )
                 .with_category("Layout")
-                .with_icon(IconName::ChevronRight.asset_path())
+                .with_icon(IconName::ChevronLeft.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-left", "ctrl-alt-left"))
                 .with_shortcut_hints("⌘⌥←", "^⌥←"),
         )?;

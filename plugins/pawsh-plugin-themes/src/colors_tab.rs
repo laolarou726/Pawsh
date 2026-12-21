@@ -7,7 +7,7 @@ use crate::color_math::{
     wcag_grade,
 };
 use crate::state::{ColorSliderMode, ColorSlotId, ThemesMessage, ThemesSharedState, ThemesUiState};
-use crate::themes_tab::{render_system_accent_card, render_toast_banner};
+use crate::themes_tab::{render_system_accent_card, render_toast_banner, swatch_dot_border};
 use crate::{PLUGIN_ID, effective_motion};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -16,12 +16,14 @@ use gpui::{
 use pawsh_core::{I18nSnapshot, RgbColor};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, ButtonVariant, Card, Divider, GradientSlider, IconButton, NumericStepper,
-    SectionHeader, SegmentedControl, SegmentedItem, SelectableCard, SwatchPill, TextInput,
+    Badge, Banner, ButtonVariant, Card, CardRow, Divider, GradientSlider, IconButton,
+    NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SelectableCard, SwatchPill,
+    TextInput, TooltipView,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, MotionExt, MotionPolicy, ResolvedTheme,
-    SliderPickHandler, Tone, TransitionPreset, WhenExt, WorkspaceRenderView, rgb_to_hsla,
+    SliderPickHandler, TextEditState, Tone, TransitionPreset, WhenExt, WorkspaceRenderView,
+    rgb_to_hsla,
 };
 use std::rc::Rc;
 
@@ -53,7 +55,8 @@ pub fn render_colors_tab(
     let detected_accent = view.system_accent.or(shared.system_accent);
 
     let mut root = div().w_full().flex().flex_col().gap(px(14.0));
-    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), theme, motion, sink) {
+    if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), i18n, theme, motion, sink)
+    {
         root = root.child(banner);
     }
 
@@ -66,6 +69,7 @@ pub fn render_colors_tab(
         motion,
         sink,
     ))
+    .child(render_terminal_preview_strip(i18n, theme))
     .child(render_inline_color_editor(
         ui,
         shared.use_system_accent,
@@ -104,6 +108,110 @@ pub fn render_colors_tab(
     .into_any_element()
 }
 
+/// Compact live terminal preview strip (`docs/design-spec.md` §3.3) showing `term_bg`, `term_fg`,
+/// `cursor`/`cursor_text`, `selection_bg`/`selection_fg`, and live ANSI colors while the centered
+/// Preferences modal covers the underlying terminal canvas.
+fn render_terminal_preview_strip(i18n: &I18nSnapshot, theme: &ResolvedTheme) -> AnyElement {
+    let ct = &theme.components;
+    let c = &theme.palette.colors;
+    let a = &theme.palette.ansi;
+    let mono_family = if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(target_os = "windows") {
+        "Consolas"
+    } else {
+        "monospace"
+    };
+
+    let terminal_box = div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(9.0))
+        .rounded(px(ct.radius_md))
+        .bg(rgb_to_hsla(c.term_bg, 1.0))
+        .border_1()
+        .border_color(ct.border_overlay)
+        .font_family(mono_family)
+        .text_size(px(11.5))
+        .line_height(px(17.0))
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .overflow_hidden()
+        .child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_color(rgb_to_hsla(a.cyan, 1.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("~/pawsh"),
+                )
+                .child(div().text_color(rgb_to_hsla(a.magenta, 1.0)).child("main"))
+                .child(div().text_color(rgb_to_hsla(c.accent, 1.0)).child("$"))
+                .child(
+                    div()
+                        .text_color(rgb_to_hsla(c.term_fg, 1.0))
+                        .child("cargo test"),
+                )
+                .child(
+                    div()
+                        .px(px(4.0))
+                        .rounded(px(ct.radius_xs))
+                        .bg(rgb_to_hsla(c.selection_bg, 1.0))
+                        .text_color(rgb_to_hsla(c.selection_fg, 1.0))
+                        .child(i18n.t("themes.colors.preview.selected").into_owned()),
+                )
+                .child(
+                    div()
+                        .px(px(2.5))
+                        .rounded(px(2.0))
+                        .bg(rgb_to_hsla(c.cursor, 1.0))
+                        .text_color(rgb_to_hsla(c.cursor_text, 1.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("A"),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_size(px(11.0))
+                .child(
+                    div()
+                        .text_color(rgb_to_hsla(a.green, 1.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("ok 48 passed"),
+                )
+                .child(div().text_color(rgb_to_hsla(a.yellow, 1.0)).child("0 warn"))
+                .child(div().text_color(rgb_to_hsla(a.red, 1.0)).child("0 err"))
+                .child(div().text_color(rgb_to_hsla(a.blue, 1.0)).child("0.42s")),
+        );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            SectionHeader::new(i18n.t("themes.colors.preview.title").into_owned(), ct)
+                .trailing(theme.palette.name.clone()),
+        )
+        .child(terminal_box)
+        .into_any_element()
+}
+
 /// Compact frosted inline color editor with Hex input, RGB/HSL segmented toggle,
 /// continuous 6px gradient sliders, 16 harmony swatches, before/after comparison, and WCAG pill.
 fn render_inline_color_editor(
@@ -114,6 +222,7 @@ fn render_inline_color_editor(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
+    let i18n = view.i18n.as_ref();
     let ct = &theme.components;
     let slot = ui.selected_slot;
     let current = slot.read_from(&theme.palette);
@@ -134,6 +243,7 @@ fn render_inline_color_editor(
         Badge::new(format!("{ratio:.1}:1 {grade}"), ct)
             .tone(tone)
             .size(ControlSize::Xs)
+            .monospace(true)
     });
 
     // Header right: contrast pill + before/after split preview + Revert icon
@@ -142,16 +252,46 @@ fn render_inline_color_editor(
         header_right = header_right.child(badge);
     }
 
+    let orig_hex = original.to_hex();
+    let cur_hex = current.to_hex();
+    let orig_tip = i18n.t_args("themes.tooltip.original_color", &[("hex", &orig_hex)]);
+    let cur_tip = i18n.t_args("themes.tooltip.current_color", &[("hex", &cur_hex)]);
+    let mut orig_half = div()
+        .id("color-editor-before-swatch")
+        .w(px(18.0))
+        .h_full()
+        .bg(rgb_to_hsla(original, 1.0))
+        .tooltip(TooltipView::for_text(orig_tip, ct, motion));
+    if changed {
+        let revert_cb = dispatch_msg(
+            sink,
+            ThemesMessage::SetThemeColor {
+                slot,
+                color: original,
+            },
+        );
+        orig_half = orig_half
+            .cursor_pointer()
+            .on_click(move |_, window, cx| revert_cb(window, cx));
+    }
+
+    let cur_half = div()
+        .id("color-editor-after-swatch")
+        .w(px(18.0))
+        .h_full()
+        .bg(rgb_to_hsla(current, 1.0))
+        .tooltip(TooltipView::for_text(cur_tip, ct, motion));
+
     let before_after = div()
         .flex_shrink_0()
-        .h(px(18.0))
-        .rounded(px(5.0))
+        .h(px(20.0))
+        .rounded(px(ct.radius_xs))
         .overflow_hidden()
         .border_1()
-        .border_color(ct.border_subtle)
+        .border_color(ct.border_overlay)
         .flex()
-        .child(div().w(px(18.0)).h_full().bg(rgb_to_hsla(original, 1.0)))
-        .child(div().w(px(18.0)).h_full().bg(rgb_to_hsla(current, 1.0)));
+        .child(orig_half)
+        .child(cur_half);
     header_right = header_right.child(before_after);
 
     if changed {
@@ -172,14 +312,17 @@ fn render_inline_color_editor(
         );
     }
 
-    // Hex TextInput (animated focus ring + policy-aware caret) + RGB/HSL SegmentedControl
+    // Hex TextInput (full TextEditState selection/drag/clipboard) + RGB/HSL SegmentedControl
     let hex_focused = ui.hex_focused;
-    let hex_value = if hex_focused || !ui.hex_input.is_empty() {
-        ui.hex_input.clone()
+    let fallback_state = TextEditState::new(current.to_hex());
+    let hex_state = if hex_focused || !ui.hex_input.is_empty() {
+        &ui.hex_input
     } else {
-        current.to_hex()
+        &fallback_state
     };
-    let hex_hint = if hex_focused {
+    let hex_hint = if ui.hex_invalid {
+        view.t("themes.colors.invalid_hex").into_owned()
+    } else if hex_focused {
         view.t("themes.colors.enter").into_owned()
     } else {
         view.t("themes.colors.hex").into_owned()
@@ -193,8 +336,10 @@ fn render_inline_color_editor(
     };
 
     let sink_hex_focus = Rc::clone(sink);
+    let sink_hex_select = Rc::clone(sink);
     let hex_field = div().flex_1().min_w(px(0.0)).child(
-        TextInput::new("color-editor-hex-input", hex_value, ct)
+        TextInput::from_state("color-editor-hex-input", hex_state, ct)
+            .placeholder(view.t("themes.colors.placeholder_hex").into_owned())
             .focused(hex_focused)
             .invalid(ui.hex_invalid)
             .monospace(true)
@@ -207,7 +352,17 @@ fn render_inline_color_editor(
             .motion(motion)
             .on_focus(move |window, cx| {
                 sink_hex_focus(
-                    HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SetHexFocus(!hex_focused)),
+                    HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SetHexFocus(true)),
+                    window,
+                    cx,
+                );
+            })
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                sink_hex_select(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        ThemesMessage::SetHexSelection { anchor, cursor },
+                    ),
                     window,
                     cx,
                 );
@@ -230,7 +385,7 @@ fn render_inline_color_editor(
             usize::from(ui.slider_mode == ColorSliderMode::Hsl),
             ct,
         )
-        .size(ControlSize::Sm)
+        .size(ControlSize::Md)
         .motion(motion),
     );
 
@@ -247,16 +402,11 @@ fn render_inline_color_editor(
         }
     };
 
-    // Curated 16-swatch strip (2 rows of 8 SwatchPills with animated active check pop-in)
+    // Curated 16-swatch strip (2 evenly distributed rows of 8 full-width SwatchPills)
     let swatches = curated_swatches(&theme.palette);
     let mut swatch_rows = div().w_full().flex().flex_col().gap(px(5.0));
     for (row_idx, chunk) in swatches.chunks(8).enumerate() {
-        let mut srow = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(5.0));
+        let mut srow = CardRow::new().gap(5.0);
         for (col_idx, &sw_color) in chunk.iter().enumerate() {
             let sink_sw = Rc::clone(sink);
             let is_match = sw_color == current;
@@ -268,6 +418,9 @@ fn render_inline_color_editor(
                     is_match,
                     ct,
                 )
+                .size(ControlSize::Sm)
+                .full_width(true)
+                .tooltip(sw_color.to_hex())
                 .check_icon(IconName::Check)
                 .motion(motion)
                 .on_click(move |window, cx| {
@@ -352,6 +505,19 @@ fn render_rgb_sliders(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let sample_r = move |t: f32| {
+        let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
+        RgbColor::new(v, current.g, current.b)
+    };
+    let sample_g = move |t: f32| {
+        let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
+        RgbColor::new(current.r, v, current.b)
+    };
+    let sample_b = move |t: f32| {
+        let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
+        RgbColor::new(current.r, current.g, v)
+    };
+
     let r_row = render_channel_row(
         "color-slider-r",
         "color-stepper-r",
@@ -363,10 +529,8 @@ fn render_rgb_sliders(
         current.r < 255,
         RgbColor::new(current.r.saturating_sub(1), current.g, current.b),
         RgbColor::new(current.r.saturating_add(1), current.g, current.b),
-        move |t| {
-            let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-            RgbColor::new(v, current.g, current.b)
-        },
+        sample_r,
+        sample_r,
         slot,
         view,
         motion,
@@ -383,10 +547,8 @@ fn render_rgb_sliders(
         current.g < 255,
         RgbColor::new(current.r, current.g.saturating_sub(1), current.b),
         RgbColor::new(current.r, current.g.saturating_add(1), current.b),
-        move |t| {
-            let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-            RgbColor::new(current.r, v, current.b)
-        },
+        sample_g,
+        sample_g,
         slot,
         view,
         motion,
@@ -403,10 +565,8 @@ fn render_rgb_sliders(
         current.b < 255,
         RgbColor::new(current.r, current.g, current.b.saturating_sub(1)),
         RgbColor::new(current.r, current.g, current.b.saturating_add(1)),
-        move |t| {
-            let v = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-            RgbColor::new(current.r, current.g, v)
-        },
+        sample_b,
+        sample_b,
         slot,
         view,
         motion,
@@ -432,6 +592,21 @@ fn render_hsl_sliders(
     sink: &HostActionSink,
 ) -> AnyElement {
     let current = hsl_to_rgb(hsl);
+    // Preserve the user's actual S & L when scrubbing Hue (only nudge pure grayscale so a
+    // hue drag has a visible tint, without distorting dark backgrounds or soft pastels).
+    let hue_pick_s = if hsl.s < 1.0 { 45.0 } else { hsl.s };
+    let hue_pick_l = hsl.l.clamp(4.0, 96.0);
+    let track_h = move |t: f32| {
+        hsl_to_rgb(HslColor::new(
+            t * 360.0,
+            hsl.s.max(65.0),
+            hsl.l.clamp(38.0, 62.0),
+        ))
+    };
+    let pick_h = move |t: f32| hsl_to_rgb(HslColor::new(t * 360.0, hue_pick_s, hue_pick_l));
+    let sample_s = move |t: f32| hsl_to_rgb(HslColor::new(hsl.h, t * 100.0, hsl.l));
+    let sample_l = move |t: f32| hsl_to_rgb(HslColor::new(hsl.h, hsl.s, t * 100.0));
+
     let h_row = render_channel_row(
         "color-slider-h",
         "color-stepper-h",
@@ -443,21 +618,16 @@ fn render_hsl_sliders(
         true,
         hsl_to_rgb(HslColor::new(
             (hsl.h - 4.0).rem_euclid(360.0),
-            hsl.s.max(10.0),
-            hsl.l,
+            hue_pick_s,
+            hue_pick_l,
         )),
         hsl_to_rgb(HslColor::new(
             (hsl.h + 4.0).rem_euclid(360.0),
-            hsl.s.max(10.0),
-            hsl.l,
+            hue_pick_s,
+            hue_pick_l,
         )),
-        move |t| {
-            hsl_to_rgb(HslColor::new(
-                t * 360.0,
-                hsl.s.max(45.0),
-                hsl.l.clamp(18.0, 82.0),
-            ))
-        },
+        track_h,
+        pick_h,
         slot,
         view,
         motion,
@@ -474,7 +644,8 @@ fn render_hsl_sliders(
         hsl.s < 100.0,
         hsl_to_rgb(HslColor::new(hsl.h, (hsl.s - 2.0).clamp(0.0, 100.0), hsl.l)),
         hsl_to_rgb(HslColor::new(hsl.h, (hsl.s + 2.0).clamp(0.0, 100.0), hsl.l)),
-        move |t| hsl_to_rgb(HslColor::new(hsl.h, t * 100.0, hsl.l)),
+        sample_s,
+        sample_s,
         slot,
         view,
         motion,
@@ -491,7 +662,8 @@ fn render_hsl_sliders(
         hsl.l < 100.0,
         hsl_to_rgb(HslColor::new(hsl.h, hsl.s, (hsl.l - 2.0).clamp(0.0, 100.0))),
         hsl_to_rgb(HslColor::new(hsl.h, hsl.s, (hsl.l + 2.0).clamp(0.0, 100.0))),
-        move |t| hsl_to_rgb(HslColor::new(hsl.h, hsl.s, t * 100.0)),
+        sample_l,
+        sample_l,
         slot,
         view,
         motion,
@@ -521,7 +693,8 @@ fn render_channel_row(
     can_inc: bool,
     dec_color: RgbColor,
     inc_color: RgbColor,
-    sample_at: impl Fn(f32) -> RgbColor + Copy + 'static,
+    track_sample_at: impl Fn(f32) -> RgbColor + Copy + 'static,
+    pick_sample_at: impl Fn(f32) -> RgbColor + Copy + 'static,
     slot: ColorSlotId,
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
@@ -536,7 +709,7 @@ fn render_channel_row(
                 PLUGIN_ID,
                 ThemesMessage::SetThemeColor {
                     slot,
-                    color: sample_at(t),
+                    color: pick_sample_at(t),
                 },
             ),
             window,
@@ -547,7 +720,7 @@ fn render_channel_row(
         slider_id,
         normalized,
         rgb_to_hsla(thumb_color, 1.0),
-        |t| rgb_to_hsla(sample_at(t), 1.0),
+        |t| rgb_to_hsla(track_sample_at(t), 1.0),
         ct,
         on_pick,
     )
@@ -587,6 +760,7 @@ fn render_channel_row(
             div()
                 .w(px(14.0))
                 .flex_shrink_0()
+                .text_center()
                 .whitespace_nowrap()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -598,7 +772,7 @@ fn render_channel_row(
         .into_any_element()
 }
 
-/// Renders a clean 2-column token list backed by animated [`SelectableCard`]s.
+/// Renders a clean 2-column token list backed by equal-height [`CardRow`] + [`SelectableCard`]s.
 fn render_token_grid(
     heading: String,
     id_prefix: &'static str,
@@ -609,9 +783,9 @@ fn render_token_grid(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
-    let mut rows = div().w_full().flex().flex_col().gap(px(4.0));
+    let mut rows = div().w_full().flex().flex_col().gap(px(5.0));
     for (row_idx, pair) in slots.chunks(2).enumerate() {
-        let mut row = div().w_full().flex().items_center().gap(px(6.0));
+        let mut row = CardRow::new().gap(6.0);
         for (col_idx, &slot) in pair.iter().enumerate() {
             row = row.child(render_token_card(
                 id_prefix,
@@ -624,7 +798,7 @@ fn render_token_grid(
             ));
         }
         if pair.len() == 1 {
-            row = row.child(div().flex_1().min_w(px(0.0)));
+            row = row.child(div().w_full());
         }
         rows = rows.child(row);
     }
@@ -654,72 +828,73 @@ fn render_token_card(
     let color = slot.read_from(&theme.palette);
     let sink_click = Rc::clone(sink);
 
-    div()
-        .flex_1()
-        .min_w(px(0.0))
+    SelectableCard::new((id_prefix, idx), is_selected, ct)
+        .padding(7.0)
+        .radius(ct.radius_sm)
+        .fill_height(true)
+        .motion(motion)
+        .on_click(move |window, cx| {
+            sink_click(
+                HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SelectColorSlot(slot)),
+                window,
+                cx,
+            );
+        })
         .child(
-            SelectableCard::new((id_prefix, idx), is_selected, ct)
-                .padding(6.0)
-                .radius(ct.radius_sm)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    sink_click(
-                        HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SelectColorSlot(slot)),
-                        window,
-                        cx,
-                    );
-                })
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
                 .child(
                     div()
-                        .w_full()
-                        .overflow_hidden()
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded(px(ct.radius_xs))
+                        .flex_shrink_0()
+                        .bg(rgb_to_hsla(color, 1.0))
+                        .border_1()
+                        .border_color(if is_selected {
+                            ct.accent
+                        } else {
+                            swatch_dot_border(color, theme)
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
-                        .items_center()
-                        .gap(px(8.0))
+                        .flex_col()
+                        .gap(px(1.0))
                         .child(
                             div()
-                                .w(px(16.0))
-                                .h(px(16.0))
-                                .rounded(px(4.0))
-                                .flex_shrink_0()
-                                .bg(rgb_to_hsla(color, 1.0))
-                                .border_1()
-                                .border_color(if is_selected {
-                                    ct.accent
+                                .min_w(px(0.0))
+                                .text_size(px(11.5))
+                                .font_weight(if is_selected {
+                                    FontWeight::SEMIBOLD
                                 } else {
-                                    ct.border_subtle
-                                }),
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if is_selected {
+                                    theme.accent
+                                } else {
+                                    theme.text
+                                })
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(i18n.t(slot.i18n_key()).into_owned()),
                         )
                         .child(
                             div()
-                                .flex_1()
                                 .min_w(px(0.0))
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(if is_selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if is_selected {
-                                            theme.accent
-                                        } else {
-                                            theme.text
-                                        })
-                                        .truncate()
-                                        .child(i18n.t(slot.i18n_key()).into_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(theme.text_muted)
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .child(color.to_hex()),
-                                ),
+                                .text_size(px(10.0))
+                                .text_color(theme.text_muted)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(color.to_hex()),
                         ),
                 ),
         )
@@ -735,8 +910,22 @@ fn render_ansi_matrix(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
-    let normal_row = render_ansi_row(&ColorSlotId::ANSI_NORMAL, selected, theme, motion, sink);
-    let bright_row = render_ansi_row(&ColorSlotId::ANSI_BRIGHT, selected, theme, motion, sink);
+    let normal_row = render_ansi_row(
+        &ColorSlotId::ANSI_NORMAL,
+        selected,
+        i18n,
+        theme,
+        motion,
+        sink,
+    );
+    let bright_row = render_ansi_row(
+        &ColorSlotId::ANSI_BRIGHT,
+        selected,
+        i18n,
+        theme,
+        motion,
+        sink,
+    );
 
     div()
         .w_full()
@@ -755,6 +944,7 @@ fn render_ansi_matrix(
 fn render_ansi_row(
     slots: &[ColorSlotId; 8],
     selected: ColorSlotId,
+    i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -771,23 +961,37 @@ fn render_ansi_row(
         let label_fg = contrasting_label_rgb(color);
         let is_selected = slot == selected;
         let sink_click = Rc::clone(sink);
+        let tooltip_label = format!("{} · {}", i18n.t(slot.i18n_key()), color.to_hex());
+
+        let border_col = if is_selected {
+            rgb_to_hsla(label_fg, 0.92)
+        } else {
+            swatch_dot_border(color, theme)
+        };
 
         let mut cell = div()
             .id(("ansi-cell", idx as usize))
+            .relative()
             .flex_1()
             .min_w(px(0.0))
-            .h(px(26.0))
+            .h(px(28.0))
             .rounded(px(ct.radius_sm))
             .bg(rgb_to_hsla(color, 1.0))
+            .border_1()
+            .border_color(border_col)
             .flex()
             .items_center()
             .justify_center()
             .whitespace_nowrap()
             .text_size(px(10.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb_to_hsla(label_fg, 0.90))
+            .font_weight(if is_selected {
+                FontWeight::BOLD
+            } else {
+                FontWeight::SEMIBOLD
+            })
+            .text_color(rgb_to_hsla(label_fg, 0.92))
             .cursor_pointer()
-            .hover(|s| s.opacity(0.88))
+            .hover(|s| s.opacity(0.90))
             .active(move |s| {
                 if allow_detent {
                     s.relative().top(px(0.5))
@@ -795,8 +999,11 @@ fn render_ansi_row(
                     s
                 }
             })
-            .when(is_selected && motion.allows_animated_shadows(), |d| {
-                d.shadow(ct.focus_halo_shadow(0.85))
+            .tooltip(TooltipView::for_text(tooltip_label, ct, motion))
+            .when(is_selected, |d| {
+                // Always render a subtle accent focus ring around the selected swatch so
+                // selection stays unmistakable even when the ANSI color matches `ct.accent`.
+                d.shadow(ct.focus_halo_shadow(0.95))
             })
             .on_click(move |_, window, cx| {
                 sink_click(
@@ -807,11 +1014,16 @@ fn render_ansi_row(
             })
             .child(format!("{idx}"));
 
-        cell = if is_selected {
-            cell.border_2().border_color(ct.accent)
-        } else {
-            cell.border_1().border_color(ct.border_subtle)
-        };
+        if is_selected {
+            cell = cell.child(
+                div()
+                    .absolute()
+                    .inset(px(1.5))
+                    .rounded(px((ct.radius_sm - 2.0).max(2.0)))
+                    .border_1()
+                    .border_color(rgb_to_hsla(label_fg, 0.65)),
+            );
+        }
 
         row = row.child(cell);
     }

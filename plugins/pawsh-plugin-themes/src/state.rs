@@ -3,8 +3,9 @@
 
 use crate::color_math::{HslColor, hsl_to_rgb, parse_hex_lenient, rgb_to_hsl};
 use crate::registry::ThemeRegistry;
-use gpui::Keystroke;
+use gpui::{App, Keystroke};
 use pawsh_core::{RgbColor, ThemePalette, ThemeTone};
+use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -639,7 +640,7 @@ pub struct ThemesUiState {
     pub selected_slot: ColorSlotId,
     pub slider_mode: ColorSliderMode,
     pub hex_focused: bool,
-    pub hex_input: String,
+    pub hex_input: TextEditState,
     pub hex_invalid: bool,
     pub original_slot_color: Option<RgbColor>,
     pub cached_hsl: HslColor,
@@ -655,7 +656,7 @@ impl Default for ThemesUiState {
             selected_slot: ColorSlotId::Accent,
             slider_mode: ColorSliderMode::Rgb,
             hex_focused: false,
-            hex_input: default_color.to_hex(),
+            hex_input: TextEditState::new(default_color.to_hex()),
             hex_invalid: false,
             original_slot_color: Some(default_color),
             cached_hsl: rgb_to_hsl(default_color),
@@ -664,11 +665,16 @@ impl Default for ThemesUiState {
     }
 }
 
+#[inline]
+fn is_hex_input_char(ch: char) -> bool {
+    ch == '#' || ch.is_ascii_hexdigit()
+}
+
 impl ThemesUiState {
     /// Synchronizes `hex_input`, `cached_hsl`, and optional `original_slot_color` with `palette`.
     pub fn sync_selected_slot(&mut self, palette: &ThemePalette, reset_original: bool) {
         let color = self.selected_slot.read_from(palette);
-        self.hex_input = color.to_hex();
+        self.hex_input.set_text(color.to_hex());
         self.hex_invalid = false;
         self.cached_hsl = rgb_to_hsl(color);
         if reset_original || self.original_slot_color.is_none() {
@@ -687,7 +693,12 @@ impl ThemesUiState {
     /// Updates `hex_input` and `cached_hsl` after a live slider or swatch color edit.
     pub fn record_color_applied(&mut self, slot: ColorSlotId, color: RgbColor) {
         if slot == self.selected_slot {
-            self.hex_input = color.to_hex();
+            let hex = color.to_hex();
+            if self.hex_input.text().eq_ignore_ascii_case(&hex) {
+                self.hex_input.sync_text(&hex);
+            } else {
+                self.hex_input.set_text(hex);
+            }
             self.hex_invalid = false;
             if hsl_to_rgb(self.cached_hsl) != color {
                 self.cached_hsl = rgb_to_hsl(color);
@@ -695,17 +706,192 @@ impl ThemesUiState {
         }
     }
 
-    /// Handles keyboard typing inside the focused Hex color input.
-    pub fn handle_hex_key(&mut self, keystroke: &Keystroke) -> HexInputOutcome {
+    /// Normalizes the hex edit buffer in place (leading `#`, uppercase hex digits, max 7 bytes)
+    /// while preserving caret and selection offsets, then evaluates whether a live color applies.
+    fn normalize_and_evaluate_hex(&mut self) -> HexInputOutcome {
+        let raw = self.hex_input.text().to_string();
+        let old_cursor = self.hex_input.cursor();
+        let old_anchor = self.hex_input.selection_anchor();
+
+        let mut normalized = String::with_capacity(7);
+        let mut new_cursor = 0usize;
+        let mut new_anchor = old_anchor.map(|_| 0usize);
+        let mut seen_hash = false;
+
+        // Prepend `#` if the user entered digits without a leading `#`.
+        let needs_leading_hash = !raw.is_empty() && !raw.starts_with('#');
+        if needs_leading_hash {
+            normalized.push('#');
+            seen_hash = true;
+            new_cursor = 1;
+            if let Some(ref mut a) = new_anchor {
+                *a = 1;
+            }
+        }
+
+        for (byte_idx, ch) in raw.char_indices() {
+            if normalized.len() >= 7 {
+                break;
+            }
+            let keep = if ch == '#' && !seen_hash && normalized.is_empty() {
+                seen_hash = true;
+                Some('#')
+            } else if ch.is_ascii_hexdigit() {
+                Some(ch.to_ascii_uppercase())
+            } else {
+                None
+            };
+            if let Some(out_ch) = keep {
+                normalized.push(out_ch);
+                let next_src = byte_idx + ch.len_utf8();
+                if next_src <= old_cursor {
+                    new_cursor = normalized.len();
+                }
+                if let (Some(oa), Some(na)) = (old_anchor, new_anchor.as_mut())
+                    && next_src <= oa
+                {
+                    *na = normalized.len();
+                }
+            }
+        }
+
+        if normalized != raw {
+            self.hex_input.set_text(normalized);
+            self.hex_input.set_selection(new_anchor, new_cursor);
+        }
+
+        let current = self.hex_input.text();
+        if current.len() == 7
+            && let Some(color) = parse_hex_lenient(current)
+        {
+            self.hex_invalid = false;
+            self.cached_hsl = rgb_to_hsl(color);
+            return HexInputOutcome::ApplyColor {
+                slot: self.selected_slot,
+                color,
+            };
+        }
+        self.hex_invalid = current.len() > 1 && parse_hex_lenient(current).is_none();
+        HexInputOutcome::UpdatedUi
+    }
+
+    /// Inserts typed hex characters at the caret (replacing any active selection) and applies
+    /// live color updates when a full 6-digit `#RRGGBB` value is formed.
+    pub fn handle_hex_text_input(&mut self, text: &str) -> HexInputOutcome {
+        let existing_digits = self
+            .hex_input
+            .text()
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .count();
+        let selected_digits = self
+            .hex_input
+            .selected_text()
+            .map_or(0, |s| s.chars().filter(char::is_ascii_hexdigit).count());
+        let remaining_digits =
+            6usize.saturating_sub(existing_digits.saturating_sub(selected_digits));
+
+        let mut filtered = String::new();
+        let mut added_digits = 0usize;
+        let has_hash_outside_sel = self.hex_input.text().starts_with('#')
+            && !self
+                .hex_input
+                .selection_range()
+                .is_some_and(|r| r.start == 0 && r.end > 0);
+
+        for ch in text.chars() {
+            if ch == '#' && !has_hash_outside_sel && filtered.is_empty() {
+                filtered.push('#');
+            } else if ch.is_ascii_hexdigit() && added_digits < remaining_digits {
+                filtered.push(ch.to_ascii_uppercase());
+                added_digits += 1;
+            }
+        }
+
+        if filtered.is_empty() {
+            return HexInputOutcome::UpdatedUi;
+        }
+        self.hex_input.insert_str(&filtered);
+        self.normalize_and_evaluate_hex()
+    }
+
+    /// Handles keyboard editing, navigation, and native clipboard shortcuts (`Ctrl/Cmd + C/V/X/A`,
+    /// `Shift+Arrows`, `Home`/`End`, `Backspace`/`Delete`) inside the focused Hex color input.
+    pub fn handle_hex_key_with_cx(
+        &mut self,
+        keystroke: &Keystroke,
+        cx: &mut App,
+    ) -> HexInputOutcome {
         let key = keystroke.key.as_str();
         match key {
             "escape" => {
                 self.hex_focused = false;
+                self.hex_input.collapse_selection();
                 return HexInputOutcome::UpdatedUi;
             }
             "enter" => {
-                if let Some(color) = parse_hex_lenient(&self.hex_input) {
-                    self.hex_input = color.to_hex();
+                if let Some(color) = parse_hex_lenient(self.hex_input.text()) {
+                    self.hex_input.set_text(color.to_hex());
+                    self.hex_invalid = false;
+                    self.cached_hsl = rgb_to_hsl(color);
+                    self.hex_focused = false;
+                    return HexInputOutcome::ApplyColor {
+                        slot: self.selected_slot,
+                        color,
+                    };
+                }
+                self.hex_invalid = true;
+                return HexInputOutcome::UpdatedUi;
+            }
+            _ => {}
+        }
+
+        // Route `Ctrl+V` / `Cmd+V` through smart hex paste (supports full `#RGB`/`#RRGGBB`
+        // replacement as well as partial selection edits).
+        let m = &keystroke.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            m.platform && !m.control && !m.alt
+        } else {
+            m.control && !m.platform && !m.alt
+        };
+        if primary && !m.shift && key == "v" {
+            if let Some(clip) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                return self.handle_hex_paste(&clip);
+            }
+            return HexInputOutcome::UpdatedUi;
+        }
+
+        match self
+            .hex_input
+            .handle_keystroke_with_filter(keystroke, cx, false, is_hex_input_char)
+        {
+            TextEditOutcome::TextChanged => return self.normalize_and_evaluate_hex(),
+            TextEditOutcome::SelectionChanged => return HexInputOutcome::UpdatedUi,
+            TextEditOutcome::Ignored => {}
+        }
+
+        if m.control || m.platform || m.alt {
+            return HexInputOutcome::Ignored;
+        }
+        if let Some(text) = keystroke.key_char.as_deref() {
+            return self.handle_hex_text_input(text);
+        }
+        HexInputOutcome::Ignored
+    }
+
+    /// Handles non-clipboard keyboard typing inside the focused Hex color input (unit-test helper).
+    pub fn handle_hex_key(&mut self, keystroke: &Keystroke) -> HexInputOutcome {
+        let key = keystroke.key.as_str();
+        let m = &keystroke.modifiers;
+        match key {
+            "escape" => {
+                self.hex_focused = false;
+                self.hex_input.collapse_selection();
+                return HexInputOutcome::UpdatedUi;
+            }
+            "enter" => {
+                if let Some(color) = parse_hex_lenient(self.hex_input.text()) {
+                    self.hex_input.set_text(color.to_hex());
                     self.hex_invalid = false;
                     self.cached_hsl = rgb_to_hsl(color);
                     self.hex_focused = false;
@@ -718,51 +904,58 @@ impl ThemesUiState {
                 return HexInputOutcome::UpdatedUi;
             }
             "backspace" => {
-                self.hex_input.pop();
-                if self.hex_input.is_empty() {
-                    self.hex_input.push('#');
-                }
+                self.hex_input.backspace();
+                return self.normalize_and_evaluate_hex();
+            }
+            "delete" => {
+                self.hex_input.delete();
+                return self.normalize_and_evaluate_hex();
+            }
+            "left" => {
+                self.hex_input.move_left(m.shift, m.control);
+                return HexInputOutcome::UpdatedUi;
+            }
+            "right" => {
+                self.hex_input.move_right(m.shift, m.control);
+                return HexInputOutcome::UpdatedUi;
+            }
+            "home" => {
+                self.hex_input.move_home(m.shift);
+                return HexInputOutcome::UpdatedUi;
+            }
+            "end" => {
+                self.hex_input.move_end(m.shift);
+                return HexInputOutcome::UpdatedUi;
             }
             _ => {
-                if keystroke.modifiers.control || keystroke.modifiers.platform {
+                if m.control || m.platform || m.alt {
                     return HexInputOutcome::Ignored;
                 }
                 if let Some(text) = keystroke.key_char.as_deref() {
-                    for ch in text.chars() {
-                        if ch == '#' && self.hex_input.is_empty() {
-                            self.hex_input.push('#');
-                        } else if ch.is_ascii_hexdigit() {
-                            if !self.hex_input.starts_with('#') {
-                                self.hex_input.insert(0, '#');
-                            }
-                            if self.hex_input.len() < 7 {
-                                self.hex_input.push(ch.to_ascii_uppercase());
-                            }
-                        }
-                    }
+                    return self.handle_hex_text_input(text);
                 }
             }
         }
-
-        // Apply immediately on valid 6-digit hex (#RRGGBB) for 0ms live preview!
-        if self.hex_input.len() == 7
-            && let Some(color) = parse_hex_lenient(&self.hex_input)
-        {
-            self.hex_invalid = false;
-            self.cached_hsl = rgb_to_hsl(color);
-            return HexInputOutcome::ApplyColor {
-                slot: self.selected_slot,
-                color,
-            };
-        }
-        self.hex_invalid = self.hex_input.len() > 1 && parse_hex_lenient(&self.hex_input).is_none();
-        HexInputOutcome::UpdatedUi
+        HexInputOutcome::Ignored
     }
 
-    /// Handles pasting a hex string directly into the focused Hex color input.
+    /// Handles pasting a hex string (either a full `#RGB`/`#RRGGBB` color or a partial fragment
+    /// replacing the active selection) into the focused Hex color input.
     pub fn handle_hex_paste(&mut self, text: &str) -> HexInputOutcome {
-        if let Some(color) = parse_hex_lenient(text) {
-            self.hex_input = color.to_hex();
+        let trimmed = text.trim();
+        let has_partial_selection = self.hex_input.selection_range().is_some_and(|r| {
+            let len = self.hex_input.len();
+            r.end - r.start < len
+        });
+
+        // If the user has a partial selection (e.g. selected `A5` in `#60A5FA`), insert into that
+        // selection unless they explicitly pasted a full `#`-prefixed color.
+        if has_partial_selection && !trimmed.starts_with('#') {
+            return self.handle_hex_text_input(trimmed);
+        }
+
+        if let Some(color) = parse_hex_lenient(trimmed) {
+            self.hex_input.set_text(color.to_hex());
             self.hex_invalid = false;
             self.cached_hsl = rgb_to_hsl(color);
             return HexInputOutcome::ApplyColor {
@@ -770,20 +963,32 @@ impl ThemesUiState {
                 color,
             };
         }
-        let cleaned: String = text
-            .trim()
+
+        // Partial paste into an incomplete buffer (e.g. `#60` + `A5FA`) appends at caret.
+        if self.hex_input.len() < 7 {
+            let outcome = self.handle_hex_text_input(trimmed);
+            if matches!(outcome, HexInputOutcome::ApplyColor { .. }) {
+                return outcome;
+            }
+            self.hex_invalid =
+                self.hex_input.len() > 1 && parse_hex_lenient(self.hex_input.text()).is_none();
+            return outcome;
+        }
+
+        let cleaned: String = trimmed
             .chars()
             .filter(|c| *c == '#' || c.is_ascii_hexdigit())
             .take(7)
             .map(|c| c.to_ascii_uppercase())
             .collect();
-        self.hex_input = if cleaned.is_empty() {
+        let next = if cleaned.is_empty() {
             "#".to_string()
         } else if cleaned.starts_with('#') {
             cleaned
         } else {
             format!("#{cleaned}")
         };
+        self.hex_input.set_text(next);
         self.hex_invalid = true;
         HexInputOutcome::UpdatedUi
     }
@@ -806,7 +1011,14 @@ pub enum ThemesMessage {
     SelectColorSlot(ColorSlotId),
     SetColorSliderMode(ColorSliderMode),
     SetHexFocus(bool),
-    SetThemeColor { slot: ColorSlotId, color: RgbColor },
+    SetHexSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    SetThemeColor {
+        slot: ColorSlotId,
+        color: RgbColor,
+    },
     ClearToast,
     OpenColorsTab,
 }
@@ -841,7 +1053,7 @@ mod tests {
         let mut ui = ThemesUiState {
             selected_slot: ColorSlotId::Accent,
             hex_focused: true,
-            hex_input: "#".to_string(),
+            hex_input: TextEditState::new("#"),
             ..Default::default()
         };
 
@@ -864,6 +1076,17 @@ mod tests {
         );
         assert!(!ui.hex_invalid);
 
+        // Partial selection replacement via text input (`88` -> `AA`).
+        ui.hex_input.set_selection(Some(3), 5);
+        assert_eq!(
+            ui.handle_hex_text_input("aa"),
+            HexInputOutcome::ApplyColor {
+                slot: ColorSlotId::Accent,
+                color: RgbColor::from_u32(0xFFAA00),
+            }
+        );
+        assert_eq!(ui.hex_input.text(), "#FFAA00");
+
         // Paste shorthand hex commits immediately.
         assert_eq!(
             ui.handle_hex_paste(" #0f8 "),
@@ -872,7 +1095,7 @@ mod tests {
                 color: RgbColor::new(0x00, 0xFF, 0x88),
             }
         );
-        assert_eq!(ui.hex_input, "#00FF88");
+        assert_eq!(ui.hex_input.text(), "#00FF88");
         assert!(!ui.hex_invalid);
     }
 }

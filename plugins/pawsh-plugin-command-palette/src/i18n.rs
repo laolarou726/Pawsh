@@ -14,6 +14,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "placeholder.commands_only",
             "Search commands or type > to filter…",
         ),
+        ("empty.title", "No matching results"),
         (
             "empty.with_providers",
             "No matching hosts or commands. Type user@host[:port] to connect.",
@@ -47,6 +48,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "快速连接 (user@host:port)、搜索主机，或输入 > 搜索命令…",
         ),
         ("placeholder.commands_only", "搜索命令，或输入 > 筛选…"),
+        ("empty.title", "无匹配结果"),
         (
             "empty.with_providers",
             "未找到匹配的主机或命令，可直接输入 user@host[:port] 连接。",

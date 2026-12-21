@@ -8,13 +8,18 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     &[
         ("no_session", "No Session"),
         ("settings_tooltip", "Preferences"),
+        ("reset_zoom_tooltip", "Reset font zoom"),
     ],
 );
 
 pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
     "status_bar",
     Locale::ZhCn,
-    &[("no_session", "无会话"), ("settings_tooltip", "偏好设置")],
+    &[
+        ("no_session", "无会话"),
+        ("settings_tooltip", "偏好设置"),
+        ("reset_zoom_tooltip", "重置字体缩放"),
+    ],
 );
 
 pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
