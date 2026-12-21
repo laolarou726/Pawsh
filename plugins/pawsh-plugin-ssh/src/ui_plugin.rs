@@ -10,6 +10,12 @@ use crate::auth_modals::{
     render_auth_modal, render_hardware_key_touch_modal, render_host_key_modal,
 };
 use crate::host_editor::render_host_editor_modal;
+use crate::host_importer::{ImportHostsField, render_host_importer_modal};
+use crate::key_manager::{
+    CopyIdTarget, GenerateKeyRequest, KeyManagerBanner, KeyManagerBannerTone, KeyManagerField,
+    KeyManagerTab, format_copy_id_outcome_banner, format_generate_success_banner,
+    render_key_manager_modal, run_copy_id, run_generate_key_pair,
+};
 use crate::plugin::{SshPluginConfig, SshSharedState, ssh_capabilities};
 use crate::quick_connect::build_quick_connect_profile;
 use crate::settings_tab::render_ssh_settings_tab;
@@ -19,9 +25,10 @@ use crate::state::{
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState,
 };
 use crate::{
-    CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_NEW_HOST, CMD_RECONNECT, CMD_SYNC_SSH_CONFIG,
-    CMD_TOGGLE_SIDEBAR, OVERLAY_AUTH, OVERLAY_HARDWARE_TOUCH, OVERLAY_HOST_EDITOR,
-    OVERLAY_HOST_KEY, PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
+    CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_IMPORT_HOSTS, CMD_KEY_MANAGER, CMD_NEW_HOST,
+    CMD_RECONNECT, CMD_SYNC_SSH_CONFIG, CMD_TOGGLE_SIDEBAR, OVERLAY_AUTH, OVERLAY_HARDWARE_TOUCH,
+    OVERLAY_HOST_EDITOR, OVERLAY_HOST_KEY, OVERLAY_IMPORT_HOSTS, OVERLAY_KEY_MANAGER,
+    PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
 };
 use gpui::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
@@ -30,12 +37,13 @@ use gpui::{
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId, SessionId, SplitDirection};
 use pawsh_plugin_api::{
-    CommandId, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsTabDescriptor,
-    StatusAlign, TitlebarSlot,
+    AsyncRuntimeService, CommandId, HostAction, HostEvent, OverlayId, PluginCapabilities,
+    SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::{
-    AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ReconnectNoticeState,
-    SSH_TRANSPORT_ID, SecretString, SshAuthMethod, SshPluginEvent, SshProfile, SshTransportControl,
+    AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ProfileJumpHostResolver,
+    ReconnectNoticeState, SSH_TRANSPORT_ID, SecretString, SshAuthMethod, SshConnectOptions,
+    SshPluginEvent, SshProfile, SshTransportControl, SystemFido2Provider,
 };
 use pawsh_ui::components::{
     Button, ButtonVariant, Chip, ControlSize, DrawerContainer, DrawerDock, IconButton, StatusDot,
@@ -63,6 +71,19 @@ pub(crate) enum VaultTask {
         secret: SecretString,
     },
     Delete(CredentialKey),
+}
+
+/// Deferred off-UI-thread background task for SSH Key Manager (key scan, keygen, `ssh-copy-id`).
+#[derive(Clone, Debug)]
+pub(crate) enum SshBgTask {
+    ScanSshKeys,
+    GenerateKeyPair {
+        request: GenerateKeyRequest,
+    },
+    CopyId {
+        public_key_openssh: String,
+        target: CopyIdTarget,
+    },
 }
 
 async fn execute_vault_task(
@@ -152,6 +173,7 @@ pub struct SshUiPlugin {
     sidebar_presence: PresenceController,
     filter_cache: SidebarFilterCache,
     pending_vault_tasks: Vec<VaultTask>,
+    pending_bg_tasks: Vec<SshBgTask>,
     ssh_watch_task: Option<gpui::Task<()>>,
 }
 
@@ -165,6 +187,7 @@ impl SshUiPlugin {
                 .with_spring(SpringPreset::Smooth),
             filter_cache: SidebarFilterCache::new(),
             pending_vault_tasks: Vec::new(),
+            pending_bg_tasks: Vec::new(),
             ssh_watch_task: None,
         }
     }
@@ -234,6 +257,184 @@ impl SshUiPlugin {
 
     fn queue_vault_task(&mut self, task: VaultTask) {
         self.pending_vault_tasks.push(task);
+    }
+
+    fn queue_bg_task(&mut self, task: SshBgTask) {
+        self.pending_bg_tasks.push(task);
+    }
+
+    fn flush_bg_tasks(&mut self, window: &Window, cx: &mut App) {
+        if self.pending_bg_tasks.is_empty() {
+            return;
+        }
+        let tasks = std::mem::take(&mut self.pending_bg_tasks);
+        for task in tasks {
+            match task {
+                SshBgTask::ScanSshKeys => {
+                    let runtime = Arc::clone(&self.shared.read().key_manager_runtime);
+                    runtime.write().scanning = true;
+                    let window_handle = window.window_handle();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .spawn(async move {
+                                let dir = runtime.read().effective_ssh_dir();
+                                let scanned = pawsh_ssh::SshKeyManager::list_ssh_dir_keys(&dir);
+                                let mut rt = runtime.write();
+                                rt.keys = scanned;
+                                rt.scanning = false;
+                            })
+                            .await;
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                    })
+                    .detach();
+                }
+                SshBgTask::GenerateKeyPair { request } => {
+                    let shared = Arc::clone(&self.shared);
+                    let (runtime, store, use_system_store) = {
+                        let st = shared.read();
+                        (
+                            Arc::clone(&st.key_manager_runtime),
+                            Arc::clone(&st.credential_store),
+                            st.credentials_settings.use_system_store,
+                        )
+                    };
+                    {
+                        let mut rt = runtime.write();
+                        rt.generating = true;
+                        rt.banner = None;
+                    }
+                    let window_handle = window.window_handle();
+                    cx.spawn(async move |cx| {
+                        let req_path = request.private_key_path.clone();
+                        let cred_opt = use_system_store.then_some(store);
+                        let outcome = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let res = run_generate_key_pair(request, cred_opt).await;
+                                let dir = runtime.read().effective_ssh_dir();
+                                let scanned = pawsh_ssh::SshKeyManager::list_ssh_dir_keys(&dir);
+                                (res, scanned, runtime)
+                            })
+                            .await;
+                        let (res, scanned, runtime) = outcome;
+                        match res {
+                            Ok((generated, saved_in_vault)) => {
+                                if saved_in_vault {
+                                    let account =
+                                        CredentialKey::key_passphrase(&req_path).account_key();
+                                    shared.write().saved_credential_hints.insert(account, true);
+                                }
+                                let mut rt = runtime.write();
+                                rt.keys = scanned;
+                                rt.generating = false;
+                                rt.last_generated_path = Some(req_path.clone());
+                                rt.banner = Some(format_generate_success_banner(
+                                    &req_path,
+                                    &generated.info.fingerprint_sha256,
+                                    saved_in_vault,
+                                ));
+                            }
+                            Err(err) => {
+                                let mut rt = runtime.write();
+                                rt.keys = scanned;
+                                rt.generating = false;
+                                rt.banner = Some(KeyManagerBanner {
+                                    tone: KeyManagerBannerTone::Danger,
+                                    message: err,
+                                });
+                            }
+                        }
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                    })
+                    .detach();
+                }
+                SshBgTask::CopyId {
+                    public_key_openssh,
+                    target,
+                } => {
+                    let (
+                        runtime,
+                        registry,
+                        tokio_handle,
+                        target_profile,
+                        credential_store,
+                        credential_policy,
+                        jump_profiles,
+                    ) = {
+                        let st = self.shared.read();
+                        let profile = match &target {
+                            CopyIdTarget::Profile { profile_id, .. } => st.find_profile(profile_id),
+                            CopyIdTarget::LiveSession { .. } => None,
+                        };
+                        (
+                            Arc::clone(&st.key_manager_runtime),
+                            Arc::clone(&st.session_registry),
+                            st.tokio_handle(),
+                            profile,
+                            Arc::clone(&st.credential_store),
+                            st.credential_policy(),
+                            st.all_profiles_for_jump_resolution(),
+                        )
+                    };
+                    {
+                        let mut rt = runtime.write();
+                        rt.copying_id = true;
+                        rt.banner = None;
+                    }
+                    let target_label = target.display_label();
+                    let window_handle = window.window_handle();
+                    cx.spawn(async move |cx| {
+                        let connect_opts = SshConnectOptions {
+                            credential_store,
+                            credential_policy,
+                            jump_resolver: Arc::new(ProfileJumpHostResolver::new(jump_profiles)),
+                            fido2_provider: SystemFido2Provider::default_provider(),
+                            ..SshConnectOptions::default()
+                        };
+                        let join = tokio_handle.spawn(async move {
+                            run_copy_id(
+                                &public_key_openssh,
+                                &target,
+                                &registry,
+                                target_profile,
+                                connect_opts,
+                            )
+                            .await
+                        });
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                match join.await {
+                                    Ok(inner) => inner,
+                                    Err(err) => Err(format!("ssh-copy-id task failed: {err}")),
+                                }
+                            })
+                            .await;
+                        {
+                            let mut rt = runtime.write();
+                            rt.copying_id = false;
+                            rt.banner = Some(match res {
+                                Ok(outcome) => {
+                                    format_copy_id_outcome_banner(outcome, &target_label)
+                                }
+                                Err(err) => KeyManagerBanner {
+                                    tone: KeyManagerBannerTone::Danger,
+                                    message: err,
+                                },
+                            });
+                        }
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
     }
 
     fn flush_vault_tasks(&mut self, window: &Window, cx: &mut App) {
@@ -440,7 +641,9 @@ impl SshUiPlugin {
                 original_ssh_alias.as_deref(),
                 original_ssh_file.as_deref(),
             ),
-            InputOutcome::CancelHostEditor => {
+            InputOutcome::CancelHostEditor
+            | InputOutcome::CloseKeyManager
+            | InputOutcome::CloseHostImporter => {
                 vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
             }
             InputOutcome::ConnectQuickTarget(raw) => {
@@ -474,6 +677,10 @@ impl SshUiPlugin {
                 session_id,
                 request_id,
             } => self.resolve_host_key(session_id, request_id, HostKeyDecision::Reject),
+            InputOutcome::SubmitGenerateKeyPair => {
+                self.handle_ssh_message(SshUiMessage::SubmitGenerateKeyPair)
+            }
+            InputOutcome::PreviewImport => self.handle_ssh_message(SshUiMessage::PreviewImport),
         }
     }
 
@@ -946,6 +1153,264 @@ impl SshUiPlugin {
                     bound_session: session_id,
                 }]
             }
+            // P1.4 OpenSSH Parity toggles
+            SshUiMessage::ToggleHostDraftForwardAgent => {
+                self.ui_state.host_draft.forward_agent = !self.ui_state.host_draft.forward_agent;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleHostDraftForwardX11 => {
+                self.ui_state.host_draft.forward_x11 = !self.ui_state.host_draft.forward_x11;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleHostDraftForwardX11Trusted => {
+                self.ui_state.host_draft.forward_x11_trusted =
+                    !self.ui_state.host_draft.forward_x11_trusted;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleHostDraftGssapiAuth => {
+                self.ui_state.host_draft.gssapi_authentication =
+                    !self.ui_state.host_draft.gssapi_authentication;
+                if !self.ui_state.host_draft.gssapi_authentication {
+                    self.ui_state.host_draft.gssapi_delegate_credentials = false;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleHostDraftGssapiDelegate => {
+                self.ui_state.host_draft.gssapi_delegate_credentials =
+                    !self.ui_state.host_draft.gssapi_delegate_credentials;
+                vec![HostAction::NotifyPluginUi]
+            }
+            // P1.4 Built-in SSH Key Manager
+            SshUiMessage::OpenKeyManager => {
+                let save_default = self.save_by_default();
+                self.ui_state.key_manager.prepare_open(save_default);
+                self.ui_state.key_manager.active_tab = KeyManagerTab::Keys;
+                self.queue_bg_task(SshBgTask::ScanSshKeys);
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_KEY_MANAGER)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            SshUiMessage::CloseKeyManager => {
+                self.ui_state.close_key_manager();
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetKeyManagerTab(tab) => {
+                self.ui_state.key_manager.active_tab = tab;
+                self.ui_state.key_manager.validation_error = None;
+                if tab == KeyManagerTab::Generate {
+                    self.ui_state.focused_input =
+                        Some(SshInputFocus::KeyManager(KeyManagerField::Filename));
+                } else if matches!(
+                    self.ui_state.focused_input,
+                    Some(SshInputFocus::KeyManager(_))
+                ) {
+                    self.ui_state.focused_input = None;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::RefreshKeyManagerKeys => {
+                self.queue_bg_task(SshBgTask::ScanSshKeys);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SelectKeyManagerKey(path) => {
+                self.ui_state.key_manager.selected_key_path = Some(path);
+                self.ui_state.key_manager.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleKeyManagerShowMd5 => {
+                self.ui_state.key_manager.show_md5 = !self.ui_state.key_manager.show_md5;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::CopyKeyPublicKey(public_key) => {
+                let msg = {
+                    let localized = pawsh_core::t("ssh.keymgr.copied_public_key");
+                    if localized.as_ref() == "ssh.keymgr.copied_public_key" {
+                        "Public key copied to clipboard.".to_string()
+                    } else {
+                        localized.into_owned()
+                    }
+                };
+                self.shared.read().key_manager_runtime.write().banner = Some(KeyManagerBanner {
+                    tone: KeyManagerBannerTone::Success,
+                    message: msg,
+                });
+                vec![
+                    HostAction::WriteClipboard(public_key),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            SshUiMessage::StartCopyIdForKey(path) => {
+                self.ui_state.key_manager.selected_key_path = Some(path);
+                self.ui_state.key_manager.active_tab = KeyManagerTab::CopyId;
+                self.ui_state.key_manager.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetKeyGenAlgorithm(spec) => {
+                self.ui_state.key_manager.set_algorithm(spec);
+                self.ui_state
+                    .clear_selection(SshInputFocus::KeyManager(KeyManagerField::Filename));
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleKeyGenPassphraseVisibility => {
+                self.ui_state.key_manager.passphrase_visible =
+                    !self.ui_state.key_manager.passphrase_visible;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleKeyGenSavePassphrase => {
+                self.ui_state.key_manager.save_passphrase_to_vault =
+                    !self.ui_state.key_manager.save_passphrase_to_vault;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleKeyGenOverwriteConfirmed => {
+                self.ui_state.key_manager.overwrite_confirmed =
+                    !self.ui_state.key_manager.overwrite_confirmed;
+                self.ui_state.key_manager.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SubmitGenerateKeyPair => {
+                let ssh_dir = self
+                    .shared
+                    .read()
+                    .key_manager_runtime
+                    .read()
+                    .effective_ssh_dir();
+                match self.ui_state.key_manager.validate_generate(&ssh_dir) {
+                    Ok(request) => {
+                        self.ui_state.key_manager.selected_key_path =
+                            Some(request.private_key_path.clone());
+                        self.ui_state.key_manager.zeroize_secrets();
+                        self.ui_state.clear_selection(SshInputFocus::KeyManager(
+                            KeyManagerField::Passphrase,
+                        ));
+                        self.ui_state.clear_selection(SshInputFocus::KeyManager(
+                            KeyManagerField::ConfirmPassphrase,
+                        ));
+                        self.ui_state.key_manager.validation_error = None;
+                        self.queue_bg_task(SshBgTask::GenerateKeyPair { request });
+                        vec![HostAction::NotifyPluginUi]
+                    }
+                    Err(err) => {
+                        self.ui_state.key_manager.validation_error = Some(err);
+                        vec![HostAction::NotifyPluginUi]
+                    }
+                }
+            }
+            SshUiMessage::SelectCopyIdTarget(target) => {
+                self.ui_state.key_manager.selected_target = Some(target);
+                self.ui_state.key_manager.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SubmitCopyId => {
+                let keys = self.shared.read().key_manager_runtime.read().keys.clone();
+                match self.ui_state.key_manager.validate_copy_id(&keys) {
+                    Ok((key_info, target)) => {
+                        self.ui_state.key_manager.validation_error = None;
+                        self.queue_bg_task(SshBgTask::CopyId {
+                            public_key_openssh: key_info.public_key.openssh_public_key.clone(),
+                            target,
+                        });
+                        vec![HostAction::NotifyPluginUi]
+                    }
+                    Err(err) => {
+                        self.ui_state.key_manager.validation_error = Some(err);
+                        vec![HostAction::NotifyPluginUi]
+                    }
+                }
+            }
+            SshUiMessage::DismissKeyManagerBanner => {
+                self.shared.read().key_manager_runtime.write().banner = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            // P1.4 Competitor Host Importers
+            SshUiMessage::OpenHostImporter => {
+                let existing = self.shared.read().saved_profiles.clone();
+                self.ui_state
+                    .host_importer
+                    .refresh_duplicate_flags(&existing);
+                self.ui_state.host_importer.error = None;
+                self.ui_state.host_importer.banner = None;
+                let active_field = self.ui_state.host_importer.active_field();
+                self.ui_state.focused_input = Some(SshInputFocus::ImportHosts(active_field));
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_IMPORT_HOSTS)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            SshUiMessage::CloseHostImporter => {
+                self.ui_state.close_host_importer();
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetImportFormat(choice) => {
+                self.ui_state.host_importer.format_choice = choice;
+                self.ui_state.host_importer.error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetImportInputMode(mode) => {
+                self.ui_state.host_importer.input_mode = mode;
+                self.ui_state.host_importer.error = None;
+                let active_field = self.ui_state.host_importer.active_field();
+                self.ui_state.focused_input = Some(SshInputFocus::ImportHosts(active_field));
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetImportPasteContent(content) => {
+                let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+                self.ui_state.host_importer.paste_content = normalized;
+                self.ui_state.host_importer.error = None;
+                self.ui_state
+                    .clear_selection(SshInputFocus::ImportHosts(ImportHostsField::PasteContent));
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ClearImportPasteContent => {
+                self.ui_state.host_importer.paste_content.clear();
+                self.ui_state.host_importer.clear_preview();
+                self.ui_state
+                    .clear_selection(SshInputFocus::ImportHosts(ImportHostsField::PasteContent));
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::PreviewImport => {
+                let existing = self.shared.read().saved_profiles.clone();
+                let _ = self.ui_state.host_importer.run_preview(&existing);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::PreviewWindowsPuttyRegistry => {
+                let existing = self.shared.read().saved_profiles.clone();
+                let _ = self
+                    .ui_state
+                    .host_importer
+                    .run_windows_putty_registry_preview(&existing);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleImportHostSelected(idx) => {
+                self.ui_state.host_importer.toggle_host_selected(idx);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SelectAllImportHosts(selected) => {
+                self.ui_state.host_importer.set_all_selected(selected);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetImportDuplicatePolicy(policy) => {
+                self.ui_state.host_importer.duplicate_policy = policy;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::CommitHostImport => {
+                let changed_any = {
+                    let mut st = self.shared.write();
+                    match self.ui_state.host_importer.commit_import(&mut st) {
+                        Ok(summary) => summary.changed_any(),
+                        Err(_) => false,
+                    }
+                };
+                if changed_any {
+                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                } else {
+                    vec![HostAction::NotifyPluginUi]
+                }
+            }
+            SshUiMessage::DismissImportBanner => {
+                self.ui_state.host_importer.banner = None;
+                vec![HostAction::NotifyPluginUi]
+            }
         }
     }
 
@@ -1148,7 +1613,11 @@ impl UiPlugin for SshUiPlugin {
             || self.ui_state.active_hardware_touch.is_some()
             || matches!(
                 self.ui_state.focused_input,
-                Some(SshInputFocus::HostDraft(_))
+                Some(
+                    SshInputFocus::HostDraft(_)
+                        | SshInputFocus::KeyManager(_)
+                        | SshInputFocus::ImportHosts(_)
+                )
             );
 
         // Cancel any pending SSH prompts cleanly so background russh handshakes don't stall.
@@ -1201,6 +1670,7 @@ impl UiPlugin for SshUiPlugin {
         self.ssh_watch_task = None;
         self.ui_state.reset_all();
         self.pending_vault_tasks.clear();
+        self.pending_bg_tasks.clear();
         self.filter_cache.clear();
         self.sidebar_presence.set_immediate(false);
         actions
@@ -1219,6 +1689,7 @@ impl UiPlugin for SshUiPlugin {
         let actions = self.handle_ssh_message(*ssh_msg);
         self.ensure_ssh_config_watcher(window, cx);
         self.flush_vault_tasks(window, cx);
+        self.flush_bg_tasks(window, cx);
         actions
     }
 
@@ -1242,7 +1713,12 @@ impl UiPlugin for SshUiPlugin {
         cx: &mut App,
     ) -> Vec<HostAction> {
         sync_windows_parent_hwnd(&self.shared, window);
-        match command_id.as_str() {
+        if let Some(async_svc) = view.services.get::<AsyncRuntimeService>() {
+            self.shared
+                .write()
+                .set_runtime_handle(async_svc.handle().clone());
+        }
+        let actions = match command_id.as_str() {
             CMD_TOGGLE_SIDEBAR => self.toggle_sidebar(),
             CMD_NEW_HOST => {
                 let sync_default = self.shared.read().should_sync_new_hosts();
@@ -1260,8 +1736,9 @@ impl UiPlugin for SshUiPlugin {
                     vec![HostAction::NotifyPluginUi]
                 }
             }
+            CMD_KEY_MANAGER => self.handle_ssh_message(SshUiMessage::OpenKeyManager),
+            CMD_IMPORT_HOSTS => self.handle_ssh_message(SshUiMessage::OpenHostImporter),
             CMD_RECONNECT => {
-                let _ = cx;
                 if let Some(session) = view.active_session
                     && session.target.transport_id == SSH_TRANSPORT_ID
                 {
@@ -1271,7 +1748,10 @@ impl UiPlugin for SshUiPlugin {
                 }
             }
             _ => Vec::new(),
-        }
+        };
+        self.flush_vault_tasks(window, cx);
+        self.flush_bg_tasks(window, cx);
+        actions
     }
 
     fn handle_key_down(
@@ -1294,6 +1774,7 @@ impl UiPlugin for SshUiPlugin {
         sync_windows_parent_hwnd(&self.shared, window);
         let actions = self.apply_input_outcome(outcome);
         self.flush_vault_tasks(window, cx);
+        self.flush_bg_tasks(window, cx);
         Some(actions)
     }
 
@@ -1795,6 +2276,30 @@ impl UiPlugin for SshUiPlugin {
             OVERLAY_HARDWARE_TOUCH => self.ui_state.active_hardware_touch.as_ref().map(|prompt| {
                 render_hardware_key_touch_modal(prompt, self.ui_state.prompt_seq, view, sink)
             }),
+            OVERLAY_KEY_MANAGER => {
+                let (runtime, saved, imported, live_sessions, use_system_vault) = {
+                    let st = self.shared.read();
+                    (
+                        st.key_manager_runtime.read().clone(),
+                        st.saved_profiles.clone(),
+                        st.imported_profiles.clone(),
+                        st.session_registry.list(),
+                        st.credentials_settings.use_system_store,
+                    )
+                };
+                Some(render_key_manager_modal(
+                    &self.ui_state,
+                    &runtime,
+                    &saved,
+                    &imported,
+                    &live_sessions,
+                    &vault_label,
+                    use_system_vault,
+                    view,
+                    sink,
+                ))
+            }
+            OVERLAY_IMPORT_HOSTS => Some(render_host_importer_modal(&self.ui_state, view, sink)),
             _ => None,
         }
     }
@@ -2398,5 +2903,174 @@ mod tests {
             target: pawsh_core::SessionTarget::local(&pawsh_core::LocalShellConfig::default()),
         });
         assert_eq!(ui.ui_state.focused_input, Some(SshInputFocus::AuthSecret));
+    }
+
+    #[test]
+    fn openssh_parity_editor_toggles_and_key_manager_and_importer_ui_messages() {
+        let dir = std::env::temp_dir().join(format!(
+            "pawsh-ui-p14-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let store = Arc::new(pawsh_ssh::InMemoryCredentialStore::new());
+        let (domain, mut ui) = crate::create_plugin_with_credential_store(
+            Arc::clone(&store) as Arc<dyn CredentialStore>
+        );
+        let shared = Arc::clone(domain.shared_state());
+        {
+            let mut st = shared.write();
+            st.ssh_config_path_override = Some(dir.join("ssh_config"));
+            st.ssh_config_sync.enabled = false;
+            st.key_manager_runtime.write().ssh_dir_override = Some(dir.clone());
+        }
+
+        // 1. OpenSSH parity toggles & SubmitHostEditor persist all fields into SshSharedState.
+        ui.ui_state.open_new_host();
+        ui.ui_state.host_draft.name = "bastion-ssm".into();
+        ui.ui_state.host_draft.hostname = "i-0deadbeef".into();
+        ui.ui_state.host_draft.username = "ec2-user".into();
+        ui.ui_state.host_draft.proxy_command = "aws ssm start-session --target %h".into();
+        ui.ui_state.host_draft.certificate_files = "~/.ssh/id_ed25519-cert.pub".into();
+        ui.ui_state.host_draft.set_env = "COLORTERM=truecolor".into();
+        ui.ui_state.host_draft.send_env = "LANG LC_*".into();
+        ui.handle_ssh_message(SshUiMessage::ToggleHostDraftForwardAgent);
+        ui.handle_ssh_message(SshUiMessage::ToggleHostDraftForwardX11);
+        ui.handle_ssh_message(SshUiMessage::ToggleHostDraftForwardX11Trusted);
+        ui.handle_ssh_message(SshUiMessage::ToggleHostDraftGssapiAuth);
+        ui.handle_ssh_message(SshUiMessage::ToggleHostDraftGssapiDelegate);
+
+        let save_actions = ui.handle_ssh_message(SshUiMessage::SubmitHostEditor);
+        assert!(
+            save_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        {
+            let st = shared.read();
+            assert_eq!(st.saved_profiles.len(), 1);
+            let p = &st.saved_profiles[0];
+            assert_eq!(
+                p.proxy_command.as_deref(),
+                Some("aws ssm start-session --target %h")
+            );
+            assert_eq!(
+                p.certificate_files,
+                vec![std::path::PathBuf::from("~/.ssh/id_ed25519-cert.pub")]
+            );
+            assert!(p.forward_agent);
+            assert!(p.forward_x11);
+            assert!(p.forward_x11_trusted);
+            assert_eq!(p.set_env, vec![("COLORTERM".into(), "truecolor".into())]);
+            assert_eq!(p.send_env, vec!["LANG".to_string(), "LC_*".to_string()]);
+            assert!(p.gssapi_authentication);
+            assert!(p.gssapi_delegate_credentials);
+        }
+
+        // 2. Key Manager UI flow: open -> scan -> copy public key -> generate -> copy-id queueing.
+        let open_km = ui.handle_ssh_message(SshUiMessage::OpenKeyManager);
+        assert!(matches!(
+            open_km.first(),
+            Some(HostAction::OpenOverlay(id)) if id.as_str() == OVERLAY_KEY_MANAGER
+        ));
+        assert!(
+            ui.pending_bg_tasks
+                .iter()
+                .any(|t| matches!(t, SshBgTask::ScanSshKeys))
+        );
+        ui.pending_bg_tasks.clear();
+
+        // Generate a real Ed25519 key in temp dir & scan it into runtime.
+        let key_path = dir.join("id_ed25519");
+        let generated = pawsh_ssh::SshKeyManager::generate_and_save(
+            pawsh_ssh::KeyAlgorithmSpec::Ed25519,
+            &key_path,
+            "test@pawsh",
+            None,
+            true,
+        )
+        .unwrap();
+        shared.read().key_manager_runtime.write().scan_now();
+        assert_eq!(shared.read().key_manager_runtime.read().keys.len(), 1);
+
+        // Copy Public Key emits HostAction::WriteClipboard with exact OpenSSH key line.
+        let copy_actions = ui.handle_ssh_message(SshUiMessage::CopyKeyPublicKey(
+            generated.public_key_openssh.clone(),
+        ));
+        assert!(matches!(
+            copy_actions.first(),
+            Some(HostAction::WriteClipboard(text)) if text == &generated.public_key_openssh
+        ));
+
+        // SubmitGenerateKeyPair validates, zeroizes passphrase, and queues GenerateKeyPair task.
+        ui.handle_ssh_message(SshUiMessage::SetKeyManagerTab(KeyManagerTab::Generate));
+        ui.ui_state.key_manager.filename = "id_work_ed25519".into();
+        ui.ui_state.key_manager.passphrase = "pass123".into();
+        ui.ui_state.key_manager.confirm_passphrase = "pass123".into();
+        ui.handle_ssh_message(SshUiMessage::SubmitGenerateKeyPair);
+        assert_eq!(ui.ui_state.key_manager.passphrase, "");
+        assert!(
+            ui.pending_bg_tasks
+                .iter()
+                .any(|t| matches!(t, SshBgTask::GenerateKeyPair { .. }))
+        );
+        ui.pending_bg_tasks.clear();
+
+        // StartCopyIdForKey + SelectCopyIdTarget + SubmitCopyId queues CopyId background task.
+        ui.handle_ssh_message(SshUiMessage::StartCopyIdForKey(key_path));
+        assert_eq!(ui.ui_state.key_manager.active_tab, KeyManagerTab::CopyId);
+        let prof_id = shared.read().saved_profiles[0].id.clone();
+        ui.handle_ssh_message(SshUiMessage::SelectCopyIdTarget(CopyIdTarget::Profile {
+            profile_id: prof_id,
+            label: "bastion-ssm".into(),
+            address: "ec2-user@i-0deadbeef".into(),
+            is_imported: false,
+        }));
+        ui.handle_ssh_message(SshUiMessage::SubmitCopyId);
+        assert!(
+            ui.pending_bg_tasks
+                .iter()
+                .any(|t| matches!(t, SshBgTask::CopyId { .. }))
+        );
+        ui.pending_bg_tasks.clear();
+
+        // 3. Competitor Host Importer UI messages: open -> paste -> preview -> commit -> SavePluginConfig.
+        let open_imp = ui.handle_ssh_message(SshUiMessage::OpenHostImporter);
+        assert!(matches!(
+            open_imp.first(),
+            Some(HostAction::OpenOverlay(id)) if id.as_str() == OVERLAY_IMPORT_HOSTS
+        ));
+        ui.handle_ssh_message(SshUiMessage::SetImportInputMode(
+            crate::ImportInputMode::Paste,
+        ));
+        ui.handle_ssh_message(SshUiMessage::SetImportPasteContent(
+            "Label,Hostname,Port,Username,Groups\nweb-eu,10.80.0.10,2222,deploy,EU\n".into(),
+        ));
+        ui.handle_ssh_message(SshUiMessage::PreviewImport);
+        assert_eq!(ui.ui_state.host_importer.preview_entries.len(), 1);
+        assert_eq!(
+            ui.ui_state.host_importer.detected_format,
+            Some(pawsh_ssh::ImportSourceFormat::TermiusCsv)
+        );
+        let commit_actions = ui.handle_ssh_message(SshUiMessage::CommitHostImport);
+        assert!(
+            commit_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(shared.read().saved_profiles.len(), 2);
+        assert!(
+            shared
+                .read()
+                .saved_profiles
+                .iter()
+                .any(|p| p.name == "web-eu" && p.port == 2222)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

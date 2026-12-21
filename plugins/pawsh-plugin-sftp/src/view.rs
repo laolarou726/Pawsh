@@ -3,16 +3,22 @@
 //! - Streamlined right-docked browser (`render_right_drawer`) bound to the active SSH window/session
 
 use crate::PLUGIN_ID;
+use crate::conflict::{ConflictPromptSnapshot, conflict_policy_i18n_key};
+use crate::modals::{
+    RemoteDragPreviewView, render_active_edits_strip, render_bookmarks_bar, render_conflict_modal,
+    render_drawer_drag_drop_zone, render_preview_modal, render_remote_search_panel,
+};
 use crate::state::{
-    LocalEntry, SftpActiveInput, SftpConnectionState, SftpInstanceSnapshot, SftpUiMsg, SortColumn,
+    LocalEntry, RemoteDragPayload, SftpActiveInput, SftpConnectionState, SftpInstanceSnapshot,
+    SftpUiMsg, SortColumn,
 };
 use crate::transfers::{
     TransferDirection, TransferItem, TransferStatus, format_bytes, format_mtime,
     format_permissions_octal, format_permissions_rwx, format_rate, remote_breadcrumbs,
 };
 use gpui::{
-    AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::SessionId;
 use pawsh_plugin_api::HostAction;
@@ -117,6 +123,7 @@ pub fn render_drawer(
     queue_expanded: bool,
     live_sessions: &[(SessionId, String)],
     saved_profiles: &[SshProfile],
+    conflict_prompt: Option<&ConflictPromptSnapshot>,
     drawer_width_px: u32,
     progress: f32,
     view: &WorkspaceRenderView<'_>,
@@ -190,6 +197,22 @@ pub fn render_drawer(
                     .on_click(dispatch(sink, SftpUiMsg::ToggleFollowActiveSsh(key))),
                 )
                 .child(
+                    IconButton::new(format!("sftp-{slug}-follow-cwd"), IconName::Terminal, ct)
+                        .box_size(24.0)
+                        .icon_size(ICON_SM)
+                        .active(snap.follow_terminal_cwd)
+                        .tooltip(
+                            view.t(if snap.follow_terminal_cwd {
+                                "sftp.action.follow_cwd_on"
+                            } else {
+                                "sftp.action.follow_cwd_off"
+                            })
+                            .into_owned(),
+                        )
+                        .motion(motion)
+                        .on_click(dispatch(sink, SftpUiMsg::ToggleFollowTerminalCwd(key))),
+                )
+                .child(
                     IconButton::new(format!("sftp-{slug}-to-tab"), IconName::Layers, ct)
                         .box_size(24.0)
                         .icon_size(ICON_SM)
@@ -230,6 +253,7 @@ pub fn render_drawer(
     };
 
     let mut body = div()
+        .relative()
         .size_full()
         .flex()
         .flex_col()
@@ -240,6 +264,9 @@ pub fn render_drawer(
     if let Some(banner) = render_status_banner(snap, view, sink) {
         body = body.child(banner);
     }
+    if let Some(edits) = render_active_edits_strip(snap, true, view, sink) {
+        body = body.child(edits);
+    }
     if let Some(prompt) = render_active_input_bar(snap, view, sink) {
         body = body.child(prompt);
     }
@@ -248,10 +275,17 @@ pub fn render_drawer(
     }
 
     if snap.connection.is_connected() {
+        body = body.child(render_remote_nav_bar(snap, true, view, sink));
+        if let Some(bm_bar) = render_bookmarks_bar(snap, true, view, sink) {
+            body = body.child(bm_bar);
+        }
+        if let Some(rsearch) = render_remote_search_panel(snap, true, view, sink) {
+            body = body.child(rsearch);
+        }
         body = body
-            .child(render_remote_nav_bar(snap, true, view, sink))
             .child(render_drawer_actions_bar(snap, view, sink))
-            .child(render_remote_file_list(snap, true, view, sink));
+            .child(render_remote_file_list(snap, true, view, sink))
+            .child(render_drawer_drag_drop_zone(snap, view, sink));
     } else {
         body = body.child(render_disconnected_panel(
             snap,
@@ -271,6 +305,13 @@ pub fn render_drawer(
         sink,
     ));
 
+    if let Some(ref preview) = snap.preview {
+        body = body.child(render_preview_modal(snap, preview, view, sink));
+    }
+    if let Some(prompt) = conflict_prompt {
+        body = body.child(render_conflict_modal(prompt, view, sink));
+    }
+
     let mut drawer_theme = *ct;
     drawer_theme.surface = theme.sidebar_bg;
     DrawerContainer::new(
@@ -285,12 +326,14 @@ pub fn render_drawer(
 }
 
 /// Renders the full dual-pane SFTP workspace view (used in Workspace Tabs & Standalone OS Windows).
+#[allow(clippy::too_many_arguments)]
 pub fn render_workspace_view(
     snap: &SftpInstanceSnapshot,
     transfers: &[TransferItem],
     queue_expanded: bool,
     live_sessions: &[(SessionId, String)],
     saved_profiles: &[SshProfile],
+    conflict_prompt: Option<&ConflictPromptSnapshot>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -306,12 +349,65 @@ pub fn render_workspace_view(
     } else {
         snap.bound_session_id
     };
+    let editor_draft = snap.external_editor.clone().unwrap_or_default();
+    let editor_label = if editor_draft.is_empty() {
+        view.t("sftp.action.configure_editor").into_owned()
+    } else {
+        editor_draft.clone()
+    };
     let top_right = div()
         .flex_shrink_0()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(px(6.0))
+        .children((!key.is_standalone()).then(|| {
+            Chip::new(
+                format!("sftp-{slug}-ws-follow-cwd"),
+                view.t(if snap.follow_terminal_cwd {
+                    "sftp.action.follow_cwd_on"
+                } else {
+                    "sftp.action.follow_cwd_off"
+                })
+                .into_owned(),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .icon(IconName::Terminal)
+            .active(snap.follow_terminal_cwd)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::ToggleFollowTerminalCwd(key)))
+        }))
+        .child(
+            Chip::new(
+                format!("sftp-{slug}-conflict-policy"),
+                view.t(conflict_policy_i18n_key(snap.conflict_policy))
+                    .into_owned(),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .icon(IconName::Sliders)
+            .tooltip(view.t("sftp.tooltip.conflict_policy").into_owned())
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::CycleConflictPolicy(key))),
+        )
+        .child(
+            Chip::new(format!("sftp-{slug}-ext-editor-cfg"), editor_label, ct)
+                .size(ControlSize::Xs)
+                .icon(IconName::Edit)
+                .active(!editor_draft.is_empty())
+                .max_width(140.0)
+                .tooltip(view.t("sftp.placeholder.external_editor").into_owned())
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::FocusInput {
+                        key,
+                        input: SftpActiveInput::ExternalEditor,
+                        initial: editor_draft,
+                    },
+                )),
+        )
         .child(
             Button::new(
                 format!("sftp-{slug}-dock-btn"),
@@ -388,6 +484,7 @@ pub fn render_workspace_view(
         .child(top_right);
 
     let mut root = div()
+        .relative()
         .size_full()
         .bg(theme.window_bg)
         .flex()
@@ -399,6 +496,9 @@ pub fn render_workspace_view(
     if let Some(banner) = render_status_banner(snap, view, sink) {
         root = root.child(banner);
     }
+    if let Some(edits) = render_active_edits_strip(snap, false, view, sink) {
+        root = root.child(edits);
+    }
     if let Some(prompt) = render_active_input_bar(snap, view, sink) {
         root = root.child(prompt);
     }
@@ -409,8 +509,13 @@ pub fn render_workspace_view(
     // Action toolbar across Local <-> Remote panes
     root = root.child(render_dual_pane_toolbar(snap, view, sink));
 
-    // Dual-pane split area (Local Files | Remote SFTP)
+    // Dual-pane split area (Local Files | Remote SFTP) — local pane accepts drag-out downloads!
+    let local_drop_dir = snap.local_dir.clone();
+    let drop_tint = theme.accent_subtle_bg;
+    let accent = theme.accent;
+    let sink_local_drop = Rc::clone(sink);
     let left_pane = div()
+        .id(SharedString::from(format!("sftp-{slug}-local-drop-pane")))
         .flex_1()
         .min_w_0()
         .h_full()
@@ -419,6 +524,24 @@ pub fn render_workspace_view(
         .overflow_hidden()
         .border_r_1()
         .border_color(theme.divider_hairline)
+        .can_drop(|value, _, _| value.is::<RemoteDragPayload>())
+        .drag_over::<RemoteDragPayload>(move |style, _, _, _| {
+            style.bg(drop_tint).border_1().border_color(accent)
+        })
+        .on_drop::<RemoteDragPayload>(move |payload, window, cx| {
+            sink_local_drop(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SftpUiMsg::DropRemoteToLocalDir {
+                        source_key: payload.source_key,
+                        entries: payload.entries.clone(),
+                        target_dir: local_drop_dir.clone(),
+                    },
+                ),
+                window,
+                cx,
+            );
+        })
         .child(render_local_nav_bar(snap, view, sink))
         .child(render_local_file_list(snap, view, sink));
 
@@ -431,9 +554,14 @@ pub fn render_workspace_view(
         .overflow_hidden();
 
     if snap.connection.is_connected() {
-        right_pane = right_pane
-            .child(render_remote_nav_bar(snap, false, view, sink))
-            .child(render_remote_file_list(snap, false, view, sink));
+        right_pane = right_pane.child(render_remote_nav_bar(snap, false, view, sink));
+        if let Some(bm_bar) = render_bookmarks_bar(snap, false, view, sink) {
+            right_pane = right_pane.child(bm_bar);
+        }
+        if let Some(rsearch) = render_remote_search_panel(snap, false, view, sink) {
+            right_pane = right_pane.child(rsearch);
+        }
+        right_pane = right_pane.child(render_remote_file_list(snap, false, view, sink));
     } else {
         right_pane = right_pane.child(render_disconnected_panel(
             snap,
@@ -465,6 +593,13 @@ pub fn render_workspace_view(
             view,
             sink,
         ));
+
+    if let Some(ref preview) = snap.preview {
+        root = root.child(render_preview_modal(snap, preview, view, sink));
+    }
+    if let Some(prompt) = conflict_prompt {
+        root = root.child(render_conflict_modal(prompt, view, sink));
+    }
 
     root.into_any_element()
 }
@@ -722,6 +857,27 @@ fn render_active_input_bar(
             view.t("sftp.tooltip.upload").into_owned(),
             view.t("sftp.placeholder.upload_path").into_owned(),
         ),
+        SftpActiveInput::ExternalEditor => (
+            view.t("sftp.action.configure_editor").into_owned(),
+            view.t("sftp.placeholder.external_editor").into_owned(),
+        ),
+        SftpActiveInput::RemoteSearchFilename => (
+            view.t("sftp.rsearch.filename_btn").into_owned(),
+            view.t("sftp.placeholder.remote_search_name").into_owned(),
+        ),
+        SftpActiveInput::RemoteSearchContent => (
+            view.t("sftp.rsearch.content_btn").into_owned(),
+            view.t("sftp.placeholder.remote_search_content")
+                .into_owned(),
+        ),
+        SftpActiveInput::AddBookmark { .. } | SftpActiveInput::RenameBookmark { .. } => (
+            view.t("sftp.bookmarks.title").into_owned(),
+            view.t("sftp.placeholder.bookmark_label").into_owned(),
+        ),
+        SftpActiveInput::StageLocalFolder { .. } => (
+            view.t("sftp.action.stage_download").into_owned(),
+            view.t("sftp.placeholder.stage_folder").into_owned(),
+        ),
         SftpActiveInput::None => (String::new(), String::new()),
     };
 
@@ -931,7 +1087,47 @@ fn render_dual_pane_toolbar(
     if let Some(entry) = selected_remote {
         let entry_path = entry.path.clone();
         let entry_name = entry.name.clone();
+        let is_file = !entry.metadata.is_dir();
         let mode_str = format_permissions_octal(entry.metadata.permissions);
+        if is_file {
+            left = left
+                .child(
+                    Button::new(
+                        format!("sftp-{slug}-act-preview"),
+                        view.t("sftp.action.preview").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Xs)
+                    .disabled(!connected)
+                    .motion(motion)
+                    .on_click(dispatch(
+                        sink,
+                        SftpUiMsg::PreviewRemoteFile {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    )),
+                )
+                .child(
+                    Button::new(
+                        format!("sftp-{slug}-act-edit-ext"),
+                        view.t("sftp.action.edit_external").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Xs)
+                    .disabled(!connected)
+                    .motion(motion)
+                    .on_click(dispatch(
+                        sink,
+                        SftpUiMsg::EditRemoteExternal {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    )),
+                );
+        }
         left = left
             .child(
                 Button::new(
@@ -1019,23 +1215,42 @@ fn render_dual_pane_toolbar(
         .gap(px(8.0))
         .child(left)
         .child(
-            div().flex_shrink_0().child(
-                Chip::new(format!("sftp-{slug}-search"), search_label, ct)
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    Chip::new(
+                        format!("sftp-{slug}-rsearch-toggle"),
+                        view.t("sftp.action.remote_search").into_owned(),
+                        ct,
+                    )
                     .size(ControlSize::Xs)
-                    .icon(IconName::Search)
-                    .active(search_active)
-                    .max_width(180.0)
-                    .tooltip(search_tip)
+                    .icon(IconName::Sparkles)
+                    .active(snap.remote_search.open)
+                    .disabled(!connected)
+                    .tooltip(view.t("sftp.tooltip.remote_search").into_owned())
                     .motion(motion)
-                    .on_click(dispatch(
-                        sink,
-                        SftpUiMsg::FocusInput {
-                            key,
-                            input: SftpActiveInput::SearchFilter,
-                            initial: current_search,
-                        },
-                    )),
-            ),
+                    .on_click(dispatch(sink, SftpUiMsg::ToggleRemoteSearch(key))),
+                )
+                .child(
+                    Chip::new(format!("sftp-{slug}-search"), search_label, ct)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::Search)
+                        .active(search_active)
+                        .max_width(180.0)
+                        .tooltip(search_tip)
+                        .motion(motion)
+                        .on_click(dispatch(
+                            sink,
+                            SftpUiMsg::FocusInput {
+                                key,
+                                input: SftpActiveInput::SearchFilter,
+                                initial: current_search,
+                            },
+                        )),
+                ),
         )
         .into_any_element()
 }
@@ -1103,7 +1318,45 @@ fn render_drawer_actions_bar(
     if let Some(entry) = selected {
         let entry_path = entry.path.clone();
         let entry_name = entry.name.clone();
+        let is_file = !entry.metadata.is_dir();
         let mode_str = format_permissions_octal(entry.metadata.permissions);
+        if is_file {
+            row = row
+                .child(
+                    Button::new(
+                        format!("sftp-{slug}-drw-preview"),
+                        view.t("sftp.action.preview").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(dispatch(
+                        sink,
+                        SftpUiMsg::PreviewRemoteFile {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    )),
+                )
+                .child(
+                    Button::new(
+                        format!("sftp-{slug}-drw-edit-ext"),
+                        view.t("sftp.action.edit_external").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(dispatch(
+                        sink,
+                        SftpUiMsg::EditRemoteExternal {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    )),
+                );
+        }
         row = row
             .child(
                 Button::new(
@@ -1119,6 +1372,32 @@ fn render_drawer_actions_bar(
                     SftpUiMsg::DownloadEntry {
                         key,
                         entry: entry.clone(),
+                    },
+                )),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-drw-stage"),
+                    view.t("sftp.action.stage_download").into_owned(),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::FocusInput {
+                        key,
+                        input: SftpActiveInput::StageLocalFolder {
+                            entry: entry.clone(),
+                        },
+                        initial: snap
+                            .drag_out
+                            .last_staged_dir
+                            .as_ref()
+                            .unwrap_or(&snap.local_dir)
+                            .display()
+                            .to_string(),
                     },
                 )),
             )
@@ -1406,12 +1685,29 @@ fn render_remote_nav_bar(
     }
     left_group = left_group.child(crumb_scroll);
 
+    let is_pinned = snap.current_dir_bookmark().is_some();
     let current_remote = snap.remote_dir.clone();
     let mut nav_btns = div()
         .flex()
         .items_center()
         .gap(px(2.0))
         .flex_shrink_0()
+        .child(
+            IconButton::new(format!("sftp-{slug}-remote-pin"), IconName::Star, ct)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .active(is_pinned)
+                .tooltip(
+                    view.t(if is_pinned {
+                        "sftp.action.unpin_bookmark"
+                    } else {
+                        "sftp.action.pin_bookmark"
+                    })
+                    .into_owned(),
+                )
+                .motion(motion)
+                .on_click(dispatch(sink, SftpUiMsg::TogglePinCurrentDir(key))),
+        )
         .child(
             IconButton::new(format!("sftp-{slug}-remote-up"), IconName::ArrowUp, ct)
                 .box_size(22.0)
@@ -1460,6 +1756,15 @@ fn render_remote_nav_bar(
     if compact {
         let cur_search = snap.search_query.clone();
         nav_btns = nav_btns
+            .child(
+                IconButton::new(format!("sftp-{slug}-drw-rsearch"), IconName::Sparkles, ct)
+                    .box_size(22.0)
+                    .icon_size(ICON_SM)
+                    .active(snap.remote_search.open)
+                    .tooltip(view.t("sftp.tooltip.remote_search").into_owned())
+                    .motion(motion)
+                    .on_click(dispatch(sink, SftpUiMsg::ToggleRemoteSearch(key))),
+            )
             .child(
                 IconButton::new(format!("sftp-{slug}-drw-search"), IconName::Search, ct)
                     .box_size(22.0)
@@ -1728,7 +2033,7 @@ fn render_local_row(
     }
     trailing = trailing.child(action_el);
 
-    ListRow::new(
+    let row_el = ListRow::new(
         ElementId::NamedInteger(
             SharedString::from(format!("sftp-{}-lrow", key.id_slug())),
             idx as u64,
@@ -1745,8 +2050,44 @@ fn render_local_row(
     .compact(true)
     .trailing(trailing)
     .motion(motion)
-    .on_click(on_click)
-    .into_any_element()
+    .on_click(on_click);
+
+    if entry.is_dir {
+        let drop_target = entry.path.clone();
+        let drop_tint = theme.accent_subtle_bg;
+        let accent = theme.accent;
+        let sink_drop = Rc::clone(sink);
+        div()
+            .id(ElementId::NamedInteger(
+                SharedString::from(format!("sftp-{}-ldrop", key.id_slug())),
+                idx as u64,
+            ))
+            .w_full()
+            .rounded(px(theme.components.radius_sm))
+            .can_drop(|value, _, _| value.is::<RemoteDragPayload>())
+            .drag_over::<RemoteDragPayload>(move |style, _, _, _| {
+                style.bg(drop_tint).border_1().border_color(accent)
+            })
+            .on_drop::<RemoteDragPayload>(move |payload, window, cx| {
+                cx.stop_propagation();
+                sink_drop(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SftpUiMsg::DropRemoteToLocalDir {
+                            source_key: payload.source_key,
+                            entries: payload.entries.clone(),
+                            target_dir: drop_target.clone(),
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+            })
+            .child(row_el)
+            .into_any_element()
+    } else {
+        row_el.into_any_element()
+    }
 }
 
 fn render_remote_file_list(
@@ -1977,38 +2318,74 @@ fn render_remote_row(
             ),
         )
     } else {
-        row_action_button(
-            format!("sftp-{}-rdl-{idx}", key.id_slug()),
-            IconName::Download,
-            view.t("sftp.tooltip.download").into_owned(),
-            theme,
-            motion,
-            dispatch(
-                sink,
-                SftpUiMsg::DownloadEntry {
-                    key,
-                    entry: entry.clone(),
-                },
-            ),
-        )
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(row_action_button(
+                format!("sftp-{}-rprev-{idx}", key.id_slug()),
+                IconName::Eye,
+                view.t("sftp.tooltip.preview").into_owned(),
+                theme,
+                motion,
+                dispatch(
+                    sink,
+                    SftpUiMsg::PreviewRemoteFile {
+                        key,
+                        entry: entry.clone(),
+                    },
+                ),
+            ))
+            .child(row_action_button(
+                format!("sftp-{}-rdl-{idx}", key.id_slug()),
+                IconName::Download,
+                view.t("sftp.tooltip.download").into_owned(),
+                theme,
+                motion,
+                dispatch(
+                    sink,
+                    SftpUiMsg::DownloadEntry {
+                        key,
+                        entry: entry.clone(),
+                    },
+                ),
+            ))
+            .into_any_element()
     };
     trailing = trailing.child(action_el);
 
-    ListRow::new(
-        ElementId::NamedInteger(
-            SharedString::from(format!("sftp-{}-rrow", key.id_slug())),
+    let drag_payload = RemoteDragPayload {
+        source_key: key,
+        entries: vec![entry.clone()],
+    };
+    let theme_for_drag = std::sync::Arc::clone(view.theme);
+
+    div()
+        .id(ElementId::NamedInteger(
+            SharedString::from(format!("sftp-{}-rdrag", key.id_slug())),
             idx as u64,
-        ),
-        entry.name.clone(),
-        &theme.components,
-    )
-    .icon(icon)
-    .selected(selected)
-    .compact(true)
-    .trailing(trailing)
-    .motion(motion)
-    .on_click(on_click)
-    .into_any_element()
+        ))
+        .w_full()
+        .on_drag(drag_payload, move |payload, _pos, _window, cx| {
+            cx.new(|_| RemoteDragPreviewView::from_payload(payload, &theme_for_drag))
+        })
+        .child(
+            ListRow::new(
+                ElementId::NamedInteger(
+                    SharedString::from(format!("sftp-{}-rrow", key.id_slug())),
+                    idx as u64,
+                ),
+                entry.name.clone(),
+                &theme.components,
+            )
+            .icon(icon)
+            .selected(selected)
+            .compact(true)
+            .trailing(trailing)
+            .motion(motion)
+            .on_click(on_click),
+        )
+        .into_any_element()
 }
 
 fn render_disconnected_panel(
@@ -2280,11 +2657,28 @@ fn render_transfer_queue(
                     TransferStatus::Completed => (
                         theme.success,
                         Tone::Success,
-                        format!(
-                            "{} · {}",
-                            view.t("sftp.queue.completed"),
-                            format_bytes(item.bytes_transferred)
-                        ),
+                        if item.resumed_from_offset > 0 {
+                            format!(
+                                "{} · {} ({})",
+                                view.t("sftp.queue.completed"),
+                                format_bytes(item.bytes_transferred),
+                                view.t_args(
+                                    "sftp.queue.resumed_from",
+                                    &[("offset", &format_bytes(item.resumed_from_offset))],
+                                )
+                            )
+                        } else {
+                            format!(
+                                "{} · {}",
+                                view.t("sftp.queue.completed"),
+                                format_bytes(item.bytes_transferred)
+                            )
+                        },
+                    ),
+                    TransferStatus::Skipped => (
+                        theme.text_muted,
+                        Tone::Neutral,
+                        view.t("sftp.queue.skipped").into_owned(),
                     ),
                     TransferStatus::Cancelled => (
                         theme.warning,
@@ -2349,6 +2743,22 @@ fn render_transfer_queue(
                                             .truncate()
                                             .child(SharedString::from(detail)),
                                     )
+                                    .children(item.can_resume().then(|| {
+                                        IconButton::new(
+                                            format!("sftp-{prefix}-resume-{}", item.id.0),
+                                            IconName::RotateCcw,
+                                            ct,
+                                        )
+                                        .box_size(18.0)
+                                        .icon_size(11.0)
+                                        .tooltip(
+                                            view.t("sftp.tooltip.resume_transfer").into_owned(),
+                                        )
+                                        .motion(motion)
+                                        .on_click(
+                                            dispatch(sink, SftpUiMsg::ResumeTransfer(item.id)),
+                                        )
+                                    }))
                                     .children(item.status.is_active().then(|| {
                                         IconButton::new(
                                             format!("sftp-{prefix}-cancel-{}", item.id.0),

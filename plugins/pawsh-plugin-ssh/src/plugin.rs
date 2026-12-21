@@ -1,18 +1,19 @@
 //! Zero-UI domain plugin (`SshPlugin`), shared state (`SshSharedState`),
 //! config persistence schema (`SshPluginConfig`), and `TransportProvider("ssh")`.
 
+use crate::key_manager::KeyManagerRuntime;
 use crate::quick_connect::SshQuickConnectProvider;
 use crate::{
-    CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_NEW_HOST, CMD_RECONNECT, CMD_SYNC_SSH_CONFIG,
-    CMD_TOGGLE_SIDEBAR, PLUGIN_ID,
+    CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_IMPORT_HOSTS, CMD_KEY_MANAGER, CMD_NEW_HOST,
+    CMD_RECONNECT, CMD_SYNC_SSH_CONFIG, CMD_TOGGLE_SIDEBAR, PLUGIN_ID,
 };
 use async_trait::async_trait;
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId, SessionTarget, SessionTransport, TransportError};
 use pawsh_plugin_api::{
-    CommandSpec, HookFlags, KeybindingSpec, PawshPlugin, PluginActivateContext, PluginCapabilities,
-    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
-    RemoteCommandRunner, TransportProvider,
+    AsyncRuntimeService, CommandSpec, HookFlags, KeybindingSpec, PawshPlugin,
+    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
+    PluginInitContext, PluginManifest, PluginResult, RemoteCommandRunner, TransportProvider,
 };
 use pawsh_ssh::{
     AgentDiscovery, CredentialPolicy, CredentialStore, DiscoveredAgent, ProfileId,
@@ -26,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Returns the complete capability set declared by both [`SshPlugin`] and [`crate::SshUiPlugin`].
@@ -230,6 +231,14 @@ pub struct SshSharedState {
     pub ssh_watch_snapshot: SshConfigWatchSnapshot,
     pub ssh_watched_files: Vec<PathBuf>,
     pub ssh_watched_dirs: Vec<PathBuf>,
+    /// Shared live SSH session registry (defaults to `SshSessionRegistry::global()`).
+    pub session_registry: Arc<SshSessionRegistry>,
+    /// Thread-safe background runtime state for the Built-in SSH Key Manager modal.
+    pub key_manager_runtime: Arc<RwLock<KeyManagerRuntime>>,
+    /// Core `"pawsh-io"` Tokio runtime handle synced from [`AsyncRuntimeService`].
+    pub runtime_handle: Option<tokio::runtime::Handle>,
+    /// Lazy fallback Tokio runtime used when running outside the full Core workbench (e.g. tests).
+    pub fallback_runtime: OnceLock<tokio::runtime::Runtime>,
 }
 
 impl std::fmt::Debug for SshSharedState {
@@ -271,11 +280,46 @@ impl Default for SshSharedState {
             ssh_watch_snapshot: SshConfigWatchSnapshot::default(),
             ssh_watched_files: Vec::new(),
             ssh_watched_dirs: Vec::new(),
+            session_registry: Arc::clone(SshSessionRegistry::global()),
+            key_manager_runtime: Arc::new(RwLock::new(KeyManagerRuntime::default())),
+            runtime_handle: None,
+            fallback_runtime: OnceLock::new(),
         }
     }
 }
 
 impl SshSharedState {
+    pub fn set_runtime_handle(&mut self, handle: tokio::runtime::Handle) {
+        self.runtime_handle = Some(handle);
+    }
+
+    /// Returns a Tokio runtime handle for async `ssh-copy-id` / SFTP operations.
+    pub fn tokio_handle(&self) -> tokio::runtime::Handle {
+        if let Some(ref handle) = self.runtime_handle {
+            return handle.clone();
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            return handle;
+        }
+        let rt = self.fallback_runtime.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("pawsh-ssh-aux")
+                .enable_all()
+                .build()
+                .expect("failed to build fallback Tokio runtime for pawsh-plugin-ssh")
+        });
+        rt.handle().clone()
+    }
+
+    /// Looks up a saved or imported SSH profile by its [`ProfileId`].
+    pub fn find_profile(&self, id: &ProfileId) -> Option<SshProfile> {
+        self.saved_profiles
+            .iter()
+            .chain(self.imported_profiles.iter())
+            .find(|p| &p.id == id)
+            .map(|p| (**p).clone())
+    }
     pub fn apply_config(&mut self, cfg: SshPluginConfig) {
         self.sidebar_open = cfg.sidebar_open;
         self.sidebar_width = cfg.sidebar_width.clamp(210.0, 380.0);
@@ -628,6 +672,7 @@ impl SshSharedState {
         self.ssh_watched_dirs.clear();
         self.ssh_watch_snapshot = SshConfigWatchSnapshot::default();
         self.ssh_config_sync_status = SshConfigSyncStatus::default();
+        self.key_manager_runtime.write().clear_ephemeral();
         self.bump_version();
     }
 
@@ -693,13 +738,14 @@ impl TransportProvider for SshTransportProvider {
         session_id: SessionId,
         target: &SessionTarget,
     ) -> Result<Box<dyn SessionTransport>, TransportError> {
-        let (store, policy, default_reconnect, jump_profiles) = {
+        let (store, policy, default_reconnect, jump_profiles, session_registry) = {
             let st = self.shared.read();
             (
                 Arc::clone(&st.credential_store),
                 st.credential_policy(),
                 st.reconnect_policy,
                 st.all_profiles_for_jump_resolution(),
+                Arc::clone(&st.session_registry),
             )
         };
         let profile = SshProfile::from_session_target(target)?;
@@ -707,7 +753,7 @@ impl TransportProvider for SshTransportProvider {
         let transport = SshTransport::new(session_id, profile)
             .with_credential_store(store)
             .with_credential_policy(policy)
-            .with_session_registry(Arc::clone(SshSessionRegistry::global()))
+            .with_session_registry(session_registry)
             .with_jump_resolver(Arc::new(ProfileJumpHostResolver::new(jump_profiles)))
             .with_fido2_provider(SystemFido2Provider::default_provider())
             .with_reconnect_policy(effective_reconnect);
@@ -762,16 +808,23 @@ impl PawshPlugin for SshPlugin {
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         let cfg = SshPluginConfig::from_toml_value(ctx.raw_config());
-        {
+        let async_handle = ctx
+            .services()
+            .get::<AsyncRuntimeService>()
+            .map(|svc| svc.handle().clone());
+        let registry = {
             let mut st = self.shared.write();
+            if let Some(handle) = async_handle {
+                st.set_runtime_handle(handle);
+            }
             st.apply_config(cfg);
             st.reload_ssh_config();
             st.refresh_discovered_agents();
             st.active = true;
-        }
+            Arc::clone(&st.session_registry)
+        };
 
         // Publish cross-plugin SSH services (consumed by telemetry, SFTP, SCP, Tunnels).
-        let registry = Arc::clone(SshSessionRegistry::global());
         let runner: Arc<dyn RemoteCommandRunner> =
             Arc::new(SshRemoteCommandRunner::new(Arc::clone(&registry)));
         ctx.register_service::<Arc<dyn RemoteCommandRunner>>(Arc::new(runner))?;
@@ -816,6 +869,24 @@ impl PawshPlugin for SshPlugin {
                 .with_description("Reconcile saved SSH hosts and ~/.ssh/config now")
                 .with_category("SSH")
                 .with_icon("icons/refresh-cw.svg"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_KEY_MANAGER, PLUGIN_ID, "SSH Key Manager")
+                .with_description(
+                    "List, generate, inspect, copy, and deploy SSH keys (ssh-copy-id)",
+                )
+                .with_category("SSH")
+                .with_icon("icons/key.svg"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_IMPORT_HOSTS, PLUGIN_ID, "Import SSH Hosts")
+                .with_description(
+                    "Import SSH host profiles from Termius, Tabby, MobaXterm, Xshell, PuTTY, or FinalShell",
+                )
+                .with_category("SSH")
+                .with_icon("icons/download.svg"),
         )?;
 
         ctx.subscribe_hooks(
@@ -909,6 +980,24 @@ mod tests {
                 .is_some()
         );
         assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_KEY_MANAGER))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_IMPORT_HOSTS))
+                .is_some()
+        );
+        let sidebar_cmd = host
+            .commands()
+            .get(&CommandId::from(CMD_TOGGLE_SIDEBAR))
+            .expect("sidebar toggle command");
+        assert_eq!(
+            sidebar_cmd.keybindings.first().map(|k| (k.macos, k.other)),
+            Some((Some("cmd-b"), Some("ctrl-shift-b")))
+        );
+        assert!(
             host.hook_mask()
                 .is_active(HookFlags::ON_TRANSPORT_INTERACTION)
         );
@@ -954,6 +1043,16 @@ mod tests {
         assert!(
             host.commands()
                 .get(&CommandId::from(CMD_TOGGLE_SIDEBAR))
+                .is_none()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_KEY_MANAGER))
+                .is_none()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_IMPORT_HOSTS))
                 .is_none()
         );
         assert!(host.hook_mask().is_empty());

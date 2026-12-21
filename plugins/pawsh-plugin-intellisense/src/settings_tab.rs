@@ -108,6 +108,39 @@ pub fn render_intellisense_settings_tab(
     cfg_paths.enable_paths = !config.enable_paths;
     let on_paths = save_cfg(cfg_paths, sink);
 
+    // Remote SSH IntelliSense toggles & TTL segmented control
+    let mut cfg_remote_paths = *config;
+    cfg_remote_paths.enable_remote_paths = !config.enable_remote_paths;
+    let on_remote_paths = save_cfg(cfg_remote_paths, sink);
+
+    let mut cfg_remote_hist = *config;
+    cfg_remote_hist.enable_remote_history = !config.enable_remote_history;
+    let on_remote_hist = save_cfg(cfg_remote_hist, sink);
+
+    let ttl_options = [5u64, 8, 15, 30];
+    let ttl_items: Vec<SegmentedItem> = ttl_options
+        .iter()
+        .map(|&secs| {
+            let mut next = *config;
+            next.remote_path_cache_ttl_secs = secs;
+            let secs_str = secs.to_string();
+            let label = view.t_args(
+                "intellisense.settings.remote_path_ttl.seconds",
+                &[("secs", &secs_str)],
+            );
+            SegmentedItem::new(label).on_select(save_cfg(next, sink))
+        })
+        .collect();
+    let active_ttl_idx = ttl_options
+        .iter()
+        .position(|&s| s == config.remote_path_cache_ttl_secs)
+        .unwrap_or(1);
+    let remote_ttl_seg =
+        SegmentedControl::new("intellisense-remote-ttl-seg", ttl_items, active_ttl_idx, ct)
+            .size(ControlSize::Sm)
+            .disabled(child_disabled || !config.enable_remote_paths)
+            .motion(motion);
+
     // Max visible items segmented control
     let counts = [5usize, 8, 12, 16];
     let max_items_items: Vec<SegmentedItem> = counts
@@ -311,7 +344,80 @@ pub fn render_intellisense_settings_tab(
             .on_toggle(on_paths),
         )
         .child(Divider::horizontal(ct))
-        // Section 3: History Maintenance
+        // Section 3: Remote SSH IntelliSense
+        .child(
+            SectionHeader::new(
+                view.t("intellisense.settings.section.remote").into_owned(),
+                ct,
+            )
+            .icon(IconName::Server),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-remote-paths-toggle",
+                view.t("intellisense.settings.remote_paths.label")
+                    .into_owned(),
+                config.enable_remote_paths,
+                ct,
+            )
+            .subtitle(
+                view.t("intellisense.settings.remote_paths.desc")
+                    .into_owned(),
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_remote_paths),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if child_disabled || !config.enable_remote_paths {
+                            ct.text_muted
+                        } else {
+                            theme.text
+                        })
+                        .child(
+                            view.t("intellisense.settings.remote_path_ttl.label")
+                                .into_owned(),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(
+                            view.t("intellisense.settings.remote_path_ttl.desc")
+                                .into_owned(),
+                        ),
+                )
+                .child(remote_ttl_seg),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-remote-history-toggle",
+                view.t("intellisense.settings.remote_history.label")
+                    .into_owned(),
+                config.enable_remote_history,
+                ct,
+            )
+            .subtitle(
+                view.t("intellisense.settings.remote_history.desc")
+                    .into_owned(),
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_remote_hist),
+        )
+        .child(Divider::horizontal(ct))
+        // Section 4: History Maintenance
         .child(
             SectionHeader::new(
                 view.t("intellisense.settings.section.maintenance")

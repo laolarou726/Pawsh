@@ -8,17 +8,33 @@
 //! - **Individual / Standalone**: independent dual-pane workspace tab or standalone OS window
 //!   (`HostAction::OpenPluginWindow`) connecting via `SftpClient::connect_standalone`.
 
+pub mod bookmarks;
+pub mod conflict;
 pub mod i18n;
+pub mod modals;
+pub mod preview;
 pub mod state;
 pub mod transfers;
 pub mod view;
 
+pub use bookmarks::HostBookmark;
+pub use conflict::{
+    ConflictBroker, ConflictPromptId, ConflictPromptSnapshot, ConflictResolution,
+    conflict_policy_i18n_key, next_conflict_policy,
+};
 pub use i18n::{
     SFTP_BUNDLE_EN, SFTP_BUNDLE_ZH_CN, SFTP_BUNDLES, SFTP_CMD_BUNDLE_EN, SFTP_CMD_BUNDLE_ZH_CN,
 };
+pub use preview::{
+    MAX_PREVIEW_IMAGE_BYTES, MAX_PREVIEW_TEXT_BYTES, PreviewContentKind, PreviewFileHint,
+    RemotePreviewState, classify_preview_extension, is_probably_binary, launch_external_editor,
+    parse_editor_command,
+};
 pub use state::{
-    InputEditOp, LocalEntry, SftpActiveInput, SftpConfig, SftpConnectionState, SftpInstanceKey,
-    SftpInstanceSnapshot, SftpSharedState, SftpUiMsg, SortColumn,
+    ActiveRemoteEditSnapshot, DragOutState, InputEditOp, LocalEntry, RemoteDragPayload,
+    RemoteEditId, RemoteEditSyncStatus, RemoteSearchState, SearchPatternMode, SftpActiveInput,
+    SftpConfig, SftpConnectionState, SftpInstanceKey, SftpInstanceSnapshot, SftpSharedState,
+    SftpUiMsg, SortColumn,
 };
 pub use transfers::{
     TransferDirection, TransferId, TransferItem, TransferQueue, TransferStatus, format_bytes,
@@ -129,6 +145,7 @@ impl PawshPlugin for SftpPlugin {
             HookFlags::ON_SESSION_OPENED
                 | HookFlags::ON_SESSION_CLOSED
                 | HookFlags::ON_ACTIVE_PANE_CHANGED
+                | HookFlags::ON_CWD_CHANGED
                 | HookFlags::ON_LOCALE_CHANGED,
         )?;
         ctx.register_command(
@@ -138,8 +155,8 @@ impl PawshPlugin for SftpPlugin {
                 )
                 .with_category("SFTP")
                 .with_icon(IconName::Folder.asset_path())
-                .with_keybinding(KeybindingSpec::new("cmd-shift-e", "ctrl-shift-e"))
-                .with_shortcut_hints("⌘⇧E", "Ctrl+Shift+E"),
+                .with_keybinding(KeybindingSpec::new("cmd-shift-e", "ctrl-alt-e"))
+                .with_shortcut_hints("⌘⇧E", "Ctrl+Alt+E"),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_TAB, PLUGIN_ID, "Open SFTP Tab")
@@ -170,6 +187,23 @@ impl PawshPlugin for SftpPlugin {
             HostEvent::SessionClosed { session_id } => {
                 self.shared.handle_session_closed(*session_id);
                 vec![HostAction::NotifyPluginUi]
+            }
+            HostEvent::SessionCwdUpdated(update) => {
+                if self
+                    .shared
+                    .handle_session_cwd_updated(update.session_id, &update.cwd)
+                {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::CwdChanged { session_id, cwd } => {
+                if self.shared.handle_session_cwd_updated(*session_id, cwd) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
             }
             HostEvent::SessionOpened { .. }
             | HostEvent::ActivePaneChanged(_)
@@ -235,8 +269,16 @@ impl SftpUiPlugin {
                 let cfg = self.shared.toggle_follow_active_ssh(key);
                 vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
             }
+            SftpUiMsg::ToggleFollowTerminalCwd(key) => {
+                let cfg = self.shared.toggle_follow_terminal_cwd(key);
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
             SftpUiMsg::ToggleShowHidden(key) => {
                 let cfg = self.shared.toggle_show_hidden(key);
+                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CycleConflictPolicy(key) => {
+                let cfg = self.shared.cycle_conflict_policy(key);
                 vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
             }
             SftpUiMsg::SetSort(key, col) => {
@@ -264,8 +306,12 @@ impl SftpUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             SftpUiMsg::SubmitInput(key) => {
-                self.shared.submit_input(key);
-                vec![HostAction::NotifyPluginUi]
+                let mut actions = Vec::new();
+                if let Some(cfg) = self.shared.submit_input(key) {
+                    actions.push(Self::save_config_action(&cfg));
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                actions
             }
             SftpUiMsg::AttachBoundSession { key, session_id } => {
                 self.shared.spawn_attach_bound(key, session_id);
@@ -287,7 +333,7 @@ impl SftpUiPlugin {
                 self.shared.spawn_refresh_remote(key);
                 vec![HostAction::NotifyPluginUi]
             }
-            SftpUiMsg::NavigateRemote { key, path } => {
+            SftpUiMsg::NavigateRemote { key, path } | SftpUiMsg::JumpToBookmark { key, path } => {
                 self.shared.spawn_navigate_remote(key, &path);
                 vec![HostAction::NotifyPluginUi]
             }
@@ -352,6 +398,31 @@ impl SftpUiPlugin {
                 self.shared.spawn_download(key, entry);
                 vec![HostAction::NotifyPluginUi]
             }
+            SftpUiMsg::DownloadEntryToDir {
+                key,
+                entry,
+                target_dir,
+            } => {
+                self.shared.spawn_download_to_dir(key, entry, target_dir);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::DropRemoteToLocalDir {
+                source_key,
+                entries,
+                target_dir,
+            } => {
+                self.shared
+                    .drop_remote_to_local_dir(source_key, entries, &target_dir);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::StartDragOut(payload) => {
+                self.shared.start_drag_out(payload);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CancelDragOut(key) => {
+                self.shared.cancel_drag_out(key);
+                vec![HostAction::NotifyPluginUi]
+            }
             SftpUiMsg::RequestDelete { key, entry } => {
                 self.shared.request_delete(key, entry);
                 vec![HostAction::NotifyPluginUi]
@@ -372,10 +443,143 @@ impl SftpUiPlugin {
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
             }
+            SftpUiMsg::ResumeTransfer(id) => {
+                self.shared.spawn_resume_transfer(id);
+                vec![HostAction::NotifyPluginUi]
+            }
             SftpUiMsg::ClearFinishedTransfers => {
                 self.shared.transfers.clear_finished();
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleConflictApplyToAll(conflict_id) => {
+                self.shared.conflicts.toggle_apply_to_all(conflict_id);
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ResolveConflict {
+                conflict_id,
+                policy,
+            } => {
+                self.shared
+                    .conflicts
+                    .resolve(conflict_id, ConflictResolution::Apply(policy));
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CancelConflict(conflict_id) => {
+                self.shared
+                    .conflicts
+                    .resolve(conflict_id, ConflictResolution::Cancel);
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::EditRemoteExternal { key, entry } => {
+                self.shared.spawn_edit_remote_external(key, entry);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SyncRemoteEdit {
+                key,
+                edit_id,
+                force_overwrite,
+            } => {
+                self.shared
+                    .spawn_sync_remote_edit(key, edit_id, force_overwrite);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CloseRemoteEdit { key, edit_id } => {
+                self.shared.close_remote_edit(key, edit_id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::PreviewRemoteFile { key, entry } => {
+                self.shared.spawn_preview_remote_file(key, entry);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::TogglePreviewEditMode(key) => {
+                self.shared.mutate_preview(key, |p| {
+                    p.toggle_editing();
+                    true
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RevertPreview(key) => {
+                self.shared.mutate_preview(key, |p| {
+                    p.revert_changes();
+                    true
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SavePreviewToRemote(key) => {
+                self.shared.spawn_save_preview(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ClosePreview(key) => {
+                self.shared.close_preview(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleRemoteSearch(key) => {
+                self.shared.toggle_remote_search(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CycleRemoteSearchMode(key) => {
+                self.shared.cycle_remote_search_mode(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleRemoteSearchCase(key) => {
+                self.shared.toggle_remote_search_case(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleRemoteSearchHidden(key) => {
+                self.shared.toggle_remote_search_hidden(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RunRemoteSearch(key) => {
+                self.shared.spawn_remote_search(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CancelRemoteSearch(key) => {
+                self.shared.cancel_remote_search(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::JumpToSearchMatch { key, matched } => {
+                self.shared.jump_to_search_match(key, matched);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::TogglePinCurrentDir(key) => {
+                let mut actions = Vec::new();
+                if let Some(cfg) = self.shared.toggle_pin_current_dir(key) {
+                    actions.push(Self::save_config_action(&cfg));
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                actions
+            }
+            SftpUiMsg::AddBookmark { key, label, path } => {
+                let mut actions = Vec::new();
+                if let Some(cfg) = self.shared.add_bookmark(key, &label, &path) {
+                    actions.push(Self::save_config_action(&cfg));
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                actions
+            }
+            SftpUiMsg::RemoveBookmark { key, bookmark_id } => {
+                let mut actions = Vec::new();
+                if let Some(cfg) = self.shared.remove_bookmark(key, &bookmark_id) {
+                    actions.push(Self::save_config_action(&cfg));
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                actions
+            }
+            SftpUiMsg::RenameBookmark {
+                key,
+                bookmark_id,
+                new_label,
+            } => {
+                let mut actions = Vec::new();
+                if let Some(cfg) = self.shared.rename_bookmark(key, &bookmark_id, &new_label) {
+                    actions.push(Self::save_config_action(&cfg));
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                actions
             }
             SftpUiMsg::ClearBanner(key) => {
                 self.shared.clear_banner(key);
@@ -439,11 +643,132 @@ impl SftpUiPlugin {
 
     /// Pure keyboard handler usable from both GPUI `handle_key_down` and headless unit tests.
     pub fn process_key_down(&self, keystroke: &Keystroke) -> Option<Vec<HostAction>> {
+        // 1. Handle active Conflict Modal shortcut (`Escape` cancels).
+        if let Some(prompt) = self.shared.conflicts.front_prompt() {
+            if keystroke.key.as_str() == "escape" {
+                self.shared
+                    .conflicts
+                    .resolve(prompt.id, ConflictResolution::Cancel);
+                self.shared.bump_revision();
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return Some(Vec::new());
+        }
+
+        // 2. Handle active built-in Preview / Quick-Edit Modal keyboard events.
+        if let Some(preview_key) = self.shared.open_preview_instance() {
+            let mods = &keystroke.modifiers;
+            match keystroke.key.as_str() {
+                "escape" => {
+                    self.shared.close_preview(preview_key);
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                "s" if mods.control || mods.platform => {
+                    self.shared.spawn_save_preview(preview_key);
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                "enter" if !mods.control && !mods.platform => {
+                    if self
+                        .shared
+                        .mutate_preview(preview_key, |p| p.insert_text("\n"))
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+                "tab" if !mods.control && !mods.platform => {
+                    if self
+                        .shared
+                        .mutate_preview(preview_key, |p| p.insert_text("  "))
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+                "backspace" if !mods.control && !mods.platform => {
+                    if self
+                        .shared
+                        .mutate_preview(preview_key, RemotePreviewState::backspace)
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+                "delete" if !mods.control && !mods.platform => {
+                    if self
+                        .shared
+                        .mutate_preview(preview_key, RemotePreviewState::delete_forward)
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+                "left" if !mods.control && !mods.platform => {
+                    if self
+                        .shared
+                        .mutate_preview(preview_key, RemotePreviewState::move_left)
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+                "right" if !mods.control && !mods.platform => {
+                    if self
+                        .shared
+                        .mutate_preview(preview_key, RemotePreviewState::move_right)
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+                "home" if !mods.control && !mods.platform => {
+                    if self
+                        .shared
+                        .mutate_preview(preview_key, RemotePreviewState::move_home)
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+                "end" if !mods.control && !mods.platform => {
+                    if self
+                        .shared
+                        .mutate_preview(preview_key, RemotePreviewState::move_end)
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+                _ if mods.control || mods.platform => {
+                    // Allow clipboard paste/copy shortcuts through to `handle_paste`/`handle_copy`.
+                    return None;
+                }
+                _ => {
+                    if !mods.alt
+                        && let Some(ref ch) = keystroke.key_char
+                        && !ch.is_empty()
+                        && !ch.chars().all(char::is_control)
+                        && self
+                            .shared
+                            .mutate_preview(preview_key, |p| p.insert_text(ch))
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(Vec::new());
+                }
+            }
+        }
+
+        // 3. Handle focused inline SFTP text inputs.
         let (key, _input) = self.shared.focused_input()?;
         match keystroke.key.as_str() {
             "enter" => {
-                self.shared.submit_input(key);
-                Some(vec![HostAction::NotifyPluginUi])
+                let mut actions = Vec::new();
+                if let Some(cfg) = self.shared.submit_input(key) {
+                    actions.push(Self::save_config_action(&cfg));
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                Some(actions)
             }
             "escape" => {
                 self.shared.cancel_input(key);
@@ -614,6 +939,23 @@ impl UiPlugin for SftpUiPlugin {
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
             }
+            HostEvent::SessionCwdUpdated(update) => {
+                if self
+                    .shared
+                    .handle_session_cwd_updated(update.session_id, &update.cwd)
+                {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::CwdChanged { session_id, cwd } => {
+                if self.shared.handle_session_cwd_updated(*session_id, cwd) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
             HostEvent::SessionOpened { .. } | HostEvent::LocaleChanged(_) => {
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
@@ -656,14 +998,26 @@ impl UiPlugin for SftpUiPlugin {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
+        if !view.settings_open
+            && view.active_overlay.is_none()
+            && view.active_popover.is_none()
+            && (self.shared.conflicts.front_prompt().is_some()
+                || self.shared.open_preview_instance().is_some())
+        {
+            return self.process_key_down(keystroke);
+        }
         if !self.ensure_input_context_active(view) {
             return None;
         }
         let (key, _input) = self.shared.focused_input()?;
         match keystroke.key.as_str() {
             "enter" => {
-                self.shared.submit_input(key);
-                return Some(vec![HostAction::NotifyPluginUi]);
+                let mut actions = Vec::new();
+                if let Some(cfg) = self.shared.submit_input(key) {
+                    actions.push(Self::save_config_action(&cfg));
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                return Some(actions);
             }
             "escape" => {
                 self.shared.cancel_input(key);
@@ -689,6 +1043,19 @@ impl UiPlugin for SftpUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
+        if !view.settings_open
+            && view.active_overlay.is_none()
+            && view.active_popover.is_none()
+            && let Some(preview_key) = self.shared.open_preview_instance()
+        {
+            if self
+                .shared
+                .mutate_preview(preview_key, |p| p.insert_text(text))
+            {
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return Some(Vec::new());
+        }
         if !self.ensure_input_context_active(view) {
             return None;
         }
@@ -707,6 +1074,20 @@ impl UiPlugin for SftpUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if !view.settings_open
+            && view.active_overlay.is_none()
+            && view.active_popover.is_none()
+            && let Some(preview_key) = self.shared.open_preview_instance()
+        {
+            let snap = self.shared.ensure_instance(preview_key);
+            if let Some(draft) = snap
+                .preview
+                .as_ref()
+                .and_then(RemotePreviewState::text_draft)
+            {
+                return Some(draft.to_string());
+            }
+        }
         if !self.has_active_input_context(view) {
             return None;
         }
@@ -731,7 +1112,7 @@ impl UiPlugin for SftpUiPlugin {
         let shortcut = if cfg!(target_os = "macos") {
             "⌘⇧E"
         } else {
-            "Ctrl+Shift+E"
+            "Ctrl+Alt+E"
         };
 
         if active_transfers == 0 {
@@ -842,6 +1223,10 @@ impl UiPlugin for SftpUiPlugin {
         let live_sessions = self.shared.live_ssh_sessions();
         let saved_profiles = self.shared.saved_profiles();
         let width_px = self.shared.config().drawer_width_px;
+        let conflict_prompt = self
+            .shared
+            .conflicts
+            .active_prompt_for(SftpInstanceKey::BoundDrawer);
 
         let element = view::render_drawer(
             &snap,
@@ -849,6 +1234,7 @@ impl UiPlugin for SftpUiPlugin {
             queue_expanded,
             &live_sessions,
             &saved_profiles,
+            conflict_prompt.as_ref(),
             width_px,
             progress,
             view,
@@ -882,6 +1268,7 @@ impl UiPlugin for SftpUiPlugin {
         let queue_expanded = self.shared.is_queue_expanded();
         let live_sessions = self.shared.live_ssh_sessions();
         let saved_profiles = self.shared.saved_profiles();
+        let conflict_prompt = self.shared.conflicts.active_prompt_for(key);
 
         Some(view::render_workspace_view(
             &snap,
@@ -889,6 +1276,7 @@ impl UiPlugin for SftpUiPlugin {
             queue_expanded,
             &live_sessions,
             &saved_profiles,
+            conflict_prompt.as_ref(),
             view,
             sink,
         ))
@@ -1186,10 +1574,16 @@ mod tests {
         let cfg = SftpConfig {
             show_hidden: true,
             follow_active_ssh: false,
+            follow_terminal_cwd: false,
             drawer_width_px: 440,
             default_local_dir: None,
             sort_column: SortColumn::Modified,
             sort_ascending: false,
+            conflict_policy: pawsh_ssh::TransferConflictPolicy::Rename,
+            external_editor: Some("code --wait".to_string()),
+            auto_upload_edited_files: false,
+            remote_edit_poll_interval_ms: 2500,
+            bookmarks: std::collections::HashMap::new(),
         };
         assert_eq!(SftpConfig::from_toml(Some(&cfg.to_toml())), cfg);
 
@@ -1434,5 +1828,381 @@ mod tests {
         assert_eq!(snap.input_buffer, "/var/www/nginx");
         assert_eq!(snap.input_edit.text(), "/var/www/nginx");
         assert_eq!(snap.input_edit.cursor(), 8);
+    }
+
+    #[test]
+    fn p0_2_shortcut_uses_ctrl_alt_e_and_subscribes_cwd_hook() {
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let domain = SftpPlugin::with_shared(shared);
+
+        let mut host = PluginHost::new();
+        let id = host.register(Box::new(domain)).unwrap();
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
+
+        let cmd = host
+            .commands()
+            .get(&CommandId::from(CMD_TOGGLE_DRAWER))
+            .expect("sftp.toggle_drawer command registered");
+        let kb = cmd.keybindings.first().expect("default keybinding present");
+        assert_eq!(kb.macos, Some("cmd-shift-e"));
+        assert_eq!(kb.other, Some("ctrl-alt-e"));
+        assert_eq!(cmd.shortcut_hint_macos.as_deref(), Some("⌘⇧E"));
+        assert_eq!(cmd.shortcut_hint_other.as_deref(), Some("Ctrl+Alt+E"));
+        assert!(host.hook_mask().is_active(HookFlags::ON_CWD_CHANGED));
+        host.deactivate_plugin(&id).unwrap();
+    }
+
+    #[test]
+    fn follow_terminal_cwd_navigates_and_guards_redundant_fetches() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let shared = Arc::new(SftpSharedState::with_session_registry(reg));
+        let mut domain = SftpPlugin::with_shared(Arc::clone(&shared));
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+
+        shared.set_bound_connected_for_test(key, sid, "ops@prod.example.com", "/home/ops");
+
+        // OSC 7 CWD update navigates the connected bound drawer.
+        let update1 =
+            pawsh_plugin_api::SessionCwdUpdate::parse_osc7(sid, None, "file://prod/srv/app")
+                .unwrap();
+        let actions1 = domain.on_host_event(&HostEvent::SessionCwdUpdated(update1.clone()));
+        assert!(!actions1.is_empty());
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/srv/app");
+
+        // Identical OSC 7 CWD update is guarded against redundant fetches.
+        let rev_before = shared.revision();
+        let actions_dup = domain.on_host_event(&HostEvent::SessionCwdUpdated(update1));
+        assert!(actions_dup.is_empty());
+        assert_eq!(shared.revision(), rev_before);
+
+        // Local Windows drive CWD does not pollute POSIX remote path.
+        assert!(!shared.handle_session_cwd_updated(sid, "C:/Users/dev"));
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/srv/app");
+
+        // Disabling Follow Terminal CWD records CWD without navigating.
+        let toggle_off = ui.process_message(SftpUiMsg::ToggleFollowTerminalCwd(key));
+        assert!(matches!(
+            toggle_off.first(),
+            Some(HostAction::SavePluginConfig { .. })
+        ));
+        assert!(!shared.ensure_instance(key).follow_terminal_cwd);
+
+        let update2 =
+            pawsh_plugin_api::SessionCwdUpdate::parse_osc7(sid, None, "file://prod/var/log")
+                .unwrap();
+        assert!(
+            domain
+                .on_host_event(&HostEvent::SessionCwdUpdated(update2))
+                .is_empty()
+        );
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/srv/app");
+        assert_eq!(shared.tracked_session_cwd(sid).as_deref(), Some("/var/log"));
+
+        // Re-enabling Follow Terminal CWD immediately catches up to tracked `/var/log`.
+        let _ = ui.process_message(SftpUiMsg::ToggleFollowTerminalCwd(key));
+        assert!(shared.ensure_instance(key).follow_terminal_cwd);
+        assert_eq!(shared.ensure_instance(key).remote_dir, "/var/log");
+    }
+
+    #[tokio::test]
+    async fn conflict_broker_resolves_single_apply_to_all_and_cancel() {
+        use pawsh_ssh::{ConflictTargetInfo, TransferConflictPolicy};
+
+        let broker = ConflictBroker::new();
+        let k_drawer = SftpInstanceKey::BoundDrawer;
+        let k_standalone = SftpInstanceKey::Standalone;
+        let src = ConflictTargetInfo::new(500, Some(2000));
+        let dst = ConflictTargetInfo::new(400, Some(1000));
+
+        let (id1, rx1) = broker.request_decision(
+            k_drawer,
+            TransferDirection::Upload,
+            "a.txt",
+            "/local/a.txt",
+            "/remote/a.txt",
+            src,
+            dst,
+        );
+        let (id2, rx2) = broker.request_decision(
+            k_drawer,
+            TransferDirection::Upload,
+            "b.txt",
+            "/local/b.txt",
+            "/remote/b.txt",
+            src,
+            dst,
+        );
+        let (_id3, rx3) = broker.request_decision(
+            k_drawer,
+            TransferDirection::Upload,
+            "c.txt",
+            "/local/c.txt",
+            "/remote/c.txt",
+            src,
+            dst,
+        );
+        let (id_other, rx_other) = broker.request_decision(
+            k_standalone,
+            TransferDirection::Download,
+            "d.txt",
+            "/remote/d.txt",
+            "/local/d.txt",
+            src,
+            dst,
+        );
+        assert_eq!(broker.pending_count(), 4);
+
+        // Resolve first prompt without apply-to-all.
+        broker.resolve(
+            id1,
+            ConflictResolution::Apply(TransferConflictPolicy::Rename),
+        );
+        assert_eq!(
+            rx1.await.unwrap(),
+            ConflictResolution::Apply(TransferConflictPolicy::Rename)
+        );
+        assert_eq!(broker.batch_override(k_drawer), None);
+        assert_eq!(broker.pending_count(), 3);
+
+        // Toggle apply-to-all on second prompt and choose OverwriteIfNewer -> resolves id2 & id3.
+        assert_eq!(broker.toggle_apply_to_all(id2), Some(true));
+        broker.resolve(
+            id2,
+            ConflictResolution::Apply(TransferConflictPolicy::OverwriteIfNewer),
+        );
+        assert_eq!(
+            rx2.await.unwrap(),
+            ConflictResolution::Apply(TransferConflictPolicy::OverwriteIfNewer)
+        );
+        assert_eq!(
+            rx3.await.unwrap(),
+            ConflictResolution::Apply(TransferConflictPolicy::OverwriteIfNewer)
+        );
+        assert_eq!(
+            broker.batch_override(k_drawer),
+            Some(TransferConflictPolicy::OverwriteIfNewer)
+        );
+        // Standalone prompt stays queued independently.
+        assert_eq!(broker.pending_count(), 1);
+        assert_eq!(broker.active_prompt_for(k_standalone).unwrap().id, id_other);
+
+        // Subsequent drawer request auto-resolves immediately via batch override.
+        let (_id4, rx4) = broker.request_decision(
+            k_drawer,
+            TransferDirection::Upload,
+            "e.txt",
+            "/local/e.txt",
+            "/remote/e.txt",
+            src,
+            dst,
+        );
+        assert_eq!(
+            rx4.await.unwrap(),
+            ConflictResolution::Apply(TransferConflictPolicy::OverwriteIfNewer)
+        );
+        assert_eq!(broker.pending_count(), 1);
+
+        // Clearing batch override restores default Ask policy; cancelling standalone resolves Cancel.
+        broker.clear_batch_override(k_drawer);
+        assert_eq!(
+            broker.effective_policy(k_drawer, TransferConflictPolicy::Ask),
+            TransferConflictPolicy::Ask
+        );
+        broker.cancel_for_instance(k_standalone);
+        assert_eq!(rx_other.await.unwrap(), ConflictResolution::Cancel);
+        assert_eq!(broker.pending_count(), 0);
+    }
+
+    #[test]
+    fn bookmarks_persist_per_host_and_roundtrip_toml() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let shared = Arc::new(SftpSharedState::with_session_registry(reg));
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let sid_a = SessionId::new();
+        let sid_b = SessionId::new();
+        let key_a = SftpInstanceKey::BoundTab(sid_a);
+        let key_b = SftpInstanceKey::BoundTab(sid_b);
+
+        shared.set_bound_connected_for_test(key_a, sid_a, "ops@host-a", "/var/www/app");
+        shared.set_bound_connected_for_test(key_b, sid_b, "ops@host-b", "/etc/nginx");
+
+        // Pin current dir on host A.
+        let actions = ui.process_message(SftpUiMsg::TogglePinCurrentDir(key_a));
+        assert!(matches!(
+            actions.first(),
+            Some(HostAction::SavePluginConfig { .. })
+        ));
+        let snap_a = shared.ensure_instance(key_a);
+        assert_eq!(snap_a.bookmarks.len(), 1);
+        assert_eq!(snap_a.bookmarks[0].label, "app");
+        assert_eq!(snap_a.bookmarks[0].path, "/var/www/app");
+        assert_eq!(shared.ensure_instance(key_b).bookmarks.len(), 0);
+
+        // Rename bookmark on host A.
+        let bm_id = snap_a.bookmarks[0].id.clone();
+        let _ = ui.process_message(SftpUiMsg::RenameBookmark {
+            key: key_a,
+            bookmark_id: bm_id.clone(),
+            new_label: "Web Root".to_string(),
+        });
+        assert_eq!(shared.ensure_instance(key_a).bookmarks[0].label, "Web Root");
+
+        // TOML roundtrip preserves per-host bookmarks.
+        let cfg = shared.config();
+        let rt = SftpConfig::from_toml(Some(&cfg.to_toml()));
+        assert_eq!(rt.bookmarks, cfg.bookmarks);
+
+        // Unpin removes bookmark cleanly.
+        let _ = ui.process_message(SftpUiMsg::RemoveBookmark {
+            key: key_a,
+            bookmark_id: bm_id,
+        });
+        assert_eq!(shared.ensure_instance(key_a).bookmarks.len(), 0);
+    }
+
+    #[test]
+    fn preview_quick_edit_dirty_indicator_keyboard_and_editor_command_parser() {
+        assert_eq!(
+            classify_preview_extension("nginx.conf"),
+            PreviewFileHint::Text("Config")
+        );
+        assert_eq!(
+            classify_preview_extension("diagram.PNG"),
+            PreviewFileHint::Image("PNG")
+        );
+        assert_eq!(
+            classify_preview_extension("Dockerfile"),
+            PreviewFileHint::Text("Config")
+        );
+        assert!(is_probably_binary(b"ELF\x00binary"));
+        assert!(!is_probably_binary(b"hello utf8\nworld"));
+
+        assert_eq!(
+            parse_editor_command("code --wait"),
+            Some(("code".to_string(), vec!["--wait".to_string()]))
+        );
+        assert_eq!(
+            parse_editor_command(r#""C:\Program Files\VS Code\Code.exe" -w"#),
+            Some((
+                r"C:\Program Files\VS Code\Code.exe".to_string(),
+                vec!["-w".to_string()]
+            ))
+        );
+        assert_eq!(parse_editor_command("   "), None);
+
+        let mut prev =
+            RemotePreviewState::loading("/etc/app.conf".into(), "app.conf".into(), 5, 0o644, None);
+        prev.kind = PreviewContentKind::Text {
+            language: "Config".into(),
+            original: "port=80".into(),
+            draft: "port=80".into(),
+            editing: false,
+            cursor: 7,
+        };
+        assert!(!prev.is_dirty());
+        assert!(!prev.insert_text("80")); // Read-only ignores edits
+        assert!(prev.toggle_editing());
+        assert!(prev.insert_text("80"));
+        assert_eq!(prev.text_draft(), Some("port=8080"));
+        assert!(prev.is_dirty());
+        assert!(prev.backspace());
+        assert_eq!(prev.text_draft(), Some("port=808"));
+        prev.revert_changes();
+        assert!(!prev.is_dirty());
+        assert_eq!(prev.text_draft(), Some("port=80"));
+        assert!(prev.insert_text("\nhost=0.0.0.0"));
+        prev.mark_saved(20);
+        assert!(!prev.is_dirty());
+        assert_eq!(prev.size_bytes, 20);
+    }
+
+    #[test]
+    fn transfer_queue_resumable_skipped_drag_out_and_remote_search_controls() {
+        let q = TransferQueue::new();
+        let (id, tok) = q.enqueue_for_instance(
+            SftpInstanceKey::BoundDrawer,
+            TransferDirection::Download,
+            "dump.sql",
+            PathBuf::from("/tmp/dump.sql"),
+            "/srv/dump.sql",
+            false,
+            10_000,
+        );
+        q.update_progress(
+            id,
+            &TransferProgress {
+                bytes_transferred: 4_000,
+                total_bytes: 10_000,
+                current_item: "dump.sql".into(),
+                items_completed: 0,
+                items_total: 1,
+            },
+        );
+        assert!(q.cancel(id));
+        assert!(tok.is_cancelled());
+        let item = q.get(id).unwrap();
+        assert!(item.can_resume());
+
+        let (resumed_item, new_tok) = q.prepare_resume(id).expect("cancelled item is resumable");
+        assert!(!new_tok.is_cancelled());
+        assert_eq!(resumed_item.status, TransferStatus::Queued);
+        q.set_resumed_from_offset(id, 4_000);
+        assert_eq!(q.get(id).unwrap().resumed_from_offset, 4_000);
+        q.mark_skipped(id);
+        assert_eq!(q.get(id).unwrap().status, TransferStatus::Skipped);
+        assert!(!q.get(id).unwrap().can_resume());
+
+        // Remote search mode cycling & Drag-out state tracking.
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::Standalone;
+
+        let _ = ui.process_message(SftpUiMsg::ToggleRemoteSearch(key));
+        assert!(shared.ensure_instance(key).remote_search.open);
+        assert_eq!(
+            shared.ensure_instance(key).remote_search.mode,
+            SearchPatternMode::Substring
+        );
+        let _ = ui.process_message(SftpUiMsg::CycleRemoteSearchMode(key));
+        assert_eq!(
+            shared.ensure_instance(key).remote_search.mode,
+            SearchPatternMode::Glob
+        );
+        let _ = ui.process_message(SftpUiMsg::CycleRemoteSearchMode(key));
+        assert_eq!(
+            shared.ensure_instance(key).remote_search.mode,
+            SearchPatternMode::Regex
+        );
+
+        let entry = SftpDirEntry {
+            name: "app.log".into(),
+            path: "/var/log/app.log".into(),
+            longname: String::new(),
+            metadata: SftpMetadata {
+                kind: SftpFileKind::File,
+                size: 128,
+                permissions: 0o644,
+                uid: None,
+                gid: None,
+                mtime: None,
+                atime: None,
+            },
+        };
+        let _ = ui.process_message(SftpUiMsg::StartDragOut(RemoteDragPayload {
+            source_key: key,
+            entries: vec![entry],
+        }));
+        assert!(shared.ensure_instance(key).drag_out.active_drag.is_some());
+        let _ = ui.process_message(SftpUiMsg::CancelDragOut(key));
+        assert!(shared.ensure_instance(key).drag_out.active_drag.is_none());
     }
 }

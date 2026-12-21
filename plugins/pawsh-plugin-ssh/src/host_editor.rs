@@ -7,7 +7,8 @@
 use crate::PLUGIN_ID;
 use crate::state::{
     HostAgentChoice, HostAuthChoice, HostDraftField, HostEnvironmentChoice, HostProxyChoice,
-    SshInputFocus, SshUiMessage, SshUiState,
+    SshInputFocus, SshUiMessage, SshUiState, parse_certificate_files, parse_send_env,
+    parse_set_env,
 };
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -15,8 +16,8 @@ use gpui::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal, SecretInput,
-    SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal,
+    SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, rgb_to_hsla};
@@ -239,6 +240,17 @@ pub fn render_host_editor_modal(
             motion,
             sink,
         ))
+        .child(render_text_field(
+            &view.t("ssh.editor.field_proxy_command"),
+            HostDraftField::ProxyCommand,
+            &draft.proxy_command,
+            &view.t("ssh.editor.placeholder_proxy_command"),
+            ui_state,
+            invalid_field,
+            theme,
+            motion,
+            sink,
+        ))
         .child(render_proxy_selector(
             draft.proxy_choice,
             view,
@@ -320,6 +332,199 @@ pub fn render_host_editor_modal(
                 sink,
             ));
     }
+
+    // OpenSSH Parity & Environment section (CertificateFile, X11, SetEnv, SendEnv, GSSAPI, ForwardAgent)
+    let mut active_openssh_badges: Vec<&'static str> = Vec::new();
+    if !draft.proxy_command.trim().is_empty() {
+        active_openssh_badges.push("ProxyCommand");
+    }
+    if !parse_certificate_files(&draft.certificate_files).is_empty() {
+        active_openssh_badges.push("CertificateFile");
+    }
+    if draft.forward_agent {
+        active_openssh_badges.push("ForwardAgent");
+    }
+    if draft.forward_x11 {
+        active_openssh_badges.push("ForwardX11");
+    }
+    if draft.forward_x11_trusted {
+        active_openssh_badges.push("ForwardX11Trusted");
+    }
+    if parse_set_env(&draft.set_env).is_ok_and(|v| !v.is_empty()) {
+        active_openssh_badges.push("SetEnv");
+    }
+    if !parse_send_env(&draft.send_env).is_empty() {
+        active_openssh_badges.push("SendEnv");
+    }
+    if draft.gssapi_authentication {
+        active_openssh_badges.push("GSSAPI");
+    }
+
+    let fwd_agent_sink = Rc::clone(sink);
+    let x11_sink = Rc::clone(sink);
+    let x11_trusted_sink = Rc::clone(sink);
+    let gssapi_sink = Rc::clone(sink);
+
+    let mut openssh_section = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(SectionHeader::new(
+            view.t("ssh.editor.section_openssh").into_owned(),
+            ct,
+        ));
+
+    if !active_openssh_badges.is_empty() {
+        let mut badge_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0));
+        for lbl in &active_openssh_badges {
+            badge_row = badge_row.child(Badge::new(*lbl, ct).tone(Tone::Accent));
+        }
+        openssh_section = openssh_section.child(badge_row);
+    }
+
+    openssh_section = openssh_section
+        .child(render_text_field(
+            &view.t("ssh.editor.field_certificate_files"),
+            HostDraftField::CertificateFiles,
+            &draft.certificate_files,
+            &view.t("ssh.editor.placeholder_certificate_files"),
+            ui_state,
+            invalid_field,
+            theme,
+            motion,
+            sink,
+        ))
+        .child(
+            Checkbox::new(
+                "ssh-host-forward-agent-toggle",
+                draft.forward_agent,
+                IconName::Check,
+                ct,
+            )
+            .label(view.t("ssh.editor.forward_agent_toggle").into_owned())
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                fwd_agent_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::ToggleHostDraftForwardAgent,
+                    ),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            Checkbox::new(
+                "ssh-host-forward-x11-toggle",
+                draft.forward_x11,
+                IconName::Check,
+                ct,
+            )
+            .label(view.t("ssh.editor.forward_x11_toggle").into_owned())
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                x11_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleHostDraftForwardX11),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            div().pl(px(18.0)).child(
+                Checkbox::new(
+                    "ssh-host-forward-x11-trusted-toggle",
+                    draft.forward_x11_trusted,
+                    IconName::Check,
+                    ct,
+                )
+                .label(view.t("ssh.editor.forward_x11_trusted_toggle").into_owned())
+                .motion(motion)
+                .on_toggle(move |window, cx| {
+                    x11_trusted_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::ToggleHostDraftForwardX11Trusted,
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+            ),
+        )
+        .child(
+            Checkbox::new(
+                "ssh-host-gssapi-auth-toggle",
+                draft.gssapi_authentication,
+                IconName::Check,
+                ct,
+            )
+            .label(view.t("ssh.editor.gssapi_auth_toggle").into_owned())
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                gssapi_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleHostDraftGssapiAuth),
+                    window,
+                    cx,
+                );
+            }),
+        );
+
+    if draft.gssapi_authentication {
+        let gssapi_del_sink = Rc::clone(sink);
+        openssh_section = openssh_section.child(
+            div().pl(px(18.0)).child(
+                Checkbox::new(
+                    "ssh-host-gssapi-delegate-toggle",
+                    draft.gssapi_delegate_credentials,
+                    IconName::Check,
+                    ct,
+                )
+                .label(view.t("ssh.editor.gssapi_delegate_toggle").into_owned())
+                .motion(motion)
+                .on_toggle(move |window, cx| {
+                    gssapi_del_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::ToggleHostDraftGssapiDelegate,
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+            ),
+        );
+    }
+
+    openssh_section = openssh_section
+        .child(render_text_field(
+            &view.t("ssh.editor.field_set_env"),
+            HostDraftField::SetEnv,
+            &draft.set_env,
+            &view.t("ssh.editor.placeholder_set_env"),
+            ui_state,
+            invalid_field,
+            theme,
+            motion,
+            sink,
+        ))
+        .child(render_text_field(
+            &view.t("ssh.editor.field_send_env"),
+            HostDraftField::SendEnv,
+            &draft.send_env,
+            &view.t("ssh.editor.placeholder_send_env"),
+            ui_state,
+            invalid_field,
+            theme,
+            motion,
+            sink,
+        ));
 
     // Environment Isolation Tag section (Feature 15)
     let mut env_section = div()
@@ -510,6 +715,8 @@ pub fn render_host_editor_modal(
         .child(agent_section)
         .child(Divider::horizontal(ct))
         .child(routing_section)
+        .child(Divider::horizontal(ct))
+        .child(openssh_section)
         .child(Divider::horizontal(ct))
         .child(env_section)
         .child(tag_fav_row);

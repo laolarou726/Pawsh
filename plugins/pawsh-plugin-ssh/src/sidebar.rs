@@ -8,7 +8,9 @@
 
 use crate::PLUGIN_ID;
 use crate::quick_connect::parse_quick_connect_target;
-use crate::state::{SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState};
+use crate::state::{
+    SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState, profile_sidebar_subtitle,
+};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
@@ -130,6 +132,37 @@ pub fn render_ssh_sidebar(
         );
     });
 
+    let keymgr_sink = Rc::clone(sink);
+    let import_sink = Rc::clone(sink);
+
+    let keymgr_btn = IconButton::new("ssh-sidebar-key-manager", IconName::Key, ct)
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .icon_size(ICON_SM)
+        .tooltip(view.t("ssh.tooltip.key_manager").into_owned())
+        .motion(motion)
+        .on_click(move |window, cx| {
+            keymgr_sink(
+                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenKeyManager),
+                window,
+                cx,
+            );
+        });
+
+    let import_btn = IconButton::new("ssh-sidebar-import-hosts", IconName::Download, ct)
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .icon_size(ICON_SM)
+        .tooltip(view.t("ssh.tooltip.import_hosts").into_owned())
+        .motion(motion)
+        .on_click(move |window, cx| {
+            import_sink(
+                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenHostImporter),
+                window,
+                cx,
+            );
+        });
+
     let add_btn = IconButton::new("ssh-sidebar-add-host", IconName::Plus, ct)
         .variant(ButtonVariant::Subtle)
         .size(ControlSize::Sm)
@@ -155,15 +188,17 @@ pub fn render_ssh_sidebar(
         .h(px(42.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(10.0))
+        .px(px(8.0))
         .py(px(7.0))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .border_b_1()
         .border_color(glass.divider)
         .child(div().flex_1().min_w(px(0.0)).child(search_input))
+        .child(keymgr_btn)
+        .child(import_btn)
         .child(add_btn);
 
     // Scrollable body
@@ -1232,7 +1267,7 @@ fn render_profile_row(
         .child(action_pill);
 
     let mut row = ListRow::new((row_ns, key), profile.display_name(), ct)
-        .subtitle(profile.display_address())
+        .subtitle(profile_sidebar_subtitle(profile))
         .icon(IconName::Server)
         .compact(true)
         .motion(motion)
@@ -1303,22 +1338,47 @@ fn render_empty_hosts_state(
 ) -> gpui::Div {
     let ct = &view.theme.components;
     let add_sink = Rc::clone(sink);
-    div().mx(px(8.0)).child(
-        EmptyState::new(view.t("ssh.sidebar.empty_title").into_owned(), ct)
-            .icon(IconName::Server)
-            .description(view.t("ssh.sidebar.empty_subtitle").into_owned())
-            .action(
-                view.t("ssh.sidebar.add_host").into_owned(),
-                move |window, cx| {
-                    add_sink(
-                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
-                        window,
-                        cx,
-                    );
-                },
+    let import_sink = Rc::clone(sink);
+    div()
+        .mx(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            EmptyState::new(view.t("ssh.sidebar.empty_title").into_owned(), ct)
+                .icon(IconName::Server)
+                .description(view.t("ssh.sidebar.empty_subtitle").into_owned())
+                .action(
+                    view.t("ssh.sidebar.add_host").into_owned(),
+                    move |window, cx| {
+                        add_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
+                            window,
+                            cx,
+                        );
+                    },
+                )
+                .motion(motion),
+        )
+        .child(
+            Button::new(
+                "ssh-sidebar-empty-import",
+                view.t("ssh.sidebar.import_hosts").into_owned(),
+                ct,
             )
-            .motion(motion),
-    )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Download)
+            .full_width()
+            .motion(motion)
+            .on_click(move |window, cx| {
+                import_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenHostImporter),
+                    window,
+                    cx,
+                );
+            }),
+        )
 }
 
 fn render_zero_match_state(

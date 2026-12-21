@@ -3,15 +3,18 @@
 
 use crate::history::{HistoryEntry, HistoryStore};
 use crate::paths::{PathProvider, escape_path_if_needed};
+use crate::remote::{RemoteIntelliSenseProvider, should_suggest_remote_paths};
 use crate::specs::{
     COMMAND_SPECS, FlagSpec, SubcommandSpec, lookup_command, resolve_subcommand_chain,
 };
 use memchr::memmem;
 use parking_lot::{Mutex, RwLock};
+use pawsh_core::SessionId;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Precomputed `((f as f32).ln_1p() * 14.0) as i32` for `f = 0..=64` (eliminates `ln_1p` in hot loops).
 const FREQ_BONUS_TABLE: [i32; 65] = [
@@ -48,6 +51,12 @@ pub struct IntelliSenseConfig {
     pub enable_specs: bool,
     pub enable_history: bool,
     pub enable_paths: bool,
+    /// Enable debounced, TTL-cached remote POSIX path completion over SFTP on SSH sessions.
+    pub enable_remote_paths: bool,
+    /// Opt-in lazy read-only remote shell history ingestion over SFTP per SSH session.
+    pub enable_remote_history: bool,
+    /// Cache TTL (seconds) for remote SFTP directory listings.
+    pub remote_path_cache_ttl_secs: u64,
     pub show_descriptions: bool,
     pub min_prefix_chars: usize,
 }
@@ -61,6 +70,9 @@ impl Default for IntelliSenseConfig {
             enable_specs: true,
             enable_history: true,
             enable_paths: true,
+            enable_remote_paths: true,
+            enable_remote_history: false,
+            remote_path_cache_ttl_secs: Self::DEFAULT_REMOTE_PATH_CACHE_TTL_SECS,
             show_descriptions: true,
             min_prefix_chars: 2,
         }
@@ -70,13 +82,28 @@ impl Default for IntelliSenseConfig {
 impl IntelliSenseConfig {
     pub const MIN_VISIBLE_ITEMS: usize = 4;
     pub const MAX_VISIBLE_ITEMS: usize = 16;
+    pub const MIN_REMOTE_PATH_CACHE_TTL_SECS: u64 = 1;
+    pub const MAX_REMOTE_PATH_CACHE_TTL_SECS: u64 = 60;
+    pub const DEFAULT_REMOTE_PATH_CACHE_TTL_SECS: u64 = 8;
 
     pub fn clamped(mut self) -> Self {
         self.max_visible_items = self
             .max_visible_items
             .clamp(Self::MIN_VISIBLE_ITEMS, Self::MAX_VISIBLE_ITEMS);
         self.min_prefix_chars = self.min_prefix_chars.clamp(1, 4);
+        self.remote_path_cache_ttl_secs = self.remote_path_cache_ttl_secs.clamp(
+            Self::MIN_REMOTE_PATH_CACHE_TTL_SECS,
+            Self::MAX_REMOTE_PATH_CACHE_TTL_SECS,
+        );
         self
+    }
+
+    #[inline]
+    pub fn remote_path_ttl(self) -> Duration {
+        Duration::from_secs(self.remote_path_cache_ttl_secs.clamp(
+            Self::MIN_REMOTE_PATH_CACHE_TTL_SECS,
+            Self::MAX_REMOTE_PATH_CACHE_TTL_SECS,
+        ))
     }
 
     pub fn from_toml(value: Option<&toml::Value>) -> Self {
@@ -1317,11 +1344,12 @@ fn collect_history_match_indices(query: &str, candidate: &str, out: &mut Vec<usi
 // Unified Completion Engine
 // ---------------------------------------------------------------------------
 
-/// Coordinates built-in CLI specs, shell history, and local filesystem paths into ranked
-/// [`CompletionItem`] lists.
+/// Coordinates built-in CLI specs, local/remote shell history, and local/remote filesystem paths
+/// into ranked [`CompletionItem`] lists.
 pub struct IntelliSenseEngine {
     history: Arc<RwLock<HistoryStore>>,
     paths: Mutex<PathProvider>,
+    remote: Arc<RemoteIntelliSenseProvider>,
     matcher: FuzzyMatcher,
 }
 
@@ -1333,9 +1361,18 @@ impl Default for IntelliSenseEngine {
 
 impl IntelliSenseEngine {
     pub fn new(history: Arc<RwLock<HistoryStore>>) -> Self {
+        Self::with_remote(history, Arc::new(RemoteIntelliSenseProvider::new()))
+    }
+
+    /// Creates an engine backed by an explicit [`RemoteIntelliSenseProvider`] (ideal for tests).
+    pub fn with_remote(
+        history: Arc<RwLock<HistoryStore>>,
+        remote: Arc<RemoteIntelliSenseProvider>,
+    ) -> Self {
         Self {
             history,
             paths: Mutex::new(PathProvider::new()),
+            remote,
             matcher: FuzzyMatcher,
         }
     }
@@ -1346,12 +1383,18 @@ impl IntelliSenseEngine {
     }
 
     #[inline]
+    pub fn remote(&self) -> &Arc<RemoteIntelliSenseProvider> {
+        &self.remote
+    }
+
+    #[inline]
     pub fn matcher(&self) -> &FuzzyMatcher {
         &self.matcher
     }
 
     pub fn clear_path_cache(&self) {
         self.paths.lock().clear_cache();
+        self.remote.clear_path_cache();
     }
 
     pub fn mark_paths_stale(&self) {
@@ -1360,6 +1403,14 @@ impl IntelliSenseEngine {
 
     pub fn path_cache_revision(&self) -> u64 {
         self.paths.lock().revision()
+    }
+
+    pub fn remote_path_cache_revision(&self) -> u64 {
+        self.remote.path_cache_revision()
+    }
+
+    pub fn remote_history_revision(&self) -> u64 {
+        self.remote.history_revision()
     }
 
     /// Generates up to `config.max_visible_items` ranked completions for `line_before_cursor`.
@@ -1374,7 +1425,8 @@ impl IntelliSenseEngine {
     }
 
     /// Generates up to `config.max_visible_items` ranked completions with explicit session
-    /// locality (`is_local = false` disables local filesystem path completion on SSH/remote).
+    /// locality (when `is_local == false`, local filesystem paths are never read; use
+    /// [`Self::complete_for_session`] to supply the remote [`SessionId`]).
     pub fn complete_with_options(
         &self,
         line_before_cursor: &str,
@@ -1383,13 +1435,35 @@ impl IntelliSenseEngine {
         config: &IntelliSenseConfig,
         manual_trigger: bool,
     ) -> Vec<CompletionItem> {
+        self.complete_for_session(
+            line_before_cursor,
+            None,
+            cwd,
+            is_local,
+            config,
+            manual_trigger,
+        )
+    }
+
+    /// Session-aware completion supporting both local sessions and SFTP-cached remote SSH sessions.
+    pub fn complete_for_session(
+        &self,
+        line_before_cursor: &str,
+        session_id: Option<SessionId>,
+        cwd: Option<&str>,
+        is_local: bool,
+        config: &IntelliSenseConfig,
+        manual_trigger: bool,
+    ) -> Vec<CompletionItem> {
         self.complete_impl(
             line_before_cursor,
+            session_id,
             cwd,
             is_local,
             config,
             manual_trigger,
             true,
+            false,
             None,
         )
     }
@@ -1405,14 +1479,41 @@ impl IntelliSenseEngine {
         manual_trigger: bool,
         path_ready_notify: Option<&Arc<tokio::sync::Notify>>,
     ) -> Vec<CompletionItem> {
+        self.complete_interactive_for_session(
+            line_before_cursor,
+            None,
+            cwd,
+            is_local,
+            config,
+            manual_trigger,
+            path_ready_notify,
+        )
+    }
+
+    /// Session-aware non-blocking interactive completion used by live GPUI overlays.
+    /// Dispatches local FS reads and debounced remote SFTP fetches asynchronously and notifies
+    /// `bg_ready_notify` upon completion.
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_interactive_for_session(
+        &self,
+        line_before_cursor: &str,
+        session_id: Option<SessionId>,
+        cwd: Option<&str>,
+        is_local: bool,
+        config: &IntelliSenseConfig,
+        manual_trigger: bool,
+        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
+    ) -> Vec<CompletionItem> {
         self.complete_impl(
             line_before_cursor,
+            session_id,
             cwd,
             is_local,
             config,
             manual_trigger,
             false,
-            path_ready_notify,
+            true,
+            bg_ready_notify,
         )
     }
 
@@ -1420,12 +1521,14 @@ impl IntelliSenseEngine {
     fn complete_impl(
         &self,
         line_before_cursor: &str,
+        session_id: Option<SessionId>,
         cwd: Option<&str>,
         is_local: bool,
         config: &IntelliSenseConfig,
         manual_trigger: bool,
         allow_sync_fs: bool,
-        path_ready_notify: Option<&Arc<tokio::sync::Notify>>,
+        allow_remote_bg_fetch: bool,
+        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
     ) -> Vec<CompletionItem> {
         if !config.enabled {
             return Vec::new();
@@ -1453,7 +1556,13 @@ impl IntelliSenseEngine {
         let token_query = ctx.token_unquoted.as_str();
         let token_lower = token_query.to_ascii_lowercase();
         let token_lower_bytes = token_lower.as_bytes();
-        let explicit_path = PathProvider::should_suggest_paths(token_query, false);
+        let explicit_path = if is_local {
+            PathProvider::should_suggest_paths(token_query, false)
+        } else {
+            should_suggest_remote_paths(token_query, false)
+        };
+        let want_remote_hist = !is_local && config.enable_remote_history && session_id.is_some();
+        let want_any_hist = config.enable_history || want_remote_hist;
 
         // Enforce min_prefix_chars for auto-trigger on the first command token (never block
         // subcommands/flags after a space or explicit path prefixes!).
@@ -1475,15 +1584,20 @@ impl IntelliSenseEngine {
         match ctx.command_name.as_deref() {
             None => {
                 if !manual_trigger && ctx.in_open_quote {
-                    if is_local && config.enable_paths && explicit_path {
-                        self.collect_path_completions(
+                    if explicit_path {
+                        self.collect_paths_for_locality(
+                            is_local,
+                            session_id,
                             token_query,
                             cwd,
                             false,
+                            false,
                             limit,
+                            config,
                             manual_trigger,
                             allow_sync_fs,
-                            path_ready_notify,
+                            allow_remote_bg_fetch,
+                            bg_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
@@ -1499,31 +1613,41 @@ impl IntelliSenseEngine {
                             &mut items,
                         );
                     }
-                    if is_local && config.enable_paths && explicit_path {
-                        self.collect_path_completions(
+                    if explicit_path {
+                        self.collect_paths_for_locality(
+                            is_local,
+                            session_id,
                             token_query,
                             cwd,
                             false,
+                            false,
                             limit,
+                            config,
                             manual_trigger,
                             allow_sync_fs,
-                            path_ready_notify,
+                            allow_remote_bg_fetch,
+                            bg_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
                     }
                     let seg_query = ctx.segment_raw.trim_start();
-                    if config.enable_history && (manual_trigger || seg_query.chars().count() >= 2) {
+                    if want_any_hist && (manual_trigger || seg_query.chars().count() >= 2) {
                         let non_hist_count = items.len();
                         let hist_limit = if non_hist_count > 0 {
                             (limit / 2).max(2)
                         } else {
                             limit
                         };
-                        self.collect_history_completions(
+                        self.collect_all_history_completions(
+                            is_local,
+                            session_id,
                             seg_query,
                             hist_limit,
+                            config,
                             !manual_trigger,
+                            allow_remote_bg_fetch,
+                            bg_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
@@ -1552,22 +1676,22 @@ impl IntelliSenseEngine {
                                 .0
                                 .is_some_and(|sub| sub.expects_path)
                         });
-                    if is_local
-                        && config.enable_paths
-                        && PathProvider::should_suggest_paths(token_query, expect_path)
-                    {
-                        self.collect_path_completions(
-                            token_query,
-                            cwd,
-                            dirs_only,
-                            limit,
-                            manual_trigger,
-                            allow_sync_fs,
-                            path_ready_notify,
-                            &mut seen_labels,
-                            &mut items,
-                        );
-                    }
+                    self.collect_paths_for_locality(
+                        is_local,
+                        session_id,
+                        token_query,
+                        cwd,
+                        expect_path,
+                        dirs_only,
+                        limit,
+                        config,
+                        manual_trigger,
+                        allow_sync_fs,
+                        allow_remote_bg_fetch,
+                        bg_ready_notify,
+                        &mut seen_labels,
+                        &mut items,
+                    );
                 } else {
                     if let Some(cmd_spec) = spec {
                         let (matched_sub, active_subs, active_flags) =
@@ -1616,39 +1740,37 @@ impl IntelliSenseEngine {
                             let expect_path = cmd_spec.expects_path
                                 || matched_sub.is_some_and(|s| s.expects_path)
                                 || prev_expects_path;
-                            if is_local
-                                && config.enable_paths
-                                && PathProvider::should_suggest_paths(token_query, expect_path)
-                            {
-                                self.collect_path_completions(
-                                    token_query,
-                                    cwd,
-                                    dirs_only,
-                                    limit,
-                                    manual_trigger,
-                                    allow_sync_fs,
-                                    path_ready_notify,
-                                    &mut seen_labels,
-                                    &mut items,
-                                );
-                            }
+                            self.collect_paths_for_locality(
+                                is_local,
+                                session_id,
+                                token_query,
+                                cwd,
+                                expect_path,
+                                dirs_only,
+                                limit,
+                                config,
+                                manual_trigger,
+                                allow_sync_fs,
+                                allow_remote_bg_fetch,
+                                bg_ready_notify,
+                                &mut seen_labels,
+                                &mut items,
+                            );
                         }
-                    } else if is_local
-                        && config.enable_paths
-                        && (!freeform_value_pos || manual_trigger)
-                        && PathProvider::should_suggest_paths(
-                            token_query,
-                            prev_expects_path || manual_trigger,
-                        )
-                    {
-                        self.collect_path_completions(
+                    } else if !freeform_value_pos || manual_trigger {
+                        self.collect_paths_for_locality(
+                            is_local,
+                            session_id,
                             token_query,
                             cwd,
+                            prev_expects_path || manual_trigger,
                             dirs_only,
                             limit,
+                            config,
                             manual_trigger,
                             allow_sync_fs,
-                            path_ready_notify,
+                            allow_remote_bg_fetch,
+                            bg_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
@@ -1658,7 +1780,7 @@ impl IntelliSenseEngine {
                     //    position when no spec matched or zero spec flags matched).
                     let allow_hist_for_flags =
                         !ctx.in_flag_position || spec.is_none() || items.is_empty();
-                    if config.enable_history
+                    if want_any_hist
                         && allow_hist_for_flags
                         && (!freeform_value_pos || manual_trigger)
                     {
@@ -1668,10 +1790,15 @@ impl IntelliSenseEngine {
                         } else {
                             limit
                         };
-                        self.collect_history_completions(
+                        self.collect_all_history_completions(
+                            is_local,
+                            session_id,
                             ctx.segment_raw.trim_start(),
                             hist_limit,
+                            config,
                             !manual_trigger,
+                            allow_remote_bg_fetch,
+                            bg_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
@@ -1914,11 +2041,17 @@ impl IntelliSenseEngine {
         }
     }
 
-    fn collect_history_completions(
+    #[allow(clippy::too_many_arguments)]
+    fn collect_all_history_completions(
         &self,
+        is_local: bool,
+        session_id: Option<SessionId>,
         segment_query: &str,
         limit: usize,
+        config: &IntelliSenseConfig,
         strict_auto: bool,
+        allow_remote_bg_fetch: bool,
+        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
         seen: &mut HashSet<String>,
         out: &mut Vec<CompletionItem>,
     ) {
@@ -1928,126 +2061,219 @@ impl IntelliSenseEngine {
         let Some(parsed) = PreParsedHistoryQuery::parse(segment_query) else {
             return;
         };
-        let guard = self.history.read();
-        if guard.is_empty() {
+        let mut seen_normalized: HashSet<String> = HashSet::with_capacity(limit * 2);
+        let mut prefix_bucket_counts: HashMap<String, usize> = HashMap::with_capacity(limit * 2);
+
+        // 1. Per-session isolated remote SSH history (opt-in only, never consulted on local sessions).
+        if !is_local
+            && config.enable_remote_history
+            && let Some(sid) = session_id
+        {
+            if allow_remote_bg_fetch {
+                self.remote
+                    .ensure_remote_history_loading(sid, bg_ready_notify.cloned());
+            }
+            self.remote.with_session_history(sid, |remote_store| {
+                collect_history_from_store(
+                    remote_store,
+                    &parsed,
+                    limit,
+                    strict_auto,
+                    45,
+                    Some("SSH"),
+                    &mut seen_normalized,
+                    &mut prefix_bucket_counts,
+                    seen,
+                    out,
+                );
+            });
+        }
+
+        // 2. Local shell history (deduplicated against any matching remote session commands).
+        if config.enable_history {
+            let guard = self.history.read();
+            collect_history_from_store(
+                &guard,
+                &parsed,
+                limit,
+                strict_auto,
+                35,
+                None,
+                &mut seen_normalized,
+                &mut prefix_bucket_counts,
+                seen,
+                out,
+            );
+        }
+    }
+
+    /// Routes path completion strictly by session locality so remote SSH sessions NEVER leak
+    /// local filesystem entries while serving debounced, TTL-cached remote SFTP listings.
+    #[allow(clippy::too_many_arguments)]
+    fn collect_paths_for_locality(
+        &self,
+        is_local: bool,
+        session_id: Option<SessionId>,
+        token: &str,
+        cwd: Option<&str>,
+        expect_path: bool,
+        dirs_only: bool,
+        limit: usize,
+        config: &IntelliSenseConfig,
+        manual_trigger: bool,
+        allow_sync_fs: bool,
+        allow_remote_bg_fetch: bool,
+        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CompletionItem>,
+    ) {
+        if is_local {
+            if config.enable_paths && PathProvider::should_suggest_paths(token, expect_path) {
+                self.collect_path_completions(
+                    token,
+                    cwd,
+                    dirs_only,
+                    limit,
+                    manual_trigger,
+                    allow_sync_fs,
+                    bg_ready_notify,
+                    seen,
+                    out,
+                );
+            }
             return;
         }
 
-        let entries = guard.entries();
-        let latest_seq = guard.latest_seq();
-        let target_k = limit.saturating_mul(4);
-        let mut scored: Vec<(i32, usize)> = Vec::with_capacity(target_k.min(256));
-
-        let score_idx =
-            |idx: usize, finder: Option<&memmem::Finder<'_>>, out_v: &mut Vec<(i32, usize)>| {
-                let cand_lower = guard.entry_lower(idx);
-                let cmd_end = guard.first_cmd_end(idx);
-                if let Some(base) =
-                    score_history_indexed(&parsed, cand_lower, cmd_end, strict_auto, finder)
-                {
-                    let entry = &entries[idx];
-                    out_v.push((
-                        base + history_meta_bonus(entry.frequency, entry.last_used_seq, latest_seq),
-                        idx,
-                    ));
-                }
-            };
-
-        if strict_auto {
-            if parsed.has_ws || parsed.trailing_space {
-                if let Some(bucket) = guard.bucket_for_command(&parsed.lower_q_cmd) {
-                    for &idx in bucket {
-                        score_idx(idx as usize, None, &mut scored);
-                    }
-                }
-            } else if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
-                let bucket = if first_b < 128 {
-                    guard.bucket_for_first_byte(first_b)
-                } else {
-                    guard.non_ascii_indices()
-                };
-                for &idx in bucket {
-                    score_idx(idx as usize, None, &mut scored);
-                }
-            }
-        } else if parsed.has_ws {
-            if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
-                let bucket = if first_b < 128 {
-                    guard.bucket_for_first_byte(first_b)
-                } else {
-                    guard.non_ascii_indices()
-                };
-                for &idx in bucket {
-                    score_idx(idx as usize, None, &mut scored);
-                }
-            }
-        } else if parsed.char_count >= 3 {
-            let finder = memmem::Finder::new(parsed.lower_trimmed.as_bytes());
-            for idx in 0..entries.len() {
-                score_idx(idx, Some(&finder), &mut scored);
-            }
-        } else if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
-            let bucket = if first_b < 128 {
-                guard.bucket_for_first_byte(first_b)
-            } else {
-                guard.non_ascii_indices()
-            };
-            for &idx in bucket {
-                score_idx(idx as usize, None, &mut scored);
-            }
+        // Remote SSH session: NEVER consult local `PathProvider`.
+        if !config.enable_remote_paths {
+            return;
         }
+        let Some(sid) = session_id else {
+            return;
+        };
+        if !should_suggest_remote_paths(token, expect_path) {
+            return;
+        }
+        self.collect_remote_path_completions(
+            sid,
+            token,
+            cwd,
+            dirs_only,
+            limit,
+            config.remote_path_ttl(),
+            manual_trigger,
+            allow_remote_bg_fetch,
+            bg_ready_notify,
+            seen,
+            out,
+        );
+    }
 
-        partial_top_k(&mut scored, target_k);
-        let ranked = scored.into_iter().map(|(score, idx)| (idx, score));
-        let query_trimmed = parsed.raw_trimmed.as_str();
-        let mut seen_normalized: HashSet<String> = HashSet::with_capacity(limit * 2);
-        let mut prefix_bucket_counts: HashMap<String, usize> = HashMap::with_capacity(limit * 2);
-        let mut added = 0usize;
+    #[allow(clippy::too_many_arguments)]
+    fn collect_remote_path_completions(
+        &self,
+        session_id: SessionId,
+        token: &str,
+        cwd: Option<&str>,
+        dirs_only: bool,
+        limit: usize,
+        ttl: Duration,
+        manual_trigger: bool,
+        allow_bg_fetch: bool,
+        bg_ready_notify: Option<&Arc<tokio::sync::Notify>>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<CompletionItem>,
+    ) {
+        let Some(lookup) = self.remote.lookup_dir_entries(
+            session_id,
+            token,
+            cwd,
+            ttl,
+            allow_bg_fetch,
+            bg_ready_notify,
+        ) else {
+            return;
+        };
 
-        for (idx, score) in ranked {
-            if added >= limit {
-                break;
-            }
-            let entry = &entries[idx];
-            // Don't suggest the exact command already typed completely.
-            if entry.command.trim() == query_trimmed {
-                continue;
-            }
-            let normalized = entry
-                .command
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            if !seen_normalized.insert(normalized) {
-                continue;
-            }
-            // Cap near-identical long history commands sharing the same 44-char prefix to 2.
-            let bucket: String = entry.command.chars().take(44).collect();
-            let count = prefix_bucket_counts.entry(bucket).or_insert(0);
-            if *count >= 2 {
-                continue;
-            }
-            if !seen.insert(entry.command.clone()) {
-                continue;
-            }
-            *count += 1;
-            added += 1;
-
-            let detail = if entry.frequency > 1 {
-                Some(format!("×{}", entry.frequency))
-            } else {
-                None
-            };
+        // Guide bare `.` / `..` into `./` or `../` only when remote listing data or an active
+        // SSH session is available (safe empty fallback when SFTP is unavailable/disconnected).
+        if (token == "." || token == "..")
+            && (!lookup.entries.is_empty() || self.remote.has_connected_session(session_id))
+            && seen.insert(format!("{token}/"))
+        {
+            let label = format!("{token}/");
             out.push(CompletionItem {
-                label: entry.command.clone(),
-                insert_text: entry.command.clone(),
-                kind: CompletionKind::History,
-                detail,
-                description: String::new(),
-                score: score + 35,
+                label: label.clone(),
+                insert_text: label,
+                kind: CompletionKind::Path,
+                detail: Some("SSH".to_string()),
+                description: "Remote directory".to_string(),
+                score: 360,
                 match_indices: Vec::new(),
                 append_space: false,
-                replace_segment: true,
+                replace_segment: false,
+            });
+        }
+
+        if lookup.entries.is_empty() {
+            return;
+        }
+
+        let show_hidden = lookup.query_segment.starts_with('.');
+        let query_lower = lookup.query_segment.to_ascii_lowercase();
+        let q_bytes = query_lower.as_bytes();
+        let mut scored: Vec<(i32, usize)> = Vec::with_capacity(lookup.entries.len());
+
+        for (idx, entry) in lookup.entries.iter().enumerate() {
+            if dirs_only && !entry.is_dir {
+                continue;
+            }
+            if !show_hidden && entry.is_hidden {
+                continue;
+            }
+            if let Some(base) = self
+                .matcher
+                .score_fast(q_bytes, &lookup.query_segment, &entry.name)
+            {
+                let dir_bonus = if entry.is_dir { 12 } else { 0 };
+                scored.push((base + 55 + dir_bonus, idx));
+            }
+        }
+        partial_top_k(&mut scored, limit.saturating_mul(2));
+
+        for (score, idx) in scored {
+            let entry = &lookup.entries[idx];
+            let display_name = if entry.is_dir {
+                format!("{}/", entry.name)
+            } else {
+                entry.name.clone()
+            };
+            let raw_joined = format!("{}{}", lookup.display_prefix, display_name);
+            let insert_text = escape_path_if_needed(&raw_joined);
+            if !manual_trigger && !entry.is_dir && insert_text == token {
+                continue;
+            }
+            if !seen.insert(insert_text.clone()) {
+                continue;
+            }
+            let description = if entry.is_dir {
+                "Remote directory"
+            } else if entry.is_symlink {
+                "Remote symlink"
+            } else {
+                "Remote file"
+            };
+            out.push(CompletionItem {
+                label: display_name,
+                insert_text,
+                kind: CompletionKind::Path,
+                detail: Some("SSH".to_string()),
+                description: description.to_string(),
+                score,
+                match_indices: Vec::new(),
+                // Directories omit trailing space so directory acceptance chains seamlessly.
+                append_space: !entry.is_dir,
+                replace_segment: false,
             });
         }
     }
@@ -2146,6 +2372,141 @@ impl IntelliSenseEngine {
                 replace_segment: false,
             });
         }
+    }
+}
+
+/// Shared indexed history scorer & deduplicator used by both local and per-session remote stores.
+#[allow(clippy::too_many_arguments)]
+fn collect_history_from_store(
+    store: &HistoryStore,
+    parsed: &PreParsedHistoryQuery,
+    limit: usize,
+    strict_auto: bool,
+    score_bonus: i32,
+    detail_prefix: Option<&str>,
+    seen_normalized: &mut HashSet<String>,
+    prefix_bucket_counts: &mut HashMap<String, usize>,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<CompletionItem>,
+) {
+    if store.is_empty() || limit == 0 {
+        return;
+    }
+
+    let entries = store.entries();
+    let latest_seq = store.latest_seq();
+    let target_k = limit.saturating_mul(4);
+    let mut scored: Vec<(i32, usize)> = Vec::with_capacity(target_k.min(256));
+
+    let score_idx = |idx: usize,
+                     finder: Option<&memmem::Finder<'_>>,
+                     out_v: &mut Vec<(i32, usize)>| {
+        let cand_lower = store.entry_lower(idx);
+        let cmd_end = store.first_cmd_end(idx);
+        if let Some(base) = score_history_indexed(parsed, cand_lower, cmd_end, strict_auto, finder)
+        {
+            let entry = &entries[idx];
+            out_v.push((
+                base + history_meta_bonus(entry.frequency, entry.last_used_seq, latest_seq),
+                idx,
+            ));
+        }
+    };
+
+    if strict_auto {
+        if parsed.has_ws || parsed.trailing_space {
+            if let Some(bucket) = store.bucket_for_command(&parsed.lower_q_cmd) {
+                for &idx in bucket {
+                    score_idx(idx as usize, None, &mut scored);
+                }
+            }
+        } else if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
+            let bucket = if first_b < 128 {
+                store.bucket_for_first_byte(first_b)
+            } else {
+                store.non_ascii_indices()
+            };
+            for &idx in bucket {
+                score_idx(idx as usize, None, &mut scored);
+            }
+        }
+    } else if parsed.has_ws {
+        if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
+            let bucket = if first_b < 128 {
+                store.bucket_for_first_byte(first_b)
+            } else {
+                store.non_ascii_indices()
+            };
+            for &idx in bucket {
+                score_idx(idx as usize, None, &mut scored);
+            }
+        }
+    } else if parsed.char_count >= 3 {
+        let finder = memmem::Finder::new(parsed.lower_trimmed.as_bytes());
+        for idx in 0..entries.len() {
+            score_idx(idx, Some(&finder), &mut scored);
+        }
+    } else if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
+        let bucket = if first_b < 128 {
+            store.bucket_for_first_byte(first_b)
+        } else {
+            store.non_ascii_indices()
+        };
+        for &idx in bucket {
+            score_idx(idx as usize, None, &mut scored);
+        }
+    }
+
+    partial_top_k(&mut scored, target_k);
+    let query_trimmed = parsed.raw_trimmed.as_str();
+    let mut added = 0usize;
+
+    for (score, idx) in scored {
+        if added >= limit {
+            break;
+        }
+        let entry = &entries[idx];
+        // Don't suggest the exact command already typed completely.
+        if entry.command.trim() == query_trimmed {
+            continue;
+        }
+        let normalized = entry
+            .command
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !seen_normalized.insert(normalized) {
+            continue;
+        }
+        // Cap near-identical long history commands sharing the same 44-char prefix to 2.
+        let bucket: String = entry.command.chars().take(44).collect();
+        let count = prefix_bucket_counts.entry(bucket).or_insert(0);
+        if *count >= 2 {
+            continue;
+        }
+        if !seen.insert(entry.command.clone()) {
+            continue;
+        }
+        *count += 1;
+        added += 1;
+
+        let detail = match (detail_prefix, entry.frequency > 1) {
+            (Some(pfx), true) => Some(format!("{pfx} ×{}", entry.frequency)),
+            (Some(pfx), false) => Some(pfx.to_string()),
+            (None, true) => Some(format!("×{}", entry.frequency)),
+            (None, false) => None,
+        };
+        out.push(CompletionItem {
+            label: entry.command.clone(),
+            insert_text: entry.command.clone(),
+            kind: CompletionKind::History,
+            detail,
+            description: String::new(),
+            score: score + score_bonus,
+            match_indices: Vec::new(),
+            append_space: false,
+            replace_segment: true,
+        });
     }
 }
 
@@ -2651,5 +3012,275 @@ mod tests {
             replace_segment: false,
         };
         assert!(!should_chain_after_accept("git ch", &sub_checkout));
+    }
+
+    #[test]
+    fn remote_paths_resolve_relative_absolute_tilde_dirs_only_hidden_and_chaining() {
+        use pawsh_ssh::RemoteCompletionEntry;
+
+        let make_entry = |name: &str, full_path: &str, is_dir: bool| RemoteCompletionEntry {
+            name: name.to_string(),
+            full_path: full_path.to_string(),
+            is_dir,
+            is_symlink: false,
+            is_hidden: name.starts_with('.'),
+            size: 0,
+            permissions: if is_dir { 0o755 } else { 0o644 },
+        };
+
+        let engine = IntelliSenseEngine::default();
+        let sid = SessionId::new();
+        let cfg = IntelliSenseConfig::default();
+        let ttl = cfg.remote_path_ttl();
+
+        // Seed cached listings for `/srv/app`, `/etc`, and `~`
+        engine.remote().seed_dir_entries(
+            sid,
+            "/srv/app",
+            vec![
+                make_entry("releases", "/srv/app/releases", true),
+                make_entry("config.toml", "/srv/app/config.toml", false),
+                make_entry(".env.prod", "/srv/app/.env.prod", false),
+            ],
+            ttl,
+        );
+        engine.remote().seed_dir_entries(
+            sid,
+            "/etc",
+            vec![
+                make_entry("nginx", "/etc/nginx", true),
+                make_entry("hosts", "/etc/hosts", false),
+            ],
+            ttl,
+        );
+        engine.remote().seed_dir_entries(
+            sid,
+            "~",
+            vec![
+                make_entry("scripts", "/home/ops/scripts", true),
+                make_entry("notes.md", "/home/ops/notes.md", false),
+            ],
+            ttl,
+        );
+        engine.remote().update_session_cwd(sid, "/srv/app");
+
+        // 1. Relative path against tracked remote CWD (`cat ./`) hides dotfiles by default
+        let rel = engine.complete_for_session("cat ./", Some(sid), None, false, &cfg, false);
+        assert!(rel.iter().any(|i| {
+            i.kind == CompletionKind::Path
+                && i.label == "releases/"
+                && i.insert_text == "./releases/"
+                && !i.append_space
+                && should_chain_after_accept("cat ./", i)
+        }));
+        assert!(rel.iter().any(|i| {
+            i.kind == CompletionKind::Path
+                && i.label == "config.toml"
+                && i.insert_text == "./config.toml"
+                && i.append_space
+        }));
+        assert!(!rel.iter().any(|i| i.label == ".env.prod"));
+
+        // 2. Hidden dot-prefix matching (`cat ./.`) surfaces dotfiles
+        let hidden = engine.complete_for_session("cat ./.", Some(sid), None, false, &cfg, false);
+        assert!(hidden.iter().any(|i| {
+            i.kind == CompletionKind::Path
+                && i.label == ".env.prod"
+                && i.insert_text == "./.env.prod"
+        }));
+
+        // 3. `cd ` enforces dirs_only (excludes files, includes directories with trailing `/`)
+        let cd_items = engine.complete_for_session("cd ", Some(sid), None, false, &cfg, false);
+        assert!(cd_items.iter().any(|i| {
+            i.kind == CompletionKind::Path
+                && i.label == "releases/"
+                && !i.append_space
+                && should_chain_after_accept("cd ", i)
+        }));
+        assert!(!cd_items.iter().any(|i| i.label == "config.toml"));
+
+        // 4. Absolute POSIX path (`/etc/ng`) works even without CWD
+        let abs = engine.complete_for_session("ls /etc/ng", Some(sid), None, false, &cfg, false);
+        assert!(abs.iter().any(|i| {
+            i.kind == CompletionKind::Path
+                && i.label == "nginx/"
+                && i.insert_text == "/etc/nginx/"
+                && !i.append_space
+        }));
+
+        // 5. Home-relative path (`cd ~/sc` and `cd ~`)
+        let tilde = engine.complete_for_session("cd ~/sc", Some(sid), None, false, &cfg, false);
+        assert!(tilde.iter().any(|i| {
+            i.kind == CompletionKind::Path
+                && i.label == "scripts/"
+                && i.insert_text == "~/scripts/"
+                && !i.append_space
+        }));
+        let bare_tilde = engine.complete_for_session("ls ~", Some(sid), None, false, &cfg, false);
+        assert!(bare_tilde.iter().any(|i| i.insert_text == "~/scripts/"));
+
+        // 6. Disabling `enable_remote_paths` suppresses all remote path completions
+        let disabled_cfg = IntelliSenseConfig {
+            enable_remote_paths: false,
+            ..cfg
+        };
+        let off =
+            engine.complete_for_session("cat ./", Some(sid), None, false, &disabled_cfg, true);
+        assert!(!off.iter().any(|i| i.kind == CompletionKind::Path));
+    }
+
+    #[test]
+    fn remote_session_never_leaks_local_fs_even_with_session_id_and_matching_local_temp_cwd() {
+        let uniq = format!(
+            "pawsh_remote_engine_isolation_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(root.join("local_only_dir")).unwrap();
+        std::fs::write(root.join("local_secret.txt"), b"secret").unwrap();
+
+        let engine = IntelliSenseEngine::default();
+        let sid = SessionId::new();
+        let cfg = IntelliSenseConfig::default();
+
+        // Local session sees the temp dir entries
+        let local_items =
+            engine.complete_for_session("cat ", Some(sid), root.to_str(), true, &cfg, false);
+        assert!(local_items.iter().any(|i| i.label == "local_secret.txt"));
+
+        // Remote session with the EXACT SAME `cwd` and `SessionId` must NEVER return local files
+        let remote_items =
+            engine.complete_for_session("cat ", Some(sid), root.to_str(), false, &cfg, true);
+        assert!(!remote_items.iter().any(|i| i.kind == CompletionKind::Path));
+        let remote_dot =
+            engine.complete_for_session("cat ./", Some(sid), root.to_str(), false, &cfg, true);
+        assert!(!remote_dot.iter().any(|i| i.kind == CompletionKind::Path));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_history_is_opt_in_isolated_per_session_and_deduplicated_with_local_history() {
+        use pawsh_ssh::{RemoteHistoryEntry, RemoteShellKind};
+
+        let local_store = Arc::new(RwLock::new(HistoryStore::default()));
+        {
+            let mut g = local_store.write();
+            g.record("systemctl status nginx");
+            g.record("local-only-tool --check");
+        }
+        let engine = IntelliSenseEngine::new(local_store);
+        let host_a = SessionId::new();
+        let host_b = SessionId::new();
+
+        engine.remote().ingest_remote_history_entries(
+            host_a,
+            &[
+                RemoteHistoryEntry {
+                    command: "systemctl status nginx".to_string(),
+                    timestamp: Some(1_700_000_500),
+                    shell: RemoteShellKind::Zsh,
+                },
+                RemoteHistoryEntry {
+                    command: "systemctl reload haproxy-edge".to_string(),
+                    timestamp: Some(1_700_000_400),
+                    shell: RemoteShellKind::Zsh,
+                },
+            ],
+        );
+        engine.remote().ingest_remote_history_entries(
+            host_b,
+            &[RemoteHistoryEntry {
+                command: "systemctl restart postgres-db".to_string(),
+                timestamp: Some(1_700_000_600),
+                shell: RemoteShellKind::Bash,
+            }],
+        );
+
+        // 1. Default config (`enable_remote_history = false`) NEVER surfaces remote history
+        let default_cfg = IntelliSenseConfig::default();
+        assert!(!default_cfg.enable_remote_history);
+        let default_a = engine.complete_for_session(
+            "systemctl ",
+            Some(host_a),
+            None,
+            false,
+            &default_cfg,
+            false,
+        );
+        assert!(
+            !default_a
+                .iter()
+                .any(|i| i.label == "systemctl reload haproxy-edge")
+        );
+
+        // 2. Opt-in `enable_remote_history = true` surfaces host A's history on host A ONLY,
+        //    deduplicates `systemctl status nginx` (favoring SSH badge), and isolates from host B & local
+        let opt_in_cfg = IntelliSenseConfig {
+            enable_remote_history: true,
+            ..default_cfg
+        };
+        let items_a = engine.complete_for_session(
+            "systemctl ",
+            Some(host_a),
+            None,
+            false,
+            &opt_in_cfg,
+            false,
+        );
+        assert!(items_a.iter().any(|i| {
+            i.kind == CompletionKind::History
+                && i.label == "systemctl reload haproxy-edge"
+                && i.detail.as_deref() == Some("SSH")
+        }));
+        assert!(
+            !items_a
+                .iter()
+                .any(|i| i.label == "systemctl restart postgres-db")
+        );
+        // Deduplication: `systemctl status nginx` appears ONCE (from SSH remote history)
+        let nginx_matches: Vec<&CompletionItem> = items_a
+            .iter()
+            .filter(|i| i.label == "systemctl status nginx")
+            .collect();
+        assert_eq!(nginx_matches.len(), 1);
+        assert_eq!(nginx_matches[0].detail.as_deref(), Some("SSH"));
+
+        // Host B sees host B's history and NOT host A's
+        let items_b = engine.complete_for_session(
+            "systemctl ",
+            Some(host_b),
+            None,
+            false,
+            &opt_in_cfg,
+            false,
+        );
+        assert!(
+            items_b
+                .iter()
+                .any(|i| i.label == "systemctl restart postgres-db")
+        );
+        assert!(
+            !items_b
+                .iter()
+                .any(|i| i.label == "systemctl reload haproxy-edge")
+        );
+
+        // Local session NEVER sees remote history from either host even when opt-in is enabled
+        let items_local =
+            engine.complete_for_session("systemctl ", Some(host_a), None, true, &opt_in_cfg, false);
+        assert!(
+            !items_local
+                .iter()
+                .any(|i| i.label == "systemctl reload haproxy-edge")
+        );
+        assert!(
+            !items_local
+                .iter()
+                .any(|i| i.label == "systemctl restart postgres-db")
+        );
     }
 }

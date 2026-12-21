@@ -1,5 +1,6 @@
 //! SFTP transfer queue, cancellation tracking, path utilities, and compact human formatters.
 
+use crate::state::SftpInstanceKey;
 use parking_lot::RwLock;
 use pawsh_ssh::{SshProfile, SshProfileSource, TransferCancelToken, TransferProgress};
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ pub enum TransferStatus {
     Queued,
     Running,
     Completed,
+    Skipped,
     Cancelled,
     Failed(String),
 }
@@ -35,17 +37,24 @@ impl TransferStatus {
     pub fn is_finished(&self) -> bool {
         !self.is_active()
     }
+
+    pub fn is_resumable(&self) -> bool {
+        matches!(self, Self::Cancelled | Self::Failed(_))
+    }
 }
 
 /// Single upload or download task tracked by [`TransferQueue`].
 #[derive(Clone, Debug)]
 pub struct TransferItem {
     pub id: TransferId,
+    pub instance_key: SftpInstanceKey,
     pub direction: TransferDirection,
     pub label: String,
     pub local_path: PathBuf,
     pub remote_path: String,
+    pub is_directory: bool,
     pub bytes_transferred: u64,
+    pub resumed_from_offset: u64,
     pub total_bytes: u64,
     pub speed_bytes_per_sec: u64,
     pub items_completed: usize,
@@ -60,7 +69,7 @@ pub struct TransferItem {
 impl TransferItem {
     pub fn fraction(&self) -> f32 {
         match self.status {
-            TransferStatus::Completed => 1.0,
+            TransferStatus::Completed | TransferStatus::Skipped => 1.0,
             _ if self.total_bytes > 0 => {
                 (self.bytes_transferred as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
             }
@@ -69,6 +78,10 @@ impl TransferItem {
             }
             _ => 0.0,
         }
+    }
+
+    pub fn can_resume(&self) -> bool {
+        self.status.is_resumable()
     }
 }
 
@@ -103,16 +116,42 @@ impl TransferQueue {
         remote_path: impl Into<String>,
         total_bytes: u64,
     ) -> (TransferId, TransferCancelToken) {
+        self.enqueue_for_instance(
+            SftpInstanceKey::Standalone,
+            direction,
+            label,
+            local_path,
+            remote_path,
+            false,
+            total_bytes,
+        )
+    }
+
+    /// Appends a new queued transfer scoped to `instance_key` and returns `(TransferId, TransferCancelToken)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_for_instance(
+        &self,
+        instance_key: SftpInstanceKey,
+        direction: TransferDirection,
+        label: impl Into<String>,
+        local_path: PathBuf,
+        remote_path: impl Into<String>,
+        is_directory: bool,
+        total_bytes: u64,
+    ) -> (TransferId, TransferCancelToken) {
         let id = TransferId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let token = TransferCancelToken::new();
         let now = Instant::now();
         let item = TransferItem {
             id,
+            instance_key,
             direction,
             label: label.into(),
             local_path,
             remote_path: remote_path.into(),
+            is_directory,
             bytes_transferred: 0,
+            resumed_from_offset: 0,
             total_bytes,
             speed_bytes_per_sec: 0,
             items_completed: 0,
@@ -136,6 +175,60 @@ impl TransferQueue {
             }
         }
         (id, token)
+    }
+
+    /// Updates a transfer's destination path (e.g. after conflict resolution chooses Rename).
+    pub fn update_target_paths(
+        &self,
+        id: TransferId,
+        local_path: Option<PathBuf>,
+        remote_path: Option<String>,
+        label: Option<String>,
+    ) {
+        if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id) {
+            if let Some(lp) = local_path {
+                item.local_path = lp;
+            }
+            if let Some(rp) = remote_path {
+                item.remote_path = rp;
+            }
+            if let Some(lbl) = label {
+                item.label = lbl;
+            }
+        }
+    }
+
+    /// Records the byte offset a transfer resumed from.
+    pub fn set_resumed_from_offset(&self, id: TransferId, offset: u64) {
+        if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id) {
+            item.resumed_from_offset = offset;
+            if offset > item.bytes_transferred {
+                item.bytes_transferred = offset;
+            }
+        }
+    }
+
+    /// Resets a `Cancelled` or `Failed` transfer item back to `Queued` with a fresh cancel token
+    /// so it can be resumed cleanly in-place in the transfer queue UI.
+    pub fn prepare_resume(&self, id: TransferId) -> Option<(TransferItem, TransferCancelToken)> {
+        let mut guard = self.items.write();
+        let item = guard.iter_mut().find(|i| i.id == id)?;
+        if !item.status.is_resumable() {
+            return None;
+        }
+        let token = TransferCancelToken::new();
+        let now = Instant::now();
+        item.cancel_token = token.clone();
+        item.status = TransferStatus::Queued;
+        item.speed_bytes_per_sec = 0;
+        item.started_at = now;
+        item.last_sample_at = now;
+        item.last_sample_bytes = item.bytes_transferred;
+        Some((item.clone(), token))
+    }
+
+    pub fn get(&self, id: TransferId) -> Option<TransferItem> {
+        self.items.read().iter().find(|i| i.id == id).cloned()
     }
 
     pub fn mark_running(&self, id: TransferId) {
@@ -186,6 +279,13 @@ impl TransferQueue {
             item.items_completed = item.items_total.max(1);
             item.speed_bytes_per_sec = 0;
             item.status = TransferStatus::Completed;
+        }
+    }
+
+    pub fn mark_skipped(&self, id: TransferId) {
+        if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id) {
+            item.speed_bytes_per_sec = 0;
+            item.status = TransferStatus::Skipped;
         }
     }
 

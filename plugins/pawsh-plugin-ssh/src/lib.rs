@@ -5,7 +5,9 @@
 
 pub mod auth_modals;
 pub mod host_editor;
+pub mod host_importer;
 pub mod i18n;
+pub mod key_manager;
 pub mod plugin;
 pub mod quick_connect;
 pub mod settings_tab;
@@ -13,6 +15,14 @@ pub mod sidebar;
 pub mod state;
 pub mod ui_plugin;
 
+pub use host_importer::{
+    DuplicatePolicy, HostImporterUiState, ImportBanner, ImportFormatChoice, ImportHostsField,
+    ImportInputMode, ImportMergeSummary, ImportPreviewEntry,
+};
+pub use key_manager::{
+    CopyIdTarget, GenerateKeyRequest, KeyManagerBanner, KeyManagerBannerTone, KeyManagerField,
+    KeyManagerRuntime, KeyManagerTab, KeyManagerUiState, default_ssh_dir,
+};
 pub use plugin::{
     SshConfigSyncSettings, SshConfigSyncStatus, SshCredentialSettings, SshPlugin, SshPluginConfig,
     SshRemoteCommandRunner, SshSharedState, SshTransportProvider, ssh_capabilities,
@@ -24,7 +34,9 @@ pub use quick_connect::{
 pub use state::{
     HardwareKeyTouchPrompt, HostAgentChoice, HostAuthChoice, HostCredentialEdit, HostDraftField,
     HostEditorDraft, HostEnvironmentChoice, HostProxyChoice, InputOutcome, SidebarFilterCache,
-    SshInputFocus, SshUiMessage, SshUiState,
+    SshInputFocus, SshUiMessage, SshUiState, format_certificate_files, format_send_env,
+    format_set_env, parse_certificate_files, parse_send_env, parse_set_env, profile_openssh_badges,
+    profile_sidebar_subtitle,
 };
 pub use ui_plugin::SshUiPlugin;
 
@@ -52,6 +64,12 @@ pub const OVERLAY_AUTH: &str = "pawsh.ssh.auth";
 /// Overlay ID for the non-blocking FIDO2 / YubiKey touch prompt banner/modal.
 pub const OVERLAY_HARDWARE_TOUCH: &str = "pawsh.ssh.hardware_touch";
 
+/// Overlay ID for the built-in SSH Key Manager Z5 modal.
+pub const OVERLAY_KEY_MANAGER: &str = "pawsh.ssh.key_manager";
+
+/// Overlay ID for the Competitor SSH Host Importer Z5 modal.
+pub const OVERLAY_IMPORT_HOSTS: &str = "pawsh.ssh.import_hosts";
+
 /// Peer plugin ID for SSH SFTP File Manager (`pawsh-plugin-sftp`).
 pub const PEER_SFTP_PLUGIN_ID: &str = "pawsh.sftp";
 
@@ -69,6 +87,12 @@ pub const CMD_RECONNECT: &str = "ssh.reconnect";
 
 /// Command ID running a manual two-way sync with `~/.ssh/config`.
 pub const CMD_SYNC_SSH_CONFIG: &str = "ssh.sync_config";
+
+/// Command ID opening the built-in SSH Key Manager modal.
+pub const CMD_KEY_MANAGER: &str = "pawsh.ssh.key_manager";
+
+/// Command ID opening the Competitor SSH Host Importer wizard modal.
+pub const CMD_IMPORT_HOSTS: &str = "pawsh.ssh.import_hosts";
 
 /// CLI flag forcing the SSH sidebar visible on launch.
 pub const CLI_OPEN_SIDEBAR: &str = "--open-sidebar";

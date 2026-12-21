@@ -10,6 +10,7 @@ pub mod history;
 pub mod i18n;
 pub mod paths;
 pub mod popup;
+pub mod remote;
 pub mod settings_tab;
 pub mod specs;
 
@@ -20,11 +21,12 @@ use engine::{
 use gpui::{AnyElement, App, AsyncWindowContext, Keystroke, ScrollHandle, Task, Window, point, px};
 use history::HistoryStore;
 use parking_lot::{Mutex, RwLock};
-use pawsh_core::{Osc133Marker, PaneId, PluginId, SessionId};
+use pawsh_core::{ConnectionState, Osc133Marker, PaneId, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor, TerminalInputKind,
+    PluginInitContext, PluginManifest, PluginResult, ServiceRegistry, SettingsTabDescriptor,
+    TerminalInputKind,
 };
 use pawsh_ui::{
     ActiveCursorContext, HostActionSink, IconName, PaneOverlayContext, UiPlugin,
@@ -99,6 +101,21 @@ impl SharedState {
             );
         }
     }
+
+    fn sync_services(&self, services: &ServiceRegistry) {
+        self.engine.remote().sync_services(services);
+    }
+
+    fn apply_config(&self, parsed: IntelliSenseConfig) {
+        if !parsed.enable_remote_history {
+            self.engine.remote().clear_all_remote_history();
+        }
+        if !parsed.enable_remote_paths {
+            self.engine.remote().clear_path_cache();
+        }
+        *self.config.write() = parsed;
+        self.config_rev.fetch_add(1, Ordering::Release);
+    }
 }
 
 /// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
@@ -136,7 +153,7 @@ impl PawshPlugin for IntelliSensePlugin {
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,
-            optional_dependencies: &[],
+            optional_dependencies: &["pawsh.ssh"],
             enabled_by_default: true,
         }
     }
@@ -147,8 +164,9 @@ impl PawshPlugin for IntelliSensePlugin {
     }
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+        self.shared.sync_services(ctx.services());
         let cfg = IntelliSenseConfig::from_toml(ctx.raw_config());
-        *self.shared.config.write() = cfg;
+        self.shared.apply_config(cfg);
 
         if cfg.enable_history {
             self.shared.ensure_history_loaded_async();
@@ -187,6 +205,9 @@ impl PawshPlugin for IntelliSensePlugin {
             HookFlags::ON_INTELLISENSE
                 | HookFlags::ON_COMMAND_BLOCK
                 | HookFlags::ON_CWD_CHANGED
+                | HookFlags::ON_SESSION_OPENED
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_STATE_CHANGED
                 | HookFlags::ON_LOCALE_CHANGED,
         )?;
 
@@ -196,18 +217,58 @@ impl PawshPlugin for IntelliSensePlugin {
 
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         self.shared.engine.clear_path_cache();
+        self.shared.engine.remote().clear_all();
         Ok(())
     }
 
     fn on_config_changed(&mut self, config: &toml::Value) {
         let parsed = IntelliSenseConfig::from_toml(Some(config));
-        *self.shared.config.write() = parsed;
-        self.shared.config_rev.fetch_add(1, Ordering::Release);
+        self.shared.apply_config(parsed);
     }
 
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
-        if let HostEvent::CwdChanged { .. } = event {
-            self.shared.engine.mark_paths_stale();
+        match event {
+            HostEvent::SessionOpened { session_id, target } => {
+                if pawsh_ssh::is_ssh_target(target)
+                    && self.shared.config.read().enable_remote_history
+                {
+                    self.shared.engine.remote().ensure_remote_history_loading(
+                        *session_id,
+                        Some(Arc::clone(&self.shared.bg_ready_notify)),
+                    );
+                }
+            }
+            HostEvent::SessionStateChanged { session_id, state } => {
+                if matches!(state, ConnectionState::Connected)
+                    && self.shared.config.read().enable_remote_history
+                {
+                    self.shared.engine.remote().ensure_remote_history_loading(
+                        *session_id,
+                        Some(Arc::clone(&self.shared.bg_ready_notify)),
+                    );
+                }
+            }
+            HostEvent::SessionCwdUpdated(update) => {
+                self.shared.engine.mark_paths_stale();
+                self.shared
+                    .engine
+                    .remote()
+                    .update_session_cwd_from_event(update);
+            }
+            HostEvent::CwdChanged { session_id, cwd } => {
+                self.shared.engine.mark_paths_stale();
+                self.shared
+                    .engine
+                    .remote()
+                    .update_session_cwd(*session_id, cwd);
+            }
+            HostEvent::SessionClosed { session_id } => {
+                self.shared
+                    .engine
+                    .remote()
+                    .handle_session_closed(*session_id);
+            }
+            _ => {}
         }
         Vec::new()
     }
@@ -231,12 +292,15 @@ fn apply_replacement_bytes(line: &str, bytes: &[u8]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EvalKey {
     pane_id: PaneId,
+    session_id: SessionId,
     line: String,
     cwd: Option<Arc<str>>,
     is_local: bool,
     manual: bool,
     history_rev: u64,
     path_rev: u64,
+    remote_path_rev: u64,
+    remote_history_rev: u64,
     config_rev: u64,
 }
 
@@ -258,6 +322,7 @@ struct PopupState {
     last_eval_key: Option<EvalKey>,
     last_pane: Option<PaneId>,
     last_session: Option<SessionId>,
+    last_is_local: bool,
     last_line: String,
     selected: usize,
     items: Vec<CompletionItem>,
@@ -409,7 +474,7 @@ impl IntelliSenseUiPlugin {
         }
     }
 
-    fn record_history_dedup(&self, session_id: SessionId, line: &str) {
+    fn record_history_dedup(&self, session_id: SessionId, is_local: bool, line: &str) {
         if line.starts_with(' ') || line.trim().is_empty() {
             return;
         }
@@ -424,7 +489,14 @@ impl IntelliSenseUiPlugin {
             }
             popup.last_recorded_line = Some((session_id, line.to_string()));
         }
-        self.shared.engine.history().write().record(line);
+        if is_local {
+            self.shared.engine.history().write().record(line);
+        } else if self.shared.config.read().enable_remote_history {
+            self.shared
+                .engine
+                .remote()
+                .record_remote_command(session_id, line);
+        }
     }
 
     /// Synchronizes popup suggestions against the current [`ActiveCursorContext`].
@@ -450,6 +522,7 @@ impl IntelliSenseUiPlugin {
             popup.last_line.clear();
             popup.last_pane = Some(cur.pane_id);
             popup.last_session = Some(cur.session_id);
+            popup.last_is_local = cur.is_local;
             return;
         }
 
@@ -459,6 +532,7 @@ impl IntelliSenseUiPlugin {
             popup.hide_transient();
             popup.last_pane = Some(cur.pane_id);
             popup.last_session = Some(cur.session_id);
+            popup.last_is_local = cur.is_local;
             return;
         }
 
@@ -469,6 +543,7 @@ impl IntelliSenseUiPlugin {
             popup.last_line.clear();
             popup.last_pane = Some(cur.pane_id);
             popup.last_session = Some(cur.session_id);
+            popup.last_is_local = cur.is_local;
             return;
         }
 
@@ -487,6 +562,7 @@ impl IntelliSenseUiPlugin {
             popup.last_line.clone_from(&cur.line_before_cursor);
             popup.last_pane = Some(cur.pane_id);
             popup.last_session = Some(cur.session_id);
+            popup.last_is_local = cur.is_local;
             popup.hide();
             return;
         } else if popup.pending_accept_source.as_deref() == Some(cur.line_before_cursor.as_str())
@@ -510,6 +586,7 @@ impl IntelliSenseUiPlugin {
                 popup.last_line.clone_from(&cur.line_before_cursor);
                 popup.last_pane = Some(cur.pane_id);
                 popup.last_session = Some(cur.session_id);
+                popup.last_is_local = cur.is_local;
                 return;
             }
             if !popup.visible
@@ -521,19 +598,30 @@ impl IntelliSenseUiPlugin {
                 popup.last_line.clone_from(&cur.line_before_cursor);
                 popup.last_pane = Some(cur.pane_id);
                 popup.last_session = Some(cur.session_id);
+                popup.last_is_local = cur.is_local;
                 return;
             }
         }
 
+        let effective_cwd: Option<Arc<str>> = if cur.is_local {
+            cur.cwd.clone()
+        } else {
+            cur.cwd
+                .clone()
+                .or_else(|| self.shared.engine.remote().session_cwd(cur.session_id))
+        };
         let effective_manual = popup.manual_triggered || force_manual;
         let eval_key = EvalKey {
             pane_id: cur.pane_id,
+            session_id: cur.session_id,
             line: cur.line_before_cursor.clone(),
-            cwd: cur.cwd.clone(),
+            cwd: effective_cwd.clone(),
             is_local: cur.is_local,
             manual: effective_manual,
             history_rev: self.shared.engine.history().read().revision(),
             path_rev: self.shared.engine.path_cache_revision(),
+            remote_path_rev: self.shared.engine.remote_path_cache_revision(),
+            remote_history_rev: self.shared.engine.remote_history_revision(),
             config_rev,
         };
         // Memoize both non-empty AND empty results so repeated renders do zero redundant work.
@@ -542,18 +630,20 @@ impl IntelliSenseUiPlugin {
         }
 
         let items = if self.wakeup_active.load(Ordering::Acquire) {
-            self.shared.engine.complete_interactive(
+            self.shared.engine.complete_interactive_for_session(
                 &cur.line_before_cursor,
-                cur.cwd.as_deref(),
+                Some(cur.session_id),
+                effective_cwd.as_deref(),
                 cur.is_local,
                 &config,
                 effective_manual,
                 Some(&self.shared.bg_ready_notify),
             )
         } else {
-            self.shared.engine.complete_with_options(
+            self.shared.engine.complete_for_session(
                 &cur.line_before_cursor,
-                cur.cwd.as_deref(),
+                Some(cur.session_id),
+                effective_cwd.as_deref(),
                 cur.is_local,
                 &config,
                 effective_manual,
@@ -568,6 +658,7 @@ impl IntelliSenseUiPlugin {
         popup.last_line.clone_from(&cur.line_before_cursor);
         popup.last_pane = Some(cur.pane_id);
         popup.last_session = Some(cur.session_id);
+        popup.last_is_local = cur.is_local;
         popup.selected = 0;
         popup.scroll_pending = true;
         popup.user_navigated = false;
@@ -679,7 +770,7 @@ impl IntelliSenseUiPlugin {
                 && !cur.line_before_cursor.starts_with(' ')
                 && !cur.line_before_cursor.trim().is_empty()
             {
-                self.record_history_dedup(cur.session_id, &cur.line_before_cursor);
+                self.record_history_dedup(cur.session_id, cur.is_local, &cur.line_before_cursor);
             }
             return None;
         }
@@ -851,6 +942,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         self.sink_slot.borrow_mut().take();
         self.popup.lock().disarm_and_hide();
         self.shared.engine.clear_path_cache();
+        self.shared.engine.remote().clear_all();
         Vec::new()
     }
 
@@ -871,9 +963,22 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 if clamped.enable_history {
                     self.shared.ensure_history_loaded_async();
                 }
-                *self.shared.config.write() = clamped;
-                self.shared.config_rev.fetch_add(1, Ordering::Release);
-                self.popup.lock().disarm_and_hide();
+                self.shared.apply_config(clamped);
+                let active_remote_session = {
+                    let mut popup = self.popup.lock();
+                    popup.disarm_and_hide();
+                    (!popup.last_is_local)
+                        .then_some(popup.last_session)
+                        .flatten()
+                };
+                if clamped.enable_remote_history
+                    && let Some(sid) = active_remote_session
+                {
+                    self.shared.engine.remote().ensure_remote_history_loading(
+                        sid,
+                        Some(Arc::clone(&self.shared.bg_ready_notify)),
+                    );
+                }
                 vec![
                     HostAction::SavePluginConfig {
                         plugin_id: PluginId::from(PLUGIN_ID),
@@ -887,10 +992,26 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     Arc::clone(self.shared.engine.history()),
                     Some(Arc::clone(&self.shared.bg_ready_notify)),
                 );
+                self.shared.engine.remote().clear_all_remote_history();
+                let active_remote_session = {
+                    let popup = self.popup.lock();
+                    (!popup.last_is_local)
+                        .then_some(popup.last_session)
+                        .flatten()
+                };
+                if self.shared.config.read().enable_remote_history
+                    && let Some(sid) = active_remote_session
+                {
+                    self.shared.engine.remote().ensure_remote_history_loading(
+                        sid,
+                        Some(Arc::clone(&self.shared.bg_ready_notify)),
+                    );
+                }
                 vec![HostAction::NotifyPluginUi]
             }
             IntelliSenseMsg::ClearHistory => {
                 self.shared.engine.history().write().clear();
+                self.shared.engine.remote().clear_all_remote_history();
                 self.popup.lock().disarm_and_hide();
                 vec![HostAction::NotifyPluginUi]
             }
@@ -907,8 +1028,43 @@ impl UiPlugin for IntelliSenseUiPlugin {
             HostEvent::TerminalInputActivity { pane_id, kind, .. } => {
                 self.notify_input_activity(*pane_id, *kind)
             }
-            HostEvent::CwdChanged { .. } => {
+            HostEvent::SessionOpened { session_id, target } => {
+                if pawsh_ssh::is_ssh_target(target)
+                    && self.shared.config.read().enable_remote_history
+                {
+                    self.shared.engine.remote().ensure_remote_history_loading(
+                        *session_id,
+                        Some(Arc::clone(&self.shared.bg_ready_notify)),
+                    );
+                }
+                Vec::new()
+            }
+            HostEvent::SessionStateChanged { session_id, state } => {
+                if matches!(state, ConnectionState::Connected)
+                    && self.shared.config.read().enable_remote_history
+                {
+                    self.shared.engine.remote().ensure_remote_history_loading(
+                        *session_id,
+                        Some(Arc::clone(&self.shared.bg_ready_notify)),
+                    );
+                }
+                Vec::new()
+            }
+            HostEvent::SessionCwdUpdated(update) => {
                 self.shared.engine.mark_paths_stale();
+                self.shared
+                    .engine
+                    .remote()
+                    .update_session_cwd_from_event(update);
+                self.popup.lock().last_eval_key = None;
+                Vec::new()
+            }
+            HostEvent::CwdChanged { session_id, cwd } => {
+                self.shared.engine.mark_paths_stale();
+                self.shared
+                    .engine
+                    .remote()
+                    .update_session_cwd(*session_id, cwd);
                 self.popup.lock().last_eval_key = None;
                 Vec::new()
             }
@@ -918,9 +1074,10 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 match marker {
                     // When a shell command starts executing (OSC 133 C), learn the last typed prompt line.
                     Osc133Marker::CommandExecuted => {
-                        let (was_visible, line) = {
+                        let (was_visible, is_local, line) = {
                             let mut popup = self.popup.lock();
                             let was_visible = popup.visible;
+                            let is_local = popup.last_is_local;
                             let line = if popup.last_session == Some(*session_id) {
                                 let line = popup.last_line.clone();
                                 popup.disarm_and_hide();
@@ -929,10 +1086,10 @@ impl UiPlugin for IntelliSenseUiPlugin {
                             } else {
                                 String::new()
                             };
-                            (was_visible, line)
+                            (was_visible, is_local, line)
                         };
                         if !line.starts_with(' ') && !line.trim().is_empty() {
-                            self.record_history_dedup(*session_id, &line);
+                            self.record_history_dedup(*session_id, is_local, &line);
                         }
                         if was_visible {
                             return vec![HostAction::NotifyPluginUi];
@@ -968,9 +1125,24 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 }
                 Vec::new()
             }
-            HostEvent::ActivePaneChanged(_)
-            | HostEvent::ActiveTabChanged(_)
-            | HostEvent::SessionClosed { .. } => {
+            HostEvent::SessionClosed { session_id } => {
+                self.shared
+                    .engine
+                    .remote()
+                    .handle_session_closed(*session_id);
+                let was_visible = {
+                    let mut popup = self.popup.lock();
+                    let was_visible = popup.visible;
+                    popup.disarm_and_hide();
+                    was_visible
+                };
+                if was_visible {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_) => {
                 let was_visible = {
                     let mut popup = self.popup.lock();
                     let was_visible = popup.visible;
@@ -994,6 +1166,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
+        self.shared.sync_services(view.services);
         match command_id.as_str() {
             CMD_TRIGGER => {
                 self.sync_popup_for_cursor(view.active_cursor, true);
@@ -1005,6 +1178,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     cfg.enabled = !cfg.enabled;
                     *cfg
                 };
+                self.shared.config_rev.fetch_add(1, Ordering::Release);
                 if !next.enabled {
                     self.popup.lock().disarm_and_hide();
                 }
@@ -1021,6 +1195,16 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     Arc::clone(self.shared.engine.history()),
                     Some(Arc::clone(&self.shared.bg_ready_notify)),
                 );
+                self.shared.engine.remote().clear_all_remote_history();
+                if self.shared.config.read().enable_remote_history
+                    && let Some(cur) = view.active_cursor
+                    && !cur.is_local
+                {
+                    self.shared.engine.remote().ensure_remote_history_loading(
+                        cur.session_id,
+                        Some(Arc::clone(&self.shared.bg_ready_notify)),
+                    );
+                }
                 vec![HostAction::NotifyPluginUi]
             }
             _ => Vec::new(),
@@ -1034,6 +1218,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Option<Vec<HostAction>> {
+        self.shared.sync_services(view.services);
         let blocked =
             view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some();
         self.process_keystroke(keystroke, view.active_cursor, blocked)
@@ -1045,6 +1230,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
+        self.shared.sync_services(view.services);
         if !ctx.is_focused
             || !view.window_focused
             || view.settings_open
@@ -1117,7 +1303,8 @@ impl UiPlugin for IntelliSenseUiPlugin {
             return None;
         }
         let config = *self.shared.config.read();
-        let history_count = self.shared.engine.history().read().len();
+        let history_count = self.shared.engine.history().read().len()
+            + self.shared.engine.remote().total_remote_history_count();
         Some(settings_tab::render_intellisense_settings_tab(
             &config,
             history_count,
@@ -1186,6 +1373,9 @@ mod tests {
         assert!(host.hook_mask().is_active(HookFlags::ON_INTELLISENSE));
         assert!(host.hook_mask().is_active(HookFlags::ON_COMMAND_BLOCK));
         assert!(host.hook_mask().is_active(HookFlags::ON_CWD_CHANGED));
+        assert!(host.hook_mask().is_active(HookFlags::ON_SESSION_OPENED));
+        assert!(host.hook_mask().is_active(HookFlags::ON_SESSION_CLOSED));
+        assert!(host.hook_mask().is_active(HookFlags::ON_STATE_CHANGED));
         assert!(host.hook_mask().is_active(HookFlags::ON_LOCALE_CHANGED));
 
         host.deactivate_plugin(&id).unwrap();
@@ -1281,6 +1471,16 @@ mod tests {
 
     #[test]
     fn config_roundtrips_through_toml_and_clamps_bounds() {
+        // Default config: remote paths ON, remote history explicitly opt-in OFF
+        let defaults = IntelliSenseConfig::default();
+        assert!(defaults.enable_remote_paths);
+        assert!(!defaults.enable_remote_history);
+        assert_eq!(
+            defaults.remote_path_cache_ttl_secs,
+            IntelliSenseConfig::DEFAULT_REMOTE_PATH_CACHE_TTL_SECS
+        );
+
+        // Backwards-compatible legacy TOML without remote keys inherits safe defaults
         let raw: toml::Value = toml::from_str(
             r"
             enabled = true
@@ -1296,10 +1496,37 @@ mod tests {
         assert!(!cfg.auto_trigger);
         assert_eq!(cfg.max_visible_items, IntelliSenseConfig::MAX_VISIBLE_ITEMS);
         assert!(!cfg.enable_paths);
+        assert!(cfg.enable_remote_paths);
+        assert!(!cfg.enable_remote_history);
+        assert_eq!(
+            cfg.remote_path_cache_ttl_secs,
+            IntelliSenseConfig::DEFAULT_REMOTE_PATH_CACHE_TTL_SECS
+        );
         assert_eq!(cfg.min_prefix_chars, 1);
 
         let rt = IntelliSenseConfig::from_toml(Some(&cfg.to_toml_value()));
         assert_eq!(rt, cfg);
+
+        // Explicit remote fields round-trip and clamp TTL bounds
+        let remote_raw: toml::Value = toml::from_str(
+            r"
+            enable_remote_paths = false
+            enable_remote_history = true
+            remote_path_cache_ttl_secs = 999
+            ",
+        )
+        .unwrap();
+        let remote_cfg = IntelliSenseConfig::from_toml(Some(&remote_raw));
+        assert!(!remote_cfg.enable_remote_paths);
+        assert!(remote_cfg.enable_remote_history);
+        assert_eq!(
+            remote_cfg.remote_path_cache_ttl_secs,
+            IntelliSenseConfig::MAX_REMOTE_PATH_CACHE_TTL_SECS
+        );
+        assert_eq!(
+            IntelliSenseConfig::from_toml(Some(&remote_cfg.to_toml_value())),
+            remote_cfg
+        );
     }
 
     #[test]
@@ -1589,5 +1816,148 @@ mod tests {
                 .is_none()
         );
         assert!(!ui.is_popup_visible());
+    }
+
+    #[test]
+    fn session_cwd_updated_tracks_remote_cwd_chains_dirs_and_cleans_up_on_close() {
+        use pawsh_plugin_api::SessionCwdUpdate;
+        use pawsh_ssh::RemoteCompletionEntry;
+
+        let shared = Arc::new(SharedState::new());
+        let mut plugin = IntelliSensePlugin {
+            shared: Arc::clone(&shared),
+        };
+        let ui = IntelliSenseUiPlugin::with_shared(Arc::clone(&shared));
+
+        let pane = PaneId::new();
+        let sess = SessionId::new();
+
+        // Dispatch `HostEvent::SessionCwdUpdated` through domain plugin
+        let update =
+            SessionCwdUpdate::parse_osc7(sess, Some(pane), "file://prod-web-01/srv/app%20live")
+                .expect("parse OSC 7");
+        let _ = plugin.on_host_event(&HostEvent::SessionCwdUpdated(update));
+        assert_eq!(
+            shared.engine.remote().session_cwd(sess).as_deref(),
+            Some("/srv/app live")
+        );
+
+        // Seed remote entries for `/srv/app live` and verify relative completion in UI popup
+        shared.engine.remote().seed_dir_entries(
+            sess,
+            "/srv/app live",
+            vec![
+                RemoteCompletionEntry {
+                    name: "releases".to_string(),
+                    full_path: "/srv/app live/releases".to_string(),
+                    is_dir: true,
+                    is_symlink: false,
+                    is_hidden: false,
+                    size: 0,
+                    permissions: 0o755,
+                },
+                RemoteCompletionEntry {
+                    name: "README.md".to_string(),
+                    full_path: "/srv/app live/README.md".to_string(),
+                    is_dir: false,
+                    is_symlink: false,
+                    is_hidden: false,
+                    size: 120,
+                    permissions: 0o644,
+                },
+            ],
+            Duration::from_secs(8),
+        );
+
+        let mut remote_cur = make_cursor(pane, sess, "cd re", false);
+        remote_cur.is_local = false;
+        remote_cur.cwd = None; // Must resolve via tracked `SessionCwdUpdated`!
+
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&remote_cur), false);
+        assert!(ui.is_popup_visible());
+        let items = ui.visible_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "releases/");
+        assert!(!items[0].append_space);
+
+        // Accepting remote directory keeps `typing_armed = true` so next level chains seamlessly
+        let actions = ui
+            .process_keystroke(&make_keystroke("tab", false), Some(&remote_cur), false)
+            .expect("Tab accepts remote dir");
+        assert!(actions.iter().any(
+            |a| matches!(a, HostAction::SendSessionInput { bytes, .. } if bytes == b"leases/")
+        ));
+        assert!(ui.popup.lock().typing_armed);
+
+        // Enter on remote session NEVER leaks command into local HistoryStore
+        let mut exec_cur = make_cursor(pane, sess, "deploy-remote-only --prod", false);
+        exec_cur.is_local = false;
+        let _ = ui.process_keystroke(&make_keystroke("enter", false), Some(&exec_cur), false);
+        assert!(shared.engine.history().read().is_empty());
+
+        // Closing session cleans up tracked remote CWD, path cache, and remote history
+        let _ = plugin.on_host_event(&HostEvent::SessionClosed { session_id: sess });
+        assert_eq!(shared.engine.remote().session_cwd(sess), None);
+        assert!(shared.engine.remote().path_cache().is_empty());
+        assert_eq!(shared.engine.remote().session_history_len(sess), 0);
+    }
+
+    #[test]
+    fn remote_path_rev_invalidates_eval_key_and_config_toggle_clears_remote_history() {
+        use pawsh_ssh::{RemoteCompletionEntry, RemoteHistoryEntry, RemoteShellKind};
+
+        let shared = Arc::new(SharedState::new());
+        let mut plugin = IntelliSensePlugin {
+            shared: Arc::clone(&shared),
+        };
+        let ui = IntelliSenseUiPlugin::with_shared(Arc::clone(&shared));
+
+        let pane = PaneId::new();
+        let sess = SessionId::new();
+        let mut cur = make_cursor(pane, sess, "cat /etc/ho", false);
+        cur.is_local = false;
+
+        // First sync with empty remote cache -> memoized empty result
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(!ui.is_popup_visible());
+
+        // Async remote listing arrives -> bumps `remote_path_rev`, invalidating EvalKey immediately
+        shared.engine.remote().seed_dir_entries(
+            sess,
+            "/etc",
+            vec![RemoteCompletionEntry {
+                name: "hosts".to_string(),
+                full_path: "/etc/hosts".to_string(),
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                size: 256,
+                permissions: 0o644,
+            }],
+            Duration::from_secs(8),
+        );
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        assert_eq!(ui.visible_items()[0].insert_text, "/etc/hosts");
+
+        // Opting out of remote history via `on_config_changed` immediately purges remote history
+        shared.engine.remote().ingest_remote_history_entries(
+            sess,
+            &[RemoteHistoryEntry {
+                command: "tail -f /var/log/syslog".to_string(),
+                timestamp: Some(1_700_000_001),
+                shell: RemoteShellKind::Bash,
+            }],
+        );
+        assert_eq!(shared.engine.remote().session_history_len(sess), 1);
+
+        let opt_out = IntelliSenseConfig {
+            enable_remote_history: false,
+            ..IntelliSenseConfig::default()
+        };
+        plugin.on_config_changed(&opt_out.to_toml_value());
+        assert_eq!(shared.engine.remote().session_history_len(sess), 0);
     }
 }

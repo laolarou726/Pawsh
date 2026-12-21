@@ -1,13 +1,18 @@
 //! Interactive UI state, Add/Edit Host draft validation, cached sidebar filtering/sorting,
 //! and GPUI keyboard/paste input routing for `pawsh-plugin-ssh`.
 
+use crate::host_importer::{
+    DuplicatePolicy, HostImporterUiState, ImportFormatChoice, ImportHostsField, ImportInputMode,
+};
+use crate::key_manager::{CopyIdTarget, KeyManagerField, KeyManagerTab, KeyManagerUiState};
 use crate::quick_connect::{parse_quick_connect_target, profile_matches_query};
 use gpui::{App, Keystroke, SharedString};
 use pawsh_core::SessionId;
 use pawsh_ssh::{
-    AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, ProfileId,
-    ProxyConfig, ProxyKind, ReconnectNotice, SecretString, SshAgentPreference, SshAuthMethod,
-    SshEnvironmentTag, SshProfile, SshProfileSource,
+    AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, KeyAlgorithmSpec,
+    ProfileId, ProxyConfig, ProxyKind, ReconnectNotice, ReconnectPolicy, SecretString,
+    SshAgentPreference, SshAuthMethod, SshEnvironmentTag, SshProfile, SshProfileSource,
+    TunnelConfig,
 };
 use pawsh_ui::{TextEditOutcome, TextEditState};
 use std::cmp::Ordering;
@@ -22,6 +27,8 @@ pub enum SshInputFocus {
     SidebarFilter,
     HostDraft(HostDraftField),
     AuthSecret,
+    KeyManager(KeyManagerField),
+    ImportHosts(ImportHostsField),
 }
 
 /// Editable text fields in the Add / Edit SSH Host modal.
@@ -35,16 +42,20 @@ pub enum HostDraftField {
     Group = 4,
     IdentityFile = 5,
     JumpHost = 6,
-    StartupCommand = 7,
-    Secret = 8,
-    CustomAgentPath = 9,
-    ProxyHost = 10,
-    ProxyPort = 11,
-    ProxyUsername = 12,
-    ProxyPassword = 13,
-    EnvCustomLabel = 14,
-    EnvCustomColor = 15,
-    EnvWatermark = 16,
+    ProxyCommand = 7,
+    StartupCommand = 8,
+    Secret = 9,
+    CustomAgentPath = 10,
+    ProxyHost = 11,
+    ProxyPort = 12,
+    ProxyUsername = 13,
+    ProxyPassword = 14,
+    EnvCustomLabel = 15,
+    EnvCustomColor = 16,
+    EnvWatermark = 17,
+    CertificateFiles = 18,
+    SetEnv = 19,
+    SendEnv = 20,
 }
 
 /// Pending encrypted credential mutation produced alongside saving a host draft.
@@ -201,6 +212,43 @@ pub enum SshUiMessage {
     OpenTunnelsView {
         session_id: Option<SessionId>,
     },
+    // P1.4 OpenSSH Parity toggles in Host Editor
+    ToggleHostDraftForwardAgent,
+    ToggleHostDraftForwardX11,
+    ToggleHostDraftForwardX11Trusted,
+    ToggleHostDraftGssapiAuth,
+    ToggleHostDraftGssapiDelegate,
+    // P1.4 Built-in SSH Key Manager
+    OpenKeyManager,
+    CloseKeyManager,
+    SetKeyManagerTab(KeyManagerTab),
+    RefreshKeyManagerKeys,
+    SelectKeyManagerKey(PathBuf),
+    ToggleKeyManagerShowMd5,
+    CopyKeyPublicKey(String),
+    StartCopyIdForKey(PathBuf),
+    SetKeyGenAlgorithm(KeyAlgorithmSpec),
+    ToggleKeyGenPassphraseVisibility,
+    ToggleKeyGenSavePassphrase,
+    ToggleKeyGenOverwriteConfirmed,
+    SubmitGenerateKeyPair,
+    SelectCopyIdTarget(CopyIdTarget),
+    SubmitCopyId,
+    DismissKeyManagerBanner,
+    // P1.4 Competitor Host Importers
+    OpenHostImporter,
+    CloseHostImporter,
+    SetImportFormat(ImportFormatChoice),
+    SetImportInputMode(ImportInputMode),
+    SetImportPasteContent(String),
+    ClearImportPasteContent,
+    PreviewImport,
+    PreviewWindowsPuttyRegistry,
+    ToggleImportHostSelected(usize),
+    SelectAllImportHosts(bool),
+    SetImportDuplicatePolicy(DuplicatePolicy),
+    CommitHostImport,
+    DismissImportBanner,
 }
 
 /// Editable draft state for the Add / Edit SSH Host modal.
@@ -233,6 +281,15 @@ pub struct HostEditorDraft {
     pub favorite: bool,
     pub color_tag: Option<String>,
     pub jump_host: String,
+    pub proxy_command: String,
+    pub certificate_files: String,
+    pub forward_agent: bool,
+    pub forward_x11: bool,
+    pub forward_x11_trusted: bool,
+    pub set_env: String,
+    pub send_env: String,
+    pub gssapi_authentication: bool,
+    pub gssapi_delegate_credentials: bool,
     pub startup_command: String,
     pub secret_input: String,
     pub secret_visible: bool,
@@ -241,6 +298,14 @@ pub struct HostEditorDraft {
     pub sync_with_ssh_config: bool,
     pub original_ssh_alias: Option<String>,
     pub ssh_config_file: Option<PathBuf>,
+    // Preserved non-edited profile fields so round-tripping through the Host Editor is lossless.
+    pub preserved_identity_files: Vec<PathBuf>,
+    pub preserved_keepalive_interval_secs: Option<u64>,
+    pub preserved_keepalive_max: Option<usize>,
+    pub preserved_reconnect: Option<ReconnectPolicy>,
+    pub preserved_tunnels: Vec<TunnelConfig>,
+    pub preserved_tags: Vec<String>,
+    pub preserved_notes: Option<String>,
     pub validation_error: Option<String>,
 }
 
@@ -282,6 +347,15 @@ impl HostEditorDraft {
             favorite: false,
             color_tag: None,
             jump_host: String::new(),
+            proxy_command: String::new(),
+            certificate_files: String::new(),
+            forward_agent: false,
+            forward_x11: false,
+            forward_x11_trusted: false,
+            set_env: String::new(),
+            send_env: String::new(),
+            gssapi_authentication: false,
+            gssapi_delegate_credentials: false,
             startup_command: String::new(),
             secret_input: String::new(),
             secret_visible: false,
@@ -292,6 +366,13 @@ impl HostEditorDraft {
             sync_with_ssh_config: false,
             original_ssh_alias: None,
             ssh_config_file: None,
+            preserved_identity_files: Vec::new(),
+            preserved_keepalive_interval_secs: Some(30),
+            preserved_keepalive_max: None,
+            preserved_reconnect: None,
+            preserved_tunnels: Vec::new(),
+            preserved_tags: Vec::new(),
+            preserved_notes: None,
             validation_error: None,
         }
     }
@@ -426,6 +507,15 @@ impl HostEditorDraft {
             favorite: profile.favorite,
             color_tag: profile.color_tag.clone(),
             jump_host: profile.jump_host.clone().unwrap_or_default(),
+            proxy_command: profile.proxy_command.clone().unwrap_or_default(),
+            certificate_files: format_certificate_files(&profile.certificate_files),
+            forward_agent: profile.forward_agent,
+            forward_x11: profile.forward_x11,
+            forward_x11_trusted: profile.forward_x11_trusted,
+            set_env: format_set_env(&profile.set_env),
+            send_env: format_send_env(&profile.send_env),
+            gssapi_authentication: profile.gssapi_authentication,
+            gssapi_delegate_credentials: profile.gssapi_delegate_credentials,
             startup_command: profile.startup_command.clone().unwrap_or_default(),
             secret_input: String::new(),
             secret_visible: false,
@@ -434,6 +524,13 @@ impl HostEditorDraft {
             sync_with_ssh_config: profile.sync_with_ssh_config,
             original_ssh_alias: profile.ssh_config_alias.clone(),
             ssh_config_file: profile.ssh_config_file.clone(),
+            preserved_identity_files: profile.identity_files.clone(),
+            preserved_keepalive_interval_secs: profile.keepalive_interval_secs,
+            preserved_keepalive_max: profile.keepalive_max,
+            preserved_reconnect: profile.reconnect,
+            preserved_tunnels: profile.tunnels.clone(),
+            preserved_tags: profile.tags.clone(),
+            preserved_notes: profile.notes.clone(),
             validation_error: None,
         }
     }
@@ -559,6 +656,7 @@ impl HostEditorDraft {
             HostDraftField::Group => &self.group,
             HostDraftField::IdentityFile => &self.identity_file,
             HostDraftField::JumpHost => &self.jump_host,
+            HostDraftField::ProxyCommand => &self.proxy_command,
             HostDraftField::StartupCommand => &self.startup_command,
             HostDraftField::Secret => &self.secret_input,
             HostDraftField::CustomAgentPath => &self.custom_agent_path,
@@ -569,6 +667,9 @@ impl HostEditorDraft {
             HostDraftField::EnvCustomLabel => &self.env_custom_label,
             HostDraftField::EnvCustomColor => &self.env_custom_color,
             HostDraftField::EnvWatermark => &self.env_watermark,
+            HostDraftField::CertificateFiles => &self.certificate_files,
+            HostDraftField::SetEnv => &self.set_env,
+            HostDraftField::SendEnv => &self.send_env,
         }
     }
 
@@ -581,6 +682,7 @@ impl HostEditorDraft {
             HostDraftField::Group => &mut self.group,
             HostDraftField::IdentityFile => &mut self.identity_file,
             HostDraftField::JumpHost => &mut self.jump_host,
+            HostDraftField::ProxyCommand => &mut self.proxy_command,
             HostDraftField::StartupCommand => &mut self.startup_command,
             HostDraftField::Secret => &mut self.secret_input,
             HostDraftField::CustomAgentPath => &mut self.custom_agent_path,
@@ -591,6 +693,9 @@ impl HostEditorDraft {
             HostDraftField::EnvCustomLabel => &mut self.env_custom_label,
             HostDraftField::EnvCustomColor => &mut self.env_custom_color,
             HostDraftField::EnvWatermark => &mut self.env_watermark,
+            HostDraftField::CertificateFiles => &mut self.certificate_files,
+            HostDraftField::SetEnv => &mut self.set_env,
+            HostDraftField::SendEnv => &mut self.send_env,
         }
     }
 
@@ -618,12 +723,16 @@ impl HostEditorDraft {
             fields.push(HostDraftField::CustomAgentPath);
         }
         fields.push(HostDraftField::JumpHost);
+        fields.push(HostDraftField::ProxyCommand);
         if self.proxy_choice != HostProxyChoice::None {
             fields.push(HostDraftField::ProxyHost);
             fields.push(HostDraftField::ProxyPort);
             fields.push(HostDraftField::ProxyUsername);
             fields.push(HostDraftField::ProxyPassword);
         }
+        fields.push(HostDraftField::CertificateFiles);
+        fields.push(HostDraftField::SetEnv);
+        fields.push(HostDraftField::SendEnv);
         if self.env_choice != HostEnvironmentChoice::None {
             if self.env_choice == HostEnvironmentChoice::Custom {
                 fields.push(HostDraftField::EnvCustomLabel);
@@ -656,6 +765,9 @@ impl HostEditorDraft {
         {
             return Some(HostDraftField::CustomAgentPath);
         }
+        if self.proxy_command.chars().any(char::is_control) {
+            return Some(HostDraftField::ProxyCommand);
+        }
         if self.proxy_choice != HostProxyChoice::None {
             let p_host = self.proxy_host.trim();
             if p_host.is_empty() || p_host.chars().any(char::is_whitespace) {
@@ -665,6 +777,9 @@ impl HostEditorDraft {
             if !p_port_str.is_empty() && p_port_str.parse::<u16>().ok().is_none_or(|p| p < 1) {
                 return Some(HostDraftField::ProxyPort);
             }
+        }
+        if parse_set_env(&self.set_env).is_err() {
+            return Some(HostDraftField::SetEnv);
         }
         if self.env_choice == HostEnvironmentChoice::Custom
             && self.env_custom_label.trim().is_empty()
@@ -858,6 +973,21 @@ impl HostEditorDraft {
             }
         };
 
+        let proxy_command = {
+            if self.proxy_command.chars().any(char::is_control) {
+                return Err(t_fallback(
+                    "ssh.editor.err_proxy_command_invalid",
+                    "ProxyCommand must be a single line without control characters.",
+                ));
+            }
+            let trimmed = self.proxy_command.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+
+        let certificate_files = parse_certificate_files(&self.certificate_files);
+        let set_env = parse_set_env(&self.set_env)?;
+        let send_env = parse_send_env(&self.send_env);
+
         let display_name = {
             let n = self.name.trim();
             if n.is_empty() {
@@ -878,8 +1008,27 @@ impl HostEditorDraft {
         profile.port = port;
         profile.auth = auth;
         profile.identity_file = identity_file;
+        profile
+            .identity_files
+            .clone_from(&self.preserved_identity_files);
         profile.agent = agent;
         profile.proxy = proxy;
+        profile.proxy_command = proxy_command;
+        profile.certificate_files = certificate_files;
+        profile.forward_agent = self.forward_agent;
+        profile.forward_x11 = self.forward_x11;
+        profile.forward_x11_trusted = self.forward_x11_trusted;
+        profile.set_env = set_env;
+        profile.send_env = send_env;
+        profile.gssapi_authentication = self.gssapi_authentication;
+        profile.gssapi_delegate_credentials =
+            self.gssapi_authentication && self.gssapi_delegate_credentials;
+        profile.keepalive_interval_secs = self.preserved_keepalive_interval_secs;
+        profile.keepalive_max = self.preserved_keepalive_max;
+        profile.reconnect = self.preserved_reconnect;
+        profile.tunnels.clone_from(&self.preserved_tunnels);
+        profile.tags.clone_from(&self.preserved_tags);
+        profile.notes.clone_from(&self.preserved_notes);
         profile.environment = environment;
         profile.group = {
             let g = self.group.trim();
@@ -918,6 +1067,284 @@ impl HostEditorDraft {
         }
 
         Ok(profile)
+    }
+}
+
+/// Parses comma-, semicolon-, or newline-separated OpenSSH `CertificateFile` paths.
+pub fn parse_certificate_files(raw: &str) -> Vec<PathBuf> {
+    split_delimited_tokens(raw, &[',', ';', '\n', '\r'])
+        .into_iter()
+        .map(|s| {
+            let clean = strip_matching_quotes(s.trim());
+            PathBuf::from(clean)
+        })
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect()
+}
+
+/// Formats OpenSSH `CertificateFile` paths for editing in [`HostEditorDraft`].
+pub fn format_certificate_files(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| {
+            let s = p.to_string_lossy();
+            if s.contains(',') || s.contains(';') {
+                format!("\"{s}\"")
+            } else {
+                s.into_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parses OpenSSH `SetEnv` `KEY=VALUE` entries (comma-, semicolon-, newline-, or whitespace-separated
+/// with quoted-value support).
+pub fn parse_set_env(raw: &str) -> Result<Vec<(String, String)>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let chunks = split_delimited_tokens(trimmed, &[',', ';', '\n', '\r']);
+    let mut entries = Vec::new();
+    for chunk in chunks {
+        let sub_tokens = split_space_separated_env_pairs(&chunk);
+        for token in sub_tokens {
+            let item = token.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let Some((raw_key, raw_val)) = item.split_once('=') else {
+                return Err(t_fallback(
+                    "ssh.editor.err_set_env_invalid",
+                    "SetEnv entries must use KEY=VALUE format with a valid variable name (e.g. LANG=en_US.UTF-8).",
+                ));
+            };
+            let key = raw_key.trim();
+            if !is_valid_env_key(key) {
+                return Err(t_fallback(
+                    "ssh.editor.err_set_env_invalid",
+                    "SetEnv entries must use KEY=VALUE format with a valid variable name (e.g. LANG=en_US.UTF-8).",
+                ));
+            }
+            let val = unquote_env_value(raw_val.trim());
+            entries.push((key.to_string(), val));
+        }
+    }
+    Ok(entries)
+}
+
+/// Formats OpenSSH `SetEnv` `(KEY, VALUE)` pairs for lossless round-trip editing.
+pub fn format_set_env(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(k, v)| {
+            if v.chars()
+                .any(|c| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\''))
+            {
+                let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("{k}=\"{escaped}\"")
+            } else {
+                format!("{k}={v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parses OpenSSH `SendEnv` variable glob patterns (space-, comma-, semicolon-, or newline-separated,
+/// preserving leading `-` negation patterns such as `-LC_ALL`).
+pub fn parse_send_env(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Formats OpenSSH `SendEnv` patterns for editing in [`HostEditorDraft`].
+pub fn format_send_env(patterns: &[String]) -> String {
+    patterns.join(" ")
+}
+
+/// Returns concise OpenSSH parity feature badges for a profile (used in host details and sidebar).
+pub fn profile_openssh_badges(profile: &SshProfile) -> Vec<String> {
+    let mut badges = Vec::new();
+    if profile
+        .proxy_command
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        badges.push("ProxyCmd".to_string());
+    }
+    if !profile.certificate_files.is_empty() {
+        badges.push("Cert".to_string());
+    }
+    if profile.forward_x11 {
+        if profile.forward_x11_trusted {
+            badges.push("X11*".to_string());
+        } else {
+            badges.push("X11".to_string());
+        }
+    } else if profile.forward_x11_trusted {
+        badges.push("X11*".to_string());
+    }
+    if !profile.set_env.is_empty() || !profile.send_env.is_empty() {
+        badges.push("Env".to_string());
+    }
+    if profile.gssapi_authentication {
+        badges.push("GSSAPI".to_string());
+    }
+    badges
+}
+
+/// Formats the sidebar subtitle (`user@host[:port]` plus concise active OpenSSH capability tags).
+pub fn profile_sidebar_subtitle(profile: &SshProfile) -> String {
+    let base = profile.display_address();
+    let badges = profile_openssh_badges(profile);
+    if badges.is_empty() {
+        base
+    } else {
+        format!("{base} · {}", badges.join(" · "))
+    }
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with(|c: char| c.is_ascii_digit())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn strip_matching_quotes(s: &str) -> &str {
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn unquote_env_value(raw: &str) -> String {
+    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+        let inner = &raw[1..raw.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\'
+                && let Some(next) = chars.next()
+            {
+                out.push(next);
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
+    }
+    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+        return raw[1..raw.len() - 1].to_string();
+    }
+    raw.to_string()
+}
+
+fn split_delimited_tokens(input: &str, delimiters: &[char]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in input.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quote == Some('"') {
+            current.push(ch);
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            current.push(ch);
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+            current.push(ch);
+            continue;
+        }
+        if delimiters.contains(&ch) {
+            let trimmed = current.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        out.push(trimmed.to_string());
+    }
+    out
+}
+
+/// Splits space-separated `KEY=VAL KEY2=VAL2` chunks (matching OpenSSH `SetEnv` syntax) while
+/// keeping quoted values with spaces (e.g. `MSG="hello world"`) intact.
+fn split_space_separated_env_pairs(chunk: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in chunk.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quote == Some('"') {
+            cur.push(ch);
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            cur.push(ch);
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+            cur.push(ch);
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+
+    // Only keep split tokens separate when every token contains `=`; otherwise treat the chunk as
+    // a single entry so an unquoted value with spaces or a malformed single item isn't mis-split.
+    if parts.len() > 1 && parts.iter().all(|p| p.contains('=')) {
+        parts
+    } else {
+        vec![chunk.trim().to_string()]
     }
 }
 
@@ -1094,6 +1521,8 @@ pub struct SshUiState {
     /// queued security/auth prompts always replay entrance choreography cleanly.
     pub prompt_seq: u64,
     pub reconnect_notices: HashMap<SessionId, ReconnectNotice>,
+    pub key_manager: KeyManagerUiState,
+    pub host_importer: HostImporterUiState,
 }
 
 /// High-level result produced by keyboard/paste input routing in [`SshUiState`].
@@ -1130,6 +1559,14 @@ pub enum InputOutcome {
         session_id: SessionId,
         request_id: u64,
     },
+    /// Close SSH Key Manager modal (Esc).
+    CloseKeyManager,
+    /// Trigger key pair generation from Enter on the Generate tab.
+    SubmitGenerateKeyPair,
+    /// Close Competitor Host Importer modal (Esc).
+    CloseHostImporter,
+    /// Trigger Preview in the Competitor Host Importer modal (Enter on Path / Ctrl+Enter on Paste).
+    PreviewImport,
 }
 
 impl SshUiState {
@@ -1256,6 +1693,24 @@ impl SshUiState {
         self.host_draft.validation_error = None;
     }
 
+    pub fn close_key_manager(&mut self) {
+        if matches!(self.focused_input, Some(SshInputFocus::KeyManager(_))) {
+            self.focused_input = None;
+        }
+        self.input_selections
+            .retain(|focus, _| !matches!(focus, SshInputFocus::KeyManager(_)));
+        self.key_manager.zeroize_secrets();
+        self.key_manager.validation_error = None;
+    }
+
+    pub fn close_host_importer(&mut self) {
+        if matches!(self.focused_input, Some(SshInputFocus::ImportHosts(_))) {
+            self.focused_input = None;
+        }
+        self.input_selections
+            .retain(|focus, _| !matches!(focus, SshInputFocus::ImportHosts(_)));
+    }
+
     /// Removes all active/queued prompts and notices associated with a closed session.
     /// Returns `(active_host_key_changed, active_auth_changed, hardware_touch_cleared)`.
     pub fn purge_session_prompts(
@@ -1322,6 +1777,9 @@ impl SshUiState {
         self.queued_auths.clear();
         self.active_hardware_touch = None;
         self.reconnect_notices.clear();
+        self.key_manager.zeroize_secrets();
+        self.key_manager = KeyManagerUiState::new();
+        self.host_importer.reset_all();
     }
 
     /// Clears stored caret/selection metadata for a single input field.
@@ -1341,6 +1799,8 @@ impl SshUiState {
             SshInputFocus::SidebarFilter => &self.sidebar_filter,
             SshInputFocus::HostDraft(field) => self.host_draft.field_value(field),
             SshInputFocus::AuthSecret => &self.auth_input,
+            SshInputFocus::KeyManager(field) => self.key_manager.field_value(field),
+            SshInputFocus::ImportHosts(field) => self.host_importer.field_value(field),
         }
     }
 
@@ -1391,6 +1851,9 @@ impl SshUiState {
             SshInputFocus::HostDraft(HostDraftField::ProxyPassword) => {
                 !self.host_draft.proxy_password_visible
             }
+            SshInputFocus::KeyManager(
+                KeyManagerField::Passphrase | KeyManagerField::ConfirmPassphrase,
+            ) => !self.key_manager.passphrase_visible,
             _ => false,
         }
     }
@@ -1442,6 +1905,18 @@ impl SshUiState {
                     self.auth_input = edit.text().to_string();
                     self.auth_error = None;
                 }
+                SshInputFocus::KeyManager(field) => {
+                    *self.key_manager.field_value_mut(field) = edit.text().to_string();
+                    self.key_manager.validation_error = None;
+                    if field == KeyManagerField::Filename {
+                        self.key_manager.filename_customized = true;
+                        self.key_manager.overwrite_confirmed = false;
+                    }
+                }
+                SshInputFocus::ImportHosts(field) => {
+                    *self.host_importer.field_value_mut(field) = edit.text().to_string();
+                    self.host_importer.error = None;
+                }
             }
         }
         self.input_selections.insert(
@@ -1467,6 +1942,21 @@ impl SshUiState {
                 Some(focus @ SshInputFocus::HostDraft(_)) => Some(focus),
                 _ => Some(SshInputFocus::HostDraft(HostDraftField::Name)),
             };
+        }
+        if active_overlay == Some(crate::OVERLAY_KEY_MANAGER) {
+            if self.key_manager.active_tab == KeyManagerTab::Generate {
+                return match self.focused_input {
+                    Some(focus @ SshInputFocus::KeyManager(_)) => Some(focus),
+                    _ => Some(SshInputFocus::KeyManager(KeyManagerField::Filename)),
+                };
+            }
+            return None;
+        }
+        if active_overlay == Some(crate::OVERLAY_IMPORT_HOSTS) {
+            return Some(match self.focused_input {
+                Some(focus @ SshInputFocus::ImportHosts(_)) => focus,
+                _ => SshInputFocus::ImportHosts(self.host_importer.active_field()),
+            });
         }
         if active_overlay.is_none()
             && sidebar_visible
@@ -1626,6 +2116,86 @@ impl SshUiState {
             return Some(InputOutcome::Repaint);
         }
 
+        // 3b. Built-in SSH Key Manager modal captures all keys while open.
+        if active_overlay == Some(crate::OVERLAY_KEY_MANAGER) {
+            if key == "escape" {
+                self.close_key_manager();
+                return Some(InputOutcome::CloseKeyManager);
+            }
+            if self.key_manager.active_tab == KeyManagerTab::Generate {
+                let current_field = if let Some(SshInputFocus::KeyManager(f)) = self.focused_input {
+                    f
+                } else {
+                    self.focused_input = Some(SshInputFocus::KeyManager(KeyManagerField::Filename));
+                    KeyManagerField::Filename
+                };
+                if key == "tab" {
+                    let order = self.key_manager.ordered_fields();
+                    if let Some(pos) = order.iter().position(|&f| f == current_field) {
+                        let next_pos = if mods.shift {
+                            if pos == 0 { order.len() - 1 } else { pos - 1 }
+                        } else {
+                            (pos + 1) % order.len()
+                        };
+                        self.focused_input = Some(SshInputFocus::KeyManager(order[next_pos]));
+                    }
+                    return Some(InputOutcome::Repaint);
+                }
+                if key == "enter" {
+                    return Some(InputOutcome::SubmitGenerateKeyPair);
+                }
+                let _ = self.apply_keystroke_to_focus(
+                    SshInputFocus::KeyManager(current_field),
+                    keystroke,
+                    cx,
+                );
+            }
+            return Some(InputOutcome::Repaint);
+        }
+
+        // 3c. Competitor Host Importer modal captures all keys while open.
+        if active_overlay == Some(crate::OVERLAY_IMPORT_HOSTS) {
+            if key == "escape" {
+                self.close_host_importer();
+                return Some(InputOutcome::CloseHostImporter);
+            }
+            let active_field = if let Some(SshInputFocus::ImportHosts(f)) = self.focused_input {
+                f
+            } else {
+                let f = self.host_importer.active_field();
+                self.focused_input = Some(SshInputFocus::ImportHosts(f));
+                f
+            };
+            let focus = SshInputFocus::ImportHosts(active_field);
+            if active_field == ImportHostsField::PasteContent {
+                if key == "enter" {
+                    if mods.control || mods.platform {
+                        return Some(InputOutcome::PreviewImport);
+                    }
+                    let _ = self.insert_multiline_at_focus(focus, "\n");
+                    return Some(InputOutcome::Repaint);
+                }
+                let primary = if cfg!(target_os = "macos") {
+                    mods.platform && !mods.control && !mods.alt
+                } else {
+                    mods.control && !mods.platform && !mods.alt
+                };
+                if primary && !mods.shift && key == "v" {
+                    if let Some(app_cx) = cx
+                        && let Some(clip) =
+                            app_cx.read_from_clipboard().and_then(|item| item.text())
+                    {
+                        let _ = self.insert_multiline_at_focus(focus, &clip);
+                    }
+                    return Some(InputOutcome::Repaint);
+                }
+            } else if key == "enter" {
+                return Some(InputOutcome::PreviewImport);
+            }
+            let _ = self.apply_keystroke_to_focus(focus, keystroke, cx);
+            return Some(InputOutcome::Repaint);
+        }
+
         // 4. Sidebar filter input (only when no other modal is open and sidebar is visible).
         if active_overlay.is_none()
             && sidebar_visible
@@ -1661,6 +2231,23 @@ impl SshUiState {
         active_overlay: Option<&str>,
         sidebar_visible: bool,
     ) -> bool {
+        if active_overlay == Some(crate::OVERLAY_IMPORT_HOSTS) {
+            let field = match self.focused_input {
+                Some(SshInputFocus::ImportHosts(f)) => f,
+                _ => self.host_importer.active_field(),
+            };
+            let focus = SshInputFocus::ImportHosts(field);
+            self.focused_input = Some(focus);
+            if field == ImportHostsField::PasteContent {
+                return self.insert_multiline_at_focus(focus, text);
+            }
+            let sanitized: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
+            if sanitized.is_empty() {
+                return false;
+            }
+            return self.insert_text_at_focus(focus, &sanitized);
+        }
+
         let sanitized: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
         if sanitized.is_empty() {
             return false;
@@ -1677,6 +2264,18 @@ impl SshUiState {
                 _ => HostDraftField::Hostname,
             };
             return self.insert_text_at_focus(SshInputFocus::HostDraft(field), &sanitized);
+        }
+
+        if active_overlay == Some(crate::OVERLAY_KEY_MANAGER)
+            && self.key_manager.active_tab == KeyManagerTab::Generate
+        {
+            let field = match self.focused_input {
+                Some(SshInputFocus::KeyManager(f)) => f,
+                _ => KeyManagerField::Filename,
+            };
+            let focus = SshInputFocus::KeyManager(field);
+            self.focused_input = Some(focus);
+            return self.insert_text_at_focus(focus, &sanitized);
         }
 
         if active_overlay.is_none()
@@ -1714,6 +2313,29 @@ impl SshUiState {
                 HostDraftField::Name
             };
             return self.insert_text_at_focus(SshInputFocus::HostDraft(field), &sanitized);
+        }
+
+        if active_overlay == Some(crate::OVERLAY_KEY_MANAGER)
+            && self.key_manager.active_tab == KeyManagerTab::Generate
+        {
+            let field = if let Some(SshInputFocus::KeyManager(f)) = self.focused_input {
+                f
+            } else {
+                self.focused_input = Some(SshInputFocus::KeyManager(KeyManagerField::Filename));
+                KeyManagerField::Filename
+            };
+            return self.insert_text_at_focus(SshInputFocus::KeyManager(field), &sanitized);
+        }
+
+        if active_overlay == Some(crate::OVERLAY_IMPORT_HOSTS) {
+            let field = if let Some(SshInputFocus::ImportHosts(f)) = self.focused_input {
+                f
+            } else {
+                let f = self.host_importer.active_field();
+                self.focused_input = Some(SshInputFocus::ImportHosts(f));
+                f
+            };
+            return self.insert_text_at_focus(SshInputFocus::ImportHosts(field), &sanitized);
         }
 
         if active_overlay.is_none()
@@ -1852,6 +2474,21 @@ impl SshUiState {
         }
 
         let changed = edit.insert_single_line(text);
+        self.commit_edit_state(focus, edit, changed);
+        changed
+    }
+
+    fn insert_multiline_at_focus(&mut self, focus: SshInputFocus, text: &str) -> bool {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let cleaned: String = normalized
+            .chars()
+            .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+            .collect();
+        if cleaned.is_empty() {
+            return false;
+        }
+        let mut edit = self.build_edit_state(focus);
+        let changed = edit.insert_str(&cleaned);
         self.commit_edit_state(focus, edit, changed);
         changed
     }
@@ -2219,5 +2856,189 @@ mod tests {
         draft.username = "ops".into();
         draft.port = "99999".into();
         assert_eq!(draft.invalid_field(), Some(HostDraftField::Port));
+    }
+
+    #[test]
+    fn host_draft_openssh_parity_roundtrip_parsing_and_badges() {
+        // Parsing helpers: certificate_files, set_env, send_env
+        let certs = parse_certificate_files(
+            "~/.ssh/id_ed25519-cert.pub, \"/etc/ssh/corp,cert.pub\"\n~/.ssh/extra-cert.pub",
+        );
+        assert_eq!(
+            certs,
+            vec![
+                PathBuf::from("~/.ssh/id_ed25519-cert.pub"),
+                PathBuf::from("/etc/ssh/corp,cert.pub"),
+                PathBuf::from("~/.ssh/extra-cert.pub"),
+            ]
+        );
+        let formatted_certs = format_certificate_files(&certs);
+        assert_eq!(parse_certificate_files(&formatted_certs), certs);
+
+        let envs = parse_set_env(
+            "COLORTERM=truecolor, MSG=\"hello, world\", EMPTY=, OPTS=a=1\nTEAM=core MODE=fast",
+        )
+        .expect("valid set_env");
+        assert_eq!(
+            envs,
+            vec![
+                ("COLORTERM".into(), "truecolor".into()),
+                ("MSG".into(), "hello, world".into()),
+                ("EMPTY".into(), String::new()),
+                ("OPTS".into(), "a=1".into()),
+                ("TEAM".into(), "core".into()),
+                ("MODE".into(), "fast".into()),
+            ]
+        );
+        let formatted_envs = format_set_env(&envs);
+        assert_eq!(parse_set_env(&formatted_envs).unwrap(), envs);
+        assert!(parse_set_env("MISSING_EQUALS").is_err());
+        assert!(parse_set_env("123BAD=val").is_err());
+
+        let send = parse_send_env("LANG, LC_* -LC_ALL\nCOLORTERM");
+        assert_eq!(send, vec!["LANG", "LC_*", "-LC_ALL", "COLORTERM"]);
+        assert_eq!(parse_send_env(&format_send_env(&send)), send);
+
+        // Full HostEditorDraft -> SshProfile -> TOML -> SshProfile -> HostEditorDraft roundtrip
+        let mut draft = HostEditorDraft::new_blank();
+        draft.name = "ssm-prod".into();
+        draft.hostname = "i-0123456789abcdef".into();
+        draft.username = "ec2-user".into();
+        draft.proxy_command =
+            "aws ssm start-session --target %h --document-name AWS-StartSSHSession".into();
+        draft.certificate_files = "~/.ssh/id_ed25519-cert.pub, ~/.ssh/alt-cert.pub".into();
+        draft.forward_agent = true;
+        draft.forward_x11 = true;
+        draft.forward_x11_trusted = true;
+        draft.set_env = "COLORTERM=truecolor, GREETING=\"hi there\"".into();
+        draft.send_env = "LANG LC_* -LC_ALL".into();
+        draft.gssapi_authentication = true;
+        draft.gssapi_delegate_credentials = true;
+
+        let profile = draft.validate_and_build().expect("valid OpenSSH profile");
+        assert_eq!(
+            profile.proxy_command.as_deref(),
+            Some("aws ssm start-session --target %h --document-name AWS-StartSSHSession")
+        );
+        assert_eq!(
+            profile.certificate_files,
+            vec![
+                PathBuf::from("~/.ssh/id_ed25519-cert.pub"),
+                PathBuf::from("~/.ssh/alt-cert.pub"),
+            ]
+        );
+        assert!(profile.forward_agent);
+        assert!(profile.forward_x11);
+        assert!(profile.forward_x11_trusted);
+        assert_eq!(
+            profile.set_env,
+            vec![
+                ("COLORTERM".into(), "truecolor".into()),
+                ("GREETING".into(), "hi there".into()),
+            ]
+        );
+        assert_eq!(profile.send_env, vec!["LANG", "LC_*", "-LC_ALL"]);
+        assert!(profile.gssapi_authentication);
+        assert!(profile.gssapi_delegate_credentials);
+
+        let badges = profile_openssh_badges(&profile);
+        assert_eq!(badges, vec!["ProxyCmd", "Cert", "X11*", "Env", "GSSAPI"]);
+        assert!(profile_sidebar_subtitle(&profile).contains("ProxyCmd"));
+        assert!(profile_sidebar_subtitle(&profile).contains("GSSAPI"));
+
+        let encoded = toml::to_string(&profile).expect("encode toml");
+        let decoded: SshProfile = toml::from_str(&encoded).expect("decode toml");
+        assert_eq!(decoded, profile);
+
+        let reloaded = HostEditorDraft::from_profile(&decoded);
+        let rebuilt = reloaded.validate_and_build().expect("rebuilt profile");
+        assert_eq!(rebuilt.proxy_command, profile.proxy_command);
+        assert_eq!(rebuilt.certificate_files, profile.certificate_files);
+        assert_eq!(rebuilt.forward_agent, profile.forward_agent);
+        assert_eq!(rebuilt.forward_x11, profile.forward_x11);
+        assert_eq!(rebuilt.forward_x11_trusted, profile.forward_x11_trusted);
+        assert_eq!(rebuilt.set_env, profile.set_env);
+        assert_eq!(rebuilt.send_env, profile.send_env);
+        assert_eq!(rebuilt.gssapi_authentication, profile.gssapi_authentication);
+        assert_eq!(
+            rebuilt.gssapi_delegate_credentials,
+            profile.gssapi_delegate_credentials
+        );
+
+        // Invalid SetEnv highlights SetEnv field directly
+        let mut bad = HostEditorDraft::new_blank();
+        bad.hostname = "10.0.0.1".into();
+        bad.username = "ops".into();
+        bad.set_env = "INVALID_PAIR".into();
+        assert_eq!(bad.invalid_field(), Some(HostDraftField::SetEnv));
+        assert!(bad.validate_and_build().is_err());
+    }
+
+    #[test]
+    fn key_manager_and_host_importer_keyboard_and_multiline_paste_routing() {
+        let mut ui = SshUiState::new();
+
+        // 1. Key Manager Generate tab: Tab cycles fields, masked passphrase blocks copy, Enter submits.
+        ui.key_manager.active_tab = KeyManagerTab::Generate;
+        ui.focused_input = Some(SshInputFocus::KeyManager(KeyManagerField::Filename));
+        assert!(matches!(
+            ui.handle_key_down(&ks("tab", None), Some(crate::OVERLAY_KEY_MANAGER), true),
+            Some(InputOutcome::Repaint)
+        ));
+        assert_eq!(
+            ui.focused_input,
+            Some(SshInputFocus::KeyManager(KeyManagerField::Comment))
+        );
+        assert!(matches!(
+            ui.handle_key_down(&ks("tab", None), Some(crate::OVERLAY_KEY_MANAGER), true),
+            Some(InputOutcome::Repaint)
+        ));
+        assert_eq!(
+            ui.focused_input,
+            Some(SshInputFocus::KeyManager(KeyManagerField::Passphrase))
+        );
+        assert!(ui.handle_paste("my-pass", Some(crate::OVERLAY_KEY_MANAGER), true));
+        assert_eq!(ui.key_manager.passphrase, "my-pass");
+        ui.set_input_selection(
+            SshInputFocus::KeyManager(KeyManagerField::Passphrase),
+            Some(0),
+            7,
+        );
+        assert_eq!(
+            ui.copy_focused_selection(Some(crate::OVERLAY_KEY_MANAGER), true)
+                .as_deref(),
+            Some("")
+        );
+        assert!(matches!(
+            ui.handle_key_down(&ks("enter", None), Some(crate::OVERLAY_KEY_MANAGER), true),
+            Some(InputOutcome::SubmitGenerateKeyPair)
+        ));
+        assert!(matches!(
+            ui.handle_key_down(&ks("escape", None), Some(crate::OVERLAY_KEY_MANAGER), true),
+            Some(InputOutcome::CloseKeyManager)
+        ));
+        assert_eq!(ui.key_manager.passphrase, "");
+
+        // 2. Host Importer PasteContent preserves multi-line CRLF/LF text and Enter inserts newline.
+        ui.host_importer.input_mode = ImportInputMode::Paste;
+        ui.focused_input = Some(SshInputFocus::ImportHosts(ImportHostsField::PasteContent));
+        assert!(ui.handle_paste(
+            "Label,Hostname,Port,Username\r\nweb,10.0.0.1,22,ops",
+            Some(crate::OVERLAY_IMPORT_HOSTS),
+            true
+        ));
+        assert_eq!(
+            ui.host_importer.paste_content,
+            "Label,Hostname,Port,Username\nweb,10.0.0.1,22,ops"
+        );
+        assert!(matches!(
+            ui.handle_key_down(&ks("enter", None), Some(crate::OVERLAY_IMPORT_HOSTS), true),
+            Some(InputOutcome::Repaint)
+        ));
+        assert!(ui.host_importer.paste_content.ends_with('\n'));
+        assert!(matches!(
+            ui.handle_key_down(&ks("escape", None), Some(crate::OVERLAY_IMPORT_HOSTS), true),
+            Some(InputOutcome::CloseHostImporter)
+        ));
     }
 }

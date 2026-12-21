@@ -15,6 +15,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.tab_label", "IntelliSense"),
         ("settings.section.general", "Completion Behavior"),
         ("settings.section.sources", "Suggestion Sources"),
+        ("settings.section.remote", "Remote SSH IntelliSense"),
         ("settings.section.maintenance", "History Cache"),
         ("settings.enabled.label", "Enable IntelliSense"),
         (
@@ -57,6 +58,25 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         (
             "settings.paths.desc",
             "Complete relative and absolute file or directory paths using the active working directory",
+        ),
+        ("settings.remote_paths.label", "Remote SSH Filesystem Paths"),
+        (
+            "settings.remote_paths.desc",
+            "Complete remote POSIX paths over SFTP using debounced, TTL-cached background listings",
+        ),
+        ("settings.remote_path_ttl.label", "Remote Path Cache TTL"),
+        (
+            "settings.remote_path_ttl.desc",
+            "Duration cached remote directory listings stay fresh before refreshing over SFTP",
+        ),
+        ("settings.remote_path_ttl.seconds", "{secs}s"),
+        (
+            "settings.remote_history.label",
+            "Remote Shell History (Opt-in)",
+        ),
+        (
+            "settings.remote_history.desc",
+            "Lazily read remote zsh, bash, and fish history over SFTP per SSH session (isolated from local history)",
         ),
         ("settings.history_count", "{count} history entries indexed"),
         ("settings.action.reload_history", "Reload Shell History"),
@@ -104,6 +124,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.tab_label", "智能补全"),
         ("settings.section.general", "补全行为"),
         ("settings.section.sources", "补全数据来源"),
+        ("settings.section.remote", "远程 SSH 智能补全"),
         ("settings.section.maintenance", "历史索引缓存"),
         ("settings.enabled.label", "启用智能补全"),
         (
@@ -146,6 +167,25 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "settings.paths.desc",
             "基于当前工作目录自动补全相对路径与绝对路径下的文件和目录",
+        ),
+        ("settings.remote_paths.label", "远程 SSH 文件系统路径补全"),
+        (
+            "settings.remote_paths.desc",
+            "通过 SFTP 异步防抖与 TTL 缓存目录列表补全远程 POSIX 文件与目录路径",
+        ),
+        ("settings.remote_path_ttl.label", "远程路径缓存有效期"),
+        (
+            "settings.remote_path_ttl.desc",
+            "远程目录列表在通过 SFTP 重新拉取前保持缓存的时长",
+        ),
+        ("settings.remote_path_ttl.seconds", "{secs} 秒"),
+        (
+            "settings.remote_history.label",
+            "远程 Shell 历史补全（可选启用）",
+        ),
+        (
+            "settings.remote_history.desc",
+            "按 SSH 会话通过 SFTP 惰性只读加载远程 zsh、bash 和 fish 历史命令（与本地历史隔离）",
         ),
         ("settings.history_count", "已索引 {count} 条历史命令"),
         ("settings.action.reload_history", "重新加载 Shell 历史"),
@@ -250,6 +290,24 @@ mod tests {
             for &(k, v) in zh.entries {
                 assert!(!k.is_empty() && !v.trim().is_empty());
             }
+        }
+
+        // Verify all Remote SSH IntelliSense settings keys are present in both EN and zh-CN
+        let en_keys: HashSet<&str> = BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
+        for required in [
+            "settings.section.remote",
+            "settings.remote_paths.label",
+            "settings.remote_paths.desc",
+            "settings.remote_path_ttl.label",
+            "settings.remote_path_ttl.desc",
+            "settings.remote_path_ttl.seconds",
+            "settings.remote_history.label",
+            "settings.remote_history.desc",
+        ] {
+            assert!(
+                en_keys.contains(required),
+                "missing required i18n key {required}"
+            );
         }
     }
 }

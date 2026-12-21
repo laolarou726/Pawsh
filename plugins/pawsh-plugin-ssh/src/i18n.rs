@@ -120,6 +120,8 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("sidebar.sync_badge", "2-way"),
         ("tooltip.toggle_sidebar", "Toggle SSH Sidebar"),
         ("tooltip.add_host", "New SSH Host"),
+        ("tooltip.key_manager", "SSH Key Manager"),
+        ("tooltip.import_hosts", "Import SSH Hosts"),
         ("tooltip.reload_config", "Reload ~/.ssh/config"),
         ("tooltip.sync_config", "Sync ~/.ssh/config"),
         ("tooltip.open_sftp", "Open SFTP Browser"),
@@ -145,6 +147,8 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "~/.ssh/config hosts appear automatically.",
         ),
         ("sidebar.add_host", "Add SSH Host"),
+        ("sidebar.import_hosts", "Import Hosts"),
+        ("sidebar.key_manager", "Key Manager"),
         ("sidebar.no_matches", "No matches for \"{query}\""),
         ("sidebar.connect_to", "Connect to {target}"),
         ("sidebar.quick_sftp", "SFTP"),
@@ -246,6 +250,57 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "editor.placeholder_jump_host",
             "bastion1,user@bastion2:2222",
         ),
+        (
+            "editor.field_proxy_command",
+            "ProxyCommand (optional, supports %h %p %r %n)",
+        ),
+        (
+            "editor.placeholder_proxy_command",
+            "aws ssm start-session --target %h or cloudflared access ssh --hostname %h",
+        ),
+        ("editor.section_openssh", "OpenSSH Parity & Environment"),
+        (
+            "editor.field_certificate_files",
+            "CertificateFile(s) (comma-separated)",
+        ),
+        (
+            "editor.placeholder_certificate_files",
+            "~/.ssh/id_ed25519-cert.pub",
+        ),
+        (
+            "editor.forward_agent_toggle",
+            "Forward SSH Agent (ForwardAgent)",
+        ),
+        ("editor.forward_x11_toggle", "Forward X11 (ForwardX11)"),
+        (
+            "editor.forward_x11_trusted_toggle",
+            "Trusted X11 Forwarding (ForwardX11Trusted)",
+        ),
+        (
+            "editor.gssapi_auth_toggle",
+            "GSSAPI / Kerberos Auth (GSSAPIAuthentication)",
+        ),
+        (
+            "editor.gssapi_delegate_toggle",
+            "Delegate GSSAPI Credentials (GSSAPIDelegateCredentials)",
+        ),
+        (
+            "editor.field_set_env",
+            "SetEnv (KEY=VALUE, comma-separated)",
+        ),
+        (
+            "editor.placeholder_set_env",
+            "COLORTERM=truecolor, LANG=en_US.UTF-8",
+        ),
+        (
+            "editor.field_send_env",
+            "SendEnv (local env globs, space/comma-separated)",
+        ),
+        ("editor.placeholder_send_env", "LANG LC_* -LC_ALL"),
+        (
+            "editor.openssh_active_summary",
+            "Active OpenSSH options: {summary}",
+        ),
         ("editor.field_startup_cmd", "Startup Command (optional)"),
         ("editor.placeholder_startup_cmd", "tmux attach || tmux"),
         ("editor.proxy_none", "Direct"),
@@ -333,6 +388,213 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         (
             "editor.err_env_label_required",
             "Custom environment label is required when Custom environment is selected.",
+        ),
+        (
+            "editor.err_set_env_invalid",
+            "SetEnv entries must use KEY=VALUE format with a valid variable name (e.g. LANG=en_US.UTF-8).",
+        ),
+        (
+            "editor.err_proxy_command_invalid",
+            "ProxyCommand must be a single line without control characters.",
+        ),
+        // SSH Key Manager modal
+        ("keymgr.title", "SSH Key Manager"),
+        (
+            "keymgr.subtitle",
+            "Inspect local ~/.ssh keys, generate new key pairs, and deploy via ssh-copy-id.",
+        ),
+        ("keymgr.tab_keys", "Keys"),
+        ("keymgr.tab_generate", "Generate"),
+        ("keymgr.tab_copy_id", "Deploy (ssh-copy-id)"),
+        ("keymgr.dir_label", "Directory"),
+        ("keymgr.refresh", "Refresh"),
+        ("keymgr.show_md5", "MD5"),
+        ("keymgr.scanning", "Scanning SSH keys…"),
+        ("keymgr.empty_title", "No SSH keys found"),
+        (
+            "keymgr.empty_desc",
+            "Generate a new Ed25519, ECDSA, or RSA key pair to get started.",
+        ),
+        ("keymgr.empty_cta", "Generate Key Pair"),
+        ("keymgr.badge_encrypted", "Encrypted"),
+        ("keymgr.badge_cert", "Cert"),
+        ("keymgr.bits", "{bits}-bit"),
+        ("keymgr.fp_sha256", "SHA-256"),
+        ("keymgr.fp_md5", "MD5"),
+        ("keymgr.copy_public_key", "Copy Public Key"),
+        ("keymgr.deploy_key", "ssh-copy-id"),
+        (
+            "keymgr.copied_public_key",
+            "Public key copied to clipboard.",
+        ),
+        ("keymgr.gen_algorithm", "Key Algorithm"),
+        ("keymgr.alg_ed25519", "Ed25519"),
+        ("keymgr.alg_ecdsa_p256", "ECDSA P-256"),
+        ("keymgr.alg_ecdsa_p384", "ECDSA P-384"),
+        ("keymgr.alg_rsa_2048", "RSA 2048"),
+        ("keymgr.alg_rsa_4096", "RSA 4096"),
+        ("keymgr.gen_filename", "Key Filename"),
+        ("keymgr.gen_filename_placeholder", "id_ed25519"),
+        ("keymgr.gen_target_path", "Will save to {path} (+ .pub)"),
+        ("keymgr.gen_comment", "Comment (optional)"),
+        ("keymgr.gen_comment_placeholder", "user@pawsh"),
+        ("keymgr.gen_passphrase", "Passphrase (optional)"),
+        (
+            "keymgr.gen_passphrase_placeholder",
+            "Leave blank for no passphrase…",
+        ),
+        ("keymgr.gen_confirm_passphrase", "Confirm Passphrase"),
+        (
+            "keymgr.gen_confirm_placeholder",
+            "Re-enter passphrase to confirm…",
+        ),
+        ("keymgr.gen_save_vault", "Save passphrase in {vault}"),
+        (
+            "keymgr.gen_overwrite_warn",
+            "A key file already exists at {path}. Confirm overwrite before replacing it.",
+        ),
+        (
+            "keymgr.gen_overwrite_confirm",
+            "Overwrite existing key files",
+        ),
+        ("keymgr.gen_submit", "Generate Key Pair"),
+        ("keymgr.gen_working", "Generating key pair…"),
+        ("keymgr.gen_success", "Generated {name} ({fp})."),
+        (
+            "keymgr.gen_success_saved_vault",
+            "Generated {name} ({fp}) and saved passphrase to OS vault.",
+        ),
+        ("keymgr.err_filename_required", "Key filename is required."),
+        (
+            "keymgr.err_filename_invalid",
+            "Key filename must be a valid file name without path traversal.",
+        ),
+        (
+            "keymgr.err_passphrase_mismatch",
+            "Passphrase and confirmation do not match.",
+        ),
+        (
+            "keymgr.err_overwrite_required",
+            "Key file already exists. Check \"Overwrite existing key files\" to replace it.",
+        ),
+        ("keymgr.copyid_select_key", "1. Select Public Key"),
+        (
+            "keymgr.copyid_select_target",
+            "2. Select Target SSH Host or Live Session",
+        ),
+        ("keymgr.copyid_live_sessions", "Active Live SSH Sessions"),
+        ("keymgr.copyid_saved_hosts", "Saved & ~/.ssh/config Hosts"),
+        ("keymgr.copyid_badge_live", "Live"),
+        ("keymgr.copyid_badge_saved", "Saved"),
+        ("keymgr.copyid_badge_config", ".ssh"),
+        (
+            "keymgr.copyid_no_targets",
+            "No live SSH sessions or saved hosts found. Add a host or connect via SSH first.",
+        ),
+        ("keymgr.copyid_submit", "Install Public Key (ssh-copy-id)"),
+        ("keymgr.copyid_working", "Installing public key…"),
+        (
+            "keymgr.copyid_added",
+            "Public key installed on {target} (~/.ssh/authorized_keys).",
+        ),
+        (
+            "keymgr.copyid_already_present",
+            "Public key is already authorized on {target}.",
+        ),
+        (
+            "keymgr.copyid_err_no_key",
+            "Select an SSH key before running ssh-copy-id.",
+        ),
+        (
+            "keymgr.copyid_err_no_target",
+            "Select a target SSH host or live session first.",
+        ),
+        (
+            "keymgr.copyid_err_session_gone",
+            "The selected live SSH session is no longer connected.",
+        ),
+        (
+            "keymgr.copyid_err_profile_gone",
+            "The selected SSH host profile could not be found.",
+        ),
+        // Competitor Host Importer modal
+        ("import.title", "Import SSH Hosts"),
+        (
+            "import.subtitle",
+            "Import SSH hosts from Termius, Tabby, MobaXterm, Xshell, PuTTY, or FinalShell.",
+        ),
+        ("import.section_format", "Source Format"),
+        ("import.fmt_auto", "Auto-Detect"),
+        ("import.fmt_termius_json", "Termius JSON"),
+        ("import.fmt_termius_csv", "Termius CSV"),
+        ("import.fmt_tabby", "Tabby YAML"),
+        ("import.fmt_mobaxterm", "MobaXterm"),
+        ("import.fmt_xshell", "Xshell (.xsh)"),
+        ("import.fmt_putty_reg", "PuTTY (.reg)"),
+        ("import.fmt_putty_registry", "PuTTY Registry"),
+        ("import.fmt_finalshell", "FinalShell"),
+        ("import.mode_path", "File / Folder Path"),
+        ("import.mode_paste", "Paste Content"),
+        ("import.field_path", "Export File or Directory Path"),
+        (
+            "import.placeholder_path",
+            "Path to .json, .csv, config.yaml, .mxtsessions, .reg, or Xshell/FinalShell folder…",
+        ),
+        ("import.field_paste", "Paste Exported Host Data"),
+        (
+            "import.placeholder_paste",
+            "Paste Termius JSON/CSV, Tabby YAML, MobaXterm .mxtsessions, Xshell .xsh, PuTTY .reg, or FinalShell JSON here…",
+        ),
+        ("import.paste_clipboard", "Paste from Clipboard"),
+        (
+            "import.read_windows_registry",
+            "Read Windows PuTTY Registry",
+        ),
+        ("import.preview_btn", "Preview"),
+        ("import.detected_format", "Detected: {format}"),
+        ("import.paste_stats", "{lines} line(s) · {chars} chars"),
+        ("import.section_preview", "Discovered Hosts"),
+        (
+            "import.summary_counts",
+            "{total} host(s) · {selected} selected · {duplicates} duplicate(s) · {skipped} skipped",
+        ),
+        ("import.select_all", "Select All"),
+        ("import.select_none", "Select None"),
+        ("import.badge_duplicate", "Duplicate"),
+        ("import.auth_auto", "Auto"),
+        ("import.auth_agent", "Agent"),
+        ("import.auth_password", "Password"),
+        ("import.auth_private_key", "Private Key"),
+        ("import.auth_kbi", "KBI"),
+        ("import.warnings_heading", "Import Warnings ({count})"),
+        ("import.section_duplicates", "Duplicate Handling"),
+        ("import.dup_skip", "Skip Existing"),
+        ("import.dup_overwrite", "Overwrite Matching"),
+        ("import.dup_keep_both", "Keep Both (Rename)"),
+        ("import.merge_btn", "Import {count} Host(s)"),
+        (
+            "import.merge_summary",
+            "Import complete: {added} added · {overwritten} updated · {skipped} skipped.",
+        ),
+        (
+            "import.empty_preview",
+            "No SSH hosts discovered in this source.",
+        ),
+        (
+            "import.err_path_required",
+            "Enter a file or directory path to preview.",
+        ),
+        (
+            "import.err_paste_required",
+            "Paste export text before previewing.",
+        ),
+        (
+            "import.err_nothing_selected",
+            "Select at least one host to import.",
+        ),
+        (
+            "import.err_registry_windows_only",
+            "Reading the live PuTTY registry is only supported on Windows. Use a PuTTY .reg export file on this platform.",
         ),
         // Auth & Host Key & Hardware Key Touch modals
         ("hostkey.title_mismatch", "Host Key Has Changed"),
@@ -493,6 +755,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("sidebar.sync_badge", "双向"),
         ("tooltip.toggle_sidebar", "切换 SSH 侧边栏"),
         ("tooltip.add_host", "新建 SSH 主机"),
+        ("tooltip.key_manager", "SSH 密钥管理器"),
+        ("tooltip.import_hosts", "导入 SSH 主机"),
         ("tooltip.reload_config", "重新加载 ~/.ssh/config"),
         ("tooltip.sync_config", "同步 ~/.ssh/config"),
         ("tooltip.open_sftp", "打开 SFTP 文件浏览器"),
@@ -518,6 +782,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "~/.ssh/config 中的主机将自动导入显示。",
         ),
         ("sidebar.add_host", "添加 SSH 主机"),
+        ("sidebar.import_hosts", "导入主机"),
+        ("sidebar.key_manager", "密钥管理"),
         ("sidebar.no_matches", "未找到与 \"{query}\" 匹配的主机"),
         ("sidebar.connect_to", "连接到 {target}"),
         ("sidebar.quick_sftp", "SFTP"),
@@ -610,6 +876,57 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "editor.placeholder_jump_host",
             "bastion1,user@bastion2:2222",
         ),
+        (
+            "editor.field_proxy_command",
+            "代理命令 ProxyCommand（可选，支持 %h %p %r %n）",
+        ),
+        (
+            "editor.placeholder_proxy_command",
+            "例如 aws ssm start-session --target %h 或 cloudflared access ssh --hostname %h",
+        ),
+        ("editor.section_openssh", "OpenSSH 兼容选项与环境变量"),
+        (
+            "editor.field_certificate_files",
+            "SSH 证书文件 CertificateFile（逗号分隔）",
+        ),
+        (
+            "editor.placeholder_certificate_files",
+            "~/.ssh/id_ed25519-cert.pub",
+        ),
+        (
+            "editor.forward_agent_toggle",
+            "转发 SSH 代理 (ForwardAgent)",
+        ),
+        ("editor.forward_x11_toggle", "启用 X11 转发 (ForwardX11)"),
+        (
+            "editor.forward_x11_trusted_toggle",
+            "受信任的 X11 转发 (ForwardX11Trusted)",
+        ),
+        (
+            "editor.gssapi_auth_toggle",
+            "启用 GSSAPI / Kerberos 认证 (GSSAPIAuthentication)",
+        ),
+        (
+            "editor.gssapi_delegate_toggle",
+            "委派 GSSAPI 凭据 (GSSAPIDelegateCredentials)",
+        ),
+        (
+            "editor.field_set_env",
+            "SetEnv 环境变量（KEY=VALUE，逗号分隔）",
+        ),
+        (
+            "editor.placeholder_set_env",
+            "COLORTERM=truecolor, LANG=en_US.UTF-8",
+        ),
+        (
+            "editor.field_send_env",
+            "SendEnv 本地变量通配符（空格或逗号分隔）",
+        ),
+        ("editor.placeholder_send_env", "LANG LC_* -LC_ALL"),
+        (
+            "editor.openssh_active_summary",
+            "已启用的 OpenSSH 选项：{summary}",
+        ),
         ("editor.field_startup_cmd", "启动命令（可选）"),
         ("editor.placeholder_startup_cmd", "tmux attach || tmux"),
         ("editor.proxy_none", "直连"),
@@ -686,6 +1003,186 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "editor.err_env_label_required",
             "选择自定义环境时必须填写自定义环境标签。",
         ),
+        (
+            "editor.err_set_env_invalid",
+            "SetEnv 条目必须使用有效的 KEY=VALUE 格式（例如 LANG=en_US.UTF-8）。",
+        ),
+        (
+            "editor.err_proxy_command_invalid",
+            "ProxyCommand 必须是单行命令且不能包含控制字符。",
+        ),
+        // SSH Key Manager modal
+        ("keymgr.title", "SSH 密钥管理器"),
+        (
+            "keymgr.subtitle",
+            "管理本地 ~/.ssh 密钥、生成新密钥对，并通过 ssh-copy-id 一键部署公钥。",
+        ),
+        ("keymgr.tab_keys", "密钥列表"),
+        ("keymgr.tab_generate", "生成密钥"),
+        ("keymgr.tab_copy_id", "部署 (ssh-copy-id)"),
+        ("keymgr.dir_label", "密钥目录"),
+        ("keymgr.refresh", "刷新"),
+        ("keymgr.show_md5", "MD5"),
+        ("keymgr.scanning", "正在扫描 SSH 密钥…"),
+        ("keymgr.empty_title", "未发现 SSH 密钥"),
+        (
+            "keymgr.empty_desc",
+            "点击下方按钮生成新的 Ed25519、ECDSA 或 RSA 密钥对。",
+        ),
+        ("keymgr.empty_cta", "生成密钥对"),
+        ("keymgr.badge_encrypted", "已加密"),
+        ("keymgr.badge_cert", "证书"),
+        ("keymgr.bits", "{bits} 位"),
+        ("keymgr.fp_sha256", "SHA-256"),
+        ("keymgr.fp_md5", "MD5"),
+        ("keymgr.copy_public_key", "复制公钥"),
+        ("keymgr.deploy_key", "部署公钥"),
+        ("keymgr.copied_public_key", "公钥已复制到剪贴板。"),
+        ("keymgr.gen_algorithm", "密钥算法"),
+        ("keymgr.alg_ed25519", "Ed25519"),
+        ("keymgr.alg_ecdsa_p256", "ECDSA P-256"),
+        ("keymgr.alg_ecdsa_p384", "ECDSA P-384"),
+        ("keymgr.alg_rsa_2048", "RSA 2048"),
+        ("keymgr.alg_rsa_4096", "RSA 4096"),
+        ("keymgr.gen_filename", "密钥文件名"),
+        ("keymgr.gen_filename_placeholder", "id_ed25519"),
+        ("keymgr.gen_target_path", "将保存到 {path}（及 .pub）"),
+        ("keymgr.gen_comment", "密钥备注（可选）"),
+        ("keymgr.gen_comment_placeholder", "user@pawsh"),
+        ("keymgr.gen_passphrase", "私钥口令（可选）"),
+        ("keymgr.gen_passphrase_placeholder", "留空表示不加密私钥…"),
+        ("keymgr.gen_confirm_passphrase", "确认私钥口令"),
+        ("keymgr.gen_confirm_placeholder", "再次输入口令以确认…"),
+        ("keymgr.gen_save_vault", "将口令保存到 {vault}"),
+        (
+            "keymgr.gen_overwrite_warn",
+            "路径 {path} 已存在密钥文件，覆盖前请先勾选确认。",
+        ),
+        ("keymgr.gen_overwrite_confirm", "确认覆盖已有密钥文件"),
+        ("keymgr.gen_submit", "生成密钥对"),
+        ("keymgr.gen_working", "正在生成密钥对…"),
+        ("keymgr.gen_success", "已生成密钥 {name}（{fp}）。"),
+        (
+            "keymgr.gen_success_saved_vault",
+            "已生成密钥 {name}（{fp}），并将口令存入系统凭据库。",
+        ),
+        ("keymgr.err_filename_required", "请输入密钥文件名。"),
+        (
+            "keymgr.err_filename_invalid",
+            "密钥文件名无效，不能包含上级目录路径穿越。",
+        ),
+        (
+            "keymgr.err_passphrase_mismatch",
+            "两次输入的私钥口令不一致。",
+        ),
+        (
+            "keymgr.err_overwrite_required",
+            "密钥文件已存在，请先勾选“确认覆盖已有密钥文件”。",
+        ),
+        ("keymgr.copyid_select_key", "1. 选择要部署的公钥"),
+        (
+            "keymgr.copyid_select_target",
+            "2. 选择目标 SSH 主机或活动会话",
+        ),
+        ("keymgr.copyid_live_sessions", "当前活动 SSH 会话"),
+        ("keymgr.copyid_saved_hosts", "已保存及 ~/.ssh/config 主机"),
+        ("keymgr.copyid_badge_live", "在线"),
+        ("keymgr.copyid_badge_saved", "已保存"),
+        ("keymgr.copyid_badge_config", ".ssh"),
+        (
+            "keymgr.copyid_no_targets",
+            "暂无活动 SSH 会话或已保存主机，请先添加主机或建立 SSH 连接。",
+        ),
+        ("keymgr.copyid_submit", "一键安装公钥 (ssh-copy-id)"),
+        ("keymgr.copyid_working", "正在安装公钥…"),
+        (
+            "keymgr.copyid_added",
+            "已将公钥安装到 {target}（~/.ssh/authorized_keys）。",
+        ),
+        (
+            "keymgr.copyid_already_present",
+            "公钥已存在于 {target} 的 authorized_keys 中。",
+        ),
+        ("keymgr.copyid_err_no_key", "请先选择要部署的 SSH 密钥。"),
+        (
+            "keymgr.copyid_err_no_target",
+            "请先选择目标 SSH 主机或活动会话。",
+        ),
+        (
+            "keymgr.copyid_err_session_gone",
+            "所选的活动 SSH 会话已断开连接。",
+        ),
+        (
+            "keymgr.copyid_err_profile_gone",
+            "未找到所选的 SSH 主机配置。",
+        ),
+        // Competitor Host Importer modal
+        ("import.title", "导入 SSH 主机"),
+        (
+            "import.subtitle",
+            "支持从 Termius、Tabby、MobaXterm、Xshell、PuTTY 与 FinalShell 导入 SSH 主机。",
+        ),
+        ("import.section_format", "来源格式"),
+        ("import.fmt_auto", "自动识别"),
+        ("import.fmt_termius_json", "Termius JSON"),
+        ("import.fmt_termius_csv", "Termius CSV"),
+        ("import.fmt_tabby", "Tabby YAML"),
+        ("import.fmt_mobaxterm", "MobaXterm"),
+        ("import.fmt_xshell", "Xshell (.xsh)"),
+        ("import.fmt_putty_reg", "PuTTY (.reg)"),
+        ("import.fmt_putty_registry", "PuTTY 注册表"),
+        ("import.fmt_finalshell", "FinalShell"),
+        ("import.mode_path", "文件 / 文件夹路径"),
+        ("import.mode_paste", "直接粘贴文本"),
+        ("import.field_path", "导出文件或目录路径"),
+        (
+            "import.placeholder_path",
+            "输入 .json、.csv、config.yaml、.mxtsessions、.reg 或 Xshell/FinalShell 目录路径…",
+        ),
+        ("import.field_paste", "粘贴导出的主机配置文本"),
+        (
+            "import.placeholder_paste",
+            "在此粘贴 Termius JSON/CSV、Tabby YAML、MobaXterm .mxtsessions、Xshell .xsh、PuTTY .reg 或 FinalShell JSON…",
+        ),
+        ("import.paste_clipboard", "从剪贴板粘贴"),
+        ("import.read_windows_registry", "读取 Windows PuTTY 注册表"),
+        ("import.preview_btn", "预览解析"),
+        ("import.detected_format", "已识别格式：{format}"),
+        ("import.paste_stats", "{lines} 行 · {chars} 字符"),
+        ("import.section_preview", "发现的主机"),
+        (
+            "import.summary_counts",
+            "共 {total} 台 · 已选 {selected} 台 · 重复 {duplicates} 台 · 跳过 {skipped} 条",
+        ),
+        ("import.select_all", "全选"),
+        ("import.select_none", "全不选"),
+        ("import.badge_duplicate", "重复"),
+        ("import.auth_auto", "自动"),
+        ("import.auth_agent", "代理"),
+        ("import.auth_password", "密码"),
+        ("import.auth_private_key", "私钥"),
+        ("import.auth_kbi", "交互认证"),
+        ("import.warnings_heading", "导入警告（{count}）"),
+        ("import.section_duplicates", "重复主机处理策略"),
+        ("import.dup_skip", "跳过已存在"),
+        ("import.dup_overwrite", "覆盖匹配项"),
+        ("import.dup_keep_both", "保留两者并重命名"),
+        ("import.merge_btn", "导入 {count} 台主机"),
+        (
+            "import.merge_summary",
+            "导入完成：新增 {added} 台 · 更新 {overwritten} 台 · 跳过重复 {skipped} 台。",
+        ),
+        ("import.empty_preview", "未在该来源中发现可用的 SSH 主机。"),
+        ("import.err_path_required", "请先输入文件或目录路径再预览。"),
+        ("import.err_paste_required", "请先粘贴导出文本再预览。"),
+        (
+            "import.err_nothing_selected",
+            "请至少选择一台主机进行导入。",
+        ),
+        (
+            "import.err_registry_windows_only",
+            "直接读取 PuTTY 注册表仅支持 Windows 系统，当前平台请导入 PuTTY .reg 文件。",
+        ),
         // Auth & Host Key & Hardware Key Touch modals
         ("hostkey.title_mismatch", "主机密钥已变更"),
         ("hostkey.title_unknown", "验证未知 SSH 主机"),
@@ -761,6 +1258,16 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "ssh.sync_config.desc",
             "Reconcile saved SSH hosts and ~/.ssh/config now",
         ),
+        ("pawsh.ssh.key_manager.title", "SSH Key Manager"),
+        (
+            "pawsh.ssh.key_manager.desc",
+            "List, generate, inspect, copy, and deploy SSH keys (ssh-copy-id)",
+        ),
+        ("pawsh.ssh.import_hosts.title", "Import SSH Hosts"),
+        (
+            "pawsh.ssh.import_hosts.desc",
+            "Import SSH host profiles from Termius, Tabby, MobaXterm, Xshell, PuTTY, or FinalShell",
+        ),
     ],
 );
 
@@ -780,6 +1287,16 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "ssh.sync_config.desc",
             "立即双向同步已保存的 SSH 主机与 ~/.ssh/config",
         ),
+        ("pawsh.ssh.key_manager.title", "SSH 密钥管理器"),
+        (
+            "pawsh.ssh.key_manager.desc",
+            "查看、生成、复制并一键部署 SSH 密钥 (ssh-copy-id)",
+        ),
+        ("pawsh.ssh.import_hosts.title", "导入 SSH 主机"),
+        (
+            "pawsh.ssh.import_hosts.desc",
+            "从 Termius、Tabby、MobaXterm、Xshell、PuTTY 或 FinalShell 导入 SSH 主机配置",
+        ),
     ],
 );
 
@@ -796,11 +1313,35 @@ mod tests {
         let en_keys: BTreeSet<&str> = BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
         let zh_keys: BTreeSet<&str> = BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(en_keys, zh_keys, "ssh EN/ZH bundle keys must match 1:1");
+        assert_eq!(
+            en_keys.len(),
+            BUNDLE_EN.entries.len(),
+            "ssh EN bundle must not contain duplicate keys"
+        );
+        assert_eq!(
+            zh_keys.len(),
+            BUNDLE_ZH_CN.entries.len(),
+            "ssh ZH bundle must not contain duplicate keys"
+        );
         assert!(BUNDLE_EN.entries.iter().all(|(_, v)| !v.is_empty()));
         assert!(BUNDLE_ZH_CN.entries.iter().all(|(_, v)| !v.is_empty()));
 
         let cmd_en: BTreeSet<&str> = CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
         let cmd_zh: BTreeSet<&str> = CMD_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
         assert_eq!(cmd_en, cmd_zh, "cmd EN/ZH bundle keys must match 1:1");
+        assert_eq!(
+            cmd_en.len(),
+            CMD_BUNDLE_EN.entries.len(),
+            "cmd EN bundle must not contain duplicate keys"
+        );
+        assert_eq!(
+            cmd_zh.len(),
+            CMD_BUNDLE_ZH_CN.entries.len(),
+            "cmd ZH bundle must not contain duplicate keys"
+        );
+        assert!(cmd_en.contains("pawsh.ssh.key_manager.title"));
+        assert!(cmd_en.contains("pawsh.ssh.key_manager.desc"));
+        assert!(cmd_en.contains("pawsh.ssh.import_hosts.title"));
+        assert!(cmd_en.contains("pawsh.ssh.import_hosts.desc"));
     }
 }
