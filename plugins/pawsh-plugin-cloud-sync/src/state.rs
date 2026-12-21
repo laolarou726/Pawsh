@@ -1,21 +1,47 @@
-//! Synchronized domain/UI state, async background task coordinator, conflict detection, and
-//! zero-polling foreground wakeup bridge for `pawsh.cloud_sync`.
+//! Synchronized domain/UI state, async background task coordinator, encrypted vault sync,
+//! field-level conflict diff & merge, bounded snapshot revision history/rollback, shared Team
+//! Vaults, and zero-polling foreground wakeup bridge for `pawsh.cloud_sync`.
 
-use crate::PLUGIN_ID;
-use crate::config::{CloudSyncConfig, ProviderKind, ProviderSecrets, WebDavAuthMode};
+use crate::config::{
+    CloudSyncConfig, ProviderKind, ProviderSecrets, TeamSyncCategories, TeamVaultConfig,
+    TeamVaultRole, WebDavAuthMode, sanitize_vault_id,
+};
+use crate::conflict::{
+    ConflictCategory, ConflictMeta, ConflictSession, FieldChoice, SyncDocumentSnapshot,
+};
 use crate::crypto::{
-    EncryptedEnvelope, EnvelopeMetadata, KdfParams, decrypt_envelope, encrypt_envelope,
-    load_encrypted_credentials, save_encrypted_credentials, validate_passphrase,
+    EncryptedEnvelope, EnvelopeMetadata, KdfParams, KdfProfile, PERSONAL_NAMESPACE,
+    PERSONAL_VAULT_ID, VaultCipher, decrypt_envelope, encrypt_envelope, load_encrypted_credentials,
+    save_encrypted_credentials, validate_passphrase,
+};
+use crate::history::{
+    RecordSnapshotParams, RevisionHistoryStore, SnapshotItemSummary, SnapshotReason,
+    history_file_path_for,
 };
 use crate::payload::{SyncPayload, export_payload, merge_payload_into_config, write_custom_themes};
-use crate::providers::{SyncProvider, build_provider};
+use crate::providers::{SyncProvider, build_provider, build_team_provider};
+use crate::team::{
+    TeamPullOutcome, TeamPushOutcome, TeamSyncedItemRecord, execute_team_pull, execute_team_push,
+    export_team_payload,
+};
+use crate::vault::{
+    EncryptedVaultBundle, VAULT_BUNDLE_FORMAT, VaultBundleInput, VaultBundleSealMeta,
+    VaultContributorScopeData, VaultCredentialItem, VaultSshKeyPair, default_ssh_dir,
+    export_contributor_scopes, export_ssh_credentials_in_memory, export_ssh_key_pairs,
+    import_contributor_scopes, import_ssh_credentials_in_memory, import_ssh_key_pairs,
+    open_vault_bundle, seal_vault_bundle,
+};
+use crate::{OVERLAY_CONFLICT_DIFF, OVERLAY_REVISION_HISTORY, PLUGIN_ID};
 use jiff::Timestamp;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    AsyncRuntimeService, HostAction, ServiceRegistry, SettingsSnapshotProvider,
+    AsyncRuntimeService, HostAction, OverlayId, ServiceRegistry, SettingsSnapshotProvider,
+    SyncContributorRegistry, SyncScopeDescriptor,
 };
+use pawsh_ssh::credentials::{CredentialStore, SystemCredentialStore};
 use pawsh_ui::TextEditState;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +49,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
-/// Identifies which text or secret field in the Cloud Sync settings tab has keyboard focus.
+/// Identifies which text or secret field in the Cloud Sync settings tab or modals has keyboard focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CloudSyncInputFocus {
     Passphrase,
@@ -42,6 +68,12 @@ pub enum CloudSyncInputFocus {
     S3SecretKey,
     FolderPath,
     FolderFilename,
+    TeamName,
+    TeamVaultId,
+    TeamPassphrase,
+    TeamFolderOverride,
+    TeamGistOverride,
+    TeamUnlockPassphrase,
 }
 
 impl CloudSyncInputFocus {
@@ -49,7 +81,24 @@ impl CloudSyncInputFocus {
     pub const fn is_secret(self) -> bool {
         matches!(
             self,
-            Self::Passphrase | Self::GithubPat | Self::WebDavPassword | Self::S3SecretKey
+            Self::Passphrase
+                | Self::GithubPat
+                | Self::WebDavPassword
+                | Self::S3SecretKey
+                | Self::TeamPassphrase
+                | Self::TeamUnlockPassphrase
+        )
+    }
+
+    #[inline]
+    pub const fn is_team_editor_field(self) -> bool {
+        matches!(
+            self,
+            Self::TeamName
+                | Self::TeamVaultId
+                | Self::TeamPassphrase
+                | Self::TeamFolderOverride
+                | Self::TeamGistOverride
         )
     }
 
@@ -66,6 +115,9 @@ pub enum SyncOp {
     Testing,
     Pushing,
     Pulling,
+    Merging,
+    RollingBack,
+    TeamSyncing,
 }
 
 /// Visible status state machine for the Cloud Sync Preferences tab.
@@ -89,8 +141,18 @@ pub enum SyncStatus {
     Error(String),
 }
 
+/// Team sync category toggle identifier for [`CloudSyncMessage::TeamEditorToggleCategory`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TeamCategoryKind {
+    SharedHosts,
+    EnvironmentTags,
+    SshTunnels,
+    Snippets,
+    SharedCredentials,
+}
+
 /// Private UI messages dispatched via `HostAction::PluginMessage` to `CloudSyncUiPlugin`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum CloudSyncMessage {
     FocusInput(Option<CloudSyncInputFocus>),
     SetSelection {
@@ -107,6 +169,13 @@ pub enum CloudSyncMessage {
     ToggleScopeCore,
     ToggleScopeAppearance,
     ToggleScopePlugins,
+    ToggleScopeEncryptedVault,
+    ToggleVaultSshCredentials,
+    ToggleVaultSshKeys,
+    ToggleVaultPluginScopes,
+    ToggleContributorScope(String),
+    SetVaultCipher(VaultCipher),
+    SetVaultKdfProfile(KdfProfile),
     ToggleAutoSync,
     ToggleRememberCreds,
     UnlockVault,
@@ -118,26 +187,93 @@ pub enum CloudSyncMessage {
     },
     PullNow,
     DismissConflict,
+    // --- Interactive Field-Level Conflict Diff UI ---
+    OpenConflictDiff,
+    CloseConflictDiff,
+    ConflictSetChoice {
+        conflict_id: String,
+        choice: FieldChoice,
+    },
+    ConflictAcceptAllLocal,
+    ConflictAcceptAllRemote,
+    ConflictToggleReveal(String),
+    ConflictSetFilter(Option<ConflictCategory>),
+    ConflictApplyMerged,
+    // --- Snapshot Revision History & Safe Rollback Viewer ---
+    OpenRevisionHistory {
+        vault_id: String,
+    },
+    CloseRevisionHistory,
+    CreateManualSnapshot,
+    InspectSnapshot(String),
+    RequestRollback(String),
+    CancelRollbackRequest,
+    ConfirmRollback(String),
+    // --- Shared Team Vaults Management ---
+    OpenNewTeamVaultEditor,
+    OpenEditTeamVaultEditor(String),
+    CloseTeamVaultEditor,
+    TeamEditorSetRole(TeamVaultRole),
+    TeamEditorToggleCategory(TeamCategoryKind),
+    TeamEditorSetCipher(VaultCipher),
+    TeamEditorSave,
+    TeamSelectUnlock(Option<String>),
+    TeamUnlock(String),
+    TeamLock(String),
+    TeamSwitchRole {
+        vault_id: String,
+        role: TeamVaultRole,
+    },
+    TeamPull(String),
+    TeamPush {
+        vault_id: String,
+        force: bool,
+    },
+    TeamRemove(String),
 }
 
-/// Thread-safe subset of host actions enqueued from background Tokio tasks.
+/// Thread-safe subset of host actions forwarded from `SyncContributor::import_sync_payload`
+/// or background Tokio tasks.
 #[derive(Clone, Debug)]
 pub enum PendingSyncAction {
     SavePluginConfig(toml::Value),
+    SaveExternalPluginConfig {
+        plugin_id: PluginId,
+        config: toml::Value,
+    },
     ApplySyncedConfig {
         config: toml::Table,
         reload_custom_themes: bool,
     },
+    OpenOverlay(OverlayId),
+    CloseOverlay,
+    RefreshEnvironment,
+    NotifyAppearanceChanged,
     NotifyPluginUi,
 }
 
 impl PendingSyncAction {
+    pub fn from_contributor_action(action: HostAction) -> Option<Self> {
+        match action {
+            HostAction::SavePluginConfig { plugin_id, config } => {
+                Some(Self::SaveExternalPluginConfig { plugin_id, config })
+            }
+            HostAction::RefreshEnvironment => Some(Self::RefreshEnvironment),
+            HostAction::NotifyAppearanceChanged => Some(Self::NotifyAppearanceChanged),
+            HostAction::NotifyPluginUi => Some(Self::NotifyPluginUi),
+            _ => None,
+        }
+    }
+
     fn into_host_action(self) -> HostAction {
         match self {
             Self::SavePluginConfig(config) => HostAction::SavePluginConfig {
                 plugin_id: PluginId::from(PLUGIN_ID),
                 config,
             },
+            Self::SaveExternalPluginConfig { plugin_id, config } => {
+                HostAction::SavePluginConfig { plugin_id, config }
+            }
             Self::ApplySyncedConfig {
                 config,
                 reload_custom_themes,
@@ -145,7 +281,99 @@ impl PendingSyncAction {
                 config,
                 reload_custom_themes,
             },
+            Self::OpenOverlay(id) => HostAction::OpenOverlay(id),
+            Self::CloseOverlay => HostAction::CloseOverlay,
+            Self::RefreshEnvironment => HostAction::RefreshEnvironment,
+            Self::NotifyAppearanceChanged => HostAction::NotifyAppearanceChanged,
             Self::NotifyPluginUi => HostAction::NotifyPluginUi,
+        }
+    }
+}
+
+/// Draft state backing the Create / Join / Edit Team Vault modal (`OVERLAY_TEAM_VAULT_EDITOR`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TeamVaultEditorState {
+    pub editing_vault_id: Option<String>,
+    pub role: TeamVaultRole,
+    pub categories: TeamSyncCategories,
+    pub cipher: VaultCipher,
+    pub validation_error: Option<String>,
+}
+
+impl Default for TeamVaultEditorState {
+    fn default() -> Self {
+        Self {
+            editing_vault_id: None,
+            role: TeamVaultRole::ReadOnly,
+            categories: TeamSyncCategories::default(),
+            cipher: VaultCipher::Aes256Gcm,
+            validation_error: None,
+        }
+    }
+}
+
+/// Non-secret summary of a decrypted snapshot shown inside the Revision History viewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotInspectionView {
+    pub snapshot_id: String,
+    pub revision: u64,
+    pub timestamp: String,
+    pub author_label: String,
+    pub content_hash: String,
+    pub item_summary: SnapshotItemSummary,
+    pub sections: Vec<String>,
+    pub ssh_host_labels: Vec<String>,
+    pub credential_labels: Vec<String>,
+    pub contributor_scopes: Vec<String>,
+}
+
+impl SnapshotInspectionView {
+    pub fn from_decrypted(
+        snapshot_id: String,
+        revision: u64,
+        timestamp: String,
+        author_label: String,
+        content_hash: String,
+        snap: &SyncDocumentSnapshot,
+    ) -> Self {
+        let sections: Vec<String> = snap.config_json.keys().cloned().collect();
+        let ssh_host_labels = snap
+            .config_json
+            .get("plugins")
+            .and_then(|p| p.get("settings"))
+            .and_then(|s| s.get("pawsh.ssh"))
+            .and_then(|ssh| ssh.get("hosts"))
+            .and_then(serde_json::Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|h| {
+                        let name = h.get("name").and_then(serde_json::Value::as_str)?;
+                        let host = h
+                            .get("host")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        Some(if host.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{name} ({host})")
+                        })
+                    })
+                    .collect()
+            });
+        // NEVER include credential secret text — labels only!
+        let credential_labels = snap.credentials.iter().map(|c| c.label.clone()).collect();
+        let contributor_scopes = snap.contributors.keys().cloned().collect();
+        Self {
+            snapshot_id,
+            revision,
+            timestamp,
+            author_label,
+            content_hash,
+            item_summary: SnapshotItemSummary::from_snapshot(snap),
+            sections,
+            ssh_host_labels,
+            credential_labels,
+            contributor_scopes,
         }
     }
 }
@@ -174,6 +402,15 @@ pub struct CloudSyncInputs {
     pub reveal_s3_secret_key: bool,
     pub folder_path: TextEditState,
     pub folder_filename: TextEditState,
+    // Team vault editor + unlock inputs
+    pub team_name: TextEditState,
+    pub team_vault_id: TextEditState,
+    pub team_passphrase: TextEditState,
+    pub reveal_team_passphrase: bool,
+    pub team_folder_override: TextEditState,
+    pub team_gist_override: TextEditState,
+    pub team_unlock_passphrase: TextEditState,
+    pub reveal_team_unlock_passphrase: bool,
 }
 
 impl CloudSyncInputs {
@@ -205,10 +442,14 @@ impl CloudSyncInputs {
         self.github_pat.clear();
         self.webdav_password.clear();
         self.s3_secret_key.clear();
+        self.team_passphrase.clear();
+        self.team_unlock_passphrase.clear();
         self.reveal_passphrase = false;
         self.reveal_github_pat = false;
         self.reveal_webdav_password = false;
         self.reveal_s3_secret_key = false;
+        self.reveal_team_passphrase = false;
+        self.reveal_team_unlock_passphrase = false;
     }
 
     pub fn field_ref(&self, f: CloudSyncInputFocus) -> &TextEditState {
@@ -229,6 +470,12 @@ impl CloudSyncInputs {
             CloudSyncInputFocus::S3SecretKey => &self.s3_secret_key,
             CloudSyncInputFocus::FolderPath => &self.folder_path,
             CloudSyncInputFocus::FolderFilename => &self.folder_filename,
+            CloudSyncInputFocus::TeamName => &self.team_name,
+            CloudSyncInputFocus::TeamVaultId => &self.team_vault_id,
+            CloudSyncInputFocus::TeamPassphrase => &self.team_passphrase,
+            CloudSyncInputFocus::TeamFolderOverride => &self.team_folder_override,
+            CloudSyncInputFocus::TeamGistOverride => &self.team_gist_override,
+            CloudSyncInputFocus::TeamUnlockPassphrase => &self.team_unlock_passphrase,
         }
     }
 
@@ -250,6 +497,12 @@ impl CloudSyncInputs {
             CloudSyncInputFocus::S3SecretKey => &mut self.s3_secret_key,
             CloudSyncInputFocus::FolderPath => &mut self.folder_path,
             CloudSyncInputFocus::FolderFilename => &mut self.folder_filename,
+            CloudSyncInputFocus::TeamName => &mut self.team_name,
+            CloudSyncInputFocus::TeamVaultId => &mut self.team_vault_id,
+            CloudSyncInputFocus::TeamPassphrase => &mut self.team_passphrase,
+            CloudSyncInputFocus::TeamFolderOverride => &mut self.team_folder_override,
+            CloudSyncInputFocus::TeamGistOverride => &mut self.team_gist_override,
+            CloudSyncInputFocus::TeamUnlockPassphrase => &mut self.team_unlock_passphrase,
         }
     }
 
@@ -259,6 +512,8 @@ impl CloudSyncInputs {
             CloudSyncInputFocus::GithubPat => !self.reveal_github_pat,
             CloudSyncInputFocus::WebDavPassword => !self.reveal_webdav_password,
             CloudSyncInputFocus::S3SecretKey => !self.reveal_s3_secret_key,
+            CloudSyncInputFocus::TeamPassphrase => !self.reveal_team_passphrase,
+            CloudSyncInputFocus::TeamUnlockPassphrase => !self.reveal_team_unlock_passphrase,
             _ => false,
         }
     }
@@ -273,12 +528,17 @@ impl CloudSyncInputs {
             CloudSyncInputFocus::S3SecretKey => {
                 self.reveal_s3_secret_key = !self.reveal_s3_secret_key;
             }
+            CloudSyncInputFocus::TeamPassphrase => {
+                self.reveal_team_passphrase = !self.reveal_team_passphrase;
+            }
+            CloudSyncInputFocus::TeamUnlockPassphrase => {
+                self.reveal_team_unlock_passphrase = !self.reveal_team_unlock_passphrase;
+            }
             _ => {}
         }
     }
 
     /// Commits any edited non-secret input values into `cfg` and secret input values into `secrets`.
-    /// Returns `true` if `cfg` changed (so caller should persist non-secret `CloudSyncConfig`).
     pub fn flush_to_state(&self, cfg: &mut CloudSyncConfig, secrets: &mut ProviderSecrets) -> bool {
         let mut cfg_changed = false;
         macro_rules! sync_field {
@@ -310,7 +570,6 @@ impl CloudSyncInputs {
 }
 
 /// Shared synchronized state owned by [`CloudSyncCoordinator`].
-#[derive(Default)]
 pub struct CloudSyncSharedState {
     pub active: bool,
     pub config: CloudSyncConfig,
@@ -323,6 +582,57 @@ pub struct CloudSyncSharedState {
     pub status: SyncStatus,
     pub runtime: Option<tokio::runtime::Handle>,
     pub snapshot_provider: Option<Arc<dyn SettingsSnapshotProvider>>,
+    /// Active Wave-1 `SyncContributorRegistry` synced from Core `ServiceRegistry`.
+    pub sync_contributors: Option<Arc<SyncContributorRegistry>>,
+    /// Native OS (or injected test) [`CredentialStore`] for zero-disk SSH vault sync.
+    pub credential_store: Arc<dyn CredentialStore>,
+    /// Optional SSH directory override (defaults to `~/.ssh`).
+    pub ssh_dir_override: Option<PathBuf>,
+    /// Last synced base snapshot for true 3-way conflict resolution.
+    pub last_synced_base: Option<SyncDocumentSnapshot>,
+    /// Active interactive field-level conflict merge session.
+    pub active_conflict: Option<ConflictSession>,
+    /// Bounded encrypted revision history stores keyed by `vault_id` (`"personal"` or team ID).
+    pub history_stores: BTreeMap<String, RevisionHistoryStore>,
+    pub active_history_vault_id: String,
+    pub inspected_snapshot: Option<SnapshotInspectionView>,
+    pub pending_rollback_id: Option<String>,
+    /// Independent per-team-vault passphrases kept strictly in RAM (wiped on Lock/Drop).
+    pub team_passphrases: BTreeMap<String, Zeroizing<String>>,
+    pub team_statuses: BTreeMap<String, String>,
+    pub team_synced_items: BTreeMap<String, Vec<TeamSyncedItemRecord>>,
+    pub team_editor: Option<TeamVaultEditorState>,
+    pub active_team_unlock_id: Option<String>,
+}
+
+impl Default for CloudSyncSharedState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            config: CloudSyncConfig::default(),
+            config_root: PathBuf::new(),
+            passphrase: None,
+            secrets: ProviderSecrets::default(),
+            inputs: CloudSyncInputs::default(),
+            status: SyncStatus::default(),
+            runtime: None,
+            snapshot_provider: None,
+            sync_contributors: None,
+            credential_store: SystemCredentialStore::default_store(),
+            ssh_dir_override: None,
+            last_synced_base: None,
+            active_conflict: None,
+            history_stores: BTreeMap::new(),
+            active_history_vault_id: PERSONAL_VAULT_ID.to_string(),
+            inspected_snapshot: None,
+            pending_rollback_id: None,
+            team_passphrases: BTreeMap::new(),
+            team_statuses: BTreeMap::new(),
+            team_synced_items: BTreeMap::new(),
+            team_editor: None,
+            active_team_unlock_id: None,
+        }
+    }
 }
 
 impl CloudSyncSharedState {
@@ -345,9 +655,50 @@ impl CloudSyncSharedState {
         matches!(self.status, SyncStatus::Busy(_))
     }
 
+    pub fn effective_ssh_dir(&self) -> Option<PathBuf> {
+        self.ssh_dir_override.clone().or_else(default_ssh_dir)
+    }
+
+    pub fn discovered_contributors(&self) -> Vec<SyncScopeDescriptor> {
+        self.sync_contributors
+            .as_ref()
+            .map_or_default(|reg| reg.list_descriptors())
+    }
+
+    pub fn ensure_history_store(
+        &mut self,
+        vault_id: &str,
+        namespace: &str,
+    ) -> &mut RevisionHistoryStore {
+        let max_entries = self.config.max_history_snapshots;
+        let path = (!self.config_root.as_os_str().is_empty())
+            .then(|| history_file_path_for(&self.config_root, vault_id));
+        self.history_stores
+            .entry(vault_id.to_string())
+            .or_insert_with(|| match path {
+                Some(p) => RevisionHistoryStore::load_or_new(&p, vault_id, namespace, max_entries),
+                None => RevisionHistoryStore::new(vault_id, namespace, max_entries),
+            })
+    }
+
+    pub fn personal_history_count(&self) -> usize {
+        self.history_stores
+            .get(PERSONAL_VAULT_ID)
+            .map_or(0, |s| s.entries.len())
+    }
+
     pub fn lock(&mut self) {
         self.passphrase = None;
         self.secrets = ProviderSecrets::default();
+        self.team_passphrases.clear();
+        if let Some(ref mut conflict) = self.active_conflict {
+            conflict.wipe_secrets();
+        }
+        self.active_conflict = None;
+        self.last_synced_base = None;
+        self.inspected_snapshot = None;
+        self.pending_rollback_id = None;
+        self.active_team_unlock_id = None;
         self.inputs.clear_secrets();
         self.status = SyncStatus::Locked;
     }
@@ -373,6 +724,11 @@ impl Default for CloudSyncCoordinator {
 }
 
 impl CloudSyncCoordinator {
+    /// Injects an explicit [`CredentialStore`] (useful for deterministic testing).
+    pub fn set_credential_store(&self, store: Arc<dyn CredentialStore>) {
+        self.inner.write().credential_store = store;
+    }
+
     pub fn sync_services(&self, services: &ServiceRegistry) {
         let mut st = self.inner.write();
         if st.runtime.is_none()
@@ -385,6 +741,9 @@ impl CloudSyncCoordinator {
                 st.config_root = provider.config_root();
             }
             st.snapshot_provider = Some(Arc::clone(provider.as_ref()));
+        }
+        if let Some(reg) = services.get::<SyncContributorRegistry>() {
+            st.sync_contributors = Some(reg);
         }
     }
 
@@ -403,8 +762,7 @@ impl CloudSyncCoordinator {
             .collect()
     }
 
-    /// Unlocks the vault using the entered passphrase (decrypting `credentials.enc` if present on
-    /// disk, or setting the RAM passphrase for a newly initialized vault).
+    /// Unlocks the personal vault (and restores any saved encrypted provider + team passphrases).
     pub fn unlock_vault(self: &Arc<Self>) -> Vec<HostAction> {
         let (pass, vault_path, has_vault, runtime) = {
             let mut st = self.inner.write();
@@ -421,7 +779,6 @@ impl CloudSyncCoordinator {
             if has_vault {
                 st.status = SyncStatus::Busy(SyncOp::Unlocking);
             } else {
-                // No existing credentials.enc yet — unlock immediately in RAM.
                 let mut cfg = st.config.clone();
                 let mut sec = st.secrets.clone();
                 let _ = st.inputs.flush_to_state(&mut cfg, &mut sec);
@@ -429,6 +786,7 @@ impl CloudSyncCoordinator {
                 st.secrets = sec;
                 st.passphrase = Some(pass);
                 st.inputs.passphrase.clear();
+                st.ensure_history_store(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE);
                 st.status = SyncStatus::Ready("Vault unlocked in memory".to_string());
                 return vec![HostAction::NotifyPluginUi];
             }
@@ -445,7 +803,6 @@ impl CloudSyncCoordinator {
             let mut st = coord.inner.write();
             match res {
                 Ok(loaded_secrets) => {
-                    // Keep any non-empty secrets the user just typed over loaded values.
                     let mut merged = loaded_secrets;
                     let typed_pat = st.inputs.github_pat.text().trim().to_string();
                     let typed_dav = st.inputs.webdav_password.text().to_string();
@@ -459,10 +816,18 @@ impl CloudSyncCoordinator {
                     if !typed_s3.is_empty() {
                         merged.s3_secret_access_key = typed_s3;
                     }
+                    for (tid, tpass) in &merged.team_passphrases {
+                        if !tpass.is_empty() {
+                            st.team_passphrases
+                                .entry(tid.clone())
+                                .or_insert_with(|| Zeroizing::new(tpass.clone()));
+                        }
+                    }
                     st.inputs.sync_from_secrets(&merged);
                     st.secrets = merged;
                     st.passphrase = Some(pass);
                     st.inputs.passphrase.clear();
+                    st.ensure_history_store(PERSONAL_VAULT_ID, PERSONAL_NAMESPACE);
                     st.status = SyncStatus::Ready(
                         "Unlocked vault & loaded encrypted credentials".to_string(),
                     );
@@ -483,13 +848,17 @@ impl CloudSyncCoordinator {
         vec![HostAction::NotifyPluginUi]
     }
 
-    /// Encrypts current RAM [`ProviderSecrets`] to `credentials.enc` (if unlocked & enabled).
+    /// Encrypts current RAM [`ProviderSecrets`] (including unlocked team vault passphrases) to
+    /// `credentials.enc` (if unlocked & enabled).
     pub fn save_encrypted_credentials_async(self: &Arc<Self>) -> Vec<HostAction> {
         let (pass_opt, secrets, vault_path, remember, runtime) = {
             let mut st = self.inner.write();
             let mut cfg = st.config.clone();
             let mut sec = st.secrets.clone();
             let _ = st.inputs.flush_to_state(&mut cfg, &mut sec);
+            for (tid, tpass) in &st.team_passphrases {
+                sec.team_passphrases.insert(tid.clone(), tpass.to_string());
+            }
             st.config = cfg;
             st.secrets = sec.clone();
             let pass = st.passphrase.clone();
@@ -592,13 +961,22 @@ impl CloudSyncCoordinator {
         vec![HostAction::NotifyPluginUi]
     }
 
-    /// Encrypts and pushes selected local Pawsh settings to the configured provider.
-    ///
-    /// When `force == false`, checks remote `envelope_hash` against `last_synced_hash` first so
-    /// concurrent changes from another device trigger [`SyncStatus::Conflict`] instead of silent
-    /// overwrites.
+    /// Encrypts and pushes selected local Pawsh settings (and opt-in Encrypted Vault scopes) to the
+    /// configured provider, recording an encrypted revision snapshot and building a structured
+    /// [`ConflictSession`] if a remote conflict is detected.
     pub fn push_now(self: &Arc<Self>, force: bool) -> Vec<HostAction> {
-        let (cfg, secrets, pass, snap_provider, vault_path, runtime) = {
+        let (
+            cfg,
+            secrets,
+            pass,
+            snap_provider,
+            contributors,
+            cred_store,
+            ssh_dir,
+            vault_path,
+            base_snap,
+            runtime,
+        ) = {
             let mut st = self.inner.write();
             if st.is_busy() {
                 return Vec::new();
@@ -620,13 +998,16 @@ impl CloudSyncCoordinator {
             st.config = cfg.clone();
             st.secrets = sec.clone();
             st.status = SyncStatus::Busy(SyncOp::Pushing);
-            let vault_path = st.credentials_vault_path();
             (
                 cfg,
                 sec,
                 pass,
                 snap_provider,
-                vault_path,
+                st.sync_contributors.clone(),
+                Arc::clone(&st.credential_store),
+                st.effective_ssh_dir(),
+                st.credentials_vault_path(),
+                st.last_synced_base.clone(),
                 st.runtime.clone(),
             )
         };
@@ -647,13 +1028,18 @@ impl CloudSyncCoordinator {
                 }
             };
 
-            let outcome = execute_push(
+            let outcome = execute_push_full(
                 provider.as_ref(),
                 &cfg,
                 &pass,
                 snap_provider.as_ref(),
+                contributors.as_deref(),
+                Some(cred_store.as_ref()),
+                ssh_dir.as_deref(),
+                base_snap.as_ref(),
                 force,
-                KdfParams::PRODUCTION,
+                cfg.vault_kdf_profile.params(),
+                true,
             )
             .await;
 
@@ -664,8 +1050,8 @@ impl CloudSyncCoordinator {
                     updated_at,
                     etag,
                     created_gist_id,
+                    pushed_snapshot,
                 } => {
-                    // Best-effort encrypt provider credentials if enabled.
                     if cfg.remember_encrypted_credentials && !secrets.is_empty() {
                         let pass_c = pass.clone();
                         let sec_c = secrets.clone();
@@ -674,6 +1060,27 @@ impl CloudSyncCoordinator {
                             let _ = save_encrypted_credentials(&vp, &sec_c, &pass_c);
                         })
                         .await;
+                    }
+
+                    // Record encrypted revision snapshot on blocking pool.
+                    if let Some(ref snap) = pushed_snapshot {
+                        coord
+                            .record_history_entry_async(
+                                PERSONAL_VAULT_ID.to_string(),
+                                PERSONAL_NAMESPACE.to_string(),
+                                snap.clone(),
+                                pass.clone(),
+                                RecordSnapshotParams {
+                                    revision,
+                                    device_id: cfg.device_id.clone(),
+                                    author_label: cfg.device_name.clone(),
+                                    reason: SnapshotReason::PostPush,
+                                    scopes: cfg.scopes.as_labels(),
+                                    cipher: cfg.vault_cipher,
+                                    kdf_params: cfg.vault_kdf_profile.params(),
+                                },
+                            )
+                            .await;
                     }
 
                     let updated_toml = {
@@ -686,7 +1093,9 @@ impl CloudSyncCoordinator {
                         st.config.last_synced_revision = revision;
                         st.config.last_synced_at = Some(updated_at.clone());
                         st.config.last_remote_etag = etag;
-                        let msg = format!("Pushed encrypted settings (rev {revision})");
+                        st.last_synced_base = pushed_snapshot;
+                        st.active_conflict = None;
+                        let msg = format!("Pushed encrypted vault (rev {revision})");
                         st.status = SyncStatus::Synced {
                             at: updated_at,
                             revision,
@@ -705,9 +1114,11 @@ impl CloudSyncCoordinator {
                     remote_updated_at,
                     remote_revision,
                     remote_hash,
+                    conflict_session,
                 } => {
                     {
                         let mut st = coord.inner.write();
+                        st.active_conflict = conflict_session.map(|c| *c);
                         st.status = SyncStatus::Conflict {
                             remote_device,
                             remote_updated_at,
@@ -726,9 +1137,9 @@ impl CloudSyncCoordinator {
         vec![HostAction::NotifyPluginUi]
     }
 
-    /// Downloads, decrypts, verifies, and live-applies the remote encrypted settings envelope.
+    /// Downloads, authenticates, decrypts, and live-applies the remote encrypted envelope/vault.
     pub fn pull_now(self: &Arc<Self>) -> Vec<HostAction> {
-        let (cfg, secrets, pass, snap_provider, runtime) = {
+        let (cfg, secrets, pass, snap_provider, contributors, cred_store, ssh_dir, runtime) = {
             let mut st = self.inner.write();
             if st.is_busy() {
                 return Vec::new();
@@ -750,7 +1161,16 @@ impl CloudSyncCoordinator {
             st.config = cfg.clone();
             st.secrets = sec.clone();
             st.status = SyncStatus::Busy(SyncOp::Pulling);
-            (cfg, sec, pass, snap_provider, st.runtime.clone())
+            (
+                cfg,
+                sec,
+                pass,
+                snap_provider,
+                st.sync_contributors.clone(),
+                Arc::clone(&st.credential_store),
+                st.effective_ssh_dir(),
+                st.runtime.clone(),
+            )
         };
 
         let Some(rt) = runtime else {
@@ -769,8 +1189,17 @@ impl CloudSyncCoordinator {
                 }
             };
 
-            let outcome =
-                execute_pull(provider.as_ref(), &cfg, &pass, snap_provider.as_ref(), true).await;
+            let outcome = execute_pull_full(
+                provider.as_ref(),
+                &cfg,
+                &pass,
+                snap_provider.as_ref(),
+                contributors.as_deref(),
+                Some(cred_store.as_ref()),
+                ssh_dir.as_deref(),
+                true,
+            )
+            .await;
 
             match outcome {
                 PullOutcome::Empty => {
@@ -787,15 +1216,40 @@ impl CloudSyncCoordinator {
                     updated_at,
                     etag,
                     remote_device,
+                    contributor_actions,
+                    pre_pull_snapshot,
+                    pulled_snapshot,
                 } => {
+                    if let Some(pre) = pre_pull_snapshot {
+                        coord
+                            .record_history_entry_async(
+                                PERSONAL_VAULT_ID.to_string(),
+                                PERSONAL_NAMESPACE.to_string(),
+                                *pre,
+                                pass.clone(),
+                                RecordSnapshotParams {
+                                    revision: cfg.last_synced_revision,
+                                    device_id: cfg.device_id.clone(),
+                                    author_label: cfg.device_name.clone(),
+                                    reason: SnapshotReason::PrePull,
+                                    scopes: cfg.scopes.as_labels(),
+                                    cipher: cfg.vault_cipher,
+                                    kdf_params: cfg.vault_kdf_profile.params(),
+                                },
+                            )
+                            .await;
+                    }
+
                     let updated_toml = {
                         let mut st = coord.inner.write();
                         st.config.last_synced_hash = Some(envelope_hash);
                         st.config.last_synced_revision = revision;
                         st.config.last_synced_at = Some(updated_at.clone());
                         st.config.last_remote_etag = etag;
+                        st.last_synced_base = pulled_snapshot.map(|s| *s);
+                        st.active_conflict = None;
                         let msg = format!(
-                            "Pulled & applied settings from {remote_device} (rev {revision})"
+                            "Pulled & applied encrypted vault from {remote_device} (rev {revision})"
                         );
                         st.status = SyncStatus::Synced {
                             at: updated_at,
@@ -805,14 +1259,16 @@ impl CloudSyncCoordinator {
                         st.config.to_toml()
                     };
 
-                    coord.push_async_actions(vec![
+                    let mut actions = vec![
                         PendingSyncAction::ApplySyncedConfig {
                             config: merged_config,
                             reload_custom_themes,
                         },
                         PendingSyncAction::SavePluginConfig(updated_toml),
-                        PendingSyncAction::NotifyPluginUi,
-                    ]);
+                    ];
+                    actions.extend(contributor_actions);
+                    actions.push(PendingSyncAction::NotifyPluginUi);
+                    coord.push_async_actions(actions);
                 }
                 PullOutcome::Error(err) => {
                     coord.fail_sync(err);
@@ -821,6 +1277,910 @@ impl CloudSyncCoordinator {
         });
 
         vec![HostAction::NotifyPluginUi]
+    }
+
+    /// Applies the user's per-field conflict resolution (`ConflictSession`), creating a Pre-Merge
+    /// safety snapshot first, live-applying merged config/credentials/keys/contributors, and
+    /// closing the conflict modal.
+    pub fn apply_conflict_resolution(self: &Arc<Self>) -> Vec<HostAction> {
+        let (session, cfg, pass, snap_provider, contributors, cred_store, ssh_dir, runtime) = {
+            let mut st = self.inner.write();
+            let Some(session) = st.active_conflict.clone() else {
+                return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
+            };
+            let Some(pass) = st.passphrase.clone() else {
+                st.status =
+                    SyncStatus::Error("Unlock vault before applying conflict merge".to_string());
+                return vec![HostAction::NotifyPluginUi];
+            };
+            st.status = SyncStatus::Busy(SyncOp::Merging);
+            (
+                session,
+                st.config.clone(),
+                pass,
+                st.snapshot_provider.clone(),
+                st.sync_contributors.clone(),
+                Arc::clone(&st.credential_store),
+                st.effective_ssh_dir(),
+                st.runtime.clone(),
+            )
+        };
+
+        let coord = Arc::clone(self);
+        let apply_fut = async move {
+            let merged = match session.build_merged_snapshot() {
+                Ok(m) => m,
+                Err(err) => {
+                    coord.fail_sync(err);
+                    return;
+                }
+            };
+
+            // 1. Capture Pre-Merge safety snapshot of local state first.
+            coord
+                .record_history_entry_async(
+                    session.meta.vault_id.clone(),
+                    if session.meta.vault_id == PERSONAL_VAULT_ID {
+                        PERSONAL_NAMESPACE.to_string()
+                    } else {
+                        format!("team/{}", session.meta.vault_id)
+                    },
+                    session.local_snapshot.clone(),
+                    pass.clone(),
+                    RecordSnapshotParams {
+                        revision: cfg.last_synced_revision,
+                        device_id: cfg.device_id.clone(),
+                        author_label: cfg.device_name.clone(),
+                        reason: SnapshotReason::PreMerge,
+                        scopes: cfg.scopes.as_labels(),
+                        cipher: cfg.vault_cipher,
+                        kdf_params: cfg.vault_kdf_profile.params(),
+                    },
+                )
+                .await;
+
+            // 2. Apply merged credentials, keys, themes, contributors, and config.
+            let local_baseline = snap_provider
+                .as_ref()
+                .map_or_default(|p| p.current_config_table().1);
+            let config_root = snap_provider.as_ref().map_or_else(
+                || coord.inner.read().config_root.clone(),
+                |p| p.config_root(),
+            );
+
+            if !merged.custom_themes.is_empty()
+                && let Err(err) = write_custom_themes(&config_root, &merged.custom_themes)
+            {
+                coord.fail_sync(err);
+                return;
+            }
+            if !merged.credentials.is_empty()
+                && let Err(err) =
+                    import_ssh_credentials_in_memory(cred_store.as_ref(), &merged.credentials, true)
+                        .await
+            {
+                coord.fail_sync(err);
+                return;
+            }
+            if !merged.ssh_keys.is_empty()
+                && let Some(ref dir) = ssh_dir
+                && let Err(err) = import_ssh_key_pairs(dir, &merged.ssh_keys, true)
+            {
+                coord.fail_sync(err);
+                return;
+            }
+            let mut contributor_actions = Vec::new();
+            if let Some(ref reg) = contributors
+                && !merged.contributors.is_empty()
+            {
+                match import_contributor_scopes(reg.as_ref(), &merged.contributors, &cfg) {
+                    Ok(acts) => contributor_actions = acts,
+                    Err(err) => {
+                        coord.fail_sync(err);
+                        return;
+                    }
+                }
+            }
+            let merged_toml = match merged.to_merged_toml_table(&local_baseline) {
+                Ok(t) => t,
+                Err(err) => {
+                    coord.fail_sync(err);
+                    return;
+                }
+            };
+
+            let updated_plugin_cfg = {
+                let mut st = coord.inner.write();
+                st.config.last_synced_hash = Some(session.meta.remote_hash.clone());
+                st.config.last_synced_revision = session.meta.remote_revision;
+                st.last_synced_base = Some(merged.clone());
+                if let Some(ref mut active) = st.active_conflict {
+                    active.wipe_secrets();
+                }
+                st.active_conflict = None;
+                st.status = SyncStatus::Ready(
+                    "Merged conflict resolution applied locally — click Push Now to publish"
+                        .to_string(),
+                );
+                st.config.to_toml()
+            };
+
+            let mut actions = vec![
+                PendingSyncAction::ApplySyncedConfig {
+                    config: merged_toml,
+                    reload_custom_themes: !merged.custom_themes.is_empty(),
+                },
+                PendingSyncAction::SavePluginConfig(updated_plugin_cfg),
+            ];
+            for ca in contributor_actions {
+                if let Some(pa) = PendingSyncAction::from_contributor_action(ca) {
+                    actions.push(pa);
+                }
+            }
+            actions.push(PendingSyncAction::CloseOverlay);
+            actions.push(PendingSyncAction::NotifyPluginUi);
+            coord.push_async_actions(actions);
+        };
+
+        if let Some(rt) = runtime {
+            rt.spawn(apply_fut);
+        }
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    /// Creates a manual encrypted checkpoint snapshot in bounded revision history.
+    pub fn create_manual_snapshot(self: &Arc<Self>) -> Vec<HostAction> {
+        let (
+            vault_id,
+            namespace,
+            cfg,
+            pass,
+            snap_provider,
+            contributors,
+            cred_store,
+            ssh_dir,
+            runtime,
+        ) = {
+            let mut st = self.inner.write();
+            let vault_id = st.active_history_vault_id.clone();
+            let (namespace, pass) = if vault_id == PERSONAL_VAULT_ID {
+                (PERSONAL_NAMESPACE.to_string(), st.passphrase.clone())
+            } else {
+                (
+                    format!("team/{vault_id}"),
+                    st.team_passphrases.get(&vault_id).cloned(),
+                )
+            };
+            let Some(pass) = pass else {
+                st.status =
+                    SyncStatus::Error("Unlock the vault before creating a snapshot".to_string());
+                return vec![HostAction::NotifyPluginUi];
+            };
+            (
+                vault_id,
+                namespace,
+                st.config.clone(),
+                pass,
+                st.snapshot_provider.clone(),
+                st.sync_contributors.clone(),
+                Arc::clone(&st.credential_store),
+                st.effective_ssh_dir(),
+                st.runtime.clone(),
+            )
+        };
+
+        let Some(rt) = runtime else {
+            return vec![HostAction::NotifyPluginUi];
+        };
+        let coord = Arc::clone(self);
+        rt.spawn(async move {
+            let local_table = snap_provider
+                .as_ref()
+                .map_or_default(|p| p.current_config_table().1);
+            let config_root = snap_provider.as_ref().map_or_else(
+                || coord.inner.read().config_root.clone(),
+                |p| p.config_root(),
+            );
+            let snap = match capture_local_snapshot(
+                &local_table,
+                &config_root,
+                &cfg,
+                contributors.as_deref(),
+                Some(cred_store.as_ref()),
+                ssh_dir.as_deref(),
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(err) => {
+                    coord.fail_sync(err);
+                    return;
+                }
+            };
+            coord
+                .record_history_entry_async(
+                    vault_id,
+                    namespace,
+                    snap,
+                    pass,
+                    RecordSnapshotParams {
+                        revision: cfg.last_synced_revision,
+                        device_id: cfg.device_id.clone(),
+                        author_label: cfg.device_name.clone(),
+                        reason: SnapshotReason::ManualCheckpoint,
+                        scopes: cfg.scopes.as_labels(),
+                        cipher: cfg.vault_cipher,
+                        kdf_params: cfg.vault_kdf_profile.params(),
+                    },
+                )
+                .await;
+            coord.inner.write().status =
+                SyncStatus::Ready("Saved encrypted checkpoint snapshot".to_string());
+            coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+        });
+
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    /// Decrypts a snapshot entry for non-secret inspection inside the Revision History viewer.
+    pub fn inspect_snapshot(self: &Arc<Self>, snapshot_id: String) -> Vec<HostAction> {
+        let (store_clone, entry_opt, pass_opt, runtime) = {
+            let mut st = self.inner.write();
+            let vid = st.active_history_vault_id.clone();
+            let ns = if vid == PERSONAL_VAULT_ID {
+                PERSONAL_NAMESPACE.to_string()
+            } else {
+                format!("team/{vid}")
+            };
+            let pass = if vid == PERSONAL_VAULT_ID {
+                st.passphrase.clone()
+            } else {
+                st.team_passphrases.get(&vid).cloned()
+            };
+            let store = st.ensure_history_store(&vid, &ns).clone();
+            let entry = store
+                .entries
+                .iter()
+                .find(|e| e.snapshot_id == snapshot_id)
+                .cloned();
+            (store, entry, pass, st.runtime.clone())
+        };
+
+        let (Some(entry), Some(pass)) = (entry_opt, pass_opt) else {
+            self.inner.write().status =
+                SyncStatus::Error("Unlock the vault to inspect encrypted snapshots".to_string());
+            return vec![HostAction::NotifyPluginUi];
+        };
+
+        let coord = Arc::clone(self);
+        let run = move || {
+            let res = store_clone.inspect_snapshot(&snapshot_id, &pass, true);
+            let mut st = coord.inner.write();
+            match res {
+                Ok(snap) => {
+                    st.inspected_snapshot = Some(SnapshotInspectionView::from_decrypted(
+                        entry.snapshot_id,
+                        entry.revision,
+                        entry.timestamp,
+                        entry.author_label,
+                        entry.content_hash,
+                        &snap,
+                    ));
+                }
+                Err(err) => {
+                    st.status = SyncStatus::Error(err.to_string());
+                }
+            }
+            drop(st);
+            coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+        };
+
+        if let Some(rt) = runtime {
+            rt.spawn_blocking(run);
+        } else {
+            run();
+        }
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    /// Performs one-click safe rollback to `snapshot_id`, creating an automatic
+    /// `PreRollbackBackup` safety snapshot of current state first!
+    pub fn confirm_rollback(self: &Arc<Self>, snapshot_id: String) -> Vec<HostAction> {
+        let (
+            vault_id,
+            namespace,
+            cfg,
+            pass,
+            snap_provider,
+            contributors,
+            cred_store,
+            ssh_dir,
+            history_store,
+            history_path,
+            runtime,
+        ) = {
+            let mut st = self.inner.write();
+            if st.is_busy() {
+                return Vec::new();
+            }
+            let vault_id = st.active_history_vault_id.clone();
+            let (namespace, pass) = if vault_id == PERSONAL_VAULT_ID {
+                (PERSONAL_NAMESPACE.to_string(), st.passphrase.clone())
+            } else {
+                (
+                    format!("team/{vault_id}"),
+                    st.team_passphrases.get(&vault_id).cloned(),
+                )
+            };
+            let Some(pass) = pass else {
+                st.status = SyncStatus::Error("Unlock the vault before rolling back".to_string());
+                return vec![HostAction::NotifyPluginUi];
+            };
+            let store = st.ensure_history_store(&vault_id, &namespace).clone();
+            let hpath = (!st.config_root.as_os_str().is_empty())
+                .then(|| history_file_path_for(&st.config_root, &vault_id));
+            st.status = SyncStatus::Busy(SyncOp::RollingBack);
+            st.pending_rollback_id = None;
+            (
+                vault_id,
+                namespace,
+                st.config.clone(),
+                pass,
+                st.snapshot_provider.clone(),
+                st.sync_contributors.clone(),
+                Arc::clone(&st.credential_store),
+                st.effective_ssh_dir(),
+                store,
+                hpath,
+                st.runtime.clone(),
+            )
+        };
+
+        let Some(rt) = runtime else {
+            return vec![HostAction::NotifyPluginUi];
+        };
+
+        let coord = Arc::clone(self);
+        rt.spawn(async move {
+            let local_table = snap_provider
+                .as_ref()
+                .map_or_default(|p| p.current_config_table().1);
+            let config_root = snap_provider.as_ref().map_or_else(
+                || coord.inner.read().config_root.clone(),
+                |p| p.config_root(),
+            );
+
+            let current_snap = match capture_local_snapshot(
+                &local_table,
+                &config_root,
+                &cfg,
+                contributors.as_deref(),
+                Some(cred_store.as_ref()),
+                ssh_dir.as_deref(),
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(err) => {
+                    coord.fail_sync(err);
+                    return;
+                }
+            };
+
+            let mut store_mut = history_store;
+            let cfg_clone = cfg.clone();
+            let pass_clone = pass.clone();
+            let snap_id_clone = snapshot_id.clone();
+            let hpath_clone = history_path.clone();
+
+            let rb_res = tokio::task::spawn_blocking(move || {
+                let res = store_mut.rollback_to_snapshot(
+                    &snap_id_clone,
+                    &current_snap,
+                    &pass_clone,
+                    cfg_clone.device_id.clone(),
+                    cfg_clone.device_name.clone(),
+                    cfg_clone.last_synced_revision,
+                    cfg_clone.scopes.as_labels(),
+                    cfg_clone.vault_cipher,
+                    cfg_clone.vault_kdf_profile.params(),
+                    true,
+                )?;
+                if let Some(ref p) = hpath_clone {
+                    let _ = store_mut.save_to_disk(p);
+                }
+                Ok::<_, crate::crypto::CryptoError>((store_mut, res))
+            })
+            .await;
+
+            let (updated_store, rollback) = match rb_res {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(err)) => {
+                    coord.fail_sync(err.to_string());
+                    return;
+                }
+                Err(err) => {
+                    coord.fail_sync(err.to_string());
+                    return;
+                }
+            };
+
+            let restored = rollback.restored_snapshot;
+            if !restored.custom_themes.is_empty()
+                && let Err(err) = write_custom_themes(&config_root, &restored.custom_themes)
+            {
+                coord.fail_sync(err);
+                return;
+            }
+            if !restored.credentials.is_empty()
+                && let Err(err) = import_ssh_credentials_in_memory(
+                    cred_store.as_ref(),
+                    &restored.credentials,
+                    true,
+                )
+                .await
+            {
+                coord.fail_sync(err);
+                return;
+            }
+            if !restored.ssh_keys.is_empty()
+                && let Some(ref dir) = ssh_dir
+                && let Err(err) = import_ssh_key_pairs(dir, &restored.ssh_keys, true)
+            {
+                coord.fail_sync(err);
+                return;
+            }
+            let mut contributor_actions = Vec::new();
+            if let Some(ref reg) = contributors
+                && !restored.contributors.is_empty()
+            {
+                match import_contributor_scopes(reg.as_ref(), &restored.contributors, &cfg) {
+                    Ok(acts) => contributor_actions = acts,
+                    Err(err) => {
+                        coord.fail_sync(err);
+                        return;
+                    }
+                }
+            }
+            let restored_toml = match restored.to_merged_toml_table(&local_table) {
+                Ok(t) => t,
+                Err(err) => {
+                    coord.fail_sync(err);
+                    return;
+                }
+            };
+
+            {
+                let mut st = coord.inner.write();
+                st.history_stores.insert(vault_id, updated_store);
+                st.status = SyncStatus::Ready(format!(
+                    "Rolled back to rev {} (safety backup saved automatically)",
+                    rollback.target_entry.revision
+                ));
+                let _ = namespace;
+            }
+
+            let mut actions = vec![PendingSyncAction::ApplySyncedConfig {
+                config: restored_toml,
+                reload_custom_themes: !restored.custom_themes.is_empty(),
+            }];
+            for ca in contributor_actions {
+                if let Some(pa) = PendingSyncAction::from_contributor_action(ca) {
+                    actions.push(pa);
+                }
+            }
+            actions.push(PendingSyncAction::NotifyPluginUi);
+            coord.push_async_actions(actions);
+        });
+
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    // --- Shared Team Vault Actions ---
+
+    pub fn team_pull(self: &Arc<Self>, vault_id: String) -> Vec<HostAction> {
+        let (cfg, secrets, team, team_pass, snap_provider, contributors, cred_store, runtime) = {
+            let mut st = self.inner.write();
+            if st.is_busy() {
+                return Vec::new();
+            }
+            let Some(team) = st.config.find_team_vault(&vault_id).cloned() else {
+                st.status = SyncStatus::Error(format!("Team vault '{vault_id}' not found"));
+                return vec![HostAction::NotifyPluginUi];
+            };
+            let Some(team_pass) = st.team_passphrases.get(&vault_id).cloned() else {
+                st.active_team_unlock_id = Some(vault_id);
+                st.status = SyncStatus::Error(format!(
+                    "Unlock team vault '{}' with its passphrase first",
+                    team.name
+                ));
+                return vec![HostAction::NotifyPluginUi];
+            };
+            st.status = SyncStatus::Busy(SyncOp::TeamSyncing);
+            (
+                st.config.clone(),
+                st.secrets.clone(),
+                team,
+                team_pass,
+                st.snapshot_provider.clone(),
+                st.sync_contributors.clone(),
+                Arc::clone(&st.credential_store),
+                st.runtime.clone(),
+            )
+        };
+
+        let Some(rt) = runtime else {
+            return vec![HostAction::NotifyPluginUi];
+        };
+
+        let coord = Arc::clone(self);
+        rt.spawn(async move {
+            let provider = match build_team_provider(&cfg, &secrets, &team) {
+                Ok(p) => p,
+                Err(err) => {
+                    coord.fail_sync(err.to_string());
+                    return;
+                }
+            };
+            let local_table = snap_provider
+                .as_ref()
+                .map_or_default(|p| p.current_config_table().1);
+
+            let res = execute_team_pull(
+                provider.as_ref(),
+                &team,
+                &team_pass,
+                &local_table,
+                contributors.as_deref(),
+                Some(cred_store.as_ref()),
+                true,
+            )
+            .await;
+
+            match res {
+                Ok(TeamPullOutcome {
+                    vault_id: vid,
+                    empty: true,
+                    ..
+                }) => {
+                    let mut st = coord.inner.write();
+                    let msg = format!("Team vault '{}' has no remote snapshot yet", team.name);
+                    st.team_statuses.insert(vid, msg.clone());
+                    st.status = SyncStatus::Ready(msg);
+                    drop(st);
+                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+                }
+                Ok(outcome) => {
+                    let updated_cfg_toml = {
+                        let mut st = coord.inner.write();
+                        if let Some(tv) = st.config.find_team_vault_mut(&outcome.vault_id) {
+                            tv.last_synced_hash.clone_from(&outcome.envelope_hash);
+                            tv.last_synced_revision = outcome.revision;
+                            tv.last_synced_at.clone_from(&outcome.updated_at);
+                            tv.last_remote_etag.clone_from(&outcome.etag);
+                            tv.synced_host_ids.clone_from(&outcome.synced_host_ids);
+                            tv.synced_tunnel_ids.clone_from(&outcome.synced_tunnel_ids);
+                            tv.synced_snippet_ids
+                                .clone_from(&outcome.synced_snippet_ids);
+                        }
+                        st.team_synced_items
+                            .insert(outcome.vault_id.clone(), outcome.synced_items.clone());
+                        let msg = format!(
+                            "Pulled team vault '{}' (rev {}, {} items)",
+                            team.name,
+                            outcome.revision,
+                            outcome.synced_items.len()
+                        );
+                        st.team_statuses
+                            .insert(outcome.vault_id.clone(), msg.clone());
+                        st.status = SyncStatus::Synced {
+                            at: outcome.updated_at.unwrap_or_default(),
+                            revision: outcome.revision,
+                            message: msg,
+                        };
+                        st.config.to_toml()
+                    };
+
+                    let mut actions = Vec::new();
+                    if let Some(merged_cfg) = outcome.merged_config {
+                        actions.push(PendingSyncAction::ApplySyncedConfig {
+                            config: merged_cfg,
+                            reload_custom_themes: false,
+                        });
+                    }
+                    actions.push(PendingSyncAction::SavePluginConfig(updated_cfg_toml));
+                    actions.extend(outcome.contributor_actions);
+                    actions.push(PendingSyncAction::NotifyPluginUi);
+                    coord.push_async_actions(actions);
+                }
+                Err(err) => {
+                    coord
+                        .inner
+                        .write()
+                        .team_statuses
+                        .insert(vault_id, err.to_string());
+                    coord.fail_sync(err.to_string());
+                }
+            }
+        });
+
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    pub fn team_push(self: &Arc<Self>, vault_id: String, force: bool) -> Vec<HostAction> {
+        let (cfg, secrets, team, team_pass, snap_provider, contributors, cred_store, runtime) = {
+            let mut st = self.inner.write();
+            if st.is_busy() {
+                return Vec::new();
+            }
+            let Some(team) = st.config.find_team_vault(&vault_id).cloned() else {
+                st.status = SyncStatus::Error(format!("Team vault '{vault_id}' not found"));
+                return vec![HostAction::NotifyPluginUi];
+            };
+            // Immediate UI-layer ReadOnly policy block (in addition to engine-layer enforcement!)
+            if team.role == TeamVaultRole::ReadOnly {
+                let err_msg = format!(
+                    "Team vault '{}' is Read-Only; remote pushes are blocked by access policy",
+                    team.name
+                );
+                st.team_statuses.insert(vault_id, err_msg.clone());
+                st.status = SyncStatus::Error(err_msg);
+                return vec![HostAction::NotifyPluginUi];
+            }
+            let Some(team_pass) = st.team_passphrases.get(&vault_id).cloned() else {
+                st.active_team_unlock_id = Some(vault_id);
+                st.status = SyncStatus::Error(format!(
+                    "Unlock team vault '{}' with its passphrase first",
+                    team.name
+                ));
+                return vec![HostAction::NotifyPluginUi];
+            };
+            st.status = SyncStatus::Busy(SyncOp::TeamSyncing);
+            (
+                st.config.clone(),
+                st.secrets.clone(),
+                team,
+                team_pass,
+                st.snapshot_provider.clone(),
+                st.sync_contributors.clone(),
+                Arc::clone(&st.credential_store),
+                st.runtime.clone(),
+            )
+        };
+
+        let Some(rt) = runtime else {
+            return vec![HostAction::NotifyPluginUi];
+        };
+
+        let coord = Arc::clone(self);
+        rt.spawn(async move {
+            let provider = match build_team_provider(&cfg, &secrets, &team) {
+                Ok(p) => p,
+                Err(err) => {
+                    coord.fail_sync(err.to_string());
+                    return;
+                }
+            };
+            let local_table = snap_provider
+                .as_ref()
+                .map_or_default(|p| p.current_config_table().1);
+
+            let shared_creds = if team.categories.shared_credentials {
+                export_ssh_credentials_in_memory(cred_store.as_ref(), &local_table, &[], false)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
+            let payload = match export_team_payload(
+                &team,
+                &local_table,
+                contributors.as_deref(),
+                shared_creds,
+                cfg.device_name.clone(),
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    coord.fail_sync(err.to_string());
+                    return;
+                }
+            };
+
+            let res = execute_team_push(
+                provider.as_ref(),
+                &cfg,
+                &team,
+                &team_pass,
+                &payload,
+                force,
+                team.kdf_profile.params(),
+            )
+            .await;
+
+            match res {
+                Ok(TeamPushOutcome::Pushed {
+                    vault_id: vid,
+                    envelope_hash,
+                    revision,
+                    updated_at,
+                    etag,
+                    ..
+                }) => {
+                    let updated_toml = {
+                        let mut st = coord.inner.write();
+                        if let Some(tv) = st.config.find_team_vault_mut(&vid) {
+                            tv.last_synced_hash = Some(envelope_hash);
+                            tv.last_synced_revision = revision;
+                            tv.last_synced_at = Some(updated_at.clone());
+                            tv.last_remote_etag = etag;
+                        }
+                        let msg = format!("Pushed team vault '{}' (rev {revision})", team.name);
+                        st.team_statuses.insert(vid, msg.clone());
+                        st.status = SyncStatus::Synced {
+                            at: updated_at,
+                            revision,
+                            message: msg,
+                        };
+                        st.config.to_toml()
+                    };
+                    coord.push_async_actions(vec![
+                        PendingSyncAction::SavePluginConfig(updated_toml),
+                        PendingSyncAction::NotifyPluginUi,
+                    ]);
+                }
+                Ok(TeamPushOutcome::Conflict {
+                    vault_id: vid,
+                    remote_device,
+                    remote_updated_at,
+                    remote_revision,
+                    remote_hash,
+                    ..
+                }) => {
+                    let mut st = coord.inner.write();
+                    st.team_statuses.insert(
+                        vid,
+                        format!("Conflict with {remote_device} (rev {remote_revision})"),
+                    );
+                    st.status = SyncStatus::Conflict {
+                        remote_device,
+                        remote_updated_at,
+                        remote_revision,
+                        remote_hash,
+                    };
+                    drop(st);
+                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+                }
+                Err(err) => {
+                    coord
+                        .inner
+                        .write()
+                        .team_statuses
+                        .insert(vault_id, err.to_string());
+                    coord.fail_sync(err.to_string());
+                }
+            }
+        });
+
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    /// Saves the currently open Team Vault Editor modal into `config.team_vaults`.
+    pub fn save_team_editor(&self) -> Vec<HostAction> {
+        let mut st = self.inner.write();
+        let Some(editor) = st.team_editor.clone() else {
+            return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
+        };
+
+        let raw_name = st.inputs.team_name.text().trim().to_string();
+        let raw_id = st.inputs.team_vault_id.text().trim().to_string();
+        let raw_pass = st.inputs.team_passphrase.text().to_string();
+        let folder_override = st.inputs.team_folder_override.text().trim().to_string();
+        let gist_override = st.inputs.team_gist_override.text().trim().to_string();
+
+        if raw_name.is_empty() {
+            if let Some(ref mut ed) = st.team_editor {
+                ed.validation_error = Some("Team vault name must not be empty".to_string());
+            }
+            return vec![HostAction::NotifyPluginUi];
+        }
+        if !editor.categories.any_selected() {
+            if let Some(ref mut ed) = st.team_editor {
+                ed.validation_error = Some("Select at least one team sync category".to_string());
+            }
+            return vec![HostAction::NotifyPluginUi];
+        }
+        if !raw_pass.is_empty()
+            && let Err(err) = validate_passphrase(&raw_pass)
+        {
+            if let Some(ref mut ed) = st.team_editor {
+                ed.validation_error = Some(err.to_string());
+            }
+            return vec![HostAction::NotifyPluginUi];
+        }
+
+        let vault_id = if let Some(ref existing) = editor.editing_vault_id {
+            existing.clone()
+        } else if raw_id.is_empty() {
+            sanitize_vault_id(&raw_name.to_ascii_lowercase().replace(' ', "-"))
+        } else {
+            sanitize_vault_id(&raw_id)
+        };
+
+        let folder_opt = (!folder_override.is_empty()).then_some(folder_override);
+        let gist_opt = (!gist_override.is_empty()).then_some(gist_override);
+
+        if let Some(existing) = st.config.find_team_vault_mut(&vault_id) {
+            existing.name = raw_name;
+            existing.role = editor.role;
+            existing.categories = editor.categories;
+            existing.cipher = editor.cipher;
+            existing.folder_override = folder_opt;
+            existing.gist_id_override = gist_opt;
+        } else {
+            let mut tv = TeamVaultConfig {
+                vault_id: vault_id.clone(),
+                name: raw_name,
+                enabled: true,
+                role: editor.role,
+                categories: editor.categories,
+                cipher: editor.cipher,
+                kdf_profile: st.config.vault_kdf_profile,
+                folder_override: folder_opt,
+                gist_id_override: gist_opt,
+                ..TeamVaultConfig::default()
+            };
+            tv.sanitize();
+            st.config.team_vaults.push(tv);
+        }
+
+        if !raw_pass.is_empty() {
+            st.team_passphrases
+                .insert(vault_id.clone(), Zeroizing::new(raw_pass.clone()));
+            st.secrets.team_passphrases.insert(vault_id, raw_pass);
+        }
+        st.inputs.team_passphrase.clear();
+        st.inputs.focused = None;
+        st.team_editor = None;
+
+        let save = HostAction::SavePluginConfig {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            config: st.config.to_toml(),
+        };
+        vec![save, HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+    }
+
+    async fn record_history_entry_async(
+        &self,
+        vault_id: String,
+        namespace: String,
+        snapshot: SyncDocumentSnapshot,
+        passphrase: Zeroizing<String>,
+        params: RecordSnapshotParams,
+    ) {
+        let (mut store, disk_path) = {
+            let mut st = self.inner.write();
+            let store = st.ensure_history_store(&vault_id, &namespace).clone();
+            let path = (!st.config_root.as_os_str().is_empty())
+                .then(|| history_file_path_for(&st.config_root, &vault_id));
+            (store, path)
+        };
+
+        let updated = tokio::task::spawn_blocking(move || {
+            if store
+                .record_snapshot(&snapshot, &passphrase, params)
+                .is_ok()
+                && let Some(ref p) = disk_path
+            {
+                let _ = store.save_to_disk(p);
+            }
+            store
+        })
+        .await;
+
+        if let Ok(store_ok) = updated {
+            self.inner.write().history_stores.insert(vault_id, store_ok);
+        }
     }
 
     /// Schedules a debounced automatic push when `auto_sync == true` and the vault is unlocked.
@@ -873,12 +2233,14 @@ pub(crate) enum PushOutcome {
         updated_at: String,
         etag: Option<String>,
         created_gist_id: Option<String>,
+        pushed_snapshot: Option<SyncDocumentSnapshot>,
     },
     Conflict {
         remote_device: String,
         remote_updated_at: String,
         remote_revision: u64,
         remote_hash: String,
+        conflict_session: Option<Box<ConflictSession>>,
     },
     Error(String),
 }
@@ -893,10 +2255,149 @@ pub(crate) enum PullOutcome {
         updated_at: String,
         etag: Option<String>,
         remote_device: String,
+        contributor_actions: Vec<PendingSyncAction>,
+        pre_pull_snapshot: Option<Box<SyncDocumentSnapshot>>,
+        pulled_snapshot: Option<Box<SyncDocumentSnapshot>>,
     },
     Error(String),
 }
 
+async fn capture_local_snapshot(
+    local_table: &toml::Table,
+    config_root: &Path,
+    cfg: &CloudSyncConfig,
+    contributors: Option<&SyncContributorRegistry>,
+    cred_store: Option<&dyn CredentialStore>,
+    ssh_dir: Option<&Path>,
+) -> Result<SyncDocumentSnapshot, String> {
+    let custom_themes = if cfg.scopes.appearance {
+        export_payload(
+            local_table,
+            config_root,
+            crate::config::SyncScopes {
+                core_terminal: false,
+                appearance: true,
+                plugins: false,
+                ..crate::config::SyncScopes::default()
+            },
+            Timestamp::now().to_string(),
+        )
+        .ok()
+        .and_then(|p| p.custom_themes)
+        .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+
+    let credentials = if cfg.scopes.encrypted_vault
+        && cfg.scopes.vault_ssh_credentials
+        && let Some(store) = cred_store
+    {
+        export_ssh_credentials_in_memory(store, local_table, &[], false)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let ssh_keys = if cfg.scopes.encrypted_vault
+        && cfg.scopes.vault_ssh_keys
+        && let Some(dir) = ssh_dir
+    {
+        export_ssh_key_pairs(dir, local_table)
+    } else {
+        Vec::new()
+    };
+
+    let contrib_map = if cfg.scopes.encrypted_vault
+        && cfg.scopes.vault_plugin_scopes
+        && let Some(reg) = contributors
+    {
+        export_contributor_scopes(reg, cfg).unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+
+    SyncDocumentSnapshot::from_toml_table(
+        local_table,
+        custom_themes,
+        credentials,
+        ssh_keys,
+        contrib_map,
+    )
+}
+
+fn decrypt_remote_to_snapshot(
+    raw_json: &[u8],
+    passphrase: &str,
+    local_table: &toml::Table,
+    scopes: crate::config::SyncScopes,
+    enforce_production_kdf: bool,
+) -> Option<(String, String, u64, String, SyncDocumentSnapshot)> {
+    if let Ok(bundle) = serde_json::from_slice::<EncryptedVaultBundle>(raw_json)
+        && bundle.format == VAULT_BUNDLE_FORMAT
+    {
+        let hash = bundle.bundle_hash();
+        let dev = bundle.device_name.clone();
+        let ts = bundle.updated_at.clone();
+        let rev = bundle.revision;
+        let mut dec = open_vault_bundle(
+            &bundle,
+            passphrase,
+            Some(PERSONAL_VAULT_ID),
+            Some(PERSONAL_NAMESPACE),
+            enforce_production_kdf,
+        )
+        .ok()?;
+        let merged_tbl = if let Some(ref settings) = dec.settings {
+            merge_payload_into_config(local_table, settings, scopes)
+                .map_or_else(|_| local_table.clone(), |(t, _)| t)
+        } else {
+            local_table.clone()
+        };
+        let custom_themes = dec
+            .settings
+            .as_ref()
+            .and_then(|s| s.custom_themes.clone())
+            .unwrap_or_default();
+        let snap = SyncDocumentSnapshot::from_toml_table(
+            &merged_tbl,
+            custom_themes,
+            std::mem::take(&mut dec.credentials),
+            std::mem::take(&mut dec.ssh_keys),
+            std::mem::take(&mut dec.contributors),
+        )
+        .ok()?;
+        return Some((dev, ts, rev, hash, snap));
+    }
+
+    if let Ok(env) = serde_json::from_slice::<EncryptedEnvelope>(raw_json) {
+        let hash = env.envelope_hash();
+        let dev = env.device_name.clone();
+        let ts = env.updated_at.clone();
+        let rev = env.revision;
+        let plain = if enforce_production_kdf {
+            decrypt_envelope(&env, passphrase).ok()?
+        } else {
+            crate::crypto::decrypt_envelope_inner(&env, passphrase, false).ok()?
+        };
+        let payload: SyncPayload = serde_json::from_slice(&plain).ok()?;
+        let (merged_tbl, _) = merge_payload_into_config(local_table, &payload, scopes).ok()?;
+        let snap = SyncDocumentSnapshot::from_toml_table(
+            &merged_tbl,
+            payload.custom_themes.unwrap_or_default(),
+            Vec::new(),
+            Vec::new(),
+            BTreeMap::new(),
+        )
+        .ok()?;
+        return Some((dev, ts, rev, hash, snap));
+    }
+    None
+}
+
+/// Backward-compatible push helper used by tests.
+#[cfg(test)]
 pub(crate) async fn execute_push(
     provider: &dyn SyncProvider,
     cfg: &CloudSyncConfig,
@@ -905,6 +2406,39 @@ pub(crate) async fn execute_push(
     force: bool,
     kdf_params: KdfParams,
 ) -> PushOutcome {
+    execute_push_full(
+        provider,
+        cfg,
+        passphrase,
+        snap_provider,
+        None,
+        None,
+        None,
+        None,
+        force,
+        kdf_params,
+        kdf_params == KdfParams::PRODUCTION,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_push_full(
+    provider: &dyn SyncProvider,
+    cfg: &CloudSyncConfig,
+    passphrase: &Zeroizing<String>,
+    snap_provider: &dyn SettingsSnapshotProvider,
+    contributors: Option<&SyncContributorRegistry>,
+    cred_store: Option<&dyn CredentialStore>,
+    ssh_dir: Option<&Path>,
+    base_snapshot: Option<&SyncDocumentSnapshot>,
+    force: bool,
+    kdf_params: KdfParams,
+    enforce_production_kdf: bool,
+) -> PushOutcome {
+    let (_, current_table) = snap_provider.current_config_table();
+    let config_root = snap_provider.config_root();
+
     // 1. Fetch remote envelope metadata first for zero-knowledge conflict detection.
     let remote_existing = match provider.fetch_envelope().await {
         Ok(val) => val,
@@ -912,63 +2446,227 @@ pub(crate) async fn execute_push(
     };
 
     let mut base_revision = cfg.last_synced_revision;
-    if let Some(remote) = remote_existing
-        && let Ok(remote_env) = serde_json::from_slice::<EncryptedEnvelope>(&remote.envelope_json)
-    {
-        let remote_hash = remote_env.envelope_hash();
-        base_revision = base_revision.max(remote_env.revision);
-        if !force && cfg.last_synced_hash.as_deref() != Some(remote_hash.as_str()) {
-            return PushOutcome::Conflict {
-                remote_device: remote_env.device_name,
-                remote_updated_at: remote_env.updated_at,
-                remote_revision: remote_env.revision,
-                remote_hash,
-            };
+    if let Some(remote) = remote_existing {
+        let remote_meta = if let Ok(bundle) =
+            serde_json::from_slice::<EncryptedVaultBundle>(&remote.envelope_json)
+            && bundle.format == VAULT_BUNDLE_FORMAT
+        {
+            Some((
+                bundle.device_name.clone(),
+                bundle.updated_at.clone(),
+                bundle.revision,
+                bundle.bundle_hash(),
+            ))
+        } else if let Ok(env) = serde_json::from_slice::<EncryptedEnvelope>(&remote.envelope_json) {
+            Some((
+                env.device_name.clone(),
+                env.updated_at.clone(),
+                env.revision,
+                env.envelope_hash(),
+            ))
+        } else {
+            None
+        };
+
+        if let Some((remote_device, remote_updated_at, remote_revision, remote_hash)) = remote_meta
+        {
+            base_revision = base_revision.max(remote_revision);
+            if !force && cfg.last_synced_hash.as_deref() != Some(remote_hash.as_str()) {
+                // Attempt to build an interactive field-level ConflictSession in memory!
+                let local_snap = capture_local_snapshot(
+                    &current_table,
+                    &config_root,
+                    cfg,
+                    contributors,
+                    cred_store,
+                    ssh_dir,
+                )
+                .await
+                .ok();
+                let pass_c = passphrase.clone();
+                let raw_remote = remote.envelope_json;
+                let lt_clone = current_table.clone();
+                let scopes = cfg.scopes;
+                let remote_dec = tokio::task::spawn_blocking(move || {
+                    decrypt_remote_to_snapshot(
+                        &raw_remote,
+                        &pass_c,
+                        &lt_clone,
+                        scopes,
+                        enforce_production_kdf,
+                    )
+                })
+                .await
+                .ok()
+                .flatten();
+
+                let conflict_session = match (local_snap, remote_dec) {
+                    (Some(ls), Some((dev, ts, rev, hash, rs))) => {
+                        Some(Box::new(ConflictSession::compute(
+                            base_snapshot,
+                            ls,
+                            rs,
+                            ConflictMeta {
+                                vault_id: PERSONAL_VAULT_ID.to_string(),
+                                vault_label: "Personal Vault".to_string(),
+                                remote_device: dev,
+                                remote_updated_at: ts,
+                                remote_revision: rev,
+                                remote_hash: hash,
+                            },
+                        )))
+                    }
+                    _ => None,
+                };
+
+                return PushOutcome::Conflict {
+                    remote_device,
+                    remote_updated_at,
+                    remote_revision,
+                    remote_hash,
+                    conflict_session,
+                };
+            }
         }
     }
 
-    // 2. Export scoped config + custom themes and encrypt on blocking thread pool (Argon2id is CPU/mem bound).
-    let (_, current_table) = snap_provider.current_config_table();
-    let config_root = snap_provider.config_root();
+    // 2. Collect opted-in vault data strictly in zeroizing RAM buffers.
+    let credentials = if cfg.scopes.encrypted_vault
+        && cfg.scopes.vault_ssh_credentials
+        && let Some(store) = cred_store
+    {
+        match export_ssh_credentials_in_memory(store, &current_table, &[], false).await {
+            Ok(c) => c,
+            Err(err) => return PushOutcome::Error(err),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let ssh_keys = if cfg.scopes.encrypted_vault
+        && cfg.scopes.vault_ssh_keys
+        && let Some(dir) = ssh_dir
+    {
+        export_ssh_key_pairs(dir, &current_table)
+    } else {
+        Vec::new()
+    };
+
+    let contrib_map = if cfg.scopes.encrypted_vault
+        && cfg.scopes.vault_plugin_scopes
+        && let Some(reg) = contributors
+    {
+        match export_contributor_scopes(reg, cfg) {
+            Ok(m) => m,
+            Err(err) => return PushOutcome::Error(err),
+        }
+    } else {
+        BTreeMap::new()
+    };
+
     let scopes = cfg.scopes;
     let updated_at = Timestamp::now().to_string();
     let next_revision = base_revision.saturating_add(1);
-    let meta = EnvelopeMetadata {
-        device_id: cfg.device_id.clone(),
-        device_name: cfg.device_name.clone(),
-        updated_at: updated_at.clone(),
-        revision: next_revision,
-        scopes: scopes.as_labels(),
-    };
     let pass_clone = passphrase.clone();
     let exported_at = updated_at.clone();
+    let device_id = cfg.device_id.clone();
+    let device_name = cfg.device_name.clone();
+    let cipher = cfg.vault_cipher;
 
-    let enc_res = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
-        let payload = export_payload(&current_table, &config_root, scopes, exported_at)?;
-        let plaintext = Zeroizing::new(
-            serde_json::to_vec(&payload)
-                .map_err(|e| format!("failed to serialize payload: {e}"))?,
-        );
-        let env = if kdf_params == KdfParams::PRODUCTION {
-            encrypt_envelope(&plaintext, &pass_clone, meta).map_err(|e| e.to_string())?
-        } else {
-            crate::crypto::encrypt_envelope_with_kdf(&plaintext, &pass_clone, meta, kdf_params)
-                .map_err(|e| e.to_string())?
-        };
-        let hash = env.envelope_hash();
-        let json_bytes = serde_json::to_vec_pretty(&env)
-            .map_err(|e| format!("failed to serialize envelope: {e}"))?;
-        Ok((hash, json_bytes))
-    })
+    let enc_res = tokio::task::spawn_blocking(
+        move || -> Result<(String, Vec<u8>, SyncDocumentSnapshot), String> {
+            let has_std_scopes = scopes.core_terminal || scopes.appearance || scopes.plugins;
+            let settings_payload = if has_std_scopes {
+                Some(export_payload(
+                    &current_table,
+                    &config_root,
+                    scopes,
+                    exported_at.clone(),
+                )?)
+            } else {
+                None
+            };
+            let custom_themes = settings_payload
+                .as_ref()
+                .and_then(|p| p.custom_themes.clone())
+                .unwrap_or_default();
+
+            let doc_snap = SyncDocumentSnapshot::from_toml_table(
+                &current_table,
+                custom_themes,
+                credentials.clone(),
+                ssh_keys.clone(),
+                contrib_map.clone(),
+            )?;
+
+            if scopes.encrypted_vault {
+                let meta = VaultBundleSealMeta {
+                    vault_id: PERSONAL_VAULT_ID.to_string(),
+                    namespace: PERSONAL_NAMESPACE.to_string(),
+                    revision: next_revision,
+                    revision_id: uuid::Uuid::new_v4().to_string(),
+                    device_id,
+                    device_name,
+                    updated_at: exported_at,
+                    cipher,
+                    kdf_params,
+                };
+                let bundle = seal_vault_bundle(
+                    &VaultBundleInput {
+                        settings: settings_payload.as_ref(),
+                        credentials: &credentials,
+                        ssh_keys: &ssh_keys,
+                        contributors: &contrib_map,
+                    },
+                    &pass_clone,
+                    meta,
+                )
+                .map_err(|e| e.to_string())?;
+                let hash = bundle.bundle_hash();
+                let json_bytes = serde_json::to_vec_pretty(&bundle)
+                    .map_err(|e| format!("failed to serialize vault bundle: {e}"))?;
+                Ok((hash, json_bytes, doc_snap))
+            } else {
+                let payload = settings_payload
+                    .ok_or_else(|| "at least one sync scope must be enabled".to_string())?;
+                let plaintext = Zeroizing::new(
+                    serde_json::to_vec(&payload)
+                        .map_err(|e| format!("failed to serialize payload: {e}"))?,
+                );
+                let meta = EnvelopeMetadata {
+                    device_id,
+                    device_name,
+                    updated_at: exported_at,
+                    revision: next_revision,
+                    scopes: scopes.as_labels(),
+                };
+                let env = if kdf_params == KdfParams::PRODUCTION {
+                    encrypt_envelope(&plaintext, &pass_clone, meta).map_err(|e| e.to_string())?
+                } else {
+                    crate::crypto::encrypt_envelope_with_kdf(
+                        &plaintext,
+                        &pass_clone,
+                        meta,
+                        kdf_params,
+                    )
+                    .map_err(|e| e.to_string())?
+                };
+                let hash = env.envelope_hash();
+                let json_bytes = serde_json::to_vec_pretty(&env)
+                    .map_err(|e| format!("failed to serialize envelope: {e}"))?;
+                Ok((hash, json_bytes, doc_snap))
+            }
+        },
+    )
     .await;
 
-    let (envelope_hash, envelope_json) = match enc_res {
-        Ok(Ok(pair)) => pair,
+    let (envelope_hash, envelope_json, pushed_snapshot) = match enc_res {
+        Ok(Ok(triple)) => triple,
         Ok(Err(err)) => return PushOutcome::Error(err),
         Err(err) => return PushOutcome::Error(err.to_string()),
     };
 
-    // 3. Upload encrypted envelope JSON.
+    // 3. Upload encrypted envelope/bundle JSON.
     match provider.put_envelope(&envelope_json).await {
         Ok(put_res) => PushOutcome::Pushed {
             envelope_hash,
@@ -976,16 +2674,56 @@ pub(crate) async fn execute_push(
             updated_at,
             etag: put_res.etag,
             created_gist_id: put_res.created_gist_id,
+            pushed_snapshot: Some(pushed_snapshot),
         },
         Err(err) => PushOutcome::Error(err.to_string()),
     }
 }
 
+/// Backward-compatible pull helper used by tests.
+#[cfg(test)]
 pub(crate) async fn execute_pull(
     provider: &dyn SyncProvider,
     cfg: &CloudSyncConfig,
     passphrase: &Zeroizing<String>,
     snap_provider: &dyn SettingsSnapshotProvider,
+    enforce_production_kdf: bool,
+) -> PullOutcome {
+    execute_pull_full(
+        provider,
+        cfg,
+        passphrase,
+        snap_provider,
+        None,
+        None,
+        None,
+        enforce_production_kdf,
+    )
+    .await
+}
+
+struct DecodedPull {
+    merged_config: toml::Table,
+    reload_custom_themes: bool,
+    envelope_hash: String,
+    revision: u64,
+    updated_at: String,
+    remote_device: String,
+    credentials: Vec<VaultCredentialItem>,
+    ssh_keys: Vec<VaultSshKeyPair>,
+    contributors: BTreeMap<String, VaultContributorScopeData>,
+    pulled_snapshot: SyncDocumentSnapshot,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_pull_full(
+    provider: &dyn SyncProvider,
+    cfg: &CloudSyncConfig,
+    passphrase: &Zeroizing<String>,
+    snap_provider: &dyn SettingsSnapshotProvider,
+    contributors: Option<&SyncContributorRegistry>,
+    cred_store: Option<&dyn CredentialStore>,
+    ssh_dir: Option<&Path>,
     enforce_production_kdf: bool,
 ) -> PullOutcome {
     let fetched = match provider.fetch_envelope().await {
@@ -996,66 +2734,185 @@ pub(crate) async fn execute_pull(
 
     let (_, local_table) = snap_provider.current_config_table();
     let config_root = snap_provider.config_root();
+    let pre_pull_snapshot = capture_local_snapshot(
+        &local_table,
+        &config_root,
+        cfg,
+        contributors,
+        cred_store,
+        ssh_dir,
+    )
+    .await
+    .ok();
+
     let scopes = cfg.scopes;
     let pass_clone = passphrase.clone();
     let etag = fetched.etag;
+    let raw_bytes = fetched.envelope_json;
+    let local_table_dec = local_table.clone();
+    let config_root_dec = config_root.clone();
 
-    let dec_res = tokio::task::spawn_blocking(
-        move || -> Result<(toml::Table, bool, String, u64, String, String), String> {
-            let env: EncryptedEnvelope = serde_json::from_slice(&fetched.envelope_json)
-                .map_err(|e| format!("invalid encrypted sync envelope: {e}"))?;
-            let envelope_hash = env.envelope_hash();
-            let revision = env.revision;
-            let updated_at = env.updated_at.clone();
-            let remote_device = env.device_name.clone();
+    let dec_res = tokio::task::spawn_blocking(move || -> Result<DecodedPull, String> {
+        if let Ok(bundle) = serde_json::from_slice::<EncryptedVaultBundle>(&raw_bytes)
+            && bundle.format == VAULT_BUNDLE_FORMAT
+        {
+            let envelope_hash = bundle.bundle_hash();
+            let revision = bundle.revision;
+            let updated_at = bundle.updated_at.clone();
+            let remote_device = bundle.device_name.clone();
 
-            let plaintext = if enforce_production_kdf {
-                decrypt_envelope(&env, &pass_clone).map_err(|e| e.to_string())?
-            } else {
-                crate::crypto::decrypt_envelope_inner(&env, &pass_clone, false)
-                    .map_err(|e| e.to_string())?
-            };
-            let payload: SyncPayload = serde_json::from_slice(&plaintext)
-                .map_err(|e| format!("failed to parse decrypted payload: {e}"))?;
+            // Authenticate & decrypt EVERY scope atomically before touching any local state!
+            let mut dec = open_vault_bundle(
+                &bundle,
+                &pass_clone,
+                Some(PERSONAL_VAULT_ID),
+                Some(PERSONAL_NAMESPACE),
+                enforce_production_kdf,
+            )
+            .map_err(|e| e.to_string())?;
 
-            if scopes.appearance
-                && let Some(themes) = &payload.custom_themes
-            {
-                let _ = write_custom_themes(&config_root, themes)?;
+            let mut reload_themes = false;
+            let mut merged_config = local_table_dec.clone();
+            let mut custom_themes = BTreeMap::new();
+            if let Some(ref payload) = dec.settings {
+                if scopes.appearance
+                    && let Some(themes) = &payload.custom_themes
+                {
+                    let _ = write_custom_themes(&config_root_dec, themes)?;
+                    custom_themes.clone_from(themes);
+                }
+                let (merged, reload) =
+                    merge_payload_into_config(&local_table_dec, payload, scopes)?;
+                merged_config = merged;
+                reload_themes = reload;
             }
-            let (merged, reload_themes) =
-                merge_payload_into_config(&local_table, &payload, scopes)?;
-            Ok((
-                merged,
-                reload_themes,
+
+            let credentials = std::mem::take(&mut dec.credentials);
+            let ssh_keys = std::mem::take(&mut dec.ssh_keys);
+            let contributors = std::mem::take(&mut dec.contributors);
+            let pulled_snapshot = SyncDocumentSnapshot::from_toml_table(
+                &merged_config,
+                custom_themes,
+                credentials.clone(),
+                ssh_keys.clone(),
+                contributors.clone(),
+            )?;
+
+            return Ok(DecodedPull {
+                merged_config,
+                reload_custom_themes: reload_themes,
                 envelope_hash,
                 revision,
                 updated_at,
                 remote_device,
-            ))
-        },
-    )
+                credentials,
+                ssh_keys,
+                contributors,
+                pulled_snapshot,
+            });
+        }
+
+        // Legacy v1 EncryptedEnvelope path (100% backward compatible!)
+        let env: EncryptedEnvelope = serde_json::from_slice(&raw_bytes)
+            .map_err(|e| format!("invalid encrypted sync envelope: {e}"))?;
+        let envelope_hash = env.envelope_hash();
+        let revision = env.revision;
+        let updated_at = env.updated_at.clone();
+        let remote_device = env.device_name.clone();
+
+        let plaintext = if enforce_production_kdf {
+            decrypt_envelope(&env, &pass_clone).map_err(|e| e.to_string())?
+        } else {
+            crate::crypto::decrypt_envelope_inner(&env, &pass_clone, false)
+                .map_err(|e| e.to_string())?
+        };
+        let payload: SyncPayload = serde_json::from_slice(&plaintext)
+            .map_err(|e| format!("failed to parse decrypted payload: {e}"))?;
+
+        let mut custom_themes = BTreeMap::new();
+        if scopes.appearance
+            && let Some(themes) = &payload.custom_themes
+        {
+            let _ = write_custom_themes(&config_root_dec, themes)?;
+            custom_themes.clone_from(themes);
+        }
+        let (merged, reload_themes) =
+            merge_payload_into_config(&local_table_dec, &payload, scopes)?;
+        let pulled_snapshot = SyncDocumentSnapshot::from_toml_table(
+            &merged,
+            custom_themes,
+            Vec::new(),
+            Vec::new(),
+            BTreeMap::new(),
+        )?;
+
+        Ok(DecodedPull {
+            merged_config: merged,
+            reload_custom_themes: reload_themes,
+            envelope_hash,
+            revision,
+            updated_at,
+            remote_device,
+            credentials: Vec::new(),
+            ssh_keys: Vec::new(),
+            contributors: BTreeMap::new(),
+            pulled_snapshot,
+        })
+    })
     .await;
 
-    match dec_res {
-        Ok(Ok((
-            merged_config,
-            reload_custom_themes,
-            envelope_hash,
-            revision,
-            updated_at,
-            remote_device,
-        ))) => PullOutcome::Pulled {
-            merged_config,
-            reload_custom_themes,
-            envelope_hash,
-            revision,
-            updated_at,
-            etag,
-            remote_device,
-        },
-        Ok(Err(err)) => PullOutcome::Error(err),
-        Err(err) => PullOutcome::Error(err.to_string()),
+    let decoded = match dec_res {
+        Ok(Ok(d)) => d,
+        Ok(Err(err)) => return PullOutcome::Error(err),
+        Err(err) => return PullOutcome::Error(err.to_string()),
+    };
+
+    // Apply opted-in vault scopes AFTER AEAD verification succeeded!
+    if scopes.encrypted_vault
+        && scopes.vault_ssh_credentials
+        && !decoded.credentials.is_empty()
+        && let Some(store) = cred_store
+        && let Err(err) = import_ssh_credentials_in_memory(store, &decoded.credentials, true).await
+    {
+        return PullOutcome::Error(err);
+    }
+
+    if scopes.encrypted_vault
+        && scopes.vault_ssh_keys
+        && !decoded.ssh_keys.is_empty()
+        && let Some(dir) = ssh_dir
+        && let Err(err) = import_ssh_key_pairs(dir, &decoded.ssh_keys, true)
+    {
+        return PullOutcome::Error(err);
+    }
+
+    let contributor_actions = if scopes.encrypted_vault
+        && scopes.vault_plugin_scopes
+        && !decoded.contributors.is_empty()
+        && let Some(reg) = contributors
+    {
+        match import_contributor_scopes(reg, &decoded.contributors, cfg) {
+            Ok(actions) => actions
+                .into_iter()
+                .filter_map(PendingSyncAction::from_contributor_action)
+                .collect(),
+            Err(err) => return PullOutcome::Error(err),
+        }
+    } else {
+        Vec::new()
+    };
+
+    PullOutcome::Pulled {
+        merged_config: decoded.merged_config,
+        reload_custom_themes: decoded.reload_custom_themes,
+        envelope_hash: decoded.envelope_hash,
+        revision: decoded.revision,
+        updated_at: decoded.updated_at,
+        etag,
+        remote_device: decoded.remote_device,
+        contributor_actions,
+        pre_pull_snapshot: pre_pull_snapshot.map(Box::new),
+        pulled_snapshot: Some(Box::new(decoded.pulled_snapshot)),
     }
 }
 
@@ -1067,10 +2924,22 @@ pub fn credentials_vault_path_for(config_root: &Path) -> PathBuf {
         .join("credentials.enc")
 }
 
+/// Helper building overlay IDs for conflict diff / revision history modals.
+#[inline]
+pub fn conflict_diff_overlay_id() -> OverlayId {
+    OverlayId::from(OVERLAY_CONFLICT_DIFF)
+}
+
+#[inline]
+pub fn revision_history_overlay_id() -> OverlayId {
+    OverlayId::from(OVERLAY_REVISION_HISTORY)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::providers::folder::LocalFolderProvider;
+    use pawsh_ssh::credentials::{CredentialKey, InMemoryCredentialStore, SecretString};
 
     struct MockSnapshotProvider {
         table: toml::Table,
@@ -1140,7 +3009,7 @@ active_theme = "nord"
         cfg_a.last_synced_hash = Some(hash_1.clone());
         cfg_a.last_synced_revision = rev_1;
 
-        // Device B (which has NOT pulled yet -> last_synced_hash == None) tries to push -> MUST conflict!
+        // Device B tries to push without pulling -> MUST conflict AND populate ConflictSession!
         let mut cfg_b = CloudSyncConfig {
             device_name: "desktop-b".to_string(),
             ..CloudSyncConfig::default()
@@ -1167,13 +3036,16 @@ active_theme = "dracula"
             KdfParams::TEST_FAST,
         )
         .await;
-        assert!(matches!(
-            conflict,
+        match conflict {
             PushOutcome::Conflict {
                 remote_revision: 1,
+                conflict_session: Some(cs),
                 ..
+            } => {
+                assert!(cs.conflicts.iter().any(|c| c.field_path == "font_size"));
             }
-        ));
+            _ => panic!("expected conflict with populated field-level ConflictSession"),
+        }
 
         // Device B pulls Device A's encrypted config cleanly.
         let PullOutcome::Pulled {
@@ -1248,6 +3120,118 @@ active_theme = "dracula"
             panic!("expected force push rev 3 to succeed");
         };
         assert_eq!(rev_3, 3);
+
+        let _ = std::fs::remove_dir_all(&sync_dir);
+        let _ = std::fs::remove_dir_all(&dev_a_root);
+        let _ = std::fs::remove_dir_all(&dev_b_root);
+    }
+
+    #[tokio::test]
+    async fn end_to_end_opt_in_encrypted_vault_syncs_ssh_credentials_and_rejects_wrong_passphrase()
+    {
+        let sync_dir =
+            std::env::temp_dir().join(format!("pawsh-e2e-vault-{}", uuid::Uuid::new_v4()));
+        let dev_a_root =
+            std::env::temp_dir().join(format!("pawsh-e2e-va-{}", uuid::Uuid::new_v4()));
+        let dev_b_root =
+            std::env::temp_dir().join(format!("pawsh-e2e-vb-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dev_a_root).unwrap();
+        std::fs::create_dir_all(&dev_b_root).unwrap();
+
+        let provider =
+            LocalFolderProvider::new(&sync_dir.to_string_lossy(), "pawsh-vault-v2.json").unwrap();
+        let pass = Zeroizing::new("vault-e2e-master-passphrase".to_string());
+
+        let cred_store_a = InMemoryCredentialStore::new();
+        let cred_key = CredentialKey::password("prod.cluster.local", 22, "deploy");
+        cred_store_a
+            .store(&cred_key, &SecretString::new("super-secret-prod-pw-777"))
+            .await
+            .unwrap();
+
+        let mut cfg_a = CloudSyncConfig::default();
+        cfg_a.scopes.encrypted_vault = true;
+        cfg_a.scopes.vault_ssh_credentials = true;
+        let snap_a = MockSnapshotProvider {
+            table: toml::from_str(
+                r#"
+[[plugins.settings."pawsh.ssh".hosts]]
+id = "prod-1"
+name = "Prod Cluster"
+host = "prod.cluster.local"
+port = 22
+username = "deploy"
+"#,
+            )
+            .unwrap(),
+            root: dev_a_root.clone(),
+        };
+
+        let pushed = execute_push_full(
+            &provider,
+            &cfg_a,
+            &pass,
+            &snap_a,
+            None,
+            Some(&cred_store_a),
+            None,
+            None,
+            false,
+            KdfParams::TEST_FAST,
+            false,
+        )
+        .await;
+        assert!(matches!(pushed, PushOutcome::Pushed { revision: 1, .. }));
+
+        // Verify remote file on disk contains ZERO plaintext secret!
+        let on_disk = std::fs::read_to_string(sync_dir.join("pawsh-vault-v2.json")).unwrap();
+        assert!(!on_disk.contains("super-secret-prod-pw-777"));
+        assert!(!on_disk.contains("prod.cluster.local"));
+
+        // Pull with wrong passphrase MUST fail without corrupting Device B's local credential!
+        let cred_store_b = InMemoryCredentialStore::new();
+        cred_store_b
+            .store(&cred_key, &SecretString::new("existing-device-b-secret"))
+            .await
+            .unwrap();
+        let snap_b = MockSnapshotProvider {
+            table: toml::Table::new(),
+            root: dev_b_root.clone(),
+        };
+        let wrong_pull = execute_pull_full(
+            &provider,
+            &cfg_a,
+            &Zeroizing::new("wrong-passphrase-abc".to_string()),
+            &snap_b,
+            None,
+            Some(&cred_store_b),
+            None,
+            false,
+        )
+        .await;
+        assert!(matches!(wrong_pull, PullOutcome::Error(_)));
+        assert_eq!(
+            cred_store_b.peek_sync(&cred_key).unwrap().expose(),
+            "existing-device-b-secret"
+        );
+
+        // Pull with correct passphrase restores credential strictly in memory!
+        let ok_pull = execute_pull_full(
+            &provider,
+            &cfg_a,
+            &pass,
+            &snap_b,
+            None,
+            Some(&cred_store_b),
+            None,
+            false,
+        )
+        .await;
+        assert!(matches!(ok_pull, PullOutcome::Pulled { revision: 1, .. }));
+        assert_eq!(
+            cred_store_b.peek_sync(&cred_key).unwrap().expose(),
+            "super-secret-prod-pw-777"
+        );
 
         let _ = std::fs::remove_dir_all(&sync_dir);
         let _ = std::fs::remove_dir_all(&dev_a_root);

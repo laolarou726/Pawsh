@@ -432,6 +432,7 @@ s3_bucket = "machine-b-bucket"
                 core_terminal: false,
                 appearance: true,
                 plugins: false,
+                ..SyncScopes::default()
             },
         )
         .expect("merge appearance only");

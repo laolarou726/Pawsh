@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// Stores encrypted Pawsh envelopes inside any user-chosen local or cloud-synced folder.
 pub struct LocalFolderProvider {
     dir: PathBuf,
-    filename: String,
+    relative_segments: Vec<String>,
 }
 
 impl LocalFolderProvider {
@@ -23,9 +23,21 @@ impl LocalFolderProvider {
         }
         let file_trimmed = filename.trim();
         if file_trimmed.is_empty()
-            || file_trimmed.contains('/')
+            || file_trimmed.starts_with('/')
+            || file_trimmed.starts_with('\\')
             || file_trimmed.contains('\\')
-            || file_trimmed.contains("..")
+            || file_trimmed.contains(':')
+            || file_trimmed.chars().any(char::is_control)
+        {
+            return Err(SyncError::InvalidConfig(
+                "invalid sync filename".to_string(),
+            ));
+        }
+        let segments: Vec<String> = file_trimmed.split('/').map(ToOwned::to_owned).collect();
+        if segments.is_empty()
+            || segments
+                .iter()
+                .any(|s| s.is_empty() || s == "." || s == ".." || s.contains(".."))
         {
             return Err(SyncError::InvalidConfig(
                 "invalid sync filename".to_string(),
@@ -33,12 +45,16 @@ impl LocalFolderProvider {
         }
         Ok(Self {
             dir: PathBuf::from(dir_trimmed),
-            filename: file_trimmed.to_string(),
+            relative_segments: segments,
         })
     }
 
     fn target_path(&self) -> PathBuf {
-        self.dir.join(&self.filename)
+        let mut path = self.dir.clone();
+        for seg in &self.relative_segments {
+            path.push(seg);
+        }
+        path
     }
 }
 

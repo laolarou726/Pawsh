@@ -20,7 +20,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use ring::aead::{
+    AES_256_GCM, Aad, Algorithm as AeadAlgorithm, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey,
+};
 use ring::digest::{Context as DigestContext, SHA256};
 use ring::hkdf::{HKDF_SHA256, KeyType, Salt as HkdfSalt};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -33,14 +35,20 @@ use zeroize::Zeroizing;
 
 pub const ENVELOPE_FORMAT: &str = "pawsh-cloud-sync";
 pub const ENVELOPE_VERSION: u32 = 1;
+pub const VAULT_ENVELOPE_FORMAT: &str = "pawsh-encrypted-vault";
+pub const VAULT_ENVELOPE_VERSION: u32 = 2;
+pub const PERSONAL_VAULT_ID: &str = "personal";
+pub const PERSONAL_NAMESPACE: &str = "personal";
 pub const LOCAL_CREDS_FORMAT: &str = "pawsh-cloud-sync-local-creds";
 pub const LOCAL_CREDS_VERSION: u32 = 1;
 pub const KDF_ARGON2ID: &str = "argon2id";
 pub const CIPHER_AES_256_GCM: &str = "aes-256-gcm";
+pub const CIPHER_CHACHA20_POLY1305: &str = "chacha20-poly1305";
 pub const COMPRESSION_GZIP: &str = "gzip";
 
 const HKDF_INFO_REMOTE_VAULT: &[u8] = b"pawsh.cloud_sync.remote_vault.v1";
 const HKDF_INFO_LOCAL_CREDS: &[u8] = b"pawsh.cloud_sync.local_creds.v1";
+const HKDF_INFO_VAULT_DEK_PREFIX: &[u8] = b"pawsh.cloud_sync.vault.dek.v2";
 
 /// Hard upper bound on decompressed sync payload size (16 MiB) preventing zip bombs.
 pub const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
@@ -72,6 +80,8 @@ pub enum CryptoError {
     EncryptionFailed,
     #[error("decryption failed (wrong passphrase or tampered ciphertext/header)")]
     DecryptionFailed,
+    #[error("vault authentication failed: {0}")]
+    AuthenticationFailed(String),
     #[error("payload compression failed: {0}")]
     CompressionFailed(String),
     #[error("decompressed payload exceeded 16 MiB safety limit")]
@@ -89,11 +99,18 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// OWASP-aligned Argon2id production profile (64 MiB, 3 passes, 1 lane).
+    /// OWASP-aligned Argon2id interactive production profile (64 MiB, 3 passes, 1 lane).
     pub const PRODUCTION: Self = Self {
         m_kib: 65_536,
         t_cost: 3,
         p_cost: 1,
+    };
+
+    /// Strong Argon2id sensitive vault profile (128 MiB, 4 passes, 2 lanes).
+    pub const SENSITIVE: Self = Self {
+        m_kib: 131_072,
+        t_cost: 4,
+        p_cost: 2,
     };
 
     /// Fast Argon2id parameters strictly for unit tests (never accepted by production decoder).
@@ -406,6 +423,472 @@ pub(crate) fn decrypt_envelope_inner(
     gzip_decompress_bounded(compressed)
 }
 
+/// Supported AEAD ciphers for zero-knowledge encrypted vaults (`ring::aead`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultCipher {
+    #[default]
+    Aes256Gcm,
+    ChaCha20Poly1305,
+}
+
+impl VaultCipher {
+    pub const ALL: [Self; 2] = [Self::Aes256Gcm, Self::ChaCha20Poly1305];
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Aes256Gcm => CIPHER_AES_256_GCM,
+            Self::ChaCha20Poly1305 => CIPHER_CHACHA20_POLY1305,
+        }
+    }
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Aes256Gcm => 0,
+            Self::ChaCha20Poly1305 => 1,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::ChaCha20Poly1305,
+            _ => Self::Aes256Gcm,
+        }
+    }
+
+    #[inline]
+    fn ring_algorithm(self) -> &'static AeadAlgorithm {
+        match self {
+            Self::Aes256Gcm => &AES_256_GCM,
+            Self::ChaCha20Poly1305 => &CHACHA20_POLY1305,
+        }
+    }
+}
+
+/// Selectable Argon2id strength profile stored in user configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KdfProfile {
+    #[default]
+    Interactive,
+    Sensitive,
+}
+
+impl KdfProfile {
+    pub const ALL: [Self; 2] = [Self::Interactive, Self::Sensitive];
+
+    #[inline]
+    pub const fn params(self) -> KdfParams {
+        match self {
+            Self::Interactive => KdfParams::PRODUCTION,
+            Self::Sensitive => KdfParams::SENSITIVE,
+        }
+    }
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Interactive => 0,
+            Self::Sensitive => 1,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Sensitive,
+            _ => Self::Interactive,
+        }
+    }
+}
+
+/// Context metadata cryptographically bound into Vault v2 HKDF subkey derivation and AEAD AAD.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaultAadContext {
+    pub vault_id: String,
+    pub namespace: String,
+    pub scope: String,
+    pub schema_version: u32,
+    pub revision_id: String,
+    pub revision: u64,
+    pub device_id: String,
+    pub device_name: String,
+    pub updated_at: String,
+}
+
+/// Version 2 zero-knowledge encrypted vault envelope using Argon2id + domain-separated
+/// HKDF-SHA256 per-scope DEK + AES-256-GCM or ChaCha20-Poly1305 with strict AAD binding over
+/// `(vault_id, namespace, scope, schema_version, revision_id)` and all header fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultEncryptedEnvelope {
+    pub format: String,
+    pub envelope_version: u32,
+    pub vault_id: String,
+    pub namespace: String,
+    pub scope: String,
+    pub schema_version: u32,
+    pub revision_id: String,
+    pub revision: u64,
+    pub kdf: String,
+    pub kdf_params: KdfParams,
+    pub salt_b64: String,
+    pub cipher: VaultCipher,
+    pub nonce_b64: String,
+    pub compression: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub updated_at: String,
+    pub ciphertext_b64: String,
+}
+
+impl VaultEncryptedEnvelope {
+    /// Deterministic SHA-256 fingerprint over authenticated ciphertext & identity metadata.
+    #[must_use]
+    pub fn envelope_hash(&self) -> String {
+        let mut ctx = DigestContext::new(&SHA256);
+        ctx.update(b"pawsh-vault-envelope-hash-v2\0");
+        ctx.update(self.vault_id.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(self.namespace.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(self.scope.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(self.revision_id.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(self.salt_b64.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(self.nonce_b64.as_bytes());
+        ctx.update(b"\0");
+        ctx.update(self.ciphertext_b64.as_bytes());
+        hex::encode(ctx.finish().as_ref())
+    }
+
+    /// Canonical length-prefixed AAD binding `(vault_id, namespace, scope, schema_version,
+    /// revision_id)` and every unencrypted envelope header field.
+    pub fn canonical_aad(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(320);
+        push_len_prefixed(&mut out, self.format.as_bytes());
+        out.extend_from_slice(&self.envelope_version.to_be_bytes());
+        push_len_prefixed(&mut out, self.vault_id.as_bytes());
+        push_len_prefixed(&mut out, self.namespace.as_bytes());
+        push_len_prefixed(&mut out, self.scope.as_bytes());
+        out.extend_from_slice(&self.schema_version.to_be_bytes());
+        push_len_prefixed(&mut out, self.revision_id.as_bytes());
+        out.extend_from_slice(&self.revision.to_be_bytes());
+        push_len_prefixed(&mut out, self.kdf.as_bytes());
+        out.extend_from_slice(&self.kdf_params.m_kib.to_be_bytes());
+        out.extend_from_slice(&self.kdf_params.t_cost.to_be_bytes());
+        out.extend_from_slice(&self.kdf_params.p_cost.to_be_bytes());
+        push_len_prefixed(&mut out, self.salt_b64.as_bytes());
+        push_len_prefixed(&mut out, self.cipher.as_str().as_bytes());
+        push_len_prefixed(&mut out, self.nonce_b64.as_bytes());
+        push_len_prefixed(&mut out, self.compression.as_bytes());
+        push_len_prefixed(&mut out, self.device_id.as_bytes());
+        push_len_prefixed(&mut out, self.device_name.as_bytes());
+        push_len_prefixed(&mut out, self.updated_at.as_bytes());
+        out
+    }
+}
+
+/// Computes a lowercase hex SHA-256 digest of `bytes`.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut ctx = DigestContext::new(&SHA256);
+    ctx.update(bytes);
+    hex::encode(ctx.finish().as_ref())
+}
+
+/// Generates a fresh 128-bit cryptographic salt using the OS CSPRNG.
+pub fn generate_random_salt() -> Result<[u8; 16], CryptoError> {
+    random_bytes::<16>()
+}
+
+/// Derives a 256-bit master KEK from `passphrase` and `salt` using Argon2id v0x13.
+pub fn derive_vault_master_kek(
+    passphrase: &str,
+    salt: &[u8],
+    kdf_params: KdfParams,
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let params = Params::new(
+        kdf_params.m_kib,
+        kdf_params.t_cost,
+        kdf_params.p_cost,
+        Some(32),
+    )
+    .map_err(|_| CryptoError::UnsafeKdfParams)?;
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+
+    let mut master = Zeroizing::new([0u8; 32]);
+    argon
+        .hash_password_into(passphrase.as_bytes(), salt, master.as_mut())
+        .map_err(|_| CryptoError::KeyDerivation)?;
+    Ok(master)
+}
+
+/// Derives a domain-separated 256-bit per-scope DEK from `master_kek` using HKDF-SHA256 bound to
+/// `(vault_id, namespace, scope)`.
+pub fn derive_scope_dek(
+    master_kek: &[u8; 32],
+    salt: &[u8],
+    vault_id: &str,
+    namespace: &str,
+    scope: &str,
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let mut info_buf = Vec::with_capacity(
+        HKDF_INFO_VAULT_DEK_PREFIX.len() + vault_id.len() + namespace.len() + scope.len() + 16,
+    );
+    push_len_prefixed(&mut info_buf, HKDF_INFO_VAULT_DEK_PREFIX);
+    push_len_prefixed(&mut info_buf, vault_id.as_bytes());
+    push_len_prefixed(&mut info_buf, namespace.as_bytes());
+    push_len_prefixed(&mut info_buf, scope.as_bytes());
+
+    let hkdf_salt = HkdfSalt::new(HKDF_SHA256, salt);
+    let prk = hkdf_salt.extract(master_kek);
+    let info_slices = [info_buf.as_slice()];
+    let okm = prk
+        .expand(&info_slices, Aes256KeyType)
+        .map_err(|_| CryptoError::KeyDerivation)?;
+    let mut dek = Zeroizing::new([0u8; 32]);
+    okm.fill(dek.as_mut())
+        .map_err(|_| CryptoError::KeyDerivation)?;
+    Ok(dek)
+}
+
+/// Encrypts `plaintext` into a Vault v2 [`VaultEncryptedEnvelope`] with a fresh Argon2id salt,
+/// domain-separated HKDF-SHA256 DEK, fresh 96-bit nonce, and canonical AAD.
+pub fn encrypt_vault_envelope(
+    plaintext: &[u8],
+    passphrase: &str,
+    ctx: VaultAadContext,
+    cipher: VaultCipher,
+    kdf_profile: KdfProfile,
+) -> Result<VaultEncryptedEnvelope, CryptoError> {
+    encrypt_vault_envelope_with_kdf(plaintext, passphrase, ctx, cipher, kdf_profile.params())
+}
+
+/// Encrypts `plaintext` into a Vault v2 [`VaultEncryptedEnvelope`] using explicit [`KdfParams`].
+pub fn encrypt_vault_envelope_with_kdf(
+    plaintext: &[u8],
+    passphrase: &str,
+    ctx: VaultAadContext,
+    cipher: VaultCipher,
+    kdf_params: KdfParams,
+) -> Result<VaultEncryptedEnvelope, CryptoError> {
+    validate_passphrase(passphrase)?;
+    let salt = random_bytes::<16>()?;
+    let master_kek = derive_vault_master_kek(passphrase, &salt, kdf_params)?;
+    encrypt_vault_envelope_with_kek(plaintext, &master_kek, &salt, kdf_params, ctx, cipher)
+}
+
+/// Encrypts `plaintext` for a specific scope using a pre-derived Argon2id `master_kek` and
+/// `salt`, deriving an independent HKDF-SHA256 scope DEK and fresh 96-bit random nonce.
+pub fn encrypt_vault_envelope_with_kek(
+    plaintext: &[u8],
+    master_kek: &[u8; 32],
+    salt: &[u8; 16],
+    kdf_params: KdfParams,
+    ctx: VaultAadContext,
+    cipher: VaultCipher,
+) -> Result<VaultEncryptedEnvelope, CryptoError> {
+    let nonce_bytes = random_bytes::<12>()?;
+    let compressed = Zeroizing::new(gzip_compress(plaintext)?);
+
+    let mut env = VaultEncryptedEnvelope {
+        format: VAULT_ENVELOPE_FORMAT.to_string(),
+        envelope_version: VAULT_ENVELOPE_VERSION,
+        vault_id: ctx.vault_id,
+        namespace: ctx.namespace,
+        scope: ctx.scope,
+        schema_version: ctx.schema_version,
+        revision_id: ctx.revision_id,
+        revision: ctx.revision,
+        kdf: KDF_ARGON2ID.to_string(),
+        kdf_params,
+        salt_b64: BASE64.encode(salt),
+        cipher,
+        nonce_b64: BASE64.encode(nonce_bytes),
+        compression: COMPRESSION_GZIP.to_string(),
+        device_id: ctx.device_id,
+        device_name: ctx.device_name,
+        updated_at: ctx.updated_at,
+        ciphertext_b64: String::new(),
+    };
+
+    let dek = derive_scope_dek(master_kek, salt, &env.vault_id, &env.namespace, &env.scope)?;
+    let unbound = UnboundKey::new(cipher.ring_algorithm(), dek.as_ref())
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+    let key = LessSafeKey::new(unbound);
+    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+    let aad_bytes = env.canonical_aad();
+
+    let mut in_out = Zeroizing::new(compressed.to_vec());
+    key.seal_in_place_append_tag(nonce, Aad::from(aad_bytes.as_slice()), &mut *in_out)
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+    env.ciphertext_b64 = BASE64.encode(in_out.as_slice());
+    Ok(env)
+}
+
+/// Validates, authenticates AAD, decrypts, and decompresses a [`VaultEncryptedEnvelope`].
+pub fn decrypt_vault_envelope(
+    envelope: &VaultEncryptedEnvelope,
+    passphrase: &str,
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    decrypt_vault_envelope_checked(envelope, passphrase, None, None, None, true)
+}
+
+/// Decrypts a [`VaultEncryptedEnvelope`] while additionally asserting expected `vault_id`,
+/// `namespace`, and/or `scope` before returning any plaintext.
+pub fn decrypt_vault_envelope_checked(
+    envelope: &VaultEncryptedEnvelope,
+    passphrase: &str,
+    expected_vault_id: Option<&str>,
+    expected_namespace: Option<&str>,
+    expected_scope: Option<&str>,
+    enforce_production_kdf: bool,
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let salt = validate_vault_envelope_header(
+        envelope,
+        expected_vault_id,
+        expected_namespace,
+        expected_scope,
+        enforce_production_kdf,
+    )?;
+    let master_kek = derive_vault_master_kek(passphrase, &salt, envelope.kdf_params)?;
+    decrypt_vault_envelope_with_kek(
+        envelope,
+        &master_kek,
+        &salt,
+        expected_vault_id,
+        expected_namespace,
+        expected_scope,
+        enforce_production_kdf,
+    )
+}
+
+/// Decrypts a [`VaultEncryptedEnvelope`] using a pre-derived Argon2id `master_kek`.
+pub fn decrypt_vault_envelope_with_kek(
+    envelope: &VaultEncryptedEnvelope,
+    master_kek: &[u8; 32],
+    expected_salt: &[u8; 16],
+    expected_vault_id: Option<&str>,
+    expected_namespace: Option<&str>,
+    expected_scope: Option<&str>,
+    enforce_production_kdf: bool,
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let salt = validate_vault_envelope_header(
+        envelope,
+        expected_vault_id,
+        expected_namespace,
+        expected_scope,
+        enforce_production_kdf,
+    )?;
+    if salt != *expected_salt {
+        return Err(CryptoError::AuthenticationFailed(
+            "vault scope salt mismatch".to_string(),
+        ));
+    }
+
+    let nonce_vec = BASE64
+        .decode(&envelope.nonce_b64)
+        .map_err(|_| CryptoError::InvalidEncoding)?;
+    let nonce_bytes: [u8; 12] = nonce_vec
+        .try_into()
+        .map_err(|_| CryptoError::InvalidEncoding)?;
+    let mut ciphertext = Zeroizing::new(
+        BASE64
+            .decode(&envelope.ciphertext_b64)
+            .map_err(|_| CryptoError::InvalidEncoding)?,
+    );
+
+    let dek = derive_scope_dek(
+        master_kek,
+        &salt,
+        &envelope.vault_id,
+        &envelope.namespace,
+        &envelope.scope,
+    )?;
+    let unbound = UnboundKey::new(envelope.cipher.ring_algorithm(), dek.as_ref())
+        .map_err(|_| CryptoError::AuthenticationFailed("invalid cipher key".to_string()))?;
+    let key = LessSafeKey::new(unbound);
+    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+    let aad_bytes = envelope.canonical_aad();
+
+    let compressed = key
+        .open_in_place(nonce, Aad::from(aad_bytes.as_slice()), &mut ciphertext)
+        .map_err(|_| {
+            CryptoError::AuthenticationFailed(
+                "wrong vault passphrase or tampered ciphertext/AAD".to_string(),
+            )
+        })?;
+
+    gzip_decompress_bounded(compressed)
+}
+
+fn validate_vault_envelope_header(
+    envelope: &VaultEncryptedEnvelope,
+    expected_vault_id: Option<&str>,
+    expected_namespace: Option<&str>,
+    expected_scope: Option<&str>,
+    enforce_production_kdf: bool,
+) -> Result<[u8; 16], CryptoError> {
+    if envelope.format != VAULT_ENVELOPE_FORMAT {
+        return Err(CryptoError::UnsupportedFormat(envelope.format.clone()));
+    }
+    if envelope.envelope_version != VAULT_ENVELOPE_VERSION {
+        return Err(CryptoError::UnsupportedVersion(envelope.envelope_version));
+    }
+    if envelope.kdf != KDF_ARGON2ID {
+        return Err(CryptoError::UnsupportedKdf(envelope.kdf.clone()));
+    }
+    if enforce_production_kdf {
+        envelope.kdf_params.validate()?;
+    } else {
+        envelope
+            .kdf_params
+            .validate_bounds(256, 524_288, 1, 16, 1, 8)?;
+    }
+    if envelope.compression != COMPRESSION_GZIP {
+        return Err(CryptoError::UnsupportedCompression(
+            envelope.compression.clone(),
+        ));
+    }
+    if let Some(exp) = expected_vault_id
+        && envelope.vault_id != exp
+    {
+        return Err(CryptoError::AuthenticationFailed(format!(
+            "vault_id mismatch (expected '{exp}', got '{}')",
+            envelope.vault_id
+        )));
+    }
+    if let Some(exp) = expected_namespace
+        && envelope.namespace != exp
+    {
+        return Err(CryptoError::AuthenticationFailed(format!(
+            "namespace mismatch (expected '{exp}', got '{}')",
+            envelope.namespace
+        )));
+    }
+    if let Some(exp) = expected_scope
+        && envelope.scope != exp
+    {
+        return Err(CryptoError::AuthenticationFailed(format!(
+            "scope mismatch (expected '{exp}', got '{}')",
+            envelope.scope
+        )));
+    }
+
+    let salt_vec = BASE64
+        .decode(&envelope.salt_b64)
+        .map_err(|_| CryptoError::InvalidEncoding)?;
+    let salt: [u8; 16] = salt_vec
+        .try_into()
+        .map_err(|_| CryptoError::InvalidEncoding)?;
+    Ok(salt)
+}
+
 // --- Local Encrypted Credentials Vault (`credentials.enc`) ---
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -701,6 +1184,7 @@ mod tests {
             github_pat: "ghp_test_token_abcdef".to_string(),
             webdav_password: "dav_secret_password".to_string(),
             s3_secret_access_key: "s3_secret_key_xyz".to_string(),
+            team_passphrases: std::collections::BTreeMap::new(),
         };
 
         save_encrypted_credentials_with_kdf(
@@ -727,5 +1211,142 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vault_v2_aead_roundtrip_ciphers_nonce_uniqueness_and_aad_binding() {
+        let plaintext =
+            br#"{"credentials":[{"id":"password:root@prod:22","secret":"top-secret-99"}]}"#;
+        let pass = "vault-master-passphrase-2026";
+
+        for cipher in VaultCipher::ALL {
+            let ctx = VaultAadContext {
+                vault_id: "team-sre".to_string(),
+                namespace: "team/team-sre".to_string(),
+                scope: "ssh_credentials".to_string(),
+                schema_version: 1,
+                revision_id: "rev-uuid-001".to_string(),
+                revision: 4,
+                device_id: "dev-1".to_string(),
+                device_name: "workstation".to_string(),
+                updated_at: "2026-12-21T09:00:00Z".to_string(),
+            };
+
+            let env1 = encrypt_vault_envelope_with_kdf(
+                plaintext,
+                pass,
+                ctx.clone(),
+                cipher,
+                KdfParams::TEST_FAST,
+            )
+            .expect("encrypt vault env 1");
+            let env2 =
+                encrypt_vault_envelope_with_kdf(plaintext, pass, ctx, cipher, KdfParams::TEST_FAST)
+                    .expect("encrypt vault env 2");
+
+            // Nonce & salt uniqueness guarantees semantic security on identical plaintext.
+            assert_ne!(env1.salt_b64, env2.salt_b64);
+            assert_ne!(env1.nonce_b64, env2.nonce_b64);
+            assert_ne!(env1.ciphertext_b64, env2.ciphertext_b64);
+
+            // Serialized envelope contains zero plaintext secret leakage.
+            let serialized = serde_json::to_string(&env1).unwrap();
+            assert!(!serialized.contains("top-secret-99"));
+            assert!(!serialized.contains("password:root@prod:22"));
+
+            // Valid decrypt recovers exact plaintext.
+            let dec = decrypt_vault_envelope_checked(
+                &env1,
+                pass,
+                Some("team-sre"),
+                Some("team/team-sre"),
+                Some("ssh_credentials"),
+                false,
+            )
+            .expect("decrypt valid vault envelope");
+            assert_eq!(dec.as_slice(), plaintext);
+
+            // Wrong passphrase fails cleanly with structured AuthenticationFailed.
+            assert!(matches!(
+                decrypt_vault_envelope_checked(
+                    &env1,
+                    "wrong-vault-passphrase",
+                    None,
+                    None,
+                    None,
+                    false
+                ),
+                Err(CryptoError::AuthenticationFailed(_))
+            ));
+
+            // Production decoder rejects TEST_FAST KDF downgrade.
+            assert!(matches!(
+                decrypt_vault_envelope(&env1, pass),
+                Err(CryptoError::UnsafeKdfParams)
+            ));
+
+            // Tampering ANY AAD-bound field (vault_id, namespace, scope, schema_version, revision_id) MUST fail!
+            let mut t_vault = env1.clone();
+            t_vault.vault_id = "other-vault".to_string();
+            assert!(matches!(
+                decrypt_vault_envelope_checked(&t_vault, pass, None, None, None, false),
+                Err(CryptoError::AuthenticationFailed(_))
+            ));
+
+            let mut t_ns = env1.clone();
+            t_ns.namespace = "personal".to_string();
+            assert!(matches!(
+                decrypt_vault_envelope_checked(&t_ns, pass, None, None, None, false),
+                Err(CryptoError::AuthenticationFailed(_))
+            ));
+
+            let mut t_scope = env1.clone();
+            t_scope.scope = "snippets".to_string();
+            assert!(matches!(
+                decrypt_vault_envelope_checked(&t_scope, pass, None, None, None, false),
+                Err(CryptoError::AuthenticationFailed(_))
+            ));
+
+            let mut t_schema = env1.clone();
+            t_schema.schema_version = 99;
+            assert!(matches!(
+                decrypt_vault_envelope_checked(&t_schema, pass, None, None, None, false),
+                Err(CryptoError::AuthenticationFailed(_))
+            ));
+
+            let mut t_rev = env1.clone();
+            t_rev.revision_id = "rev-uuid-tampered".to_string();
+            assert!(matches!(
+                decrypt_vault_envelope_checked(&t_rev, pass, None, None, None, false),
+                Err(CryptoError::AuthenticationFailed(_))
+            ));
+
+            // Tampering ciphertext fails AEAD tag verification.
+            let mut ct = BASE64.decode(&env1.ciphertext_b64).unwrap();
+            ct[0] ^= 0xAA;
+            let mut t_ct = env1;
+            t_ct.ciphertext_b64 = BASE64.encode(&ct);
+            assert!(matches!(
+                decrypt_vault_envelope_checked(&t_ct, pass, None, None, None, false),
+                Err(CryptoError::AuthenticationFailed(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn hkdf_domain_separation_derives_distinct_keys_per_scope_and_namespace() {
+        let salt = [7u8; 16];
+        let kek = derive_vault_master_kek("same-passphrase-123", &salt, KdfParams::TEST_FAST)
+            .expect("kek");
+        let k_cred = derive_scope_dek(&kek, &salt, "personal", "personal", "ssh_credentials")
+            .expect("cred dek");
+        let k_snip =
+            derive_scope_dek(&kek, &salt, "personal", "personal", "snippets").expect("snip dek");
+        let k_team = derive_scope_dek(&kek, &salt, "team-a", "team/team-a", "ssh_credentials")
+            .expect("team dek");
+
+        assert_ne!(k_cred.as_ref(), k_snip.as_ref());
+        assert_ne!(k_cred.as_ref(), k_team.as_ref());
+        assert_ne!(k_snip.as_ref(), k_team.as_ref());
     }
 }

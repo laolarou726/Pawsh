@@ -5,7 +5,9 @@ pub mod github_gist;
 pub mod s3;
 pub mod webdav;
 
-use crate::config::{CloudSyncConfig, ProviderKind, ProviderSecrets};
+use crate::config::{
+    CloudSyncConfig, ProviderKind, ProviderSecrets, TeamVaultConfig, is_valid_vault_id,
+};
 use async_trait::async_trait;
 use reqwest::{Client, Url};
 use std::sync::Once;
@@ -155,5 +157,113 @@ pub fn build_provider(
             &config.folder_path,
             &config.folder_filename,
         )?)),
+    }
+}
+
+/// Computes the isolated remote path/filename for a Team Vault namespace (`team/<vault_id>/...`).
+pub fn team_namespaced_remote_path(
+    base_filename: &str,
+    vault_id: &str,
+    provider: ProviderKind,
+) -> Result<String, SyncError> {
+    if !is_valid_vault_id(vault_id) {
+        return Err(SyncError::InvalidConfig(format!(
+            "invalid team vault_id '{vault_id}'"
+        )));
+    }
+    let clean_base = base_filename.trim().trim_start_matches('/');
+    let file_part = if clean_base.is_empty() {
+        "pawsh-team-vault-v2.json"
+    } else {
+        clean_base
+    };
+    match provider {
+        // GitHub Gist filenames cannot contain `/`; flatten deterministically while AAD still binds
+        // canonical `team/<vault_id>`.
+        ProviderKind::GitHubGist => {
+            let safe_leaf = file_part.replace('/', "--");
+            Ok(format!("team--{vault_id}--{safe_leaf}"))
+        }
+        ProviderKind::WebDav | ProviderKind::S3 | ProviderKind::LocalFolder => {
+            Ok(format!("team/{vault_id}/{file_part}"))
+        }
+    }
+}
+
+/// Instantiates a namespace-isolated [`SyncProvider`] targeting `team/<vault_id>/...` for a
+/// Shared Team Vault.
+pub fn build_team_provider(
+    config: &CloudSyncConfig,
+    secrets: &ProviderSecrets,
+    team: &TeamVaultConfig,
+) -> Result<Box<dyn SyncProvider>, SyncError> {
+    if !is_valid_vault_id(&team.vault_id) {
+        return Err(SyncError::InvalidConfig(format!(
+            "invalid team vault_id '{}'",
+            team.vault_id
+        )));
+    }
+    match config.provider {
+        ProviderKind::GitHubGist => {
+            let gist_id = team
+                .gist_id_override
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&config.gist_id);
+            let filename = team_namespaced_remote_path(
+                &config.gist_filename,
+                &team.vault_id,
+                config.provider,
+            )?;
+            Ok(Box::new(github_gist::GitHubGistProvider::new(
+                &secrets.github_pat,
+                gist_id,
+                &filename,
+            )?))
+        }
+        ProviderKind::WebDav => {
+            let path =
+                team_namespaced_remote_path(&config.webdav_path, &team.vault_id, config.provider)?;
+            Ok(Box::new(webdav::WebDavProvider::new(
+                &config.webdav_url,
+                &path,
+                &config.webdav_username,
+                secrets.webdav_password.clone(),
+                config.webdav_auth_mode,
+                config.webdav_allow_insecure_http,
+            )?))
+        }
+        ProviderKind::S3 => {
+            let key = team_namespaced_remote_path(
+                &config.s3_object_key,
+                &team.vault_id,
+                config.provider,
+            )?;
+            Ok(Box::new(s3::S3Provider::new(
+                &config.s3_endpoint,
+                &config.s3_region,
+                &config.s3_bucket,
+                &key,
+                &config.s3_access_key_id,
+                &secrets.s3_secret_access_key,
+                config.s3_force_path_style,
+                config.s3_allow_insecure_http,
+            )?))
+        }
+        ProviderKind::LocalFolder => {
+            let folder = team
+                .folder_override
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&config.folder_path);
+            let rel_path = team_namespaced_remote_path(
+                &config.folder_filename,
+                &team.vault_id,
+                config.provider,
+            )?;
+            Ok(Box::new(folder::LocalFolderProvider::new(
+                folder, &rel_path,
+            )?))
+        }
     }
 }

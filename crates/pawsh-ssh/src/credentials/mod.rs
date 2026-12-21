@@ -16,7 +16,8 @@ mod windows;
 use crate::ssh_config::expand_tilde;
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,7 +73,8 @@ impl fmt::Debug for SecretString {
 }
 
 /// Category of an SSH credential stored in the OS vault.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CredentialKind {
     Password,
     KeyPassphrase,
@@ -696,6 +698,13 @@ impl InMemoryCredentialStore {
     pub fn is_empty(&self) -> bool {
         self.entries.lock().is_empty()
     }
+
+    /// Returns all currently stored canonical account keys in deterministic sorted order.
+    pub fn all_account_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.entries.lock().keys().cloned().collect();
+        keys.sort();
+        keys
+    }
 }
 
 #[async_trait]
@@ -775,6 +784,202 @@ impl CredentialStore for InMemoryCredentialStore {
         }
         Ok(self.entries.lock().contains_key(&key.account_key()))
     }
+}
+
+/// In-memory zeroizing record exported from or imported into a [`CredentialStore`] for
+/// zero-knowledge encrypted cloud/team vault sync.
+///
+/// Secrets are held exclusively in [`SecretString`] (`Zeroizing<String>`) and NEVER exposed in
+/// `Debug` output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VaultCredentialRecord {
+    pub account_key: String,
+    pub kind: CredentialKind,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub username: Option<String>,
+    pub key_path: Option<PathBuf>,
+    pub secret: SecretString,
+}
+
+impl VaultCredentialRecord {
+    /// Builds a [`VaultCredentialRecord`] from a canonical [`CredentialKey`] and [`SecretString`].
+    pub fn from_key_and_secret(key: &CredentialKey, secret: SecretString) -> Self {
+        match key {
+            CredentialKey::Password {
+                host,
+                port,
+                username,
+            } => Self {
+                account_key: key.account_key(),
+                kind: CredentialKind::Password,
+                host: Some(host.clone()),
+                port: Some(*port),
+                username: Some(username.clone()),
+                key_path: None,
+                secret,
+            },
+            CredentialKey::KeyPassphrase { key_path } => Self {
+                account_key: key.account_key(),
+                kind: CredentialKind::KeyPassphrase,
+                host: None,
+                port: None,
+                username: None,
+                key_path: Some(key_path.clone()),
+                secret,
+            },
+            CredentialKey::ProxyPassword {
+                proxy_host,
+                proxy_port,
+                username,
+            } => Self {
+                account_key: key.account_key(),
+                kind: CredentialKind::ProxyPassword,
+                host: Some(proxy_host.clone()),
+                port: Some(*proxy_port),
+                username: Some(username.clone()),
+                key_path: None,
+                secret,
+            },
+        }
+    }
+
+    /// Reconstructs the normalized [`CredentialKey`] for importing back into a [`CredentialStore`].
+    pub fn to_credential_key(&self) -> Option<CredentialKey> {
+        match self.kind {
+            CredentialKind::Password => {
+                let host = self.host.as_deref()?.trim();
+                let username = self.username.as_deref()?.trim();
+                if host.is_empty() || username.is_empty() {
+                    return None;
+                }
+                Some(CredentialKey::password(
+                    host,
+                    self.port.unwrap_or(22),
+                    username,
+                ))
+            }
+            CredentialKind::KeyPassphrase => {
+                let path = self.key_path.as_deref()?;
+                if path.as_os_str().is_empty() {
+                    return None;
+                }
+                Some(CredentialKey::key_passphrase(path))
+            }
+            CredentialKind::ProxyPassword => {
+                let host = self.host.as_deref()?.trim();
+                let username = self.username.as_deref()?.trim();
+                let port = self.port?;
+                if host.is_empty() || username.is_empty() || port == 0 {
+                    return None;
+                }
+                Some(CredentialKey::proxy_password(host, port, username))
+            }
+        }
+    }
+}
+
+impl fmt::Debug for VaultCredentialRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultCredentialRecord")
+            .field("account_key", &self.account_key)
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("key_path", &self.key_path)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Options governing in-memory credential export for encrypted vault sync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaultExportOptions {
+    /// Whether to request OS user verification (e.g. Windows Hello) when reading secrets.
+    pub require_user_verification: bool,
+    /// Skip keys that are not currently stored in the OS vault without erroring.
+    pub skip_missing: bool,
+}
+
+impl Default for VaultExportOptions {
+    fn default() -> Self {
+        Self {
+            require_user_verification: true,
+            skip_missing: true,
+        }
+    }
+}
+
+/// Summary returned by [`import_vault_credentials`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VaultImportReport {
+    pub imported: usize,
+    pub skipped_existing: usize,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Exports existing credentials for `keys` directly from `store` into zeroizing memory buffers.
+///
+/// Checks `store.has(key)` first so absent keys never trigger OS biometric/Windows Hello prompts.
+/// Secrets are NEVER written to disk by this helper.
+pub async fn export_vault_credentials(
+    store: &dyn CredentialStore,
+    keys: &[CredentialKey],
+    opts: &VaultExportOptions,
+) -> Result<Vec<VaultCredentialRecord>, CredentialError> {
+    let mut seen = HashSet::with_capacity(keys.len());
+    let mut exported = Vec::new();
+    for key in keys {
+        let acct = key.account_key();
+        if !seen.insert(acct) {
+            continue;
+        }
+        if !store.has(key).await? {
+            if opts.skip_missing {
+                continue;
+            }
+            return Err(CredentialError::Backend(format!(
+                "credential not found for {}",
+                key.display_label()
+            )));
+        }
+        let read_opts = CredentialReadOptions::for_key(key, opts.require_user_verification);
+        if let Some(secret) = store.get(key, &read_opts).await? {
+            exported.push(VaultCredentialRecord::from_key_and_secret(key, secret));
+        }
+    }
+    Ok(exported)
+}
+
+/// Imports decrypted [`VaultCredentialRecord`]s directly into `store` in memory without staging
+/// any plaintext files on disk.
+pub async fn import_vault_credentials(
+    store: &dyn CredentialStore,
+    records: &[VaultCredentialRecord],
+    overwrite_existing: bool,
+) -> Result<VaultImportReport, CredentialError> {
+    let mut report = VaultImportReport::default();
+    for rec in records {
+        let Some(key) = rec.to_credential_key() else {
+            report.failed.push((
+                rec.account_key.clone(),
+                "incomplete credential key metadata".to_string(),
+            ));
+            continue;
+        };
+        if !overwrite_existing && store.has(&key).await? {
+            report.skipped_existing += 1;
+            continue;
+        }
+        match store.store(&key, &rec.secret).await {
+            Ok(()) => report.imported += 1,
+            Err(err) => report
+                .failed
+                .push((rec.account_key.clone(), err.to_string())),
+        }
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -949,5 +1154,76 @@ mod tests {
         assert!(!store.has(&key).await.unwrap());
         // Idempotent delete.
         store.delete(&key).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn vault_export_and_import_roundtrip_deduplicates_skips_missing_and_redacts_debug() {
+        let src = InMemoryCredentialStore::new();
+        let k_pw = CredentialKey::password("prod.example.com", 22, "deploy");
+        let k_pass = CredentialKey::key_passphrase(Path::new("/tmp/pawsh-vault-id_ed25519"));
+        let k_proxy = CredentialKey::proxy_password("proxy.corp.local", 8080, "svc");
+        let k_missing = CredentialKey::password("missing.example.com", 22, "nobody");
+
+        src.store(&k_pw, &SecretString::new("s3cr3t-pw"))
+            .await
+            .unwrap();
+        src.store(&k_pass, &SecretString::new("key-passphrase-42"))
+            .await
+            .unwrap();
+        src.store(&k_proxy, &SecretString::new("proxy-secret-99"))
+            .await
+            .unwrap();
+
+        let keys = vec![
+            k_pw.clone(),
+            k_pw.clone(), // duplicate should be exported only once
+            k_pass.clone(),
+            k_proxy.clone(),
+            k_missing.clone(), // absent key must not trigger verification
+        ];
+
+        let records = export_vault_credentials(
+            &src,
+            &keys,
+            &VaultExportOptions {
+                require_user_verification: true,
+                skip_missing: true,
+            },
+        )
+        .await
+        .expect("export vault credentials");
+
+        assert_eq!(records.len(), 3);
+        assert_eq!(src.verification_calls(), 3);
+        for rec in &records {
+            let dbg = format!("{rec:?}");
+            assert!(!dbg.contains("s3cr3t-pw"));
+            assert!(!dbg.contains("key-passphrase-42"));
+            assert!(!dbg.contains("proxy-secret-99"));
+            assert!(dbg.contains("[REDACTED]"));
+        }
+
+        // Import into destination store with one pre-existing credential.
+        let dst = InMemoryCredentialStore::new();
+        dst.store(&k_pw, &SecretString::new("local-existing"))
+            .await
+            .unwrap();
+
+        let preserve_report = import_vault_credentials(&dst, &records, false)
+            .await
+            .expect("import preserving existing");
+        assert_eq!(preserve_report.imported, 2);
+        assert_eq!(preserve_report.skipped_existing, 1);
+        assert_eq!(preserve_report.failed.len(), 0);
+        assert_eq!(dst.peek_sync(&k_pw).unwrap().expose(), "local-existing");
+        assert_eq!(dst.peek_sync(&k_proxy).unwrap().expose(), "proxy-secret-99");
+
+        let overwrite_report = import_vault_credentials(&dst, &records, true)
+            .await
+            .expect("import overwriting existing");
+        assert_eq!(overwrite_report.imported, 3);
+        assert_eq!(overwrite_report.skipped_existing, 0);
+        assert_eq!(dst.peek_sync(&k_pw).unwrap().expose(), "s3cr3t-pw");
+        assert_eq!(dst.all_account_keys().len(), 3);
     }
 }
