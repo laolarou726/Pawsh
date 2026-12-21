@@ -9,10 +9,6 @@ pub const SSH_TUNNELS_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     &[
         // Commands & titles
         ("ssh_tunnels.title", "SSH Tunnels"),
-        (
-            "ssh_tunnels.subtitle",
-            "Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) port forwarding",
-        ),
         ("ssh_tunnels.settings_tab", "SSH Tunnels"),
         ("cmd.pawsh.ssh_tunnels.open.title", "Open SSH Tunnels"),
         (
@@ -103,10 +99,6 @@ pub const SSH_TUNNELS_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "ssh_tunnels.form.auto_start",
             "Auto-start when SSH session connects",
         ),
-        (
-            "ssh_tunnels.form.auto_start_desc",
-            "Automatically start this tunnel whenever its host connects",
-        ),
         // Validation & notices
         (
             "ssh_tunnels.err.name_required",
@@ -151,10 +143,6 @@ pub const SSH_TUNNELS_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         // Empty states
         ("ssh_tunnels.empty.title", "No SSH Tunnels Configured"),
         (
-            "ssh_tunnels.empty.desc",
-            "Create a Local (-L), Remote (-R), or Dynamic SOCKS5 (-D) tunnel, or import existing forwards from ~/.ssh/config.",
-        ),
-        (
             "ssh_tunnels.empty.filtered",
             "No tunnels match the selected filter.",
         ),
@@ -167,24 +155,16 @@ pub const SSH_TUNNELS_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "Auto-start Host Tunnels",
         ),
         (
-            "ssh_tunnels.settings.auto_start_desc",
-            "Automatically start auto-start tunnels when their matching SSH session connects",
-        ),
-        (
             "ssh_tunnels.settings.conflict_title",
-            "Proactive Port Conflict Detection",
+            "Port Conflict Detection",
         ),
         (
             "ssh_tunnels.settings.conflict_desc",
-            "Check local listening ports for -L and -D tunnels and suggest nearby free ports",
+            "Suggest free ports for -L and -D tunnels",
         ),
         (
             "ssh_tunnels.settings.status_bar_title",
             "Show Status Bar Indicator",
-        ),
-        (
-            "ssh_tunnels.settings.status_bar_desc",
-            "Display active tunnel count and live throughput in the bottom status bar",
         ),
         (
             "ssh_tunnels.settings.refresh_title",
@@ -200,10 +180,6 @@ pub const SSH_TUNNELS_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
     &[
         // Commands & titles
         ("ssh_tunnels.title", "SSH 隧道"),
-        (
-            "ssh_tunnels.subtitle",
-            "本地 (-L)、远程 (-R) 与动态 SOCKS5 (-D) 端口转发",
-        ),
         ("ssh_tunnels.settings_tab", "SSH 隧道"),
         ("cmd.pawsh.ssh_tunnels.open.title", "打开 SSH 隧道"),
         (
@@ -291,10 +267,6 @@ pub const SSH_TUNNELS_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("ssh_tunnels.form.local_target_port", "本地目标端口"),
         ("ssh_tunnels.form.notes", "备注（可选）"),
         ("ssh_tunnels.form.auto_start", "SSH 会话连接时自动启动"),
-        (
-            "ssh_tunnels.form.auto_start_desc",
-            "每当对应主机建立连接时自动开启此隧道",
-        ),
         // Validation & notices
         ("ssh_tunnels.err.name_required", "隧道名称不能为空。"),
         ("ssh_tunnels.err.host_required", "请选择一个 SSH 主机配置。"),
@@ -330,10 +302,6 @@ pub const SSH_TUNNELS_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         // Empty states
         ("ssh_tunnels.empty.title", "尚未配置 SSH 隧道"),
         (
-            "ssh_tunnels.empty.desc",
-            "创建本地 (-L)、远程 (-R) 或动态 SOCKS5 (-D) 隧道，或从 ~/.ssh/config 一键导入。",
-        ),
-        (
             "ssh_tunnels.empty.filtered",
             "当前筛选条件下没有匹配的隧道。",
         ),
@@ -345,25 +313,14 @@ pub const SSH_TUNNELS_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "ssh_tunnels.settings.auto_start_title",
             "连接时自动启动隧道",
         ),
-        (
-            "ssh_tunnels.settings.auto_start_desc",
-            "当对应 SSH 会话建立连接时自动开启标记为自动启动的隧道",
-        ),
-        (
-            "ssh_tunnels.settings.conflict_title",
-            "本地端口冲突主动检测",
-        ),
+        ("ssh_tunnels.settings.conflict_title", "端口冲突检测"),
         (
             "ssh_tunnels.settings.conflict_desc",
-            "自动检测 -L 与 -D 本地监听端口占用并提供可用端口建议",
+            "为 -L 与 -D 隧道建议空闲端口",
         ),
         (
             "ssh_tunnels.settings.status_bar_title",
             "显示状态栏隧道指示器",
-        ),
-        (
-            "ssh_tunnels.settings.status_bar_desc",
-            "在底部状态栏展示活跃隧道数与实时吞吐速率",
         ),
         ("ssh_tunnels.settings.refresh_title", "流量统计采样间隔"),
         ("ssh_tunnels.tooltip.close", "关闭"),

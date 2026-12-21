@@ -27,9 +27,9 @@ use pawsh_plugin_api::{
     StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, IconButton,
-    ListRow, Modal, SectionHeader, SegmentedControl, SegmentedItem, TextEditOutcome, TextEditState,
-    TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
+    ListRow, Modal, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup,
+    TextEditOutcome, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -768,7 +768,6 @@ impl SerialUiPlugin {
             .scrollable(true)
             .icon(ICON_SERIAL_PATH)
             .title(view.t("serial.panel.title").into_owned())
-            .subtitle(view.t("serial.panel.subtitle").into_owned())
             .close_icon(IconName::Close)
             .close_tooltip(view.t("serial.tooltip.close").into_owned())
             .motion(motion)
@@ -949,6 +948,7 @@ impl SerialUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .gap(px(10.0))
                     .child(labeled_box(
                         &view.t("serial.panel.field_data_bits"),
@@ -965,6 +965,7 @@ impl SerialUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .gap(px(10.0))
                     .child(labeled_box(
                         &view.t("serial.panel.field_parity"),
@@ -1779,119 +1780,129 @@ impl UiPlugin for SerialUiPlugin {
                 ct,
             ))
             .child(
-                Card::new(ct).motion(motion).child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(labeled_box(
-                            &view.t("serial.settings.default_baud"),
-                            baud_row.into_any_element(),
+                SettingsGroup::new(ct)
+                    .motion(motion)
+                    .child(
+                        SettingRow::new(
+                            "serial-set-baud-row",
+                            view.t("serial.settings.default_baud").into_owned(),
                             ct,
-                        ))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .gap(px(8.0))
-                                .child(
-                                    div().flex_1().child(
-                                        SegmentedControl::new(
-                                            "serial-set-db",
-                                            DataBits::ALL
-                                                .iter()
-                                                .map(|d| SegmentedItem::new(d.label()))
-                                                .collect(),
-                                            cfg.default_data_bits.index(),
-                                            ct,
-                                        )
-                                        .size(ControlSize::Xs)
-                                        .motion(motion)
-                                        .on_change(
-                                            move |idx, w, cx| {
-                                                db_sink(
-                                                    HostAction::plugin_message(
-                                                        PLUGIN_ID,
-                                                        SerialUiMsg::SetDefaultDataBits(
-                                                            DataBits::from_index(idx),
-                                                        ),
-                                                    ),
-                                                    w,
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    ),
-                                )
-                                .child(
-                                    div().flex_1().child(
-                                        SegmentedControl::new(
-                                            "serial-set-parity",
-                                            vec![
-                                                SegmentedItem::new(
-                                                    view.t("serial.panel.parity_none").into_owned(),
-                                                ),
-                                                SegmentedItem::new(
-                                                    view.t("serial.panel.parity_odd").into_owned(),
-                                                ),
-                                                SegmentedItem::new(
-                                                    view.t("serial.panel.parity_even").into_owned(),
-                                                ),
-                                            ],
-                                            cfg.default_parity.index(),
-                                            ct,
-                                        )
-                                        .size(ControlSize::Xs)
-                                        .motion(motion)
-                                        .on_change(
-                                            move |idx, w, cx| {
-                                                p_sink(
-                                                    HostAction::plugin_message(
-                                                        PLUGIN_ID,
-                                                        SerialUiMsg::SetDefaultParity(
-                                                            Parity::from_index(idx),
-                                                        ),
-                                                    ),
-                                                    w,
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    ),
-                                )
-                                .child(
-                                    div().w(px(90.0)).child(
-                                        SegmentedControl::new(
-                                            "serial-set-sb",
-                                            StopBits::ALL
-                                                .iter()
-                                                .map(|s| SegmentedItem::new(s.label()))
-                                                .collect(),
-                                            cfg.default_stop_bits.index(),
-                                            ct,
-                                        )
-                                        .size(ControlSize::Xs)
-                                        .motion(motion)
-                                        .on_change(
-                                            move |idx, w, cx| {
-                                                sb_sink(
-                                                    HostAction::plugin_message(
-                                                        PLUGIN_ID,
-                                                        SerialUiMsg::SetDefaultStopBits(
-                                                            StopBits::from_index(idx),
-                                                        ),
-                                                    ),
-                                                    w,
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    ),
-                                ),
                         )
-                        .child(labeled_box(
-                            &view.t("serial.settings.default_flow"),
+                        .stacked(true)
+                        .control(baud_row)
+                        .motion(motion),
+                    )
+                    .child(
+                        SettingRow::new(
+                            "serial-set-db-row",
+                            view.t("serial.panel.field_data_bits").into_owned(),
+                            ct,
+                        )
+                        .control(
+                            SegmentedControl::new(
+                                "serial-set-db",
+                                DataBits::ALL
+                                    .iter()
+                                    .map(|d| SegmentedItem::new(d.label()))
+                                    .collect(),
+                                cfg.default_data_bits.index(),
+                                ct,
+                            )
+                            .size(ControlSize::Xs)
+                            .compact()
+                            .motion(motion)
+                            .on_change(move |idx, w, cx| {
+                                db_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SetDefaultDataBits(DataBits::from_index(idx)),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .motion(motion),
+                    )
+                    .child(
+                        SettingRow::new(
+                            "serial-set-parity-row",
+                            view.t("serial.panel.field_parity").into_owned(),
+                            ct,
+                        )
+                        .control(
+                            SegmentedControl::new(
+                                "serial-set-parity",
+                                vec![
+                                    SegmentedItem::new(
+                                        view.t("serial.panel.parity_none").into_owned(),
+                                    ),
+                                    SegmentedItem::new(
+                                        view.t("serial.panel.parity_odd").into_owned(),
+                                    ),
+                                    SegmentedItem::new(
+                                        view.t("serial.panel.parity_even").into_owned(),
+                                    ),
+                                ],
+                                cfg.default_parity.index(),
+                                ct,
+                            )
+                            .size(ControlSize::Xs)
+                            .compact()
+                            .motion(motion)
+                            .on_change(move |idx, w, cx| {
+                                p_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SetDefaultParity(Parity::from_index(idx)),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .motion(motion),
+                    )
+                    .child(
+                        SettingRow::new(
+                            "serial-set-sb-row",
+                            view.t("serial.panel.field_stop_bits").into_owned(),
+                            ct,
+                        )
+                        .control(
+                            SegmentedControl::new(
+                                "serial-set-sb",
+                                StopBits::ALL
+                                    .iter()
+                                    .map(|s| SegmentedItem::new(s.label()))
+                                    .collect(),
+                                cfg.default_stop_bits.index(),
+                                ct,
+                            )
+                            .size(ControlSize::Xs)
+                            .compact()
+                            .motion(motion)
+                            .on_change(move |idx, w, cx| {
+                                sb_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        SerialUiMsg::SetDefaultStopBits(StopBits::from_index(idx)),
+                                    ),
+                                    w,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .motion(motion),
+                    )
+                    .child(
+                        SettingRow::new(
+                            "serial-set-flow-row",
+                            view.t("serial.settings.default_flow").into_owned(),
+                            ct,
+                        )
+                        .stacked(true)
+                        .control(
                             SegmentedControl::new(
                                 "serial-set-flow",
                                 vec![
@@ -1919,71 +1930,72 @@ impl UiPlugin for SerialUiPlugin {
                                     w,
                                     cx,
                                 );
-                            })
-                            .into_any_element(),
+                            }),
+                        )
+                        .motion(motion),
+                    ),
+            )
+            .child(
+                SettingsGroup::new(ct)
+                    .motion(motion)
+                    .child(
+                        ToggleRow::new(
+                            "serial-set-dtr",
+                            view.t("serial.settings.default_dtr_title").into_owned(),
+                            cfg.default_dtr_on_open,
                             ct,
-                        )),
-                ),
-            )
-            .child(
-                ToggleRow::new(
-                    "serial-set-dtr",
-                    view.t("serial.settings.default_dtr_title").into_owned(),
-                    cfg.default_dtr_on_open,
-                    ct,
-                )
-                .subtitle(view.t("serial.settings.default_dtr_desc").into_owned())
-                .motion(motion)
-                .on_toggle(move |w, cx| {
-                    dtr_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SerialUiMsg::SetDefaultDtr(!cfg.default_dtr_on_open),
-                        ),
-                        w,
-                        cx,
-                    );
-                }),
-            )
-            .child(
-                ToggleRow::new(
-                    "serial-set-rts",
-                    view.t("serial.settings.default_rts_title").into_owned(),
-                    cfg.default_rts_on_open,
-                    ct,
-                )
-                .subtitle(view.t("serial.settings.default_rts_desc").into_owned())
-                .motion(motion)
-                .on_toggle(move |w, cx| {
-                    rts_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SerialUiMsg::SetDefaultRts(!cfg.default_rts_on_open),
-                        ),
-                        w,
-                        cx,
-                    );
-                }),
-            )
-            .child(
-                ToggleRow::new(
-                    "serial-set-hex",
-                    view.t("serial.settings.default_hex_title").into_owned(),
-                    cfg.default_hex_view,
-                    ct,
-                )
-                .subtitle(view.t("serial.settings.default_hex_desc").into_owned())
-                .motion(motion)
-                .on_toggle(move |w, cx| {
-                    hex_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SerialUiMsg::SetDefaultHexView(!cfg.default_hex_view),
-                        ),
-                        w,
-                        cx,
-                    );
-                }),
+                        )
+                        .motion(motion)
+                        .on_toggle(move |w, cx| {
+                            dtr_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::SetDefaultDtr(!cfg.default_dtr_on_open),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        ToggleRow::new(
+                            "serial-set-rts",
+                            view.t("serial.settings.default_rts_title").into_owned(),
+                            cfg.default_rts_on_open,
+                            ct,
+                        )
+                        .subtitle(view.t("serial.settings.default_rts_desc").into_owned())
+                        .motion(motion)
+                        .on_toggle(move |w, cx| {
+                            rts_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::SetDefaultRts(!cfg.default_rts_on_open),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        ToggleRow::new(
+                            "serial-set-hex",
+                            view.t("serial.settings.default_hex_title").into_owned(),
+                            cfg.default_hex_view,
+                            ct,
+                        )
+                        .motion(motion)
+                        .on_toggle(move |w, cx| {
+                            hex_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::SetDefaultHexView(!cfg.default_hex_view),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }),
+                    ),
             )
             .child(SectionHeader::new(
                 view.t("serial.settings.sec_actions").into_owned(),

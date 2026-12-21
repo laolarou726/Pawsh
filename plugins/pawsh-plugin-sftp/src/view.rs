@@ -1227,7 +1227,7 @@ fn render_dual_pane_toolbar(
                         ct,
                     )
                     .size(ControlSize::Xs)
-                    .icon(IconName::Sparkles)
+                    .icon(IconName::Search)
                     .active(snap.remote_search.open)
                     .disabled(!connected)
                     .tooltip(view.t("sftp.tooltip.remote_search").into_owned())
@@ -1757,7 +1757,7 @@ fn render_remote_nav_bar(
         let cur_search = snap.search_query.clone();
         nav_btns = nav_btns
             .child(
-                IconButton::new(format!("sftp-{slug}-drw-rsearch"), IconName::Sparkles, ct)
+                IconButton::new(format!("sftp-{slug}-drw-rsearch"), IconName::Search, ct)
                     .box_size(22.0)
                     .icon_size(ICON_SM)
                     .active(snap.remote_search.open)

@@ -110,14 +110,7 @@ pub fn render_host_editor_modal(
                 sink,
             ))
             .into_any_element(),
-        HostAuthChoice::Agent => Banner::new(
-            "ssh-host-agent-info",
-            view.t("ssh.editor.agent_info").into_owned(),
-            ct,
-        )
-        .tone(Tone::Neutral)
-        .motion(motion)
-        .into_any_element(),
+        HostAuthChoice::Agent => div().into_any_element(),
         HostAuthChoice::Password => render_secret_field(
             &view.t("ssh.editor.field_password"),
             HostDraftField::Secret,
@@ -177,15 +170,6 @@ pub fn render_host_editor_modal(
                             cx,
                         );
                     }),
-                )
-                .child(
-                    Banner::new(
-                        "ssh-host-sk-info",
-                        view.t("ssh.editor.sk_info").into_owned(),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .motion(motion),
                 )
                 .into_any_element()
         }

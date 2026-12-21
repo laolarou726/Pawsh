@@ -955,8 +955,23 @@ pub fn render_conflict_modal(
             )),
         );
 
+    let vw = f32::from(view.viewport_size.width);
+    let vh = f32::from(view.viewport_size.height);
+    let conflict_w = if vw.is_finite() && vw > 0.0 {
+        (vw - 32.0).clamp(320.0, 500.0)
+    } else {
+        500.0
+    };
+    let conflict_max_h = if vh.is_finite() && vh > 0.0 {
+        (vh - 48.0).max(240.0)
+    } else {
+        560.0
+    };
+
     Modal::new(format!("sftp-conflict-modal-{}", cid.0), ct)
-        .width(500.0)
+        .width(conflict_w)
+        .max_height(conflict_max_h)
+        .scrollable(true)
         .title(view.t("sftp.conflict.title").into_owned())
         .subtitle(subtitle)
         .icon(IconName::ShieldAlert)
@@ -1325,9 +1340,22 @@ pub fn render_preview_modal(
         );
     }
 
+    let vw = f32::from(view.viewport_size.width);
+    let vh = f32::from(view.viewport_size.height);
+    let preview_w = if vw.is_finite() && vw > 0.0 {
+        (vw - 32.0).clamp(320.0, 640.0)
+    } else {
+        640.0
+    };
+    let preview_max_h = if vh.is_finite() && vh > 0.0 {
+        (vh - 48.0).max(260.0)
+    } else {
+        580.0
+    };
+
     let mut modal = Modal::new(format!("sftp-{slug}-preview-modal"), ct)
-        .width(640.0)
-        .max_height(580.0)
+        .width(preview_w)
+        .max_height(preview_max_h)
         .scrollable(true)
         .title(view.t_args("sftp.preview.title", &[("name", &preview.file_name)]))
         .subtitle(preview.remote_path.clone())

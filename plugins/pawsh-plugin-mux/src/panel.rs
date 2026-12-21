@@ -11,7 +11,8 @@ use gpui::{
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Modal, SectionHeader,
-    SegmentedControl, SegmentedItem, StatusDot, TextInput, ToggleRow, Tone,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, TextInput, ToggleRow,
+    Tone,
 };
 use pawsh_ui::{GlassTokens, HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -113,6 +114,8 @@ pub fn render_mux_panel_modal(
                     .gap(px(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_row()
                             .items_center()
@@ -120,18 +123,24 @@ pub fn render_mux_panel_modal(
                             .child(StatusDot::from_tone(Tone::Success, ct).size(6.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
+                                    .truncate()
                                     .child(sess.mux_session_name.clone()),
                             )
                             .child(
-                                Badge::new(view.t(sess.mode.i18n_key()).into_owned(), ct)
-                                    .tone(Tone::Accent),
+                                div().flex_shrink_0().child(
+                                    Badge::new(view.t(sess.mode.i18n_key()).into_owned(), ct)
+                                        .tone(Tone::Accent),
+                                ),
                             ),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
                             .child(detail),
@@ -207,19 +216,25 @@ pub fn render_mux_panel_modal(
         .w_full()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(8.0))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
+                .truncate()
                 .child(view.t("mux.panel.footer_hint").into_owned()),
         )
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
                 .child(
@@ -277,7 +292,6 @@ pub fn render_mux_panel_modal(
         .max_height(max_h)
         .scrollable(true)
         .title(view.t("mux.panel.title").into_owned())
-        .subtitle(view.t("mux.panel.subtitle").into_owned())
         .icon(IconName::Layers)
         .close_icon(IconName::Close)
         .close_tooltip(view.t("mux.panel.tooltip_close").into_owned())
@@ -321,158 +335,82 @@ pub fn render_mux_settings_tab(
             ct,
         ))
         .child(
-            Card::new(ct).padding(12.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child(
-                                                view.t("mux.settings.tmux_binary_title")
-                                                    .into_owned(),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(theme.text_muted)
-                                            .child(
-                                                view.t("mux.settings.tmux_binary_desc")
-                                                    .into_owned(),
-                                            ),
-                                    ),
-                            )
-                            .child(Badge::new(config.tmux_binary.clone(), ct).tone(Tone::Neutral)),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    SettingRow::new(
+                        "mux-tmux-binary-row",
+                        view.t("mux.settings.tmux_binary_title").into_owned(),
+                        ct,
                     )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        ToggleRow::new(
-                            "mux-sync-layout-toggle",
-                            view.t("mux.settings.sync_layout_title").into_owned(),
-                            config.native_layout_sync,
-                            ct,
-                        )
-                        .subtitle(view.t("mux.settings.sync_layout_desc").into_owned())
-                        .motion(motion)
-                        .on_toggle(move |window, cx| {
-                            sync_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    MuxUiMsg::ToggleNativeLayoutSync,
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
-                    ),
-            ),
+                    .control(Badge::new(config.tmux_binary.clone(), ct).tone(Tone::Neutral))
+                    .motion(motion),
+                )
+                .child(
+                    ToggleRow::new(
+                        "mux-sync-layout-toggle",
+                        view.t("mux.settings.sync_layout_title").into_owned(),
+                        config.native_layout_sync,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        sync_sink(
+                            HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::ToggleNativeLayoutSync),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
         )
         .child(SectionHeader::new(
             view.t("mux.settings.sec_daemon").into_owned(),
             ct,
         ))
         .child(
-            Card::new(ct).padding(12.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child(
-                                                view.t("mux.settings.scrollback_title")
-                                                    .into_owned(),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(theme.text_muted)
-                                            .child(
-                                                view.t("mux.settings.scrollback_desc").into_owned(),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                Badge::new(
-                                    view.t_args(
-                                        "mux.settings.scrollback_kb",
-                                        &[("kb", &scroll_kb)],
-                                    ),
-                                    ct,
-                                )
-                                .tone(Tone::Accent),
-                            ),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    SettingRow::new(
+                        "mux-scrollback-row",
+                        view.t("mux.settings.scrollback_title").into_owned(),
+                        ct,
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(view.t_args(
-                                        "mux.settings.saved_profiles",
-                                        &[("count", &saved_count)],
-                                    )),
-                            )
-                            .child(
-                                Button::new(
-                                    "mux-settings-open-panel",
-                                    view.t("mux.settings.open_panel").into_owned(),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Subtle)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Layers)
-                                .motion(motion)
-                                .on_click(move |window, cx| {
-                                    open_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            MuxUiMsg::OpenPanel(None),
-                                        ),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    ),
-            ),
+                    .control(
+                        Badge::new(
+                            view.t_args("mux.settings.scrollback_kb", &[("kb", &scroll_kb)]),
+                            ct,
+                        )
+                        .tone(Tone::Accent),
+                    )
+                    .motion(motion),
+                )
+                .child(
+                    SettingRow::new(
+                        "mux-saved-profiles-row",
+                        view.t_args("mux.settings.saved_profiles", &[("count", &saved_count)]),
+                        ct,
+                    )
+                    .control(
+                        Button::new(
+                            "mux-settings-open-panel",
+                            view.t("mux.settings.open_panel").into_owned(),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Layers)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            open_sink(
+                                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::OpenPanel(None)),
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .motion(motion),
+                ),
         )
         .into_any_element()
 }

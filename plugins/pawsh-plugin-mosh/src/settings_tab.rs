@@ -7,8 +7,8 @@ use crate::ui_plugin::MoshUiMsg;
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, ControlSize, Divider, SectionHeader, SegmentedControl,
-    SegmentedItem, StatusDot, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, Card, ControlSize, SectionHeader, SegmentedControl,
+    SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -67,6 +67,8 @@ pub fn render_mosh_settings_tab(
                     .gap(px(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_row()
                             .items_center()
@@ -74,39 +76,54 @@ pub fn render_mosh_settings_tab(
                             .child(StatusDot::from_tone(tone, ct).size(7.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(px(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
+                                    .truncate()
                                     .child(config.mosh_binary.clone()),
                             ),
                     )
-                    .child(Badge::new(view.t(badge_key).into_owned(), ct).tone(tone)),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(Badge::new(view.t(badge_key).into_owned(), ct).tone(tone)),
+                    ),
             )
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(11.5))
                     .text_color(theme.text_muted)
+                    .truncate()
                     .child(detail),
             )
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
+                            .truncate()
                             .child(
                                 view.t_args("mosh.settings.saved_count", &[("count", &saved_str)]),
                             ),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(6.0))
                             .child(
@@ -249,97 +266,57 @@ pub fn render_mosh_settings_tab(
             ct,
         ))
         .child(
-            Card::new(ct).padding(12.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(
-                                        view.t("mosh.settings.default_predict_title").into_owned(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(
-                                        view.t("mosh.settings.default_predict_desc").into_owned(),
-                                    ),
-                            )
-                            .child(predict_seg),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    SettingRow::new(
+                        "mosh-settings-predict-row",
+                        view.t("mosh.settings.default_predict_title").into_owned(),
+                        ct,
                     )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        ToggleRow::new(
-                            "mosh-settings-wsl-fallback",
-                            view.t("mosh.settings.wsl_fallback_title").into_owned(),
-                            config.use_wsl_fallback,
-                            ct,
-                        )
-                        .subtitle(view.t("mosh.settings.wsl_fallback_desc").into_owned())
-                        .motion(motion)
-                        .on_toggle(move |window, cx| {
-                            wsl_sink(
-                                HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ToggleWslFallback),
-                                window,
-                                cx,
-                            );
-                        }),
+                    .stacked(true)
+                    .control(predict_seg)
+                    .motion(motion),
+                )
+                .child(
+                    ToggleRow::new(
+                        "mosh-settings-wsl-fallback",
+                        view.t("mosh.settings.wsl_fallback_title").into_owned(),
+                        config.use_wsl_fallback,
+                        ct,
                     )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(view.t("mosh.settings.adaptive_ms_title").into_owned()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(view.t("mosh.settings.adaptive_ms_desc").into_owned()),
-                            )
-                            .child(adaptive_seg),
+                    .subtitle(view.t("mosh.settings.wsl_fallback_desc").into_owned())
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        wsl_sink(
+                            HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ToggleWslFallback),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    SettingRow::new(
+                        "mosh-settings-adaptive-row",
+                        view.t("mosh.settings.adaptive_ms_title").into_owned(),
+                        ct,
                     )
-                    .child(Divider::horizontal(ct))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(view.t("mosh.settings.underline_ms_title").into_owned()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(view.t("mosh.settings.underline_ms_desc").into_owned()),
-                            )
-                            .child(underline_seg),
-                    ),
-            ),
+                    .subtitle(view.t("mosh.settings.adaptive_ms_desc").into_owned())
+                    .stacked(true)
+                    .control(adaptive_seg)
+                    .motion(motion),
+                )
+                .child(
+                    SettingRow::new(
+                        "mosh-settings-underline-row",
+                        view.t("mosh.settings.underline_ms_title").into_owned(),
+                        ct,
+                    )
+                    .subtitle(view.t("mosh.settings.underline_ms_desc").into_owned())
+                    .stacked(true)
+                    .control(underline_seg)
+                    .motion(motion),
+                ),
         )
         .into_any_element()
 }

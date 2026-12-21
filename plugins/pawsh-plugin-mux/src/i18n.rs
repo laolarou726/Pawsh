@@ -20,10 +20,6 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("status.paused", "paused"),
         // Panel modal
         ("panel.title", "Terminal Multiplexer"),
-        (
-            "panel.subtitle",
-            "Attach native iTerm2-style tmux -CC sessions or persistent headless Pawsh Mux sessions.",
-        ),
         ("panel.tab_tmux", "tmux -CC Control Mode"),
         ("panel.tab_daemon", "Pawsh Mux Daemon"),
         ("panel.sec_tmux_attach", "Attach / Start tmux -CC Session"),
@@ -70,24 +66,12 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.sec_daemon", "HEADLESS PAWSH-MUX-SERVER"),
         ("settings.tmux_binary_title", "tmux Executable"),
         (
-            "settings.tmux_binary_desc",
-            "Binary invoked when attaching local tmux -CC control-mode sessions.",
-        ),
-        (
             "settings.sync_layout_title",
             "Native Split-Pane Layout Sync",
         ),
         (
-            "settings.sync_layout_desc",
-            "Map tmux %layout-change trees directly into Pawsh native split panes.",
-        ),
-        (
             "settings.scrollback_title",
             "Daemon Scrollback Replay Buffer",
-        ),
-        (
-            "settings.scrollback_desc",
-            "Ring-buffered output retained per persistent session for instant re-attach replay.",
         ),
         ("settings.scrollback_kb", "{kb} KiB"),
         ("settings.open_panel", "Open Multiplexer Panel"),
@@ -113,10 +97,6 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("status.paused", "已暂停"),
         // Panel modal
         ("panel.title", "终端复用器"),
-        (
-            "panel.subtitle",
-            "原生接入 iTerm2 风格 tmux -CC 控制模式或无头持久化 Pawsh Mux 会话。",
-        ),
         ("panel.tab_tmux", "tmux -CC 控制模式"),
         ("panel.tab_daemon", "Pawsh Mux 守护服务"),
         ("panel.sec_tmux_attach", "接入 / 启动 tmux -CC 会话"),
@@ -156,20 +136,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.sec_tmux", "TMUX -CC 控制模式"),
         ("settings.sec_daemon", "无头 PAWSH-MUX-SERVER 守护服务"),
         ("settings.tmux_binary_title", "tmux 可执行文件"),
-        (
-            "settings.tmux_binary_desc",
-            "启动本地 tmux -CC 控制模式会话时调用的命令路径。",
-        ),
         ("settings.sync_layout_title", "原生分屏布局同步"),
-        (
-            "settings.sync_layout_desc",
-            "将 tmux 的 %layout-change 布局树直接映射为 Pawsh 原生分屏。",
-        ),
         ("settings.scrollback_title", "守护服务回放环形缓冲区"),
-        (
-            "settings.scrollback_desc",
-            "为每个持久化会话保留的环形输出缓存，重连时即时回放历史输出。",
-        ),
         ("settings.scrollback_kb", "{kb} KiB"),
         ("settings.open_panel", "打开复用器控制面板"),
         ("settings.saved_profiles", "已保存 {count} 个复用器配置"),

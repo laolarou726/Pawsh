@@ -95,6 +95,33 @@ impl RemoteCommandRunner for SshRemoteCommandRunner {
             Ok(stdout)
         })
     }
+
+    fn create_exec_transport(
+        &self,
+        new_session_id: SessionId,
+        host_session_id: SessionId,
+        target: SessionTarget,
+        command: String,
+        allocate_pty: bool,
+    ) -> Result<Box<dyn SessionTransport>, TransportError> {
+        let live = self.registry.get(host_session_id).ok_or_else(|| {
+            TransportError::ConnectionFailed(
+                "parent remote SSH session is no longer active".to_string(),
+            )
+        })?;
+        if !live.is_connected() {
+            return Err(TransportError::ConnectionFailed(
+                "parent remote SSH session is disconnected".to_string(),
+            ));
+        }
+        Ok(Box::new(pawsh_ssh::SshExecTransport::new(
+            new_session_id,
+            target,
+            live,
+            command,
+            allocate_pty,
+        )))
+    }
 }
 
 /// Non-secret credential vault preferences stored under
@@ -1150,6 +1177,36 @@ auth = { type = "password" }
             .expect("RemoteCommandRunner must be registered");
         assert!(!runner.supports_session(SessionId::new()));
         assert!(host.services().get::<SshSessionRegistry>().is_some());
+
+        // Missing or detached/disconnected parent session fails cleanly with ConnectionFailed.
+        let dummy_target = SessionTarget::local_default();
+        assert!(matches!(
+            runner.create_exec_transport(
+                SessionId::new(),
+                SessionId::new(),
+                dummy_target.clone(),
+                "echo hi".to_string(),
+                true,
+            ),
+            Err(TransportError::ConnectionFailed(_))
+        ));
+        let ssh_reg = host.services().get::<SshSessionRegistry>().unwrap();
+        let detached_sid = SessionId::new();
+        ssh_reg.register(pawsh_ssh::LiveSshSession::new_detached(
+            detached_sid,
+            Arc::new(SshProfile::new("detached", "127.0.0.1", "ops")),
+        ));
+        assert!(matches!(
+            runner.create_exec_transport(
+                SessionId::new(),
+                detached_sid,
+                dummy_target,
+                "echo hi".to_string(),
+                true,
+            ),
+            Err(TransportError::ConnectionFailed(_))
+        ));
+        ssh_reg.unregister(detached_sid);
 
         host.deactivate_plugin(&id).unwrap();
         assert!(

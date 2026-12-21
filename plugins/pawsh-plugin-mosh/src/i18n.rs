@@ -37,15 +37,11 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         // Modal
         ("modal.title", "Mosh Roaming Connect"),
-        (
-            "modal.subtitle",
-            "UDP-based mobile shell with seamless IP roaming and local predictive echo.",
-        ),
         ("modal.env_native", "Native mosh detected: {path}"),
         ("modal.env_wsl", "Windows WSL mosh fallback ready: {path}"),
         (
             "modal.env_missing",
-            "mosh not found locally. Install via `brew install mosh` (macOS), `apt/dnf/pacman install mosh` (Linux), or `wsl --install` + `sudo apt install mosh` (Windows).",
+            "mosh not found. Install mosh via Homebrew, apt/dnf/pacman, or WSL on Windows.",
         ),
         ("modal.section_saved", "Saved Mosh Profiles"),
         ("modal.no_saved", "No saved Mosh profiles yet."),
@@ -102,14 +98,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.default_predict_title",
             "Default Predictive Echo Mode",
         ),
-        (
-            "settings.default_predict_desc",
-            "Controls speculative local keystroke echo (--predict) for new Mosh profiles.",
-        ),
         ("settings.wsl_fallback_title", "Enable Windows WSL Fallback"),
         (
             "settings.wsl_fallback_desc",
-            "Automatically run `wsl -- mosh` on Windows when native `mosh` is unavailable.",
+            "Use WSL when native mosh is unavailable on Windows.",
         ),
         (
             "settings.adaptive_ms_title",
@@ -117,12 +109,12 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "settings.adaptive_ms_desc",
-            "Minimum RTT (ms) before adaptive local echo activates speculative display.",
+            "Minimum RTT (ms) to enable adaptive local echo.",
         ),
         ("settings.underline_ms_title", "Underline Latency Threshold"),
         (
             "settings.underline_ms_desc",
-            "RTT threshold (ms) above which unconfirmed predicted characters are underlined.",
+            "RTT (ms) above which unconfirmed characters are underlined.",
         ),
         ("settings.saved_count", "{count} saved Mosh profile(s)"),
     ],
@@ -160,15 +152,11 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         // Modal
         ("modal.title", "Mosh UDP 漫游连接"),
-        (
-            "modal.subtitle",
-            "基于 UDP 的移动终端会话，支持网络无缝漫游与本地预测回显。",
-        ),
         ("modal.env_native", "已检测到原生 mosh：{path}"),
         ("modal.env_wsl", "已就绪 Windows WSL mosh 回退：{path}"),
         (
             "modal.env_missing",
-            "未检测到本地 mosh。可通过 `brew install mosh` (macOS)、`apt/dnf/pacman install mosh` (Linux) 或 `wsl --install` + `sudo apt install mosh` (Windows) 安装。",
+            "未检测到本地 mosh，请通过 Homebrew、apt/dnf/pacman 或 Windows WSL 安装。",
         ),
         ("modal.section_saved", "已保存的 Mosh 主机"),
         ("modal.no_saved", "暂无已保存的 Mosh 主机配置。"),
@@ -219,24 +207,20 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.refresh_env", "重新检测"),
         ("settings.open_connect", "打开 Mosh 连接弹窗"),
         ("settings.default_predict_title", "默认预测回显模式"),
-        (
-            "settings.default_predict_desc",
-            "控制新建 Mosh 配置的本地按键预测策略 (--predict)。",
-        ),
         ("settings.wsl_fallback_title", "启用 Windows WSL 回退"),
         (
             "settings.wsl_fallback_desc",
-            "Windows 上未安装原生 mosh 时自动通过 `wsl -- mosh` 启动会话。",
+            "Windows 未安装原生 mosh 时改用 WSL 运行。",
         ),
         ("settings.adaptive_ms_title", "自适应预测激活阈值"),
         (
             "settings.adaptive_ms_desc",
-            "自适应模式下开始显示本地预测字符所需的最小往返延迟 (ms)。",
+            "启用自适应本地回显的最小 RTT (ms)。",
         ),
         ("settings.underline_ms_title", "下划线提示延迟阈值"),
         (
             "settings.underline_ms_desc",
-            "当延迟超过该阈值 (ms) 时，为尚未确认的预测字符添加下划线样式。",
+            "超过此 RTT (ms) 时为未确认字符加下划线。",
         ),
         ("settings.saved_count", "已保存 {count} 个 Mosh 主机配置"),
     ],

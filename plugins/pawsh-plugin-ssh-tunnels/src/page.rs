@@ -15,8 +15,8 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{PortConflictHint, TunnelConfig, TunnelSpec, TunnelState};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, DrawerContainer,
-    DrawerDock, EmptyState, IconButton, SectionHeader, SegmentedControl, SegmentedItem, StatusDot,
-    TextInput, ToggleRow, TooltipView,
+    DrawerDock, EmptyState, IconButton, SectionHeader, SegmentedControl, SegmentedItem,
+    SettingRow, SettingsGroup, StatusDot, TextInput, ToggleRow, TooltipView,
 };
 use pawsh_ui::motion::{
     MotionChannel, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset, lerp_hsla,
@@ -408,14 +408,6 @@ pub fn render_tunnels_page(
                                 .text_color(theme.text)
                                 .truncate()
                                 .child(view.t("ssh_tunnels.title").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .truncate()
-                                .child(view.t("ssh_tunnels.subtitle").into_owned()),
                         ),
                 ),
         )
@@ -593,23 +585,14 @@ pub fn render_tunnels_page(
         .collect();
 
     if visible_tunnels.is_empty() {
-        let (empty_title, empty_desc) = if cfg.tunnels.is_empty() {
-            (
-                view.t("ssh_tunnels.empty.title").into_owned(),
-                view.t("ssh_tunnels.empty.desc").into_owned(),
-            )
+        let empty_title = if cfg.tunnels.is_empty() {
+            view.t("ssh_tunnels.empty.title").into_owned()
         } else {
-            (
-                view.t("ssh_tunnels.empty.filtered").into_owned(),
-                String::new(),
-            )
+            view.t("ssh_tunnels.empty.filtered").into_owned()
         };
-        let mut empty_state = EmptyState::new(empty_title, ct)
+        let empty_state = EmptyState::new(empty_title, ct)
             .icon(IconName::Wifi)
             .motion(motion);
-        if !empty_desc.is_empty() {
-            empty_state = empty_state.description(empty_desc);
-        }
 
         let mut empty_card = Card::new(ct)
             .padding(16.0)
@@ -1409,7 +1392,6 @@ fn render_editor_drawer(
                 draft.auto_start,
                 ct,
             )
-            .subtitle(view.t("ssh_tunnels.form.auto_start_desc").into_owned())
             .disabled(!interactive)
             .motion(motion)
             .on_toggle(dispatch_msg(sink, TunnelsUiMsg::DraftToggleAutoStart)),
@@ -1608,7 +1590,7 @@ pub fn render_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
-    .full_width(false)
+    .compact()
     .motion(motion)
     .on_change(move |idx, window, cx| {
         if let Some(&(ms, _)) = intervals.get(idx) {
@@ -1634,69 +1616,57 @@ pub fn render_settings_tab(
             ct,
         ))
         .child(
-            ToggleRow::new(
-                "ssh-tunnels-set-autostart",
-                view.t("ssh_tunnels.settings.auto_start_title").into_owned(),
-                cfg.auto_start_on_session_connect,
-                ct,
-            )
-            .subtitle(view.t("ssh_tunnels.settings.auto_start_desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                TunnelsUiMsg::SetAutoStartOnConnect(!cfg.auto_start_on_session_connect),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "ssh-tunnels-set-conflict",
-                view.t("ssh_tunnels.settings.conflict_title").into_owned(),
-                cfg.proactive_conflict_probe,
-                ct,
-            )
-            .subtitle(view.t("ssh_tunnels.settings.conflict_desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                TunnelsUiMsg::SetProactiveConflictProbe(!cfg.proactive_conflict_probe),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "ssh-tunnels-set-status-bar",
-                view.t("ssh_tunnels.settings.status_bar_title").into_owned(),
-                cfg.show_status_segment,
-                ct,
-            )
-            .subtitle(view.t("ssh_tunnels.settings.status_bar_desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                TunnelsUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
-            )),
-        )
-        .child(Divider::horizontal(ct))
-        .child(
-            Card::new(ct).padding(12.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(120.0))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(view.t("ssh_tunnels.settings.refresh_title").into_owned()),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "ssh-tunnels-set-autostart",
+                        view.t("ssh_tunnels.settings.auto_start_title").into_owned(),
+                        cfg.auto_start_on_session_connect,
+                        ct,
                     )
-                    .child(refresh_seg),
-            ),
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        TunnelsUiMsg::SetAutoStartOnConnect(!cfg.auto_start_on_session_connect),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "ssh-tunnels-set-conflict",
+                        view.t("ssh_tunnels.settings.conflict_title").into_owned(),
+                        cfg.proactive_conflict_probe,
+                        ct,
+                    )
+                    .subtitle(view.t("ssh_tunnels.settings.conflict_desc").into_owned())
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        TunnelsUiMsg::SetProactiveConflictProbe(!cfg.proactive_conflict_probe),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "ssh-tunnels-set-status-bar",
+                        view.t("ssh_tunnels.settings.status_bar_title").into_owned(),
+                        cfg.show_status_segment,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        TunnelsUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
+                    )),
+                )
+                .child(
+                    SettingRow::new(
+                        "ssh-tunnels-set-refresh",
+                        view.t("ssh_tunnels.settings.refresh_title").into_owned(),
+                        ct,
+                    )
+                    .control(refresh_seg)
+                    .motion(motion),
+                ),
         )
         .child(Divider::horizontal(ct))
         .child(

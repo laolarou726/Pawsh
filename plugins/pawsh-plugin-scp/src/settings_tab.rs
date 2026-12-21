@@ -7,7 +7,7 @@ use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Sty
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, ProgressBar,
-    SectionHeader, TextInput, ToggleRow, Tone,
+    SectionHeader, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, TextEditState, WorkspaceRenderView};
 use std::rc::Rc;
@@ -41,10 +41,13 @@ pub fn render_settings_tab(
 
     let fallback_row: AnyElement = if editing_dir {
         let sel_sink = Rc::clone(sink);
-        Card::new(ct)
-            .padding(12.0)
-            .gap(8.0)
-            .motion(motion)
+        div()
+            .w_full()
+            .px(px(12.0))
+            .py(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
             .child(
                 div()
                     .w_full()
@@ -125,79 +128,54 @@ pub fn render_settings_tab(
             )
             .into_any_element()
     } else {
-        let title_color = if enabled { ct.text } else { ct.disabled_text() };
-        let sub_color = if enabled {
-            ct.text_muted
-        } else {
-            ct.disabled_text()
-        };
-        div()
-            .w_full()
-            .px(px(6.0))
-            .py(px(7.0))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .flex_1()
-                    .min_w(px(140.0))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(title_color)
-                            .child(view.t("scp.settings.fallback_dir.title").into_owned()),
+        SettingRow::new(
+            "scp-fallback-row",
+            view.t("scp.settings.fallback_dir.title").into_owned(),
+            ct,
+        )
+        .subtitle(view.t("scp.settings.fallback_dir.subtitle").into_owned())
+        .indent(true)
+        .disabled(!enabled)
+        .stacked(true)
+        .control(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    Chip::new(
+                        "scp-fallback-path-preview",
+                        cfg.fallback_remote_dir.clone(),
+                        ct,
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(sub_color)
-                            .child(view.t("scp.settings.fallback_dir.subtitle").into_owned()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        Chip::new(
-                            "scp-fallback-path-preview",
-                            cfg.fallback_remote_dir.clone(),
-                            ct,
-                        )
-                        .tone(Tone::Neutral)
-                        .bordered(true)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::Folder)
-                        .max_width(156.0)
-                        .tooltip(cfg.fallback_remote_dir.clone())
-                        .disabled(!enabled)
-                        .motion(motion)
-                        .on_click(dispatch(sink, ScpUiMsg::BeginEditFallbackDir)),
+                    .tone(Tone::Neutral)
+                    .bordered(true)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Folder)
+                    .max_width(220.0)
+                    .tooltip(cfg.fallback_remote_dir.clone())
+                    .disabled(!enabled)
+                    .motion(motion)
+                    .on_click(dispatch(sink, ScpUiMsg::BeginEditFallbackDir)),
+                )
+                .child(
+                    Button::new(
+                        "scp-fallback-edit",
+                        view.t("scp.settings.fallback_dir.edit").into_owned(),
+                        ct,
                     )
-                    .child(
-                        Button::new(
-                            "scp-fallback-edit",
-                            view.t("scp.settings.fallback_dir.edit").into_owned(),
-                            ct,
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::Edit)
-                        .disabled(!enabled)
-                        .motion(motion)
-                        .on_click(dispatch(sink, ScpUiMsg::BeginEditFallbackDir)),
-                    ),
-            )
-            .into_any_element()
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Edit)
+                    .disabled(!enabled)
+                    .motion(motion)
+                    .on_click(dispatch(sink, ScpUiMsg::BeginEditFallbackDir)),
+                ),
+        )
+        .motion(motion)
+        .into_any_element()
     };
 
     let history_box: AnyElement = if history.is_empty() {
@@ -342,32 +320,35 @@ pub fn render_settings_tab(
             ct,
         ))
         .child(
-            ToggleRow::new(
-                "scp-enabled",
-                view.t("scp.settings.enabled.title").into_owned(),
-                cfg.enabled,
-                ct,
-            )
-            .subtitle(view.t("scp.settings.enabled.subtitle").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch(sink, ScpUiMsg::SetEnabled(!cfg.enabled))),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "scp-enabled",
+                        view.t("scp.settings.enabled.title").into_owned(),
+                        cfg.enabled,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch(sink, ScpUiMsg::SetEnabled(!cfg.enabled))),
+                )
+                .child(
+                    ToggleRow::new(
+                        "scp-status-bar",
+                        view.t("scp.settings.status_bar.title").into_owned(),
+                        cfg.show_status_segment,
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(!enabled)
+                    .motion(motion)
+                    .on_toggle(dispatch(
+                        sink,
+                        ScpUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
+                    )),
+                )
+                .child(fallback_row),
         )
-        .child(
-            ToggleRow::new(
-                "scp-status-bar",
-                view.t("scp.settings.status_bar.title").into_owned(),
-                cfg.show_status_segment,
-                ct,
-            )
-            .subtitle(view.t("scp.settings.status_bar.subtitle").into_owned())
-            .disabled(!enabled)
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                ScpUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
-            )),
-        )
-        .child(fallback_row)
         .child(Divider::horizontal(ct))
         .child(history_header)
         .child(history_box)

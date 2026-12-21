@@ -18,11 +18,10 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{DiscoveredAgent, ReconnectPolicy, VaultStatus};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, IconButton, SectionHeader,
-    SegmentedControl, SegmentedItem, StatusDot, ToggleRow, Tone,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SECTION, ICON_SM, IconName, WhenExt, WorkspaceRenderView,
-    render_icon,
+    GlassTokens, HostActionSink, ICON_SECTION, ICON_SM, IconName, WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
 
@@ -284,13 +283,6 @@ pub fn render_ssh_settings_tab(
         }
     }
 
-    agents_body = agents_body.child(
-        div()
-            .text_size(px(11.0))
-            .text_color(theme.text_muted)
-            .child(view.t("ssh.settings.agents_hint").into_owned()),
-    );
-
     let agents_card = Card::new(ct)
         .padding(12.0)
         .motion(motion)
@@ -316,7 +308,7 @@ pub fn render_ssh_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
-    .full_width(false)
+    .compact()
     .disabled(!reconnect.enabled)
     .motion(motion)
     .on_change(move |idx, window, cx| {
@@ -329,39 +321,15 @@ pub fn render_ssh_settings_tab(
         }
     });
 
-    let attempts_row = Card::new(ct).padding(12.0).motion(motion).child(
-        div()
-            .w_full()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .when(!reconnect.enabled, |d| d.opacity(0.55))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(view.t("ssh.settings.reconnect_attempts_title").into_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child(view.t("ssh.settings.reconnect_attempts_desc").into_owned()),
-                    ),
-            )
-            .child(attempt_segmented),
-    );
+    let attempts_row = SettingRow::new(
+        "ssh-reconn-attempts-row",
+        view.t("ssh.settings.reconnect_attempts_title").into_owned(),
+        ct,
+    )
+    .indent(true)
+    .disabled(!reconnect.enabled)
+    .control(attempt_segmented)
+    .motion(motion);
 
     let sync_path_str = sync_status
         .config_path
@@ -487,14 +455,6 @@ pub fn render_ssh_settings_tab(
     );
     let sync_card = Card::new(ct).padding(12.0).motion(motion).child(sync_body);
 
-    let security_note = Banner::new(
-        "ssh-settings-security-note",
-        view.t("ssh.settings.security_note").into_owned(),
-        ct,
-    )
-    .tone(Tone::Neutral)
-    .motion(motion);
-
     div()
         .w_full()
         .flex()
@@ -511,48 +471,52 @@ pub fn render_ssh_settings_tab(
             ct,
         ))
         .child(
-            ToggleRow::new(
-                "ssh-pref-use-system-store",
-                view.t("ssh.settings.use_system_store_title").into_owned(),
-                settings.use_system_store,
-                ct,
-            )
-            .subtitle(view.t("ssh.settings.use_system_store_desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetUseSystemCredentialStore(!settings.use_system_store),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "ssh-pref-save-by-default",
-                view.t("ssh.settings.save_by_default_title").into_owned(),
-                settings.save_by_default,
-                ct,
-            )
-            .subtitle(view.t("ssh.settings.save_by_default_desc").into_owned())
-            .disabled(!settings.use_system_store)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetSaveCredentialsByDefault(!settings.save_by_default),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "ssh-pref-require-os-verification",
-                verify_title.into_owned(),
-                settings.require_os_verification,
-                ct,
-            )
-            .subtitle(verify_desc.into_owned())
-            .disabled(!settings.use_system_store)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetRequireOsVerification(!settings.require_os_verification),
-            )),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-use-system-store",
+                        view.t("ssh.settings.use_system_store_title").into_owned(),
+                        settings.use_system_store,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetUseSystemCredentialStore(!settings.use_system_store),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-save-by-default",
+                        view.t("ssh.settings.save_by_default_title").into_owned(),
+                        settings.save_by_default,
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(!settings.use_system_store)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetSaveCredentialsByDefault(!settings.save_by_default),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-require-os-verification",
+                        verify_title.into_owned(),
+                        settings.require_os_verification,
+                        ct,
+                    )
+                    .subtitle(verify_desc.into_owned())
+                    .indent(true)
+                    .disabled(!settings.use_system_store)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetRequireOsVerification(!settings.require_os_verification),
+                    )),
+                ),
         )
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
@@ -561,48 +525,52 @@ pub fn render_ssh_settings_tab(
         ))
         .child(sync_card)
         .child(
-            ToggleRow::new(
-                "ssh-pref-sync-enabled",
-                view.t("ssh.settings.sync_enable_title").into_owned(),
-                sync_settings.enabled,
-                ct,
-            )
-            .subtitle(view.t("ssh.settings.sync_enable_desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetSshConfigSyncEnabled(!sync_settings.enabled),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "ssh-pref-sync-watch",
-                view.t("ssh.settings.sync_watch_title").into_owned(),
-                sync_settings.auto_watch,
-                ct,
-            )
-            .subtitle(view.t("ssh.settings.sync_watch_desc").into_owned())
-            .disabled(!sync_settings.enabled)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetSshConfigAutoWatch(!sync_settings.auto_watch),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "ssh-pref-sync-new-hosts",
-                view.t("ssh.settings.sync_new_hosts_title").into_owned(),
-                sync_settings.sync_new_hosts,
-                ct,
-            )
-            .subtitle(view.t("ssh.settings.sync_new_hosts_desc").into_owned())
-            .disabled(!sync_settings.enabled)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetSshConfigSyncNewHosts(!sync_settings.sync_new_hosts),
-            )),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-sync-enabled",
+                        view.t("ssh.settings.sync_enable_title").into_owned(),
+                        sync_settings.enabled,
+                        ct,
+                    )
+                    .subtitle(view.t("ssh.settings.sync_enable_desc").into_owned())
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetSshConfigSyncEnabled(!sync_settings.enabled),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-sync-watch",
+                        view.t("ssh.settings.sync_watch_title").into_owned(),
+                        sync_settings.auto_watch,
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(!sync_settings.enabled)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetSshConfigAutoWatch(!sync_settings.auto_watch),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-sync-new-hosts",
+                        view.t("ssh.settings.sync_new_hosts_title").into_owned(),
+                        sync_settings.sync_new_hosts,
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(!sync_settings.enabled)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetSshConfigSyncNewHosts(!sync_settings.sync_new_hosts),
+                    )),
+                ),
         )
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(
@@ -616,51 +584,54 @@ pub fn render_ssh_settings_tab(
             ct,
         ))
         .child(
-            ToggleRow::new(
-                "ssh-pref-reconnect-enabled",
-                view.t("ssh.settings.reconnect_enable_title").into_owned(),
-                reconnect.enabled,
-                ct,
-            )
-            .subtitle(view.t("ssh.settings.reconnect_enable_desc").into_owned())
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetReconnectEnabled(!reconnect.enabled),
-            )),
+            SettingsGroup::new(ct)
+                .motion(motion)
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-reconnect-enabled",
+                        view.t("ssh.settings.reconnect_enable_title").into_owned(),
+                        reconnect.enabled,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetReconnectEnabled(!reconnect.enabled),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-reconnect-wake",
+                        view.t("ssh.settings.reconnect_wake_title").into_owned(),
+                        reconnect.reconnect_on_wake,
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(!reconnect.enabled)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetReconnectOnWake(!reconnect.reconnect_on_wake),
+                    )),
+                )
+                .child(
+                    ToggleRow::new(
+                        "ssh-pref-reconnect-net",
+                        view.t("ssh.settings.reconnect_net_title").into_owned(),
+                        reconnect.reconnect_on_network_change,
+                        ct,
+                    )
+                    .indent(true)
+                    .disabled(!reconnect.enabled)
+                    .motion(motion)
+                    .on_toggle(dispatch_msg(
+                        sink,
+                        SshUiMessage::SetReconnectOnNetworkChange(
+                            !reconnect.reconnect_on_network_change,
+                        ),
+                    )),
+                )
+                .child(attempts_row),
         )
-        .child(
-            ToggleRow::new(
-                "ssh-pref-reconnect-wake",
-                view.t("ssh.settings.reconnect_wake_title").into_owned(),
-                reconnect.reconnect_on_wake,
-                ct,
-            )
-            .subtitle(view.t("ssh.settings.reconnect_wake_desc").into_owned())
-            .disabled(!reconnect.enabled)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetReconnectOnWake(!reconnect.reconnect_on_wake),
-            )),
-        )
-        .child(
-            ToggleRow::new(
-                "ssh-pref-reconnect-net",
-                view.t("ssh.settings.reconnect_net_title").into_owned(),
-                reconnect.reconnect_on_network_change,
-                ct,
-            )
-            .subtitle(view.t("ssh.settings.reconnect_net_desc").into_owned())
-            .disabled(!reconnect.enabled)
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                SshUiMessage::SetReconnectOnNetworkChange(!reconnect.reconnect_on_network_change),
-            )),
-        )
-        .child(attempts_row)
-        .child(Divider::horizontal(ct))
-        .child(security_note)
         .into_any_element()
 }

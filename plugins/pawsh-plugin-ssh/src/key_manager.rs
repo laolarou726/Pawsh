@@ -822,7 +822,6 @@ pub fn render_key_manager_modal(
         .max_height(modal_max_h)
         .icon(IconName::Key)
         .title(view.t("ssh.keymgr.title").into_owned())
-        .subtitle(view.t("ssh.keymgr.subtitle").into_owned())
         .close_icon(IconName::Close)
         .close_tooltip(view.t("ssh.tooltip.close").into_owned())
         .motion(motion)
@@ -965,7 +964,6 @@ fn render_keys_tab(
         col = col.child(
             EmptyState::new(view.t("ssh.keymgr.empty_title").into_owned(), ct)
                 .icon(IconName::Key)
-                .description(view.t("ssh.keymgr.empty_desc").into_owned())
                 .action(
                     view.t("ssh.keymgr.empty_cta").into_owned(),
                     move |window, cx| {
@@ -1386,7 +1384,6 @@ fn render_copy_id_tab(
         col = col.child(
             EmptyState::new(view.t("ssh.keymgr.empty_title").into_owned(), ct)
                 .icon(IconName::Key)
-                .description(view.t("ssh.keymgr.empty_desc").into_owned())
                 .action(
                     view.t("ssh.keymgr.empty_cta").into_owned(),
                     move |window, cx| {

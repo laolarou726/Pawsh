@@ -30,22 +30,14 @@ pub const SCP_BUNDLE_EN: TranslationBundle = TranslationBundle {
         ("scp.status.uploading", "SFTP ↑ {pct}% ({done}/{total})"),
         ("scp.settings.section.general", "Drag-and-Drop SFTP Uploads"),
         ("scp.settings.enabled.title", "Enable Drag-and-Drop SFTP"),
-        (
-            "scp.settings.enabled.subtitle",
-            "Upload dropped files and folders directly to SSH terminal sessions over pipelined SFTP.",
-        ),
         ("scp.settings.status_bar.title", "Show Status Bar Progress"),
-        (
-            "scp.settings.status_bar.subtitle",
-            "Display active SFTP upload progress in the bottom status bar.",
-        ),
         (
             "scp.settings.fallback_dir.title",
             "Fallback Remote Directory",
         ),
         (
             "scp.settings.fallback_dir.subtitle",
-            "Used when the terminal has not reported a current working directory via OSC 7.",
+            "Used when OSC 7 CWD is unavailable.",
         ),
         ("scp.settings.fallback_dir.edit", "Edit Path"),
         ("scp.settings.fallback_dir.apply", "Save"),
@@ -88,19 +80,11 @@ pub const SCP_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle {
         ("scp.status.uploading", "SFTP ↑ {pct}% ({done}/{total})"),
         ("scp.settings.section.general", "拖拽 SFTP 上传"),
         ("scp.settings.enabled.title", "启用拖拽 SFTP 上传"),
-        (
-            "scp.settings.enabled.subtitle",
-            "将本地文件或文件夹直接拖拽到 SSH 终端窗格，通过流水线 SFTP 上传。",
-        ),
         ("scp.settings.status_bar.title", "在状态栏显示进度"),
-        (
-            "scp.settings.status_bar.subtitle",
-            "在底部状态栏实时显示进行中的 SFTP 上传进度。",
-        ),
         ("scp.settings.fallback_dir.title", "默认远程目标目录"),
         (
             "scp.settings.fallback_dir.subtitle",
-            "当终端未通过 OSC 7 上报当前工作目录时使用该目录。",
+            "终端未上报 OSC 7 目录时使用。",
         ),
         ("scp.settings.fallback_dir.edit", "修改路径"),
         ("scp.settings.fallback_dir.apply", "保存"),

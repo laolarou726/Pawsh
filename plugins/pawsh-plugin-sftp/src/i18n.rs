@@ -103,10 +103,7 @@ pub const SFTP_BUNDLE_EN: TranslationBundle = TranslationBundle {
         ("sftp.queue.failed", "Failed"),
         ("sftp.queue.resumed_from", "Resumed @ {offset}"),
         ("sftp.titlebar.tooltip", "SFTP"),
-        (
-            "sftp.notice.attached",
-            "Attached to live SSH session (zero re-auth)",
-        ),
+        ("sftp.notice.attached", "Attached to SSH session"),
         (
             "sftp.notice.reopened",
             "SFTP channel reopened after reconnect",
@@ -132,7 +129,7 @@ pub const SFTP_BUNDLE_EN: TranslationBundle = TranslationBundle {
         ),
         (
             "sftp.notice.edit_conflict",
-            "Remote file {name} changed on server — force upload or close edit session",
+            "{name} changed on server. Force upload or close.",
         ),
         (
             "sftp.notice.edit_closed",
@@ -349,7 +346,7 @@ pub const SFTP_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle {
         ("sftp.queue.failed", "失败"),
         ("sftp.queue.resumed_from", "断点续传 @ {offset}"),
         ("sftp.titlebar.tooltip", "SFTP"),
-        ("sftp.notice.attached", "已绑定活动 SSH 会话（免重复认证）"),
+        ("sftp.notice.attached", "已绑定 SSH 会话"),
         ("sftp.notice.reopened", "SSH 重连后已自动恢复 SFTP 通道"),
         ("sftp.notice.uploaded", "已上传 {name}"),
         ("sftp.notice.downloaded", "已下载 {name}"),
@@ -366,7 +363,7 @@ pub const SFTP_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle {
         ("sftp.notice.edit_uploaded", "已自动上传 {name} 的修改"),
         (
             "sftp.notice.edit_conflict",
-            "远程文件 {name} 在服务端已被修改 — 请选择强制上传或关闭编辑会话",
+            "{name} 已在服务端修改，请强制上传或关闭。",
         ),
         ("sftp.notice.edit_closed", "已关闭 {name} 的外部编辑会话"),
         ("sftp.notice.preview_saved", "已保存 {name} 到远程服务器"),

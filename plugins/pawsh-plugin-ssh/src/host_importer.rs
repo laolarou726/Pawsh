@@ -899,7 +899,6 @@ pub fn render_host_importer_modal(
         .max_height(modal_max_h)
         .icon(IconName::Download)
         .title(view.t("ssh.import.title").into_owned())
-        .subtitle(view.t("ssh.import.subtitle").into_owned())
         .close_icon(IconName::Close)
         .close_tooltip(view.t("ssh.tooltip.close").into_owned())
         .motion(motion)

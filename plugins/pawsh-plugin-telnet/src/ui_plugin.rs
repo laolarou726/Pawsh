@@ -27,9 +27,9 @@ use pawsh_plugin_api::{
     StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, IconButton,
-    ListRow, Modal, SectionHeader, SegmentedControl, SegmentedItem, TextEditOutcome, TextEditState,
-    TextInput, Tone,
+    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
+    ListRow, Modal, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup,
+    TextEditOutcome, TextEditState, TextInput, Tone,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -619,7 +619,6 @@ impl TelnetUiPlugin {
             .scrollable(true)
             .icon(ICON_TELNET_PATH)
             .title(view.t("telnet.dialog.title").into_owned())
-            .subtitle(view.t("telnet.dialog.subtitle").into_owned())
             .close_icon(IconName::Close)
             .close_tooltip(view.t("telnet.tooltip.close").into_owned())
             .motion(motion)
@@ -774,6 +773,7 @@ impl TelnetUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .gap(px(10.0))
                     .child(labeled_box(
                         &view.t("telnet.dialog.field_local_echo"),
@@ -1552,19 +1552,25 @@ impl UiPlugin for TelnetUiPlugin {
                 ct,
             ))
             .child(
-                Card::new(ct).motion(motion).child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .child(labeled_box(
-                            &view.t("telnet.settings.term_type"),
-                            term_row.into_any_element(),
+                SettingsGroup::new(ct)
+                    .motion(motion)
+                    .child(
+                        SettingRow::new(
+                            "telnet-set-term-row",
+                            view.t("telnet.settings.term_type").into_owned(),
                             ct,
-                        ))
-                        .child(labeled_box(
-                            &view.t("telnet.settings.local_echo"),
+                        )
+                        .stacked(true)
+                        .control(term_row)
+                        .motion(motion),
+                    )
+                    .child(
+                        SettingRow::new(
+                            "telnet-set-echo-row",
+                            view.t("telnet.settings.local_echo").into_owned(),
+                            ct,
+                        )
+                        .control(
                             SegmentedControl::new(
                                 "telnet-set-echo",
                                 vec![
@@ -1582,6 +1588,7 @@ impl UiPlugin for TelnetUiPlugin {
                                 ct,
                             )
                             .size(ControlSize::Xs)
+                            .compact()
                             .motion(motion)
                             .on_change(move |idx, w, cx| {
                                 echo_sink(
@@ -1594,12 +1601,17 @@ impl UiPlugin for TelnetUiPlugin {
                                     w,
                                     cx,
                                 );
-                            })
-                            .into_any_element(),
+                            }),
+                        )
+                        .motion(motion),
+                    )
+                    .child(
+                        SettingRow::new(
+                            "telnet-set-eol-row",
+                            view.t("telnet.settings.line_ending").into_owned(),
                             ct,
-                        ))
-                        .child(labeled_box(
-                            &view.t("telnet.settings.line_ending"),
+                        )
+                        .control(
                             SegmentedControl::new(
                                 "telnet-set-eol",
                                 LineEnding::ALL
@@ -1610,6 +1622,7 @@ impl UiPlugin for TelnetUiPlugin {
                                 ct,
                             )
                             .size(ControlSize::Xs)
+                            .compact()
                             .motion(motion)
                             .on_change(move |idx, w, cx| {
                                 eol_sink(
@@ -1622,21 +1635,30 @@ impl UiPlugin for TelnetUiPlugin {
                                     w,
                                     cx,
                                 );
-                            })
-                            .into_any_element(),
+                            }),
+                        )
+                        .motion(motion),
+                    )
+                    .child(
+                        SettingRow::new(
+                            "telnet-set-timeout-row",
+                            view.t("telnet.settings.timeout").into_owned(),
                             ct,
-                        ))
-                        .child(labeled_box(
-                            &view.t("telnet.settings.timeout"),
-                            timeout_row.into_any_element(),
+                        )
+                        .stacked(true)
+                        .control(timeout_row)
+                        .motion(motion),
+                    )
+                    .child(
+                        SettingRow::new(
+                            "telnet-set-keepalive-row",
+                            view.t("telnet.settings.keepalive").into_owned(),
                             ct,
-                        ))
-                        .child(labeled_box(
-                            &view.t("telnet.settings.keepalive"),
-                            ka_row.into_any_element(),
-                            ct,
-                        )),
-                ),
+                        )
+                        .stacked(true)
+                        .control(ka_row)
+                        .motion(motion),
+                    ),
             )
             .child(SectionHeader::new(
                 view.t("telnet.settings.sec_actions").into_owned(),
@@ -1646,6 +1668,7 @@ impl UiPlugin for TelnetUiPlugin {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .gap(px(8.0))
                     .child(
                         Button::new(

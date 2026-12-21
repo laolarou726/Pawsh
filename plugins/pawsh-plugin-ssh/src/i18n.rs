@@ -21,30 +21,18 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "Use System Credential Manager",
         ),
         (
-            "settings.use_system_store_desc",
-            "Encrypt and store SSH passwords, passphrases, and proxy credentials in your OS vault.",
-        ),
-        (
             "settings.save_by_default_title",
             "Save Credentials by Default",
-        ),
-        (
-            "settings.save_by_default_desc",
-            "Pre-check \"Save in OS vault\" on interactive SSH password and key passphrase prompts.",
         ),
         ("settings.verify_windows_title", "Require Windows Hello"),
         (
             "settings.verify_windows_desc",
-            "Prompt for Windows Hello biometrics or PIN before unlocking saved SSH credentials. Falls back to DPAPI if not configured.",
+            "Falls back to DPAPI if not configured.",
         ),
         ("settings.verify_other_title", "System Verification"),
         (
             "settings.verify_other_desc",
-            "Honor OS keychain or Secret Service unlock prompts before releasing saved SSH credentials.",
-        ),
-        (
-            "settings.security_note",
-            "Only non-secret host metadata (hostname, port, username, proxy host, environment tags) is written to config.toml. Passwords, key passphrases, and proxy passwords are encrypted exclusively by your OS credential manager and zeroized in memory after use.",
+            "Uses OS keychain unlock prompt.",
         ),
         ("settings.agents_heading", "Discovered SSH Agents"),
         (
@@ -52,57 +40,29 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "No system or 1Password SSH agents detected on this machine.",
         ),
         (
-            "settings.agents_hint",
-            "Supports OpenSSH Agent, 1Password SSH Agent, PuTTY Pageant, and FIDO2/YubiKey hardware keys (sk-ssh-ed25519 / sk-ecdsa-sha2-nistp256).",
-        ),
-        (
             "settings.reconnect_enable_title",
             "Enable Seamless Reconnect",
         ),
-        (
-            "settings.reconnect_enable_desc",
-            "Silently reconnect dropped SSH sessions in-place while preserving terminal scrollback and session ID.",
-        ),
         ("settings.reconnect_wake_title", "Reconnect on System Wake"),
-        (
-            "settings.reconnect_wake_desc",
-            "Fast-probe active SSH links after sleep or hibernation and restore dead connections automatically.",
-        ),
         (
             "settings.reconnect_net_title",
             "Reconnect on Network Change",
         ),
         (
-            "settings.reconnect_net_desc",
-            "Probe and restore SSH connections automatically when Wi-Fi, VPN, or network interfaces change.",
-        ),
-        (
             "settings.reconnect_attempts_title",
             "Max Reconnect Attempts",
-        ),
-        (
-            "settings.reconnect_attempts_desc",
-            "Number of automatic retry attempts before stopping (Unlimited keeps retrying until cancelled).",
         ),
         ("settings.reconnect_unlimited", "Unlimited"),
         ("settings.sec_sync", "OPENSSH HOSTS TWO-WAY SYNC"),
         ("settings.sync_enable_title", "Enable Two-Way Sync"),
         (
             "settings.sync_enable_desc",
-            "Write Pawsh edits and deletions back to ~/.ssh/config (and Include files), and pull external edits automatically.",
+            "Sync edits with ~/.ssh/config and Include files.",
         ),
         ("settings.sync_watch_title", "Watch for External Changes"),
         (
-            "settings.sync_watch_desc",
-            "Poll ~/.ssh/config and Include directories for edits, new hosts, or deletions made outside Pawsh.",
-        ),
-        (
             "settings.sync_new_hosts_title",
             "Sync New Hosts Automatically",
-        ),
-        (
-            "settings.sync_new_hosts_desc",
-            "Pre-enable the \"Sync with ~/.ssh/config\" toggle when adding a new SSH host.",
         ),
         ("settings.sync_now", "Sync Now"),
         ("settings.sync_push_all", "Push All Saved"),
@@ -185,17 +145,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "editor.placeholder_passphrase",
             "Leave blank if unencrypted or prompt on connect",
         ),
-        (
-            "editor.hint_passphrase",
-            "Encrypted by {vault}. Leave blank for unencrypted keys or prompt on connect.",
-        ),
+        ("editor.hint_passphrase", "Stored in {vault}."),
         (
             "editor.clear_passphrase_banner",
             "Saved passphrase will be removed on Save",
-        ),
-        (
-            "editor.agent_info",
-            "Uses your configured SSH agent (OpenSSH Agent / 1Password / Pageant / SSH_AUTH_SOCK).",
         ),
         ("editor.field_password", "Password (optional)"),
         (
@@ -206,10 +159,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "editor.placeholder_password",
             "Enter password to encrypt in OS vault…",
         ),
-        (
-            "editor.hint_password",
-            "Encrypted by {vault}. Never written to config.toml.",
-        ),
+        ("editor.hint_password", "Stored in {vault}."),
         (
             "editor.clear_password_banner",
             "Saved password will be removed on Save",
@@ -222,10 +172,6 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         (
             "editor.sk_resident_toggle",
             "Resident Key (discoverable on YubiKey/FIDO2)",
-        ),
-        (
-            "editor.sk_info",
-            "Supports sk-ssh-ed25519 and sk-ecdsa-sha2-nistp256 via SSH Agent or native FIDO2 (Windows WebAuthn / ssh-sk-helper).",
         ),
         ("editor.section_agent", "SSH Agent Preference"),
         ("editor.agent_auto", "Auto"),
@@ -340,10 +286,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("editor.label_tag", "Tag"),
         ("editor.favorite", "Favorite"),
         ("editor.sync_ssh_config_title", "Sync with ~/.ssh/config"),
-        (
-            "editor.sync_ssh_config_desc",
-            "Write Host '{alias}' to {file} and reconcile external edits automatically.",
-        ),
+        ("editor.sync_ssh_config_desc", "Host '{alias}' in {file}"),
         ("editor.saved_in_vault", "Saved in {vault}"),
         ("editor.clear", "Clear"),
         ("editor.undo", "Undo"),
@@ -399,10 +342,6 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         // SSH Key Manager modal
         ("keymgr.title", "SSH Key Manager"),
-        (
-            "keymgr.subtitle",
-            "Inspect local ~/.ssh keys, generate new key pairs, and deploy via ssh-copy-id.",
-        ),
         ("keymgr.tab_keys", "Keys"),
         ("keymgr.tab_generate", "Generate"),
         ("keymgr.tab_copy_id", "Deploy (ssh-copy-id)"),
@@ -411,10 +350,6 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("keymgr.show_md5", "MD5"),
         ("keymgr.scanning", "Scanning SSH keys…"),
         ("keymgr.empty_title", "No SSH keys found"),
-        (
-            "keymgr.empty_desc",
-            "Generate a new Ed25519, ECDSA, or RSA key pair to get started.",
-        ),
         ("keymgr.empty_cta", "Generate Key Pair"),
         ("keymgr.badge_encrypted", "Encrypted"),
         ("keymgr.badge_cert", "Cert"),
@@ -519,10 +454,6 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         // Competitor Host Importer modal
         ("import.title", "Import SSH Hosts"),
-        (
-            "import.subtitle",
-            "Import SSH hosts from Termius, Tabby, MobaXterm, Xshell, PuTTY, or FinalShell.",
-        ),
         ("import.section_format", "Source Format"),
         ("import.fmt_auto", "Auto-Detect"),
         ("import.fmt_termius_json", "Termius JSON"),
@@ -636,10 +567,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("auth.save_in_vault", "Save in {vault}"),
         ("auth.authenticate", "Authenticate"),
         ("fido2.title", "Touch Security Key"),
-        (
-            "fido2.subtitle",
-            "Confirm physical presence on your YubiKey / FIDO2 key to authenticate with {host}",
-        ),
+        ("fido2.subtitle", "Confirm on your security key for {host}"),
         ("fido2.waiting", "Waiting for touch or PIN confirmation…"),
         ("fido2.key_type", "Key Type"),
         ("fido2.application", "Application"),
@@ -670,75 +598,35 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.badge_dpapi_only", "仅 DPAPI"),
         ("settings.badge_available", "可用"),
         ("settings.use_system_store_title", "使用系统凭据管理器"),
-        (
-            "settings.use_system_store_desc",
-            "通过操作系统安全凭据库加密存储 SSH 密码、私钥口令和代理凭据。",
-        ),
         ("settings.save_by_default_title", "默认勾选保存凭据"),
-        (
-            "settings.save_by_default_desc",
-            "在交互式 SSH 密码和私钥口令弹窗中默认勾选“保存到系统凭据库”。",
-        ),
         ("settings.verify_windows_title", "需要 Windows Hello 验证"),
         (
             "settings.verify_windows_desc",
-            "解锁已保存的 SSH 凭据前提示 Windows Hello 生物识别或 PIN；若未配置则自动回退至 DPAPI。",
+            "未配置时回退至 DPAPI。",
         ),
         ("settings.verify_other_title", "系统身份验证"),
         (
             "settings.verify_other_desc",
-            "释放已保存的 SSH 凭据前遵循系统钥匙串或 Secret Service 解锁提示。",
-        ),
-        (
-            "settings.security_note",
-            "仅非敏感主机元数据（主机名、端口、用户名、代理地址、环境标签）写入 config.toml。所有密码、私钥口令和代理密码仅由操作系统凭据库加密存储，并在使用后立即从内存清零。",
+            "使用系统钥匙串解锁提示。",
         ),
         ("settings.agents_heading", "已发现的 SSH 代理"),
         (
             "settings.agents_empty",
             "当前系统未检测到系统 SSH 代理或 1Password SSH 代理。",
         ),
-        (
-            "settings.agents_hint",
-            "支持 OpenSSH Agent、1Password SSH Agent、PuTTY Pageant 及 FIDO2/YubiKey 硬件密钥 (sk-ssh-ed25519 / sk-ecdsa-sha2-nistp256)。",
-        ),
         ("settings.reconnect_enable_title", "启用无感自动重连"),
-        (
-            "settings.reconnect_enable_desc",
-            "SSH 连接意外断开后在原地静默重连，保留终端历史输出和会话上下文。",
-        ),
         ("settings.reconnect_wake_title", "系统唤醒后自动重连"),
-        (
-            "settings.reconnect_wake_desc",
-            "电脑休眠或睡眠唤醒后立即探测 SSH 链路活性并自动恢复断开的会话。",
-        ),
         ("settings.reconnect_net_title", "网络切换后自动重连"),
-        (
-            "settings.reconnect_net_desc",
-            "Wi-Fi、VPN 或网络接口变更时自动探测并恢复 SSH 连接。",
-        ),
         ("settings.reconnect_attempts_title", "最大重连次数"),
-        (
-            "settings.reconnect_attempts_desc",
-            "自动重试的最大次数（“无限”表示持续重试直到手动取消）。",
-        ),
         ("settings.reconnect_unlimited", "无限"),
         ("settings.sec_sync", "OPENSSH 主机文件双向同步"),
         ("settings.sync_enable_title", "启用双向同步"),
         (
             "settings.sync_enable_desc",
-            "将 Pawsh 中的新增、编辑和删除写回 ~/.ssh/config（及 Include 文件），并自动拉取外部修改。",
+            "与 ~/.ssh/config 及 Include 文件同步。",
         ),
         ("settings.sync_watch_title", "监控外部文件变更"),
-        (
-            "settings.sync_watch_desc",
-            "定时检测 ~/.ssh/config 及 Include 目录中的编辑、新增和删除操作。",
-        ),
         ("settings.sync_new_hosts_title", "新建主机默认同步"),
-        (
-            "settings.sync_new_hosts_desc",
-            "新建 SSH 主机时默认开启“同步到 ~/.ssh/config”选项。",
-        ),
         ("settings.sync_now", "立即同步"),
         ("settings.sync_push_all", "推送全部已保存"),
         ("settings.sync_status_disabled", "仅只读"),
@@ -817,17 +705,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "editor.placeholder_passphrase",
             "无加密私钥或连接时再输入可留空",
         ),
-        (
-            "editor.hint_passphrase",
-            "由 {vault} 加密保护。无密码私钥或连接时输入可留空。",
-        ),
+        ("editor.hint_passphrase", "存储于 {vault}。"),
         (
             "editor.clear_passphrase_banner",
             "保存后将移除已保存的私钥口令",
-        ),
-        (
-            "editor.agent_info",
-            "使用已配置的 SSH 代理（OpenSSH Agent / 1Password / Pageant / SSH_AUTH_SOCK）。",
         ),
         ("editor.field_password", "密码（可选）"),
         ("editor.placeholder_replace_password", "输入新密码以替换…"),
@@ -835,10 +716,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "editor.placeholder_password",
             "输入密码以加密存入系统凭据库…",
         ),
-        (
-            "editor.hint_password",
-            "由 {vault} 加密保护，绝不写入 config.toml。",
-        ),
+        ("editor.hint_password", "存储于 {vault}。"),
         ("editor.clear_password_banner", "保存后将移除已保存的密码"),
         ("editor.field_sk_path", "FIDO2 密钥句柄文件（可选）"),
         (
@@ -848,10 +726,6 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "editor.sk_resident_toggle",
             "常驻密钥（YubiKey/FIDO2 可发现凭据）",
-        ),
-        (
-            "editor.sk_info",
-            "支持通过 SSH 代理或原生 FIDO2（Windows WebAuthn / ssh-sk-helper）使用 sk-ssh-ed25519 与 sk-ecdsa-sha2-nistp256。",
         ),
         ("editor.section_agent", "SSH 代理偏好"),
         ("editor.agent_auto", "自动"),
@@ -963,10 +837,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("editor.label_tag", "颜色标签"),
         ("editor.favorite", "收藏"),
         ("editor.sync_ssh_config_title", "同步到 ~/.ssh/config"),
-        (
-            "editor.sync_ssh_config_desc",
-            "将 Host '{alias}' 写入 {file} 并自动同步外部变更。",
-        ),
+        ("editor.sync_ssh_config_desc", "写入 {file}（Host '{alias}'）"),
         ("editor.saved_in_vault", "已保存于 {vault}"),
         ("editor.clear", "清除"),
         ("editor.undo", "撤销"),
@@ -1013,10 +884,6 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         // SSH Key Manager modal
         ("keymgr.title", "SSH 密钥管理器"),
-        (
-            "keymgr.subtitle",
-            "管理本地 ~/.ssh 密钥、生成新密钥对，并通过 ssh-copy-id 一键部署公钥。",
-        ),
         ("keymgr.tab_keys", "密钥列表"),
         ("keymgr.tab_generate", "生成密钥"),
         ("keymgr.tab_copy_id", "部署 (ssh-copy-id)"),
@@ -1025,10 +892,6 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("keymgr.show_md5", "MD5"),
         ("keymgr.scanning", "正在扫描 SSH 密钥…"),
         ("keymgr.empty_title", "未发现 SSH 密钥"),
-        (
-            "keymgr.empty_desc",
-            "点击下方按钮生成新的 Ed25519、ECDSA 或 RSA 密钥对。",
-        ),
         ("keymgr.empty_cta", "生成密钥对"),
         ("keymgr.badge_encrypted", "已加密"),
         ("keymgr.badge_cert", "证书"),
@@ -1118,10 +981,6 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         // Competitor Host Importer modal
         ("import.title", "导入 SSH 主机"),
-        (
-            "import.subtitle",
-            "支持从 Termius、Tabby、MobaXterm、Xshell、PuTTY 与 FinalShell 导入 SSH 主机。",
-        ),
         ("import.section_format", "来源格式"),
         ("import.fmt_auto", "自动识别"),
         ("import.fmt_termius_json", "Termius JSON"),
@@ -1217,10 +1076,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("auth.save_in_vault", "保存到 {vault}"),
         ("auth.authenticate", "验证登录"),
         ("fido2.title", "请轻触安全密钥"),
-        (
-            "fido2.subtitle",
-            "请在 YubiKey / FIDO2 硬件安全密钥上确认操作以登录 {host}",
-        ),
+        ("fido2.subtitle", "请在安全密钥上确认以登录 {host}"),
         ("fido2.waiting", "正在等待物理轻触或 PIN 确认…"),
         ("fido2.key_type", "密钥类型"),
         ("fido2.application", "应用标识"),

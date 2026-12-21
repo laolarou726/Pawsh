@@ -317,19 +317,25 @@ pub fn render_mosh_connect_modal(
         .w_full()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(8.0))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
+                .truncate()
                 .child(view.t("mosh.modal.footer_hint").into_owned()),
         )
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap(px(6.0))
                 .child(
@@ -414,7 +420,6 @@ pub fn render_mosh_connect_modal(
         .max_height(max_h)
         .scrollable(true)
         .title(view.t("mosh.modal.title").into_owned())
-        .subtitle(view.t("mosh.modal.subtitle").into_owned())
         .icon(IconName::Wifi)
         .close_icon(IconName::Close)
         .close_tooltip(view.t("mosh.modal.tooltip_close").into_owned())

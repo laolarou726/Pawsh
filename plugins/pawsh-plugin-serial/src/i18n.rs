@@ -7,16 +7,9 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
     Locale::En,
     &[
         ("panel.title", "Serial Port Connection"),
-        (
-            "panel.subtitle",
-            "Connect to COM / USB-UART devices, configure framing, and manage saved serial profiles.",
-        ),
         ("panel.sec_discovered", "DISCOVERED PORTS"),
         ("panel.refresh", "Refresh"),
-        (
-            "panel.no_ports",
-            "No serial ports detected. Enter a device path manually below.",
-        ),
+        ("panel.no_ports", "No serial ports detected."),
         ("panel.sec_connection", "PORT & LINE PARAMETERS"),
         ("panel.field_name", "Profile Name (optional)"),
         (
@@ -41,7 +34,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("panel.sec_signals", "SIGNALS & MONITOR OPTIONS"),
         ("panel.dtr_on_open", "Assert DTR on open"),
         ("panel.rts_on_open", "Assert RTS on open"),
-        ("panel.hex_view", "Hex View (canonical hex+ASCII dump)"),
+        ("panel.hex_view", "Hex View"),
         ("panel.local_echo", "Local Echo"),
         ("panel.sec_saved", "SAVED SERIAL PROFILES"),
         ("panel.no_saved", "No saved serial profiles yet."),
@@ -87,23 +80,14 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.sec_defaults", "DEFAULT SERIAL PARAMETERS"),
         ("settings.sec_actions", "QUICK ACTIONS"),
         ("settings.default_baud", "Default Baud Rate"),
-        ("settings.default_framing", "Default Data / Parity / Stop"),
         ("settings.default_flow", "Default Flow Control"),
         ("settings.default_dtr_title", "Assert DTR by Default"),
-        (
-            "settings.default_dtr_desc",
-            "Set Data Terminal Ready high automatically when opening serial ports.",
-        ),
         ("settings.default_rts_title", "Assert RTS by Default"),
         (
             "settings.default_rts_desc",
-            "Set Request To Send high automatically when hardware flow control is disabled.",
+            "Only when hardware flow control is disabled.",
         ),
         ("settings.default_hex_title", "Enable Hex View by Default"),
-        (
-            "settings.default_hex_desc",
-            "Format incoming raw bytes as canonical hex+ASCII dump rows on new serial sessions.",
-        ),
         ("settings.open_panel", "Open Serial Connection Panel"),
         ("tooltip.close", "Close"),
     ],
@@ -114,16 +98,9 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
     Locale::ZhCn,
     &[
         ("panel.title", "串口连接"),
-        (
-            "panel.subtitle",
-            "连接 COM / USB-UART 串口设备，配置波特率与帧参数，并管理已保存的串口配置。",
-        ),
         ("panel.sec_discovered", "已发现的串口"),
         ("panel.refresh", "刷新"),
-        (
-            "panel.no_ports",
-            "未检测到串口设备，请在下方手动输入设备路径。",
-        ),
+        ("panel.no_ports", "未检测到串口设备。"),
         ("panel.sec_connection", "端口与通信参数"),
         ("panel.field_name", "配置名称（可选）"),
         (
@@ -148,7 +125,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("panel.sec_signals", "控制信号与监视模式"),
         ("panel.dtr_on_open", "打开端口时拉高 DTR"),
         ("panel.rts_on_open", "打开端口时拉高 RTS"),
-        ("panel.hex_view", "十六进制显示（标准 Hex+ASCII 视图）"),
+        ("panel.hex_view", "十六进制显示"),
         ("panel.local_echo", "本地回显"),
         ("panel.sec_saved", "已保存的串口配置"),
         ("panel.no_saved", "暂无已保存的串口配置。"),
@@ -194,23 +171,11 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.sec_defaults", "默认串口参数"),
         ("settings.sec_actions", "快捷操作"),
         ("settings.default_baud", "默认波特率"),
-        ("settings.default_framing", "默认数据位 / 校验 / 停止位"),
         ("settings.default_flow", "默认流控"),
         ("settings.default_dtr_title", "默认拉高 DTR 信号"),
-        (
-            "settings.default_dtr_desc",
-            "打开串口时自动置位数据终端就绪（DTR）信号。",
-        ),
         ("settings.default_rts_title", "默认拉高 RTS 信号"),
-        (
-            "settings.default_rts_desc",
-            "未启用硬件流控时，打开串口自动置位请求发送（RTS）信号。",
-        ),
+        ("settings.default_rts_desc", "仅在未启用硬件流控时生效。"),
         ("settings.default_hex_title", "默认开启十六进制显示"),
-        (
-            "settings.default_hex_desc",
-            "新建串口会话时自动将接收字节格式化为标准 Hex+ASCII 调试行。",
-        ),
         ("settings.open_panel", "打开串口连接面板"),
         ("tooltip.close", "关闭"),
     ],
