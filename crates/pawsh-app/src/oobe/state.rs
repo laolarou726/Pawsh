@@ -402,18 +402,20 @@ impl OobePluginOption {
     pub fn icon(&self) -> IconName {
         match self.id.as_str() {
             "pawsh.themes" => IconName::Palette,
-            "pawsh.window_effects" | "pawsh.status_bar" => IconName::Layers,
+            "pawsh.window_effects" | "pawsh.status_bar" | "pawsh.minimap" => IconName::Layers,
             "pawsh.motion" => IconName::Sparkles,
             "pawsh.highlighter" => IconName::Eye,
-            "pawsh.command_palette" => IconName::Search,
+            "pawsh.command_palette" | "pawsh.search" => IconName::Search,
             "pawsh.command_blocks" => IconName::Terminal,
-            "pawsh.intellisense" => IconName::Command,
-            "pawsh.broadcast" | "pawsh.telemetry" => IconName::Zap,
+            "pawsh.intellisense" | "pawsh.shortcuts_hud" => IconName::Command,
+            "pawsh.broadcast" | "pawsh.telemetry" | "pawsh.notifications" => IconName::Zap,
+            "pawsh.cloud_sync" => IconName::RefreshCw,
             "pawsh.ssh" => IconName::Server,
             "pawsh.sftp" => IconName::Folder,
             "pawsh.scp" => IconName::Download,
             "pawsh.ssh_tunnels" => IconName::Wifi,
             "pawsh.split_panes" => IconName::SplitHorizontal,
+            "pawsh.tabs" => IconName::Sidebar,
             "pawsh.env_isolation" => IconName::ShieldAlert,
             _ => self.category.icon(),
         }
@@ -427,7 +429,7 @@ pub enum OobePresetBundle {
     Recommended,
     /// Ultra-clean minimal setup (retains only `pawsh.themes` if available so Step 2's palette applies).
     Minimal,
-    /// Enables every compiled plugin (all 16 in default builds).
+    /// Enables every compiled plugin (all 22 in default builds).
     FullSuite,
 }
 
@@ -774,10 +776,10 @@ pub fn default_theme_options() -> Vec<OobeThemeOption> {
     }
 }
 
-/// Returns the complete 16-plugin catalog metadata (zero compile-time coupling to plugin crates).
+/// Returns the complete 22-plugin catalog metadata (zero compile-time coupling to plugin crates).
 pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
     vec![
-        // Appearance (4)
+        // Appearance (5)
         OobePluginOption::new(
             "pawsh.themes",
             "oobe.plugin.themes.name",
@@ -814,7 +816,16 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
             true,
         )
         .with_feature_tags(["oobe.tag.regex"]),
-        // Productivity (4)
+        OobePluginOption::new(
+            "pawsh.minimap",
+            "oobe.plugin.minimap.name",
+            "oobe.plugin.minimap.desc",
+            OobePluginCategory::Appearance,
+            true,
+            true,
+        )
+        .with_feature_tags(["oobe.tag.minimap"]),
+        // Productivity (8)
         OobePluginOption::new(
             "pawsh.command_palette",
             "oobe.plugin.command_palette.name",
@@ -851,6 +862,43 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
             false,
         )
         .with_feature_tags(["oobe.tag.multi_pane"]),
+        OobePluginOption::new(
+            "pawsh.search",
+            "oobe.plugin.search.name",
+            "oobe.plugin.search.desc",
+            OobePluginCategory::Productivity,
+            true,
+            true,
+        )
+        .with_feature_tags(["oobe.tag.console_search"]),
+        OobePluginOption::new(
+            "pawsh.notifications",
+            "oobe.plugin.notifications.name",
+            "oobe.plugin.notifications.desc",
+            OobePluginCategory::Productivity,
+            true,
+            true,
+        )
+        .with_dependencies(["pawsh.command_blocks"])
+        .with_feature_tags(["oobe.tag.notifications"]),
+        OobePluginOption::new(
+            "pawsh.shortcuts_hud",
+            "oobe.plugin.shortcuts_hud.name",
+            "oobe.plugin.shortcuts_hud.desc",
+            OobePluginCategory::Productivity,
+            true,
+            true,
+        )
+        .with_feature_tags(["oobe.tag.shortcuts_hud"]),
+        OobePluginOption::new(
+            "pawsh.cloud_sync",
+            "oobe.plugin.cloud_sync.name",
+            "oobe.plugin.cloud_sync.desc",
+            OobePluginCategory::Productivity,
+            true,
+            true,
+        )
+        .with_feature_tags(["oobe.tag.cloud_sync"]),
         // Remote & SSH (4)
         OobePluginOption::new(
             "pawsh.ssh",
@@ -891,7 +939,16 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
         )
         .with_dependencies(["pawsh.ssh", "pawsh.status_bar"])
         .with_feature_tags(["oobe.tag.port_forward"]),
-        // Workspace (4)
+        // Workspace (5)
+        OobePluginOption::new(
+            "pawsh.tabs",
+            "oobe.plugin.tabs.name",
+            "oobe.plugin.tabs.desc",
+            OobePluginCategory::Workspace,
+            true,
+            true,
+        )
+        .with_feature_tags(["oobe.tag.tab_groups"]),
         OobePluginOption::new(
             "pawsh.split_panes",
             "oobe.plugin.split_panes.name",
@@ -962,6 +1019,12 @@ fn is_plugin_compiled(plugin_id: &str) -> bool {
         "pawsh.status_bar" => cfg!(feature = "plugin-status-bar"),
         "pawsh.telemetry" => cfg!(feature = "plugin-telemetry"),
         "pawsh.env_isolation" => cfg!(feature = "plugin-env-isolation"),
+        "pawsh.tabs" => cfg!(feature = "plugin-tabs"),
+        "pawsh.search" => cfg!(feature = "plugin-search"),
+        "pawsh.minimap" => cfg!(feature = "plugin-minimap"),
+        "pawsh.notifications" => cfg!(feature = "plugin-notifications"),
+        "pawsh.cloud_sync" => cfg!(feature = "plugin-cloud-sync"),
+        "pawsh.shortcuts_hud" => cfg!(feature = "plugin-shortcuts-hud"),
         _ => true,
     }
 }
@@ -970,6 +1033,8 @@ fn is_plugin_compiled(plugin_id: &str) -> bool {
 pub fn dependency_label_key(plugin_id: &str) -> &'static str {
     if plugin_id == "pawsh.status_bar" {
         "oobe.dep.status_bar"
+    } else if plugin_id == "pawsh.command_blocks" {
+        "oobe.dep.command_blocks"
     } else {
         "oobe.dep.ssh"
     }
@@ -1591,21 +1656,27 @@ mod tests {
     #[test]
     fn plugin_presets_recommended_minimal_and_full_suite_behave_accurately() {
         let mut state = sample_state();
-        assert_eq!(state.plugins.len(), 16);
+        assert_eq!(state.plugins.len(), 22);
 
-        // Initialized to Recommended (10 core-polish & productivity plugins, not cluttered)
+        // Initialized to Recommended (16 core-polish & productivity plugins, not cluttered)
         assert_eq!(state.active_preset(), Some(OobePresetBundle::Recommended));
-        assert_eq!(state.enabled_plugin_count(), 10);
+        assert_eq!(state.enabled_plugin_count(), 16);
         assert!(state.is_plugin_enabled("pawsh.themes"));
         assert!(state.is_plugin_enabled("pawsh.command_palette"));
         assert!(state.is_plugin_enabled("pawsh.ssh"));
+        assert!(state.is_plugin_enabled("pawsh.tabs"));
+        assert!(state.is_plugin_enabled("pawsh.search"));
+        assert!(state.is_plugin_enabled("pawsh.minimap"));
+        assert!(state.is_plugin_enabled("pawsh.notifications"));
+        assert!(state.is_plugin_enabled("pawsh.shortcuts_hud"));
+        assert!(state.is_plugin_enabled("pawsh.cloud_sync"));
         assert!(!state.is_plugin_enabled("pawsh.broadcast"));
         assert!(!state.is_plugin_enabled("pawsh.telemetry"));
 
-        // FullSuite enables all 16
+        // FullSuite enables all 22
         state.apply_preset(OobePresetBundle::FullSuite);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
-        assert_eq!(state.enabled_plugin_count(), 16);
+        assert_eq!(state.enabled_plugin_count(), 22);
 
         // Minimal keeps terminal ultra-clean (only pawsh.themes so Step 2 palette applies)
         state.apply_preset(OobePresetBundle::Minimal);
@@ -1621,7 +1692,7 @@ mod tests {
 
         // enable_all_plugins restores FullSuite
         state.enable_all_plugins();
-        assert_eq!(state.enabled_plugin_count(), 16);
+        assert_eq!(state.enabled_plugin_count(), 22);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
     }
 
@@ -1722,6 +1793,7 @@ mod tests {
                 locale: Some(Locale::En),
                 oobe_completed: false,
                 reduce_motion: None,
+                window_close_behavior: pawsh_config::WindowCloseBehavior::default(),
             },
             ..AppConfig::default()
         };

@@ -25,7 +25,8 @@ use gpui::{
     UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
 use pawsh_core::{
-    CellFlags, CursorShape, RowHighlighter, TerminalRow, TerminalSize, TerminalSnapshot,
+    CellFlags, CursorShape, RowHighlighter, SearchMatchSnapshot, TerminalRow, TerminalSize,
+    TerminalSnapshot,
 };
 use pawsh_ui::ResolvedTheme;
 use std::cell::{Cell, RefCell};
@@ -100,6 +101,9 @@ pub struct TerminalCanvas {
     highlighter: Option<Arc<dyn RowHighlighter>>,
     on_resize: Option<Rc<dyn Fn(TerminalSize)>>,
     watermark: Option<(SharedString, Hsla)>,
+    watermark_scale: f32,
+    content_right_inset: f32,
+    hide_scrollbar: bool,
     scrollbar_right_inset: f32,
     scrollbar_opacity: f32,
     scrollbar_width: f32,
@@ -107,6 +111,7 @@ pub struct TerminalCanvas {
     scroll_offset_y: f32,
     scroll_pos_lines: Option<f32>,
     overscan_top_row: Option<Arc<TerminalRow>>,
+    search_matches: Option<Arc<SearchMatchSnapshot>>,
     on_selection_end: Option<SelectionEndCallback>,
 }
 
@@ -139,6 +144,9 @@ impl TerminalCanvas {
             highlighter: None,
             on_resize: None,
             watermark: None,
+            watermark_scale: 1.0,
+            content_right_inset: 0.0,
+            hide_scrollbar: false,
             scrollbar_right_inset: 0.0,
             scrollbar_opacity: 1.0,
             scrollbar_width: 5.0,
@@ -146,6 +154,7 @@ impl TerminalCanvas {
             scroll_offset_y: 0.0,
             scroll_pos_lines: None,
             overscan_top_row: None,
+            search_matches: None,
             on_selection_end: None,
         }
     }
@@ -177,6 +186,26 @@ impl TerminalCanvas {
 
     pub fn watermark(mut self, watermark: Option<(SharedString, Hsla)>) -> Self {
         self.watermark = watermark;
+        self
+    }
+
+    pub const fn watermark_scale(mut self, scale: f32) -> Self {
+        self.watermark_scale = scale.clamp(0.5, 2.0);
+        self
+    }
+
+    pub const fn content_right_inset(mut self, inset_px: f32) -> Self {
+        self.content_right_inset = inset_px.max(0.0);
+        self
+    }
+
+    pub const fn hide_scrollbar(mut self, hide: bool) -> Self {
+        self.hide_scrollbar = hide;
+        self
+    }
+
+    pub fn search_matches(mut self, matches: Option<Arc<SearchMatchSnapshot>>) -> Self {
+        self.search_matches = matches;
         self
     }
 
@@ -289,7 +318,8 @@ impl Element for TerminalCanvas {
         let bounds_h: f32 = bounds.size.height.into();
 
         // Notify owning pane if viewport bounds imply a different terminal grid size.
-        let measured_size = metrics.grid_size_for_bounds(bounds_w, bounds_h, padding);
+        let effective_w = (bounds_w - self.content_right_inset).max(0.0);
+        let measured_size = metrics.grid_size_for_bounds(effective_w, bounds_h, padding);
         if let Some(on_resize) = &self.on_resize
             && (measured_size.cols != self.snapshot.size.cols
                 || measured_size.rows != self.snapshot.size.rows
@@ -380,17 +410,21 @@ impl Element for TerminalCanvas {
             window,
         );
 
-        let scrollbar_quad = build_scrollbar_quad(
-            &self.snapshot,
-            &self.theme,
-            bounds,
-            self.scrollbar_right_inset,
-            self.scrollbar_opacity,
-            self.scrollbar_width,
-            self.scrollbar_emphasized,
-            self.scroll_pos_lines
-                .unwrap_or(self.snapshot.display_offset as f32),
-        );
+        let scrollbar_quad = if self.hide_scrollbar {
+            None
+        } else {
+            build_scrollbar_quad(
+                &self.snapshot,
+                &self.theme,
+                bounds,
+                self.scrollbar_right_inset,
+                self.scrollbar_opacity,
+                self.scrollbar_width,
+                self.scrollbar_emphasized,
+                self.scroll_pos_lines
+                    .unwrap_or(self.snapshot.display_offset as f32),
+            )
+        };
 
         let watermark = self.watermark.as_ref().and_then(|(text, color)| {
             if text.is_empty() || bounds_w < 80.0 || bounds_h < 40.0 {
@@ -399,8 +433,8 @@ impl Element for TerminalCanvas {
             let char_count = text.chars().count().max(1) as f32;
             let max_by_width = (bounds_w * 0.72) / (char_count * 0.62);
             let max_by_height = bounds_h * 0.36;
-            let wm_px = (bounds_w * 0.085)
-                .clamp(18.0, 52.0)
+            let wm_px = (bounds_w * 0.085 * self.watermark_scale)
+                .clamp(14.0, 96.0)
                 .min(max_by_width)
                 .min(max_by_height)
                 .max(12.0);
@@ -541,6 +575,24 @@ impl Element for TerminalCanvas {
                     );
                 }
 
+                // 1.5) Viewport search match highlights (zero Tier-2 text-shaping cache invalidation!)
+                if let Some(search_snap) = &self.search_matches
+                    && !search_snap.matches.is_empty()
+                {
+                    paint_search_highlights(
+                        search_snap,
+                        &self.snapshot,
+                        rows.len(),
+                        self.scroll_offset_y > 0.001 && overscan_visual.is_some(),
+                        grid_left,
+                        effective_grid_top,
+                        metrics.cell_width,
+                        metrics.line_height,
+                        self.theme.palette.is_light,
+                        window,
+                    );
+                }
+
                 // 2) Glyphs + decorations (Tier 1 direct glyph painting & Tier 2 shaped segments)
                 if let Some(over) = overscan_visual {
                     paint_row_foreground(
@@ -609,7 +661,20 @@ impl Element for TerminalCanvas {
                 }
             });
 
-            // 4) Thin overlay scrollback indicator + optional unfocused dim veil
+            // 4) Thin overlay scrollback indicator + search ticks + optional unfocused dim veil
+            if !self.hide_scrollbar
+                && let Some(search_snap) = &self.search_matches
+                && !search_snap.matches.is_empty()
+            {
+                paint_scrollbar_search_ticks(
+                    search_snap,
+                    &self.snapshot,
+                    bounds,
+                    self.scrollbar_right_inset,
+                    self.theme.palette.is_light,
+                    window,
+                );
+            }
             if let Some(scrollbar) = prepaint.scrollbar_quad.take() {
                 window.paint_quad(scrollbar);
             }
@@ -951,4 +1016,153 @@ fn build_scrollbar_quad(
     );
     quad.corner_radii = Corners::all(px(thumb_w * 0.5));
     Some(quad)
+}
+
+/// Paints visible search match highlight quads between cell backgrounds and foreground glyphs.
+///
+/// Runs in `O(log M + K)` where `K` is the count of matches currently inside the viewport,
+/// never touching or invalidating `TerminalCanvasCache` shaped-line entries.
+#[allow(clippy::too_many_arguments)]
+fn paint_search_highlights(
+    search: &SearchMatchSnapshot,
+    snapshot: &TerminalSnapshot,
+    visible_rows: usize,
+    include_overscan_top: bool,
+    grid_left: f32,
+    effective_grid_top: f32,
+    cell_width: f32,
+    line_height: f32,
+    is_light: bool,
+    window: &mut Window,
+) {
+    let abs_top = snapshot.abs_top_line;
+    let min_abs = if include_overscan_top {
+        abs_top.saturating_sub(1)
+    } else {
+        abs_top
+    };
+    let max_abs_excl = abs_top.saturating_add(visible_rows as u64);
+    let max_cols = snapshot.size.cols;
+
+    let start_idx = search.matches.partition_point(|m| m.abs_line < min_abs);
+    if start_idx >= search.matches.len() {
+        return;
+    }
+
+    let passive_fill = Hsla {
+        h: 0.12,
+        s: 0.90,
+        l: if is_light { 0.56 } else { 0.52 },
+        a: if is_light { 0.32 } else { 0.28 },
+    };
+    let active_fill = Hsla {
+        h: 0.08,
+        s: 0.96,
+        l: if is_light { 0.52 } else { 0.54 },
+        a: if is_light { 0.48 } else { 0.46 },
+    };
+    let active_border = Hsla {
+        h: 0.08,
+        s: 0.98,
+        l: if is_light { 0.42 } else { 0.65 },
+        a: 0.95,
+    };
+
+    for (rel_idx, m) in search.matches[start_idx..].iter().enumerate() {
+        if m.abs_line >= max_abs_excl {
+            break;
+        }
+        let col_start = m.start_col.min(max_cols);
+        let col_end = m.end_col.min(max_cols).max(col_start.saturating_add(1));
+        if col_start >= max_cols {
+            continue;
+        }
+        let row_y = if m.abs_line < abs_top {
+            effective_grid_top - line_height
+        } else {
+            effective_grid_top + (m.abs_line - abs_top) as f32 * line_height
+        };
+        let x = grid_left + f32::from(col_start) * cell_width;
+        let w = f32::from(col_end - col_start) * cell_width;
+        let rect = Bounds::new(point(px(x), px(row_y)), size(px(w), px(line_height)));
+        let is_active = search.active_index == Some(start_idx + rel_idx);
+
+        let mut quad = fill(rect, if is_active { active_fill } else { passive_fill });
+        quad.corner_radii = Corners::all(px(2.0));
+        window.paint_quad(quad);
+
+        if is_active {
+            let mut border = outline(rect, active_border, BorderStyle::Solid);
+            border.corner_radii = Corners::all(px(2.0));
+            window.paint_quad(border);
+        }
+    }
+}
+
+/// Paints deduplicated 2px amber tick marks along the standard scrollbar track when search is active.
+fn paint_scrollbar_search_ticks(
+    search: &SearchMatchSnapshot,
+    snapshot: &TerminalSnapshot,
+    bounds: Bounds<Pixels>,
+    right_inset_px: f32,
+    is_light: bool,
+    window: &mut Window,
+) {
+    let visible_rows = snapshot.size.rows.max(1) as usize;
+    let total_lines = snapshot.history_size.saturating_add(visible_rows);
+    if total_lines == 0 {
+        return;
+    }
+    let bounds_h: f32 = bounds.size.height.into();
+    let track_pad = 6.0;
+    let track_h = (bounds_h - track_pad * 2.0).max(24.0);
+    let track_top = f32::from(bounds.origin.y) + track_pad;
+    let tick_w = 5.0;
+    let tick_x =
+        f32::from(bounds.origin.x) + f32::from(bounds.size.width) - tick_w - 3.0 - right_inset_px;
+
+    let abs_line_zero = snapshot
+        .abs_top_line
+        .saturating_add(snapshot.display_offset as u64);
+    let oldest_abs = abs_line_zero.saturating_sub(snapshot.history_size as u64);
+    let denom = total_lines as f32;
+
+    let tick_color = Hsla {
+        h: 0.11,
+        s: 0.92,
+        l: if is_light { 0.48 } else { 0.58 },
+        a: 0.78,
+    };
+    let active_color = Hsla {
+        h: 0.08,
+        s: 0.98,
+        l: 0.54,
+        a: 0.96,
+    };
+
+    let mut last_bucket: i32 = i32::MIN;
+    for m in search.matches.iter() {
+        let rel = m.abs_line.saturating_sub(oldest_abs) as f32;
+        let frac = (rel / denom).clamp(0.0, 1.0);
+        let y = track_top + frac * (track_h - 2.0).max(0.0);
+        let bucket = (y * 0.5).floor() as i32;
+        if bucket == last_bucket {
+            continue;
+        }
+        last_bucket = bucket;
+        window.paint_quad(fill(
+            Bounds::new(point(px(tick_x), px(y)), size(px(tick_w), px(2.0))),
+            tick_color,
+        ));
+    }
+
+    if let Some(active) = search.active_match() {
+        let rel = active.abs_line.saturating_sub(oldest_abs) as f32;
+        let frac = (rel / denom).clamp(0.0, 1.0);
+        let y = track_top + frac * (track_h - 3.0).max(0.0);
+        window.paint_quad(fill(
+            Bounds::new(point(px(tick_x - 1.0), px(y)), size(px(tick_w + 2.0), px(3.0))),
+            active_color,
+        ));
+    }
 }

@@ -4696,18 +4696,24 @@ dependencies = [
  "pawsh-motion",
  "pawsh-plugin-api",
  "pawsh-plugin-broadcast",
+ "pawsh-plugin-cloud-sync",
  "pawsh-plugin-command-blocks",
  "pawsh-plugin-command-palette",
  "pawsh-plugin-env-isolation",
  "pawsh-plugin-highlighter",
  "pawsh-plugin-intellisense",
+ "pawsh-plugin-minimap",
  "pawsh-plugin-motion",
+ "pawsh-plugin-notifications",
  "pawsh-plugin-scp",
+ "pawsh-plugin-search",
  "pawsh-plugin-sftp",
+ "pawsh-plugin-shortcuts-hud",
  "pawsh-plugin-split-panes",
  "pawsh-plugin-ssh",
  "pawsh-plugin-ssh-tunnels",
  "pawsh-plugin-status-bar",
+ "pawsh-plugin-tabs",
  "pawsh-plugin-telemetry",
  "pawsh-plugin-themes",
  "pawsh-plugin-window-effects",
@@ -4816,11 +4822,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-cloud-sync"
+version = "0.3.0"
+dependencies = [
+ "argon2",
+ "async-trait",
+ "base64 0.22.1",
+ "flate2",
+ "gpui",
+ "hex",
+ "jiff",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "pawsh-plugin-command-blocks"
 version = "0.3.0"
 dependencies = [
  "dirs 7.0.0",
  "gpui",
+ "jiff",
  "parking_lot 0.13.0",
  "pawsh-config",
  "pawsh-core",
@@ -4898,12 +4934,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-minimap"
+version = "0.3.0"
+dependencies = [
+ "gpui",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
 name = "pawsh-plugin-motion"
 version = "0.3.0"
 dependencies = [
  "gpui",
  "pawsh-core",
  "pawsh-motion",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-notifications"
+version = "0.3.0"
+dependencies = [
+ "gpui",
+ "parking_lot 0.13.0",
+ "pawsh-core",
  "pawsh-plugin-api",
  "pawsh-ui",
  "serde",
@@ -4929,6 +4993,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-search"
+version = "0.3.0"
+dependencies = [
+ "gpui",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
 name = "pawsh-plugin-sftp"
 version = "0.3.0"
 dependencies = [
@@ -4942,6 +5021,21 @@ dependencies = [
  "pawsh-ui",
  "serde",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-shortcuts-hud"
+version = "0.3.0"
+dependencies = [
+ "gpui",
+ "parking_lot 0.13.0",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
@@ -5000,6 +5094,20 @@ name = "pawsh-plugin-status-bar"
 version = "0.3.0"
 dependencies = [
  "gpui",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-tabs"
+version = "0.3.0"
+dependencies = [
+ "gpui",
+ "parking_lot 0.13.0",
  "pawsh-core",
  "pawsh-plugin-api",
  "pawsh-ui",
@@ -5087,6 +5195,7 @@ dependencies = [
 name = "pawsh-term"
 version = "0.3.0"
 dependencies = [
+ "aho-corasick",
  "alacritty_terminal",
  "anyhow",
  "arc-swap",
@@ -5098,6 +5207,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "pawsh-core",
  "portable-pty",
+ "regex",
  "rustc-hash 2.1.5",
  "serde",
  "serde_json",
@@ -5118,6 +5228,7 @@ dependencies = [
  "pawsh-core",
  "pawsh-motion",
  "pawsh-plugin-api",
+ "raw-window-handle",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]

@@ -6,13 +6,15 @@ use crate::core_settings::{
 };
 use crate::updater::{ApplyOutcome, UpdateManager};
 use crate::workbench::PawshWorkbench;
+use crate::workbench::close_confirm::CloseConfirmIntent;
 use crate::workbench::titlebar::CORE_POPOVER_LOCAL_PROFILES;
 use crate::workspace_hub::AppSharedContext;
 use gpui::{App, BorrowAppContext, ClipboardItem, Context, KeyBinding, Window};
 use pawsh_config::TerminalSettings;
-use pawsh_core::{Locale, PluginId, SplitDirection, TerminalInputEvent, set_global_locale};
+use pawsh_core::{Locale, PluginId, SplitDirection, set_global_locale};
 use pawsh_plugin_api::{
-    CommandId, CommandRegistry, CommandSpec, HostAction, HostEvent, OverlayId, WorkspaceHub,
+    CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, OverlayId,
+    TerminalInputKind, WorkspaceHub,
 };
 use pawsh_term::LocalTerminalProfile;
 use pawsh_ui::DispatchPluginCommand;
@@ -59,6 +61,7 @@ mod gpui_actions {
             FontZoomReset,
             CopySelection,
             PasteClipboard,
+            SelectAll,
             ClearScrollback,
             ScrollPageUp,
             ScrollPageDown,
@@ -104,6 +107,21 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_category("Terminal")
             .with_icon(IconName::Close.asset_path())
             .with_shortcut_hints("⌘W", "Ctrl+Shift+W"),
+        CommandSpec::new("core.next_tab", owner.clone(), "Next Tab")
+            .with_description("Switch to the next open terminal tab")
+            .with_category("Navigation")
+            .with_icon(IconName::ChevronRight.asset_path())
+            .with_shortcut_hints("⌘] / ^Tab", "Ctrl+Tab"),
+        CommandSpec::new("core.prev_tab", owner.clone(), "Previous Tab")
+            .with_description("Switch to the previous open terminal tab")
+            .with_category("Navigation")
+            .with_icon(IconName::ChevronLeft.asset_path())
+            .with_shortcut_hints("⌘[ / ^⇧Tab", "Ctrl+Shift+Tab"),
+        CommandSpec::new("core.quit", owner.clone(), "Quit Pawsh")
+            .with_description("Close all windows and exit Pawsh")
+            .with_category("Window")
+            .with_icon(IconName::Close.asset_path())
+            .with_shortcut_hints("⌘Q", "Ctrl+Shift+Q"),
         CommandSpec::new("core.toggle_settings", owner.clone(), "Open Preferences")
             .with_description(
                 "Configure language, typography, cursor, logging, scrollback, and plugins",
@@ -133,11 +151,41 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             )
             .with_category("Preferences")
             .with_icon(IconName::Pawsh.asset_path()),
+        CommandSpec::new("core.copy_selection", owner.clone(), "Copy Selection")
+            .with_description("Copy selected terminal text to the clipboard")
+            .with_category("Terminal")
+            .with_icon(IconName::Copy.asset_path())
+            .with_shortcut_hints("⌘C", "Ctrl+Shift+C"),
+        CommandSpec::new("core.paste_clipboard", owner.clone(), "Paste Clipboard")
+            .with_description("Paste clipboard text into the focused terminal")
+            .with_category("Terminal")
+            .with_icon(IconName::Copy.asset_path())
+            .with_shortcut_hints("⌘V", "Ctrl+Shift+V"),
+        CommandSpec::new("core.select_all", owner.clone(), "Select All")
+            .with_description("Select the entire scrollback and viewport buffer in the active pane")
+            .with_category("Terminal")
+            .with_icon(IconName::Layers.asset_path())
+            .with_shortcut_hints("⌘⇧A", "Ctrl+Shift+A"),
         CommandSpec::new("core.clear_scrollback", owner.clone(), "Clear Scrollback")
             .with_description("Clear scrollback history in the focused terminal")
             .with_category("Terminal")
             .with_icon(IconName::Trash.asset_path())
             .with_shortcut_hints("⌘⇧L", "Ctrl+Shift+L"),
+        CommandSpec::new("core.scroll_page_up", owner.clone(), "Scroll Page Up")
+            .with_description("Scroll terminal scrollback up by one page")
+            .with_category("Terminal")
+            .with_icon(IconName::ArrowUp.asset_path())
+            .with_shortcut_hints("⇧PgUp", "Shift+PgUp"),
+        CommandSpec::new("core.scroll_page_down", owner.clone(), "Scroll Page Down")
+            .with_description("Scroll terminal scrollback down by one page")
+            .with_category("Terminal")
+            .with_icon(IconName::ArrowDown.asset_path())
+            .with_shortcut_hints("⇧PgDn", "Shift+PgDn"),
+        CommandSpec::new("core.scroll_to_bottom", owner.clone(), "Scroll to Bottom")
+            .with_description("Jump immediately to live terminal output at the bottom")
+            .with_category("Terminal")
+            .with_icon(IconName::ChevronDown.asset_path())
+            .with_shortcut_hints("⇧End", "Shift+End"),
         CommandSpec::new("core.font_zoom_in", owner.clone(), "Zoom In Font")
             .with_description("Increase terminal font size")
             .with_category("View")
@@ -158,6 +206,18 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
     for spec in specs {
         registry.register(spec);
     }
+
+    let mut select_tab_spec = CommandSpec::new(
+        "core.select_tab_1_9",
+        owner.clone(),
+        "Switch to Tab 1–9",
+    )
+    .with_description("Jump directly to tab 1 through 9 by position")
+    .with_category("Navigation")
+    .with_icon(IconName::Layers.asset_path())
+    .with_shortcut_hints("⌘1–9", "Alt+1–9");
+    select_tab_spec.show_in_palette = false;
+    registry.register(select_tab_spec);
 
     if crate::updater::is_current_platform_auto_updater_supported() {
         registry.register(
@@ -237,6 +297,7 @@ pub fn sync_keybindings(commands: &CommandRegistry, cx: &mut App) {
         KeyBinding::new("cmd-0", FontZoomReset, None),
         KeyBinding::new("cmd-c", CopySelection, None),
         KeyBinding::new("cmd-v", PasteClipboard, None),
+        KeyBinding::new("cmd-shift-a", SelectAll, None),
         KeyBinding::new("cmd-shift-l", ClearScrollback, None),
         KeyBinding::new("shift-pageup", ScrollPageUp, None),
         KeyBinding::new("shift-pagedown", ScrollPageDown, None),
@@ -280,6 +341,7 @@ pub fn sync_keybindings(commands: &CommandRegistry, cx: &mut App) {
         KeyBinding::new("ctrl-0", FontZoomReset, None),
         KeyBinding::new("ctrl-shift-c", CopySelection, None),
         KeyBinding::new("ctrl-shift-v", PasteClipboard, None),
+        KeyBinding::new("ctrl-shift-a", SelectAll, None),
         KeyBinding::new("ctrl-shift-l", ClearScrollback, None),
         KeyBinding::new("shift-pageup", ScrollPageUp, None),
         KeyBinding::new("shift-pagedown", ScrollPageDown, None),
@@ -378,8 +440,33 @@ impl PawshWorkbench {
             HostAction::CloseTab(tab_id) | HostAction::ClosePluginTab { tab_id } => {
                 self.close_tab_by_id(tab_id, window, cx);
             }
+            HostAction::CloseTabs(tab_ids) => {
+                self.close_tabs_batch(&tab_ids, window, cx);
+            }
             HostAction::SelectTab(tab_id) => {
                 self.select_tab_by_id(tab_id, window, cx);
+            }
+            HostAction::ReorderTabs(order) => {
+                self.apply_tab_reorder(&order, cx);
+            }
+            HostAction::DuplicateTab(tab_id) => {
+                self.duplicate_tab(tab_id, window, cx);
+            }
+            HostAction::SetTabTitle { tab_id, title } => {
+                if self.state.set_tab_title(tab_id, title) {
+                    if tab_id == self.state.active_tab {
+                        self.sync_window_title(window);
+                    }
+                    self.sync_workspace_hub();
+                    Self::bump_shared_ui_revision(cx);
+                    cx.notify();
+                }
+            }
+            HostAction::SetTabColor { tab_id, color } => {
+                if self.state.set_tab_color(tab_id, color) {
+                    Self::bump_shared_ui_revision(cx);
+                    cx.notify();
+                }
             }
             HostAction::ReconnectSession(session_id) => {
                 self.reconnect_session(session_id, window, cx);
@@ -486,6 +573,23 @@ impl PawshWorkbench {
                     self.set_active_popover(None, cx);
                     cx.notify();
                 }
+                if self
+                    .plugin_host
+                    .hook_mask()
+                    .is_active(HookFlags::ON_INTELLISENSE)
+                    && let Some((pane_id, session_id)) = self.state.active_pane_and_session()
+                {
+                    self.broadcast_host_event(
+                        &HostEvent::TerminalInputActivity {
+                            session_id,
+                            pane_id,
+                            kind: TerminalInputKind::ControlOrPaste,
+                        },
+                        queue,
+                        window,
+                        cx,
+                    );
+                }
             }
             HostAction::TogglePopover(id) => {
                 if self.state.active_popover.as_ref() == Some(&id) {
@@ -529,6 +633,12 @@ impl PawshWorkbench {
                 }
                 self.schedule_debounced_save(cx);
             }
+            HostAction::ApplySyncedConfig {
+                config,
+                reload_custom_themes,
+            } => {
+                self.apply_synced_config(config, reload_custom_themes, window, cx);
+            }
             HostAction::SetLocale(locale) => {
                 self.apply_locale_setting(Some(locale), queue, window, cx);
             }
@@ -556,6 +666,38 @@ impl PawshWorkbench {
             }
             HostAction::RefreshEnvironment => {
                 self.refresh_environment_styles(cx);
+            }
+            HostAction::RefreshSessionVisuals => {
+                self.sync_all_session_watermarks(cx);
+                cx.notify();
+            }
+            HostAction::RefreshSearchOverlay { session_id } => {
+                if let Some(pane) = self.find_pane_entity_by_session(session_id) {
+                    pane.update(
+                        cx,
+                        super::super::terminal_pane::TerminalPaneView::notify_search_overlay_changed,
+                    );
+                }
+            }
+            HostAction::RefreshScrollbarStyle => {
+                self.sync_all_pane_scrollbars(cx);
+                cx.notify();
+            }
+            HostAction::ScrollSessionToAbsLine {
+                session_id,
+                abs_line,
+            } => {
+                if let Some(pane) = self.find_pane_entity_by_session(session_id) {
+                    pane.update(cx, |p, cx| p.scroll_to_abs_line(abs_line, cx));
+                }
+            }
+            HostAction::SetSessionScrollOffset {
+                session_id,
+                display_offset,
+            } => {
+                if let Some(pane) = self.find_pane_entity_by_session(session_id) {
+                    pane.update(cx, |p, cx| p.set_scroll_offset(display_offset, cx));
+                }
             }
             HostAction::NotifyPluginUi => {
                 Self::bump_shared_ui_revision(cx);
@@ -679,14 +821,10 @@ impl PawshWorkbench {
                 window.minimize_window();
             }
             HostAction::WindowMaximize => {
-                window.zoom_window();
+                pawsh_ui::window_chrome::toggle_window_maximize(window);
             }
             HostAction::WindowClose => {
-                self.workspace_hub.unregister_window(self.state.window_id);
-                Self::bump_shared_ui_revision(cx);
-                crate::workbench::backdrop_blur::remove_window_backdrop_blur(window, cx);
-                self.sessions.close_all();
-                window.remove_window();
+                self.request_window_close(CloseConfirmIntent::CloseWindow, window, cx);
             }
             HostAction::PluginMessage { plugin_id, payload } => {
                 let emitted = self
@@ -813,6 +951,8 @@ impl PawshWorkbench {
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);
+        self.sync_all_session_watermarks(cx);
+        self.sync_all_pane_scrollbars(cx);
         self.schedule_debounced_save(cx);
         self.bump_shared_appearance_revision(cx);
         cx.notify();
@@ -857,6 +997,21 @@ impl PawshWorkbench {
                 queue.push_back(HostAction::CloseTab(self.state.active_tab));
                 return;
             }
+            "core.next_tab" => {
+                self.cycle_tab(true, window, cx);
+                return;
+            }
+            "core.prev_tab" => {
+                self.cycle_tab(false, window, cx);
+                return;
+            }
+            "core.select_tab_1_9" => {
+                return;
+            }
+            "core.quit" => {
+                self.request_window_close(CloseConfirmIntent::QuitApp, window, cx);
+                return;
+            }
             "core.toggle_settings" => {
                 queue.push_back(HostAction::ToggleSettings);
                 return;
@@ -884,8 +1039,32 @@ impl PawshWorkbench {
                 queue.push_back(HostAction::OpenSettingsTab(TAB_ABOUT.to_string()));
                 return;
             }
+            "core.copy_selection" | "core.copy" => {
+                self.act_copy(&CopySelection, window, cx);
+                return;
+            }
+            "core.paste_clipboard" | "core.paste" => {
+                self.act_paste(&PasteClipboard, window, cx);
+                return;
+            }
+            "core.select_all" => {
+                self.act_select_all(&SelectAll, window, cx);
+                return;
+            }
             "core.clear_scrollback" => {
                 self.clear_active_scrollback(cx);
+                return;
+            }
+            "core.scroll_page_up" => {
+                self.act_scroll_page_up(&ScrollPageUp, window, cx);
+                return;
+            }
+            "core.scroll_page_down" => {
+                self.act_scroll_page_down(&ScrollPageDown, window, cx);
+                return;
+            }
+            "core.scroll_to_bottom" => {
+                self.act_scroll_to_bottom(&ScrollToBottom, window, cx);
                 return;
             }
             "core.font_zoom_in" => {
@@ -1013,6 +1192,39 @@ impl PawshWorkbench {
                 persist = true;
                 update_panes = true;
             }
+            CoreTerminalAction::SetSmartCtrlC(enabled) => {
+                self.state.config.terminal.smart_ctrl_c = enabled;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetCtrlVPaste(enabled) => {
+                self.state.config.terminal.ctrl_v_paste = enabled;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetRightClickAction(action) => {
+                self.state.config.terminal.right_click_action = action;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetMiddleClickPaste(enabled) => {
+                self.state.config.terminal.middle_click_paste = enabled;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetOsc52Clipboard(enabled) => {
+                self.state.config.terminal.osc52_clipboard = enabled;
+                persist = true;
+            }
+            CoreTerminalAction::SetWindowCloseBehavior(behavior) => {
+                self.state.config.ui.window_close_behavior = behavior;
+                persist = true;
+            }
+            CoreTerminalAction::SetShowRunningCommandInTitle(enabled) => {
+                self.state.config.terminal.show_running_command_in_title = enabled;
+                self.sync_window_title(window);
+                persist = true;
+            }
             CoreTerminalAction::SetScrollbackLines(lines) => {
                 let clamped = lines.clamp(100, 100_000);
                 self.state.config.terminal.scrollback_lines = clamped;
@@ -1038,6 +1250,15 @@ impl PawshWorkbench {
             }
             CoreTerminalAction::SetFontInputFocus(focused) => {
                 self.state.terminal_ui.font_input_focused = focused;
+                if !focused {
+                    self.state.terminal_ui.font_input.collapse_selection();
+                }
+            }
+            CoreTerminalAction::SetFontInputSelection { anchor, cursor } => {
+                self.state
+                    .terminal_ui
+                    .font_input
+                    .set_selection(anchor, cursor);
             }
             CoreTerminalAction::ClearFontInput => {
                 self.state.terminal_ui.font_input.clear();
@@ -1145,12 +1366,11 @@ impl PawshWorkbench {
 
     // --- Core GPUI Action Handlers ---
 
-    pub fn act_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace_hub.unregister_window(self.state.window_id);
-        self.plugin_host.shutdown_all();
-        self.sessions.close_all();
-        self.log_runtime.flush();
-        cx.quit();
+    pub fn act_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_open {
+            return;
+        }
+        self.request_window_close(CloseConfirmIntent::QuitApp, window, cx);
     }
 
     pub fn act_new_local_tab(
@@ -1159,6 +1379,9 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         self.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
     }
 
@@ -1168,6 +1391,9 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         self.dispatch_host_action(
             HostAction::TogglePopover(OverlayId::new(CORE_POPOVER_LOCAL_PROFILES)),
             window,
@@ -1181,6 +1407,9 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         if let Some(profile) = self.state.local_profiles.profiles.get(index) {
             let target = profile.to_session_target();
             self.dispatch_host_action(HostAction::OpenTab(target), window, cx);
@@ -1188,19 +1417,31 @@ impl PawshWorkbench {
     }
 
     pub fn act_new_window(&mut self, _: &NewWindow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_open {
+            return;
+        }
         self.dispatch_host_action(HostAction::OpenNewWindow, window, cx);
     }
 
     pub fn act_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_open {
+            return;
+        }
         let active = self.state.active_tab;
         self.dispatch_host_action(HostAction::CloseTab(active), window, cx);
     }
 
     pub fn act_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_open {
+            return;
+        }
         self.cycle_tab(true, window, cx);
     }
 
     pub fn act_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_open {
+            return;
+        }
         self.cycle_tab(false, window, cx);
     }
 
@@ -1210,6 +1451,9 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         if let Some(tab) = self.state.tabs.get(index) {
             let tab_id = tab.id;
             self.select_tab_by_id(tab_id, window, cx);
@@ -1222,6 +1466,9 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         self.dispatch_host_action(HostAction::ToggleSettings, window, cx);
     }
 
@@ -1231,6 +1478,9 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         self.adjust_font_size(0.5, cx);
     }
 
@@ -1240,6 +1490,9 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         self.adjust_font_size(-0.5, cx);
     }
 
@@ -1249,13 +1502,52 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         self.reset_font_zoom(cx);
     }
 
-    pub fn act_copy(&mut self, _: &CopySelection, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn act_copy(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_open {
+            return;
+        }
+        // 1. Core Settings custom font input
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.font_input_focused
+        {
+            if let Some(selected) = self.state.terminal_ui.font_input.copy_text(false)
+                && !selected.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            }
+            return;
+        }
+
+        // 2. Active plugin UI text input (returns Some("") to consume focus with empty selection)
+        let plugin_copy = self.with_render_view(window, cx, |ui_ext, view, _window, _cx| {
+            ui_ext.handle_copy(view)
+        });
+        if let Some(copied) = plugin_copy {
+            if !copied.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied));
+            }
+            return;
+        }
+
+        // 3. Do not copy obscured terminal text while a modal overlay or Preferences is displayed.
+        if self.state.active_overlay.is_some() || self.state.settings_open {
+            return;
+        }
+
+        // 4. Focused terminal pane selection
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id)
-            && let Some(text) = pane.read(cx).selected_text()
+            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && let Some(text) = pane.update(
+                cx,
+                super::super::terminal_pane::TerminalPaneView::copy_selection_and_clear,
+            )
             && !text.is_empty()
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1263,6 +1555,9 @@ impl PawshWorkbench {
     }
 
     pub fn act_paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_open {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
             return;
         };
@@ -1275,9 +1570,9 @@ impl PawshWorkbench {
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
         {
-            let clean = text.replace(['\r', '\n'], "");
-            self.state.terminal_ui.font_input.push_str(&clean);
-            cx.notify();
+            if self.state.terminal_ui.font_input.insert_single_line(&text) {
+                cx.notify();
+            }
             return;
         }
 
@@ -1290,13 +1585,53 @@ impl PawshWorkbench {
             return;
         }
 
-        // 3. Focused terminal pane
-        if let Some((pane_id, _)) = self.state.active_pane_and_session()
+        // 3. Do not leak clipboard paste into the terminal while a modal or Preferences is open.
+        if self.state.active_overlay.is_some() || self.state.settings_open {
+            return;
+        }
+
+        // 4. Focused terminal pane
+        if let Some((pane_id, session_id)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
             pane.update(cx, |pane, cx| {
-                pane.send_input(&TerminalInputEvent::Paste(text), cx);
+                pane.paste_text(text, cx);
             });
+            if self
+                .plugin_host
+                .hook_mask()
+                .is_active(HookFlags::ON_INTELLISENSE)
+            {
+                let mut follow = VecDeque::new();
+                self.broadcast_host_event(
+                    &HostEvent::TerminalInputActivity {
+                        session_id,
+                        pane_id,
+                        kind: TerminalInputKind::ControlOrPaste,
+                    },
+                    &mut follow,
+                    window,
+                    cx,
+                );
+                if !follow.is_empty() {
+                    self.dispatch_host_actions(follow.into(), window, cx);
+                }
+            }
+        }
+    }
+
+    pub fn act_select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_open || self.state.active_overlay.is_some() || self.state.settings_open
+        {
+            return;
+        }
+        if let Some((pane_id, _)) = self.state.active_pane_and_session()
+            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+        {
+            pane.update(
+                cx,
+                super::super::terminal_pane::TerminalPaneView::select_all,
+            );
         }
     }
 
@@ -1306,6 +1641,9 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         self.clear_active_scrollback(cx);
     }
 
@@ -1315,6 +1653,9 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
@@ -1331,6 +1672,9 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
@@ -1347,6 +1691,9 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
@@ -1363,6 +1710,9 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_confirm_open {
+            return;
+        }
         let cmd_id = CommandId::new(action.command_id.clone());
         self.dispatch_host_action(HostAction::InvokeCommand(cmd_id), window, cx);
     }
@@ -1423,5 +1773,26 @@ mod tests {
         assert!(!about.description.to_ascii_lowercase().contains("update"));
         #[cfg(not(target_os = "linux"))]
         assert!(about.description.to_ascii_lowercase().contains("update"));
+
+        for id in [
+            "core.next_tab",
+            "core.prev_tab",
+            "core.select_tab_1_9",
+            "core.scroll_page_up",
+            "core.scroll_page_down",
+            "core.scroll_to_bottom",
+            "core.quit",
+        ] {
+            let spec = registry
+                .get(&CommandId::from(id))
+                .unwrap_or_else(|| panic!("expected core shortcut command {id}"));
+            assert!(
+                spec.shortcut_hint_macos.is_some() && spec.shortcut_hint_other.is_some(),
+                "core command {id} should expose platform shortcut hints"
+            );
+            if id == "core.select_tab_1_9" {
+                assert!(!spec.show_in_palette);
+            }
+        }
     }
 }

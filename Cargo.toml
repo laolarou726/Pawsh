@@ -26,6 +26,12 @@ members = [
     "plugins/pawsh-plugin-sftp",
     "plugins/pawsh-plugin-scp",
     "plugins/pawsh-plugin-env-isolation",
+    "plugins/pawsh-plugin-tabs",
+    "plugins/pawsh-plugin-search",
+    "plugins/pawsh-plugin-minimap",
+    "plugins/pawsh-plugin-notifications",
+    "plugins/pawsh-plugin-cloud-sync",
+    "plugins/pawsh-plugin-shortcuts-hud",
 ]
 
 [workspace.package]
@@ -62,6 +68,12 @@ pawsh-plugin-ssh-tunnels = { path = "plugins/pawsh-plugin-ssh-tunnels" }
 pawsh-plugin-sftp = { path = "plugins/pawsh-plugin-sftp" }
 pawsh-plugin-scp = { path = "plugins/pawsh-plugin-scp" }
 pawsh-plugin-env-isolation = { path = "plugins/pawsh-plugin-env-isolation" }
+pawsh-plugin-tabs = { path = "plugins/pawsh-plugin-tabs" }
+pawsh-plugin-search = { path = "plugins/pawsh-plugin-search" }
+pawsh-plugin-minimap = { path = "plugins/pawsh-plugin-minimap" }
+pawsh-plugin-notifications = { path = "plugins/pawsh-plugin-notifications" }
+pawsh-plugin-cloud-sync = { path = "plugins/pawsh-plugin-cloud-sync" }
+pawsh-plugin-shortcuts-hud = { path = "plugins/pawsh-plugin-shortcuts-hud" }
 
 # UI framework (GPUI 0.3 + cross-platform backend; font-kit enables macOS CoreText text rendering,
 # runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)
@@ -109,6 +121,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.2"
 dirs = "7.0"
+jiff = "0.2"
 anyhow = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
@@ -121,9 +134,13 @@ aho-corasick = "1.1"
 regex = "1.13"
 sysinfo = { version = "0.40", default-features = false, features = ["system", "network"] }
 
-# Pure-Rust / ring-backed auto-updater (no OpenSSL / aws-lc-sys / CMake dependency)
+# Pure-Rust / ring-backed auto-updater & encrypted cloud sync (no OpenSSL / aws-lc-sys / CMake dependency)
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+base64 = "0.22.1"
 flate2 = "1.1"
+hex = "0.4.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "gzip", "system-proxy"] }
+ring = "0.17.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 semver = "1.0"
 sha2 = "0.11"

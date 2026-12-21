@@ -1,7 +1,7 @@
 //! Plugin bootstrap composition root.
 //!
 //! Core `pawsh-app` has zero compile-time coupling to any plugin crate when built with
-//! `--no-default-features`. Each of the 16 built-in workspace plugins is wired behind its
+//! `--no-default-features`. Each of the 22 built-in workspace plugins is wired behind its
 //! own Cargo feature flag so plugins can be excluded at compile time OR toggled live at
 //! runtime via Preferences -> Plugins or `--no-plugins`.
 
@@ -132,6 +132,48 @@ pub fn create_builtin_plugins(config_root: &Path) -> BuiltinPluginBundle {
     #[cfg(feature = "plugin-env-isolation")]
     {
         let (p, u) = pawsh_plugin_env_isolation::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-tabs")]
+    {
+        let (p, u) = pawsh_plugin_tabs::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-search")]
+    {
+        let (p, u) = pawsh_plugin_search::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-minimap")]
+    {
+        let (p, u) = pawsh_plugin_minimap::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-notifications")]
+    {
+        let (p, u) = pawsh_plugin_notifications::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-cloud-sync")]
+    {
+        let (p, u) = pawsh_plugin_cloud_sync::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-shortcuts-hud")]
+    {
+        let (p, u) = pawsh_plugin_shortcuts_hud::create_plugin();
         domain.push(p);
         ui.push(u);
     }

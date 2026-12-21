@@ -8,14 +8,47 @@ use crate::core_settings::{CoreTerminalAction, TAB_TERMINAL};
 use crate::terminal_pane::input::keystroke_to_terminal_input;
 use crate::workbench::PawshWorkbench;
 use gpui::{
-    AnyElement, Bounds, Context, EntityInputHandler, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement, Pixels, Point, Size, Styled, UTF16Selection, Window, div, point, px, size,
+    AnyElement, Bounds, ClipboardItem, Context, EntityInputHandler, IntoElement, KeyDownEvent,
+    Keystroke, ParentElement, Pixels, Point, Size, Styled, UTF16Selection, Window, div, point, px,
+    size,
 };
-use pawsh_core::TerminalInputEvent;
-use pawsh_plugin_api::{HookFlags, HostEvent};
+use pawsh_components::TextEditOutcome;
+use pawsh_core::{KeyCode, Modifiers as TermModifiers, TerminalInputEvent};
+use pawsh_plugin_api::{HookFlags, HostEvent, TerminalInputKind};
 use pawsh_ui::ResolvedTheme;
 use std::collections::VecDeque;
 use std::ops::Range;
+
+/// Classifies a terminal input event so IntelliSense can distinguish typing intent
+/// from deletion, command submission, history/cursor navigation, shortcuts, and paste.
+#[allow(clippy::match_same_arms)]
+pub(crate) fn classify_terminal_input(event: &TerminalInputEvent) -> TerminalInputKind {
+    match event {
+        TerminalInputEvent::Text(_) => TerminalInputKind::Text,
+        TerminalInputEvent::Paste(_) => TerminalInputKind::ControlOrPaste,
+        TerminalInputEvent::Key { code, modifiers } => {
+            if modifiers.intersects(TermModifiers::CTRL | TermModifiers::ALT | TermModifiers::SUPER)
+            {
+                return TerminalInputKind::ControlOrPaste;
+            }
+            match code {
+                KeyCode::Backspace | KeyCode::Delete => TerminalInputKind::Delete,
+                KeyCode::Enter => TerminalInputKind::Submit,
+                KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown => TerminalInputKind::Navigation,
+                KeyCode::Char(_) => TerminalInputKind::Text,
+                _ => TerminalInputKind::ControlOrPaste,
+            }
+        }
+        _ => TerminalInputKind::ControlOrPaste,
+    }
+}
 
 /// Returns `true` when `event` represents printable character input that should be delegated
 /// to GPUI's platform layer and delivered exactly once to [`EntityInputHandler::replace_text_in_range`].
@@ -115,6 +148,18 @@ pub(crate) fn render_ime_preedit_overlay(
     let vp_w = f32::from(viewport.width).max(120.0);
     let vp_h = f32::from(viewport.height).max(80.0);
 
+    let anchored_pos = cursor_anchor.map(|rect| {
+        let raw_x = f32::from(rect.origin.x);
+        let raw_y = f32::from(rect.origin.y);
+        let x = raw_x.clamp(8.0, (vp_w - 96.0).max(8.0));
+        let y = raw_y.clamp(8.0, (vp_h - 32.0).max(8.0));
+        (x, y)
+    });
+    let max_pill_w = anchored_pos.map_or_else(
+        || (vp_w - 24.0).max(80.0),
+        |(x, _)| (vp_w - x - 8.0).max(60.0),
+    );
+
     let pill = div()
         .relative()
         .overflow_hidden()
@@ -128,7 +173,7 @@ pub(crate) fn render_ime_preedit_overlay(
         .text_size(px(13.0))
         .text_color(theme.text)
         .whitespace_nowrap()
-        .max_w(px((vp_w - 24.0).max(80.0)))
+        .max_w(px(max_pill_w))
         .truncate()
         .shadow_md()
         .child(marked_text.to_string())
@@ -142,11 +187,7 @@ pub(crate) fn render_ime_preedit_overlay(
                 .bg(theme.accent),
         );
 
-    if let Some(rect) = cursor_anchor {
-        let raw_x = f32::from(rect.origin.x);
-        let raw_y = f32::from(rect.origin.y);
-        let x = raw_x.clamp(8.0, (vp_w - 96.0).max(8.0));
-        let y = raw_y.clamp(8.0, (vp_h - 32.0).max(8.0));
+    if let Some((x, y)) = anchored_pos {
         div()
             .absolute()
             .left(px(x))
@@ -174,6 +215,28 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 0. Blocking close-window confirmation modal intercepts ALL keystrokes (including
+        //    printable characters before EntityInputHandler delegation) so nothing leaks into
+        //    running terminal shells.
+        if self.close_confirm_open {
+            let ks = &event.keystroke;
+            if ks.key == "escape"
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.platform
+            {
+                self.cancel_close_confirm(cx);
+            } else if ks.key == "enter"
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.platform
+            {
+                self.confirm_window_close(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         // Delegate printable character typing and IME/dead-key compositions to GPUI's
         // EntityInputHandler WITHOUT stopping propagation so each character commits once.
         if should_delegate_key_down_to_input_handler(event) {
@@ -211,12 +274,19 @@ impl PawshWorkbench {
             return;
         }
 
-        // 3. Global Escape closes floating popovers -> modal overlays -> settings modal cleanly.
+        // 3. Global Escape closes inline pane context menu -> popovers -> modal overlays -> settings cleanly.
         if ks.key == "escape"
             && !ks.modifiers.control
             && !ks.modifiers.alt
             && !ks.modifiers.platform
         {
+            if let Some((pane_id, _)) = self.state.active_pane_and_session()
+                && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+                && pane.update(cx, super::TerminalPaneView::dismiss_context_menu)
+            {
+                cx.stop_propagation();
+                return;
+            }
             if self.state.active_popover.is_some() {
                 cx.stop_propagation();
                 self.set_active_popover(None, cx);
@@ -243,6 +313,89 @@ impl PawshWorkbench {
             return;
         }
 
+        // 3.5 Terminal clipboard shortcuts (local PTY & SSH):
+        //     - Smart Ctrl+C (Win/Linux): copies & clears active selection; sends SIGINT when empty.
+        //     - Configurable Ctrl+V (Win/Linux): pastes clipboard on primary screen (preserves
+        //       raw Ctrl+V inside alt-screen TUIs such as vim/nvim).
+        //     - Ctrl+Insert: copy active selection; Shift+Insert: paste clipboard.
+        if let Some((pane_id, session_id)) = self.state.active_pane_and_session()
+            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+        {
+            let m = &ks.modifiers;
+            let key_lower = ks.key.as_str();
+
+            #[cfg(not(target_os = "macos"))]
+            if m.control
+                && !m.alt
+                && !m.shift
+                && !m.platform
+                && key_lower.eq_ignore_ascii_case("c")
+                && self.state.config.terminal.smart_ctrl_c
+                && pane.read(cx).has_selection()
+                && let Some(text) = pane.update(cx, super::TerminalPaneView::copy_selection_and_clear)
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.stop_propagation();
+                return;
+            }
+
+            #[cfg(not(target_os = "macos"))]
+            if m.control
+                && !m.alt
+                && !m.shift
+                && !m.platform
+                && key_lower.eq_ignore_ascii_case("v")
+                && self.state.config.terminal.ctrl_v_paste
+                && !pane.read(cx).in_alt_screen()
+            {
+                cx.stop_propagation();
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                    && !text.is_empty()
+                {
+                    let paste_ev = TerminalInputEvent::Paste(text);
+                    pane.update(cx, |p, cx| p.send_input(&paste_ev, cx));
+                    self.notify_intellisense_input(
+                        session_id,
+                        pane_id,
+                        TerminalInputKind::ControlOrPaste,
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+
+            if key_lower == "insert" && m.control && !m.alt && !m.shift && !m.platform {
+                cx.stop_propagation();
+                if let Some(text) = pane.read(cx).selected_text()
+                    && !text.is_empty()
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                return;
+            }
+
+            if key_lower == "insert" && m.shift && !m.control && !m.alt && !m.platform {
+                cx.stop_propagation();
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                    && !text.is_empty()
+                {
+                    let paste_ev = TerminalInputEvent::Paste(text);
+                    pane.update(cx, |p, cx| p.send_input(&paste_ev, cx));
+                    self.notify_intellisense_input(
+                        session_id,
+                        pane_id,
+                        TerminalInputKind::ControlOrPaste,
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+        }
+
         // 4. Direct passthrough to focused terminal pane (does NOT call workbench `cx.notify()`
         //    unless an IntelliSense plugin is actively subscribed!).
         if let Some(input_ev) = keystroke_to_terminal_input(ks)
@@ -254,24 +407,42 @@ impl PawshWorkbench {
                 pane.send_input(&input_ev, cx);
             });
 
-            if self
-                .plugin_host
-                .hook_mask()
-                .is_active(HookFlags::ON_INTELLISENSE)
-            {
-                let mut follow = VecDeque::new();
-                self.broadcast_host_event(
-                    &HostEvent::TerminalInputActivity {
-                        session_id,
-                        pane_id,
-                    },
-                    &mut follow,
-                    window,
-                    cx,
-                );
-                if !follow.is_empty() {
-                    self.dispatch_host_actions(follow.into(), window, cx);
-                }
+            self.notify_intellisense_input(
+                session_id,
+                pane_id,
+                classify_terminal_input(&input_ev),
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn notify_intellisense_input(
+        &mut self,
+        session_id: pawsh_core::SessionId,
+        pane_id: pawsh_core::PaneId,
+        kind: TerminalInputKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .plugin_host
+            .hook_mask()
+            .is_active(HookFlags::ON_INTELLISENSE)
+        {
+            let mut follow = VecDeque::new();
+            self.broadcast_host_event(
+                &HostEvent::TerminalInputActivity {
+                    session_id,
+                    pane_id,
+                    kind,
+                },
+                &mut follow,
+                window,
+                cx,
+            );
+            if !follow.is_empty() {
+                self.dispatch_host_actions(follow.into(), window, cx);
             }
         }
     }
@@ -284,7 +455,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if text.is_empty() {
+        if text.is_empty() || self.close_confirm_open {
             return;
         }
 
@@ -293,9 +464,7 @@ impl PawshWorkbench {
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
         {
-            let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
-            if !cleaned.is_empty() {
-                self.state.terminal_ui.font_input.push_str(&cleaned);
+            if self.state.terminal_ui.font_input.insert_single_line(text) {
                 cx.notify();
             }
             return;
@@ -335,6 +504,7 @@ impl PawshWorkbench {
                     &HostEvent::TerminalInputActivity {
                         session_id,
                         pane_id,
+                        kind: TerminalInputKind::Text,
                     },
                     &mut follow,
                     window,
@@ -353,19 +523,34 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if ks.modifiers.platform || ks.modifiers.control {
+        match self
+            .state
+            .terminal_ui
+            .font_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
             return false;
         }
         match ks.key.as_str() {
             "escape" => {
                 self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.font_input.collapse_selection();
                 cx.notify();
                 true
             }
             "enter" => {
-                let pending = self.state.terminal_ui.font_input.trim().to_string();
+                let pending = self.state.terminal_ui.font_input.text().trim().to_string();
                 if pending.is_empty() {
                     self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.font_input.collapse_selection();
                     cx.notify();
                 } else {
                     self.handle_core_terminal_action(
@@ -374,16 +559,6 @@ impl PawshWorkbench {
                         cx,
                     );
                 }
-                true
-            }
-            "backspace" => {
-                self.state.terminal_ui.font_input.pop();
-                cx.notify();
-                true
-            }
-            "space" => {
-                self.state.terminal_ui.font_input.push(' ');
-                cx.notify();
                 true
             }
             _ => false,
@@ -622,6 +797,85 @@ mod tests {
         assert_eq!(slice_utf16_range(s, 10..20), (5..5, String::new()));
     }
 
+    #[test]
+    fn classify_terminal_input_distinguishes_typing_delete_submit_nav_and_control() {
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Text("a".into())),
+            TerminalInputKind::Text
+        );
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Paste("git status".into())),
+            TerminalInputKind::ControlOrPaste
+        );
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Key {
+                code: KeyCode::Char('g'),
+                modifiers: TermModifiers::empty(),
+            }),
+            TerminalInputKind::Text
+        );
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Key {
+                code: KeyCode::Backspace,
+                modifiers: TermModifiers::empty(),
+            }),
+            TerminalInputKind::Delete
+        );
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Key {
+                code: KeyCode::Delete,
+                modifiers: TermModifiers::empty(),
+            }),
+            TerminalInputKind::Delete
+        );
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Key {
+                code: KeyCode::Enter,
+                modifiers: TermModifiers::empty(),
+            }),
+            TerminalInputKind::Submit
+        );
+        for nav in [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+        ] {
+            assert_eq!(
+                classify_terminal_input(&TerminalInputEvent::Key {
+                    code: nav,
+                    modifiers: TermModifiers::empty(),
+                }),
+                TerminalInputKind::Navigation
+            );
+        }
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Key {
+                code: KeyCode::Char('c'),
+                modifiers: TermModifiers::CTRL,
+            }),
+            TerminalInputKind::ControlOrPaste
+        );
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Key {
+                code: KeyCode::Left,
+                modifiers: TermModifiers::ALT,
+            }),
+            TerminalInputKind::ControlOrPaste
+        );
+        assert_eq!(
+            classify_terminal_input(&TerminalInputEvent::Key {
+                code: KeyCode::Tab,
+                modifiers: TermModifiers::empty(),
+            }),
+            TerminalInputKind::ControlOrPaste
+        );
+    }
+
     #[gpui::test]
     fn workbench_entity_input_handler_tracks_preedit_bounds_and_commits_text(
         cx: &mut gpui::TestAppContext,
@@ -691,7 +945,7 @@ mod tests {
         assert!(handled_b);
         window
             .update(cx, |wb, _, _| {
-                assert_eq!(wb.state.terminal_ui.font_input, "ab");
+                assert_eq!(wb.state.terminal_ui.font_input.text(), "ab");
             })
             .unwrap();
 
@@ -704,7 +958,7 @@ mod tests {
         assert!(handled_bs);
         window
             .update(cx, |wb, _, _| {
-                assert_eq!(wb.state.terminal_ui.font_input, "a");
+                assert_eq!(wb.state.terminal_ui.font_input.text(), "a");
             })
             .unwrap();
 
@@ -731,7 +985,7 @@ mod tests {
                 wb.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
                 wb.replace_text_in_range(None, "中文字体", window, cx);
                 assert_eq!(wb.ime_marked_text, "");
-                assert_eq!(wb.state.terminal_ui.font_input, "a中文字体");
+                assert_eq!(wb.state.terminal_ui.font_input.text(), "a中文字体");
             })
             .unwrap();
 
@@ -752,5 +1006,141 @@ mod tests {
                 .unwrap();
             let _ = std::fs::remove_dir_all(&themes_tmp_dir);
         }
+    }
+
+    #[gpui::test]
+    fn core_font_input_supports_selection_clipboard_and_isolates_ctrl_c(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::core_settings::TAB_TERMINAL;
+        use crate::workbench::actions::{CopySelection, PasteClipboard};
+        use gpui::{AppContext as _, ClipboardItem};
+
+        let window = cx.open_window(size(px(1000.0), px(700.0)), move |window, cx| {
+            let (wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
+            wb.focus_handle.focus(window, cx);
+            wb
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let (copy_key, cut_key, paste_key, select_all_key) = if cfg!(target_os = "macos") {
+            ("cmd-c", "cmd-x", "cmd-v", "cmd-a")
+        } else {
+            ("ctrl-c", "ctrl-x", "ctrl-v", "ctrl-a")
+        };
+
+        // Focus Core Settings -> Terminal custom font input and seed text.
+        window
+            .update(cx, |wb, _, _| {
+                wb.state.settings_open = true;
+                wb.state.active_settings_tab = TAB_TERMINAL.to_string();
+                wb.state.terminal_ui.font_input_focused = true;
+                wb.state.terminal_ui.font_input.set_text("JetBrains Mono");
+            })
+            .unwrap();
+
+        // Select last 4 chars ("Mono") via Shift+Left and copy via Ctrl+C (or Cmd+C on macOS).
+        for _ in 0..4 {
+            let handled = cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse("shift-left").unwrap(), cx)
+                })
+                .unwrap();
+            assert!(handled);
+        }
+        let copied = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(copy_key).unwrap(), cx)
+            })
+            .unwrap();
+        assert!(copied, "primary-c must be consumed by focused text input");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("Mono")
+        );
+
+        // Select all via Ctrl/Cmd+A and cut via Ctrl/Cmd+X.
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(select_all_key).unwrap(), cx)
+            })
+            .unwrap()
+        );
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(cut_key).unwrap(), cx)
+            })
+            .unwrap()
+        );
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("JetBrains Mono")
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.state.terminal_ui.font_input.text(), "");
+            })
+            .unwrap();
+
+        // Paste multi-line clipboard via Ctrl/Cmd+V (single-line sanitized).
+        cx.write_to_clipboard(ClipboardItem::new_string("Fira\r\nCode".to_string()));
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse(paste_key).unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert_eq!(wb.state.terminal_ui.font_input.text(), "FiraCode");
+            })
+            .unwrap();
+
+        // Caret navigation (Home + Right*4) + act_paste / act_copy action routing.
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("home").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        for _ in 0..4 {
+            assert!(
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse("right").unwrap(), cx)
+                })
+                .unwrap()
+            );
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(" ".to_string()));
+        window
+            .update(cx, |wb, window, cx| {
+                wb.act_paste(&PasteClipboard, window, cx);
+                assert_eq!(wb.state.terminal_ui.font_input.text(), "Fira Code");
+
+                wb.state.terminal_ui.font_input.set_selection(Some(0), 4);
+                wb.act_copy(&CopySelection, window, cx);
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("Fira")
+        );
+
+        // Escape blurs and collapses selection cleanly without closing Settings on the first Esc.
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        window
+            .update(cx, |wb, _, _| {
+                assert!(wb.state.settings_open);
+                assert!(!wb.state.terminal_ui.font_input_focused);
+                assert!(!wb.state.terminal_ui.font_input.has_selection());
+            })
+            .unwrap();
     }
 }

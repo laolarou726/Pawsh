@@ -266,7 +266,13 @@ username = "deploy"
     feature = "plugin-ssh-tunnels",
     feature = "plugin-sftp",
     feature = "plugin-scp",
-    feature = "plugin-env-isolation"
+    feature = "plugin-env-isolation",
+    feature = "plugin-tabs",
+    feature = "plugin-search",
+    feature = "plugin-minimap",
+    feature = "plugin-notifications",
+    feature = "plugin-cloud-sync",
+    feature = "plugin-shortcuts-hud"
 ))]
 mod full_plugin_suite {
     use super::*;
@@ -290,7 +296,7 @@ mod full_plugin_suite {
     use std::hash::{Hash, Hasher};
     use std::sync::Arc;
 
-    const ALL_PLUGIN_IDS: [&str; 16] = [
+    const ALL_PLUGIN_IDS: [&str; 22] = [
         "pawsh.themes",
         "pawsh.window_effects",
         "pawsh.motion",
@@ -307,6 +313,12 @@ mod full_plugin_suite {
         "pawsh.sftp",
         "pawsh.scp",
         "pawsh.env_isolation",
+        "pawsh.tabs",
+        "pawsh.search",
+        "pawsh.minimap",
+        "pawsh.notifications",
+        "pawsh.cloud_sync",
+        "pawsh.shortcuts_hud",
     ];
 
     fn make_ascii_test_row(text: &str, cols: usize, generation: u64) -> Arc<TerminalRow> {
@@ -338,11 +350,11 @@ mod full_plugin_suite {
     }
 
     #[test]
-    fn all_sixteen_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
-        let root = temp_config_dir("full-suite-16");
+    fn all_twenty_two_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
+        let root = temp_config_dir("full-suite-22");
         let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
-        assert_eq!(domain_plugins.len(), 16);
-        assert_eq!(ui_plugins.len(), 16);
+        assert_eq!(domain_plugins.len(), 22);
+        assert_eq!(ui_plugins.len(), 22);
 
         let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
         i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
@@ -361,7 +373,7 @@ mod full_plugin_suite {
         for plugin in domain_plugins {
             host.register(plugin).expect("register built-in plugin");
         }
-        assert_eq!(host.total_count(), 16);
+        assert_eq!(host.total_count(), 22);
         assert_eq!(host.active_count(), 0);
 
         // Verify paired UI plugins expose expected extension points.
@@ -403,6 +415,43 @@ mod full_plugin_suite {
                 .iter()
                 .any(|u| u.id().as_str() == "pawsh.ssh_tunnels")
         );
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.tabs"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "tabs"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+        }));
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.search"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "search"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+        }));
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.minimap"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "minimap"
+                && classify_settings_tab_group(&u.settings_tabs()[0])
+                    == SettingsNavGroup::Appearance
+        }));
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.notifications"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "notifications"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+        }));
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.cloud_sync"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "cloud_sync"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+        }));
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.shortcuts_hud"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "shortcuts_hud"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+        }));
 
         // Verify CLI flags registered at init() cover all plugin switches.
         let registered_flags: Vec<&str> = host.cli_flags().iter().map(|f| f.flag).collect();
@@ -422,10 +471,10 @@ mod full_plugin_suite {
             );
         }
 
-        // 1. Activate all 16 plugins.
+        // 1. Activate all 22 plugins.
         let cfg = PluginsConfig::default();
         host.activate_configured(&cfg, &root);
-        assert_eq!(host.active_count(), 16);
+        assert_eq!(host.active_count(), 22);
         for id in ALL_PLUGIN_IDS {
             assert_eq!(
                 host.state_of(&PluginId::new(id)),
@@ -461,13 +510,13 @@ mod full_plugin_suite {
         fx_ui.decorate_surface(&mut decorated);
         assert_eq!(decorated.backdrop_mode, BackdropMode::Acrylic);
 
-        // 2. Toggle EACH of the 16 plugins OFF individually and verify exact purge + zero blast radius.
+        // 2. Toggle EACH of the 22 plugins OFF individually and verify exact purge + zero blast radius.
         for target_id in ALL_PLUGIN_IDS {
             let pid = PluginId::new(target_id);
             host.deactivate_plugin(&pid)
                 .expect("deactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Inactive));
-            assert_eq!(host.active_count(), 15);
+            assert_eq!(host.active_count(), 21);
 
             if target_id == "pawsh.ssh" {
                 assert!(host.transport_provider("ssh").is_none());
@@ -498,10 +547,10 @@ mod full_plugin_suite {
             host.activate_plugin(&pid, &cfg, &root)
                 .expect("reactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Active));
-            assert_eq!(host.active_count(), 16);
+            assert_eq!(host.active_count(), 22);
         }
 
-        // 3. Disable ALL 16 plugins -> pure Core-Only Mode!
+        // 3. Disable ALL 22 plugins -> pure Core-Only Mode!
         host.deactivate_all();
         assert_eq!(host.active_count(), 0);
         assert!(host.hook_mask().is_empty());
@@ -521,9 +570,9 @@ mod full_plugin_suite {
             );
         }
 
-        // 4. Re-enable all 16 plugins live -> full functionality returns cleanly.
+        // 4. Re-enable all 22 plugins live -> full functionality returns cleanly.
         host.activate_configured(&cfg, &root);
-        assert_eq!(host.active_count(), 16);
+        assert_eq!(host.active_count(), 22);
         assert!(host.transport_provider("ssh").is_some());
         assert!(
             host.services()
@@ -541,7 +590,7 @@ mod full_plugin_suite {
 
     #[test]
     fn unified_i18n_en_and_zh_cn_live_switching_covers_core_and_plugins() {
-        let root = temp_config_dir("i18n-all-16");
+        let root = temp_config_dir("i18n-all-22");
         let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
         i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
         let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
@@ -552,13 +601,19 @@ mod full_plugin_suite {
         }
         host.activate_configured(&PluginsConfig::default(), &root);
 
-        // Verify representative EN keys resolve cleanly across Core + ALL 16 plugins.
+        // Verify representative EN keys resolve cleanly across Core + ALL 22 plugins.
         let probe_keys = [
             "core.preferences",
             "core.language.section",
+            "core.clipboard.section",
+            "core.window.section",
+            "core.close_confirm.title_window",
+            "core.context_menu.copy",
             "core.cursor.blink.smooth_fade",
             "core.logging.open_dir",
             "cmd.core.new_window.title",
+            "cmd.core.next_tab.title",
+            "cmd.core.quit.title",
             "themes.tab.themes",
             "window_effects.tab.acrylic",
             "motion.plugin.name",
@@ -577,6 +632,12 @@ mod full_plugin_suite {
             "sftp.title",
             "scp.tab.title",
             "env_isolation.tab.title",
+            "tabs.settings.tab_label",
+            "search.tab.label",
+            "minimap.tab.label",
+            "notifications.tab.title",
+            "cloud_sync.tab.label",
+            "shortcuts_hud.settings.tab_label",
         ];
 
         let en_snap = i18n.snapshot();

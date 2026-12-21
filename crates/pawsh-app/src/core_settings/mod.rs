@@ -41,6 +41,7 @@ const SETTINGS_MODAL_MIN_HEIGHT: f32 = 400.0;
 const SETTINGS_MODAL_MAX_HEIGHT: f32 = 680.0;
 const SETTINGS_NAV_WIDTH: f32 = 204.0;
 const SETTINGS_NAV_COMPACT_WIDTH: f32 = 184.0;
+const SETTINGS_NAV_NARROW_WIDTH: f32 = 152.0;
 const SETTINGS_CONTENT_MAX_WIDTH: f32 = 560.0;
 const SETTINGS_TAB_SLIDE_Y: f32 = 16.0;
 
@@ -93,8 +94,9 @@ impl SettingsNavGroup {
 #[must_use]
 pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGroup {
     match tab.id.as_str() {
-        "themes" | "colors" | "acrylic" | "motion" => SettingsNavGroup::Appearance,
-        "highlighter" | "intellisense" | "command_blocks" | "telemetry" => SettingsNavGroup::Tools,
+        "themes" | "colors" | "acrylic" | "motion" | "minimap" => SettingsNavGroup::Appearance,
+        "highlighter" | "intellisense" | "command_blocks" | "telemetry" | "tabs" | "search"
+        | "notifications" | "cloud_sync" | "shortcuts_hud" => SettingsNavGroup::Tools,
         "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" => SettingsNavGroup::Remote,
         _ => {
             if tab.priority < 40 {
@@ -153,7 +155,9 @@ pub fn compute_settings_modal_geometry(viewport_w: f32, viewport_h: f32) -> (f32
     } else {
         SETTINGS_MODAL_DEFAULT_HEIGHT
     };
-    let nav_w = if modal_w < 700.0 {
+    let nav_w = if modal_w < 580.0 {
+        SETTINGS_NAV_NARROW_WIDTH
+    } else if modal_w < 700.0 {
         SETTINGS_NAV_COMPACT_WIDTH
     } else {
         SETTINGS_NAV_WIDTH
@@ -260,6 +264,7 @@ pub fn render_core_settings_modal(
                 .gap(px(1.0))
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_size(px(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
@@ -269,6 +274,7 @@ pub fn render_core_settings_modal(
                 )
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
@@ -304,11 +310,13 @@ pub fn render_core_settings_modal(
     let mut nav_scroll = div()
         .id("settings-nav-scroll")
         .flex_1()
+        .min_w(px(0.0))
         .min_h(px(0.0))
         .w_full()
         .overflow_y_scroll()
         .px(px(8.0))
-        .py(px(6.0))
+        .pt(px(6.0))
+        .pb(px(12.0))
         .flex()
         .flex_col()
         .gap(px(6.0));
@@ -444,6 +452,7 @@ pub fn render_core_settings_modal(
                 view.plugin_descriptors.len(),
                 i18n,
                 theme,
+                &motion,
                 on_update_action,
             ),
             TAB_PLUGINS => {
@@ -468,6 +477,7 @@ pub fn render_core_settings_modal(
         }
     };
 
+    let content_px = if modal_w < 580.0 { 14.0 } else { 22.0 };
     let build_scroll_pane = |scroll_id: ElementId, slug: &str| {
         div()
             .id(scroll_id)
@@ -475,13 +485,14 @@ pub fn render_core_settings_modal(
             .min_h(px(0.0))
             .min_w(px(0.0))
             .overflow_y_scroll()
-            .px(px(22.0))
+            .px(px(content_px))
             .py(px(18.0))
             .child(
                 div()
                     .w_full()
                     .min_w(px(0.0))
                     .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
+                    .mx_auto()
                     .child(render_tab_body(slug)),
             )
             .smooth_scroll()
@@ -581,14 +592,22 @@ pub fn render_core_settings_modal(
                 .w_full()
                 .flex()
                 .flex_row()
+                .items_stretch()
                 .overflow_hidden()
                 .child(left_rail)
                 .child(content_pane),
         );
 
     if !exiting {
+        let blur_font_input = terminal_ui.font_input_focused;
+        let cb_blur = on_terminal_action.clone();
         modal_card = modal_card
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                if blur_font_input {
+                    cb_blur(CoreTerminalAction::SetFontInputFocus(false), window, cx);
+                }
+            })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
     }
@@ -769,7 +788,31 @@ mod tests {
             SettingsNavGroup::Appearance
         );
         assert_eq!(
+            classify_settings_tab_group(&sample_tab("minimap", 44)),
+            SettingsNavGroup::Appearance
+        );
+        assert_eq!(
             classify_settings_tab_group(&sample_tab("intellisense", 45)),
+            SettingsNavGroup::Tools
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("tabs", 42)),
+            SettingsNavGroup::Tools
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("search", 64)),
+            SettingsNavGroup::Tools
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("notifications", 68)),
+            SettingsNavGroup::Tools
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("cloud_sync", 68)),
+            SettingsNavGroup::Tools
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("shortcuts_hud", 46)),
             SettingsNavGroup::Tools
         );
         assert_eq!(

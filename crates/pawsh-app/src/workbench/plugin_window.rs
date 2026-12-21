@@ -7,18 +7,19 @@
 //! cross-window UI updates.
 
 use crate::workbench::PawshWorkbench;
-use crate::workbench::actions::PasteClipboard;
+use crate::workbench::actions::{CopySelection, PasteClipboard};
 use crate::workbench::input::{
     fallback_ime_bounds, render_ime_preedit_overlay, should_delegate_key_down_to_input_handler,
     slice_utf16_range,
 };
 use crate::workspace_hub::AppSharedContext;
 use gpui::{
-    AnyElement, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
-    Render, StatefulInteractiveElement, Styled, Subscription, UTF16Selection, WeakEntity, Window,
-    WindowControlArea, canvas, div, px, rgba,
+    AnyElement, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Subscription,
+    UTF16Selection, WeakEntity, Window, WindowControlArea, canvas, div, px, rgba,
 };
+use pawsh_components::{Card, EmptyState};
 use pawsh_core::{BackdropMode, PluginId, SessionId, global_i18n};
 use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset};
 use pawsh_plugin_api::HostAction;
@@ -33,7 +34,7 @@ use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 use pawsh_ui::window_chrome::NON_MACOS_LEFT_BRAND_INSET;
 use pawsh_ui::window_chrome::{
     TITLEBAR_HEIGHT, apply_surface_backdrop, handle_titlebar_drag_mouse_down,
-    render_client_resize_handles,
+    render_client_resize_handles, toggle_window_maximize,
 };
 use pawsh_ui::{AcrylicBackdrop, AcrylicSurfaceKind, WhenExt, host_action_sink};
 use std::ops::Range;
@@ -85,6 +86,22 @@ impl PluginWindowView {
             ime_marked_selected_utf16: 0..0,
             _global_sub: global_sub,
             _owner_sub: owner_sub,
+        }
+    }
+
+    fn act_copy(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.owner.clone();
+        let plugin_id = self.plugin_id.clone();
+        let mut copied: Option<String> = None;
+        let _ = owner.update(cx, |wb, cx| {
+            copied = wb.with_render_view(window, cx, |ui_ext, view, _window, _cx| {
+                ui_ext.handle_copy_for_plugin(&plugin_id, view)
+            });
+        });
+        if let Some(text) = copied
+            && !text.is_empty()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
@@ -282,7 +299,7 @@ impl Render for PluginWindowView {
                         return;
                     }
                     HostAction::WindowMaximize => {
-                        window.zoom_window();
+                        toggle_window_maximize(window);
                         return;
                     }
                     HostAction::WindowClose => {
@@ -325,26 +342,49 @@ impl Render for PluginWindowView {
 
         let glass = GlassTokens::from_theme(&theme);
         let policy = MotionPolicy::from_cx(cx);
-        let titlebar = render_standalone_titlebar(&self.title, &theme, &glass, policy);
+        let titlebar = render_standalone_titlebar(
+            &self.title,
+            window.is_window_active(),
+            window.is_maximized(),
+            &theme,
+            &glass,
+            policy,
+        );
 
         let body = content.unwrap_or_else(|| {
-            let msg = global_i18n().t("core.plugin_view.unavailable").into_owned();
+            let i18n = global_i18n();
+            let msg = i18n.t("core.plugin_view.unavailable").into_owned();
+            let close_label = i18n.t("core.tooltip.close_window").into_owned();
             div()
                 .size_full()
                 .bg(theme.window_bg)
+                .p(px(24.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
-                .text_color(theme.text_muted)
-                .child(msg)
+                .child(
+                    div().w_full().max_w(px(360.0)).child(
+                        Card::new(&theme.components)
+                            .padding(16.0)
+                            .motion(policy)
+                            .child(
+                                EmptyState::new(msg, &theme.components)
+                                    .icon(IconName::Sliders)
+                                    .motion(policy)
+                                    .action(close_label, |window, _cx| {
+                                        window.remove_window();
+                                    }),
+                            ),
+                    ),
+                )
                 .into_any_element()
         });
-        let revealed_body = div().size_full().child(body).motion_enter(
-            "plugin-window-reveal",
-            &policy,
-            TransitionPreset::Fade,
-        );
+        let revealed_body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(body)
+            .motion_enter("plugin-window-reveal", &policy, TransitionPreset::Fade);
 
         let ime_entity = cx.entity();
         let ime_focus = self.focus_handle.clone();
@@ -375,6 +415,7 @@ impl Render for PluginWindowView {
                 Styled::font,
             )
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(Self::act_copy))
             .on_action(cx.listener(Self::act_paste))
             .child(titlebar)
             .child(
@@ -394,12 +435,19 @@ impl Render for PluginWindowView {
 
 fn render_standalone_titlebar(
     title: &str,
+    window_focused: bool,
+    window_maximized: bool,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
     policy: MotionPolicy,
 ) -> AnyElement {
     let i18n = global_i18n().snapshot();
-    let _ = (&i18n, policy);
+    let _ = (&i18n, policy, window_maximized);
+    let title_fg = if window_focused {
+        theme.text
+    } else {
+        theme.text_muted
+    };
     let mut bar = div()
         .id("plugin-win-titlebar")
         .relative()
@@ -465,7 +513,7 @@ fn render_standalone_titlebar(
                     .min_w(px(0.0))
                     .text_size(px(12.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
+                    .text_color(title_fg)
                     .whitespace_nowrap()
                     .truncate()
                     .child(title.to_string()),
@@ -475,8 +523,20 @@ fn render_standalone_titlebar(
     #[cfg(target_os = "windows")]
     {
         let hover_bg = glass.control_hover_bg;
+        let active_bg = glass.control_active_bg;
         let close_hover_bg: gpui::Hsla = rgba(0xE81123FF).into();
-        let icon_fg = theme.text_muted;
+        let close_active_bg: gpui::Hsla = rgba(0xC50F1FFF).into();
+        let icon_fg = if window_focused {
+            theme.text_muted
+        } else {
+            theme.text_muted.alpha(0.55)
+        };
+        let icon_hover_fg = theme.text;
+        let max_icon = if window_maximized {
+            IconName::Restore
+        } else {
+            IconName::Maximize
+        };
 
         bar = bar.child(
             div()
@@ -497,6 +557,7 @@ fn render_standalone_titlebar(
                 .child(
                     div()
                         .id("plugin-win-min")
+                        .group("plugin-win-min-grp")
                         .w(px(46.0))
                         .h_full()
                         .flex()
@@ -510,13 +571,20 @@ fn render_standalone_titlebar(
                             policy,
                         ))
                         .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.minimize_window())
-                        .child(render_icon(IconName::Minimize, ICON_SM, icon_fg)),
+                        .child(
+                            render_icon(IconName::Minimize, ICON_SM, icon_fg)
+                                .group_hover("plugin-win-min-grp", move |s| {
+                                    s.text_color(icon_hover_fg)
+                                }),
+                        ),
                 )
                 .child(
                     div()
                         .id("plugin-win-max")
+                        .group("plugin-win-max-grp")
                         .w(px(46.0))
                         .h_full()
                         .flex()
@@ -530,9 +598,15 @@ fn render_standalone_titlebar(
                             policy,
                         ))
                         .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.zoom_window())
-                        .child(render_icon(IconName::Maximize, ICON_SM, icon_fg)),
+                        .on_click(|_, window, _| toggle_window_maximize(window))
+                        .child(
+                            render_icon(max_icon, ICON_SM, icon_fg)
+                                .group_hover("plugin-win-max-grp", move |s| {
+                                    s.text_color(icon_hover_fg)
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -551,6 +625,7 @@ fn render_standalone_titlebar(
                             policy,
                         ))
                         .hover(move |s| s.bg(close_hover_bg))
+                        .active(move |s| s.bg(close_active_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.remove_window())
                         .child(
@@ -566,8 +641,20 @@ fn render_standalone_titlebar(
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         let hover_bg = glass.control_hover_bg;
+        let active_bg = glass.control_active_bg;
         let close_hover_bg = rgb_to_hsla(theme.palette.colors.danger, 0.88);
-        let icon_fg = theme.text_muted;
+        let close_active_bg = rgb_to_hsla(theme.palette.colors.danger, 1.0);
+        let icon_fg = if window_focused {
+            theme.text_muted
+        } else {
+            theme.text_muted.alpha(0.55)
+        };
+        let icon_hover_fg = theme.text;
+        let max_icon = if window_maximized {
+            IconName::Restore
+        } else {
+            IconName::Maximize
+        };
 
         bar = bar.child(
             div()
@@ -590,6 +677,7 @@ fn render_standalone_titlebar(
                 .child(
                     div()
                         .id("plugin-win-min")
+                        .group("plugin-win-min-grp")
                         .w(px(28.0))
                         .h(px(28.0))
                         .rounded(px(6.0))
@@ -604,13 +692,20 @@ fn render_standalone_titlebar(
                             policy,
                         ))
                         .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.minimize_window())
-                        .child(render_icon(IconName::Minimize, ICON_SM, icon_fg)),
+                        .child(
+                            render_icon(IconName::Minimize, ICON_SM, icon_fg)
+                                .group_hover("plugin-win-min-grp", move |s| {
+                                    s.text_color(icon_hover_fg)
+                                }),
+                        ),
                 )
                 .child(
                     div()
                         .id("plugin-win-max")
+                        .group("plugin-win-max-grp")
                         .w(px(28.0))
                         .h(px(28.0))
                         .rounded(px(6.0))
@@ -625,9 +720,15 @@ fn render_standalone_titlebar(
                             policy,
                         ))
                         .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.zoom_window())
-                        .child(render_icon(IconName::Maximize, ICON_SM, icon_fg)),
+                        .on_click(|_, window, _| toggle_window_maximize(window))
+                        .child(
+                            render_icon(max_icon, ICON_SM, icon_fg)
+                                .group_hover("plugin-win-max-grp", move |s| {
+                                    s.text_color(icon_hover_fg)
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -647,6 +748,7 @@ fn render_standalone_titlebar(
                             policy,
                         ))
                         .hover(move |s| s.bg(close_hover_bg))
+                        .active(move |s| s.bg(close_active_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.remove_window())
                         .child(

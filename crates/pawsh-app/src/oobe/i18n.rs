@@ -149,7 +149,7 @@ pub const OOBE_EN: TranslationBundle = TranslationBundle::new(
         ("summary.motion.badge", "Motion · {preset}"),
         ("theme.terminal_preview.title", "LIVE TERMINAL PREVIEW"),
         ("theme.terminal_preview.tab", "pawsh — ~/workspace"),
-        ("theme.terminal_preview.status", "16 modular plugins ready"),
+        ("theme.terminal_preview.status", "22 modular plugins ready"),
         // Step 3 — Plugins
         ("plugins.preset.recommended", "Recommended"),
         ("plugins.preset.full_suite", "Full DevOps Suite"),
@@ -186,10 +186,17 @@ pub const OOBE_EN: TranslationBundle = TranslationBundle::new(
         ("tag.status_bar", "Bottom Bar"),
         ("tag.metrics", "CPU & Network"),
         ("tag.prod_safety", "Env Badges"),
+        ("tag.minimap", "GPU Minimap"),
+        ("tag.console_search", "SIMD Find"),
+        ("tag.notifications", "OS Alerts"),
+        ("tag.tab_groups", "Tab Groups"),
+        ("tag.cloud_sync", "E2E Sync"),
+        ("tag.shortcuts_hud", "Hold-a-Key"),
         // Dependency short names
         ("dep.ssh", "SSH"),
         ("dep.status_bar", "Status Bar"),
-        // All 16 built-in plugins
+        ("dep.command_blocks", "Command Blocks"),
+        // All 22 built-in plugins
         ("plugin.themes.name", "Themes & Color Studio"),
         (
             "plugin.themes.desc",
@@ -269,6 +276,36 @@ pub const OOBE_EN: TranslationBundle = TranslationBundle::new(
         (
             "plugin.env_isolation.desc",
             "Color-coded Prod/Staging/Dev top bar tints and safety badges",
+        ),
+        ("plugin.tabs.name", "Tab Groups & Tree Sidebar"),
+        (
+            "plugin.tabs.desc",
+            "Collapsible colored tab groups, pinning, drag-and-drop, watermarks, and tab tree",
+        ),
+        ("plugin.search.name", "Console Search"),
+        (
+            "plugin.search.desc",
+            "Fast SIMD scrollback search with viewport highlights, regex, and match jumping",
+        ),
+        ("plugin.minimap.name", "Scrollbar & Minimap"),
+        (
+            "plugin.minimap.desc",
+            "Switch between standard overlay scrollbar and a GPU-painted scrollback minimap",
+        ),
+        ("plugin.notifications.name", "Command Notifications"),
+        (
+            "plugin.notifications.desc",
+            "Native OS desktop alerts when long-running commands finish in background tabs",
+        ),
+        ("plugin.shortcuts_hud.name", "Shortcuts Cheat Sheet"),
+        (
+            "plugin.shortcuts_hud.desc",
+            "Hold a modifier key to preview all active keyboard shortcuts in a quick HUD",
+        ),
+        ("plugin.cloud_sync.name", "Settings Cloud Sync"),
+        (
+            "plugin.cloud_sync.desc",
+            "End-to-end encrypted settings sync across GitHub Gist, WebDAV, S3, or folders",
         ),
         // Step 4 — Summary
         ("summary.language.title", "Interface Language"),
@@ -426,7 +463,7 @@ pub const OOBE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("summary.motion.badge", "动效 · {preset}"),
         ("theme.terminal_preview.title", "实时终端预览"),
         ("theme.terminal_preview.tab", "pawsh — ~/workspace"),
-        ("theme.terminal_preview.status", "16 个模块化插件已就绪"),
+        ("theme.terminal_preview.status", "22 个模块化插件已就绪"),
         // Step 3 — Plugins
         ("plugins.preset.recommended", "推荐配置"),
         ("plugins.preset.full_suite", "全能 DevOps 套件"),
@@ -463,10 +500,17 @@ pub const OOBE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("tag.status_bar", "底部状态栏"),
         ("tag.metrics", "CPU / 网络"),
         ("tag.prod_safety", "环境标识"),
+        ("tag.minimap", "GPU 小地图"),
+        ("tag.console_search", "SIMD 搜索"),
+        ("tag.notifications", "系统通知"),
+        ("tag.tab_groups", "标签分组"),
+        ("tag.cloud_sync", "端到端同步"),
+        ("tag.shortcuts_hud", "长按速查"),
         // Dependency short names
         ("dep.ssh", "SSH"),
         ("dep.status_bar", "状态栏"),
-        // All 16 built-in plugins
+        ("dep.command_blocks", "命令块"),
+        // All 22 built-in plugins
         ("plugin.themes.name", "主题与配色工作室"),
         (
             "plugin.themes.desc",
@@ -546,6 +590,36 @@ pub const OOBE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "plugin.env_isolation.desc",
             "为生产 / 预发 / 开发环境自动添加顶栏着色与安全标识",
+        ),
+        ("plugin.tabs.name", "标签分组与标签树"),
+        (
+            "plugin.tabs.desc",
+            "彩色可折叠标签分组、固定标签、拖拽排序、会话水印与左侧标签树",
+        ),
+        ("plugin.search.name", "终端内容搜索"),
+        (
+            "plugin.search.desc",
+            "SIMD 加速滚屏历史搜索，支持正则、全词匹配与视口高亮跳转",
+        ),
+        ("plugin.minimap.name", "滚动条与小地图"),
+        (
+            "plugin.minimap.desc",
+            "在标准悬浮滚动条与 GPU 滚屏小地图之间自由切换",
+        ),
+        ("plugin.notifications.name", "命令完成通知"),
+        (
+            "plugin.notifications.desc",
+            "耗时较长的终端命令结束时自动发送原生系统桌面通知提醒",
+        ),
+        ("plugin.shortcuts_hud.name", "快捷键速查浮层"),
+        (
+            "plugin.shortcuts_hud.desc",
+            "长按修饰键即可在毛玻璃浮层中实时查看所有快捷键",
+        ),
+        ("plugin.cloud_sync.name", "配置云同步"),
+        (
+            "plugin.cloud_sync.desc",
+            "通过 GitHub Gist、WebDAV、S3 或本地目录端到端加密同步配置",
         ),
         // Step 4 — Summary
         ("summary.language.title", "界面语言"),

@@ -32,6 +32,12 @@ default = [
     "plugin-sftp",
     "plugin-scp",
     "plugin-env-isolation",
+    "plugin-tabs",
+    "plugin-search",
+    "plugin-minimap",
+    "plugin-notifications",
+    "plugin-cloud-sync",
+    "plugin-shortcuts-hud",
 ]
 plugin-ssh = ["dep:pawsh-plugin-ssh"]
 plugin-split-panes = ["dep:pawsh-plugin-split-panes"]
@@ -49,6 +55,12 @@ plugin-ssh-tunnels = ["dep:pawsh-plugin-ssh-tunnels"]
 plugin-sftp = ["dep:pawsh-plugin-sftp"]
 plugin-scp = ["dep:pawsh-plugin-scp"]
 plugin-env-isolation = ["dep:pawsh-plugin-env-isolation"]
+plugin-tabs = ["dep:pawsh-plugin-tabs"]
+plugin-search = ["dep:pawsh-plugin-search"]
+plugin-minimap = ["dep:pawsh-plugin-minimap"]
+plugin-notifications = ["dep:pawsh-plugin-notifications"]
+plugin-cloud-sync = ["dep:pawsh-plugin-cloud-sync"]
+plugin-shortcuts-hud = ["dep:pawsh-plugin-shortcuts-hud"]
 
 [dependencies]
 anyhow.workspace = true
@@ -99,6 +111,12 @@ pawsh-plugin-ssh-tunnels = { workspace = true, optional = true }
 pawsh-plugin-sftp = { workspace = true, optional = true }
 pawsh-plugin-scp = { workspace = true, optional = true }
 pawsh-plugin-env-isolation = { workspace = true, optional = true }
+pawsh-plugin-tabs = { workspace = true, optional = true }
+pawsh-plugin-search = { workspace = true, optional = true }
+pawsh-plugin-minimap = { workspace = true, optional = true }
+pawsh-plugin-notifications = { workspace = true, optional = true }
+pawsh-plugin-cloud-sync = { workspace = true, optional = true }
+pawsh-plugin-shortcuts-hud = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true

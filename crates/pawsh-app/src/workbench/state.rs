@@ -2,6 +2,7 @@
 //! or plugin-private UI fields.
 
 use crate::core_settings::{CoreTerminalUiState, TAB_TERMINAL};
+use crate::workbench::close_confirm::CloseConfirmSessionItem;
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{
     ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, PluginId, SessionId, SessionNotice,
@@ -13,6 +14,105 @@ use pawsh_ui::{ActiveSessionSummary, SessionSummary, TabSummary};
 use std::collections::HashMap;
 use std::time::Instant;
 
+/// Maximum visible character length of a running command snippet composed into tab/window titles.
+pub const MAX_TITLE_COMMAND_CHARS: usize = 36;
+
+/// Sanitizes a raw running command string for single-line tab/session/window title display:
+/// replaces control characters with spaces, collapses whitespace runs, and ellipsizes past
+/// [`MAX_TITLE_COMMAND_CHARS`].
+pub fn sanitize_running_command_for_title(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut normalized = String::new();
+    for token in cleaned.split_whitespace() {
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        normalized.push_str(token);
+    }
+    if normalized.is_empty() {
+        return None;
+    }
+    if normalized.chars().count() <= MAX_TITLE_COMMAND_CHARS {
+        return Some(normalized);
+    }
+    let truncated: String = normalized
+        .chars()
+        .take(MAX_TITLE_COMMAND_CHARS.saturating_sub(1))
+        .collect();
+    let trimmed = truncated.trim_end();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(format!("{trimmed}…"))
+    }
+}
+
+fn starts_with_command_prefix(haystack: &str, prefix: &str) -> bool {
+    if haystack.eq_ignore_ascii_case(prefix) {
+        return true;
+    }
+    if haystack.len() > prefix.len()
+        && haystack.is_char_boundary(prefix.len())
+        && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        return haystack[prefix.len()..].chars().next().is_some_and(|ch| {
+            ch.is_whitespace() || matches!(ch, ':' | '-' | '·' | '—' | '/' | '\\')
+        });
+    }
+    false
+}
+
+/// Composes a session's base title with its currently running command when enabled,
+/// deduplicating cases where the shell already mirrored the running command into its title.
+pub fn format_session_title(
+    base_title: &str,
+    running_command: Option<&str>,
+    show_running_command: bool,
+) -> String {
+    let base = base_title.trim();
+    if !show_running_command {
+        return base.to_string();
+    }
+    let Some(cmd) = running_command.and_then(sanitize_running_command_for_title) else {
+        return base.to_string();
+    };
+    if base.is_empty() {
+        return cmd;
+    }
+    if starts_with_command_prefix(base, &cmd) {
+        return base.to_string();
+    }
+    if starts_with_command_prefix(&cmd, base) {
+        return cmd;
+    }
+    format!("{cmd} · {base}")
+}
+
+/// Composes a tab title honoring an optional user-defined `custom_title` while still surfacing
+/// the active running command cleanly when `show_running_command` is enabled.
+pub fn format_tab_title(
+    custom_title: Option<&str>,
+    base_title: &str,
+    running_command: Option<&str>,
+    show_running_command: bool,
+) -> String {
+    if let Some(custom) = custom_title.map(str::trim).filter(|s| !s.is_empty()) {
+        if show_running_command
+            && let Some(cmd) = running_command.and_then(sanitize_running_command_for_title)
+        {
+            if starts_with_command_prefix(custom, &cmd) {
+                return custom.to_string();
+            }
+            return format!("{custom} · {cmd}");
+        }
+        return custom.to_string();
+    }
+    format_session_title(base_title, running_command, show_running_command)
+}
+
 /// Lightweight metadata tracked per live session on the workbench (zero grid copies!).
 #[derive(Clone, Debug)]
 pub struct CoreSessionMeta {
@@ -21,6 +121,12 @@ pub struct CoreSessionMeta {
     pub title: String,
     pub connection_state: ConnectionState,
     pub size: TerminalSize,
+    /// Active command currently executing in this session (from OSC 133 `CommandExecuted`
+    /// or local PTY foreground process fallback), sanitized for compact title display.
+    pub running_command: Option<String>,
+    /// `true` once this session has emitted any OSC 133 semantic prompt/command marker,
+    /// making OSC 133 authoritative over local PTY foreground process polling.
+    pub has_osc133: bool,
 }
 
 impl CoreSessionMeta {
@@ -37,6 +143,8 @@ impl CoreSessionMeta {
             title,
             connection_state: initial_state,
             size: initial_size,
+            running_command: None,
+            has_osc133: false,
         }
     }
 }
@@ -84,6 +192,8 @@ pub struct ActiveSessionNotice {
 pub struct WorkspaceTab {
     pub id: TabId,
     pub title: String,
+    pub custom_title: Option<String>,
+    pub custom_color: Option<String>,
     pub layout: LayoutNode,
     pub focused_pane: PaneId,
     pub plugin_view: Option<PluginTabView>,
@@ -94,6 +204,8 @@ impl WorkspaceTab {
         Self {
             id: TabId::new(),
             title: title.into(),
+            custom_title: None,
+            custom_color: None,
             layout: LayoutNode::Leaf {
                 pane_id,
                 session_id,
@@ -115,6 +227,8 @@ impl WorkspaceTab {
         Self {
             id: TabId::new(),
             title: title.into(),
+            custom_title: None,
+            custom_color: None,
             layout: LayoutNode::Leaf {
                 pane_id: sentinel_pane,
                 session_id: sentinel_session,
@@ -132,6 +246,32 @@ impl WorkspaceTab {
     #[inline]
     pub fn is_plugin_view(&self) -> bool {
         self.plugin_view.is_some()
+    }
+
+    /// Sets or clears the user-defined tab title override (empty/whitespace clears to live OSC title).
+    pub fn set_custom_title(&mut self, title: Option<String>) -> bool {
+        let normalized = title.and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
+        if self.custom_title == normalized {
+            return false;
+        }
+        self.custom_title = normalized;
+        true
+    }
+
+    /// Sets or clears the user-defined tab color tag/hex override.
+    pub fn set_custom_color(&mut self, color: Option<String>) -> bool {
+        let normalized = color.and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
+        if self.custom_color == normalized {
+            return false;
+        }
+        self.custom_color = normalized;
+        true
     }
 
     /// Returns terminal `(PaneId, SessionId)` leaves for terminal tabs, or an empty `Vec`
@@ -300,6 +440,120 @@ impl CoreState {
         changed
     }
 
+    /// Updates a session's active running command from either OSC 133 (`from_osc133 = true`)
+    /// or local PTY foreground process polling (`from_osc133 = false`).
+    ///
+    /// Once a session reports OSC 133 markers, OSC 133 becomes authoritative and fallback
+    /// polling updates are ignored to avoid flicker. Returns `true` only when the visible
+    /// running command actually changed.
+    pub fn set_session_running_command(
+        &mut self,
+        session_id: SessionId,
+        command: Option<&str>,
+        from_osc133: bool,
+    ) -> bool {
+        let Some(meta) = self.sessions.get_mut(&session_id) else {
+            return false;
+        };
+        if from_osc133 {
+            meta.has_osc133 = true;
+        } else if meta.has_osc133 {
+            return false;
+        }
+        let next = command.and_then(sanitize_running_command_for_title);
+        if meta.running_command == next {
+            return false;
+        }
+        meta.running_command = next;
+        true
+    }
+
+    /// Returns `true` when at least one connected local session has not emitted OSC 133 markers
+    /// and therefore benefits from lightweight foreground-process fallback polling.
+    pub fn has_non_osc133_live_local_session(&self) -> bool {
+        self.sessions.values().any(|meta| {
+            meta.target.is_local()
+                && !meta.has_osc133
+                && matches!(meta.connection_state, ConnectionState::Connected)
+        })
+    }
+
+    /// Collects all currently active (non-disconnected, non-failed) terminal sessions in this
+    /// window for the close-window confirmation modal.
+    pub fn active_sessions_for_close_confirm(&self) -> Vec<CloseConfirmSessionItem> {
+        let mut out = Vec::new();
+        for tab in &self.tabs {
+            let single_pane_custom = (tab.layout.pane_count() == 1)
+                .then_some(tab.custom_title.as_deref())
+                .flatten();
+            for (pane_id, session_id) in tab.terminal_leaves() {
+                let Some(meta) = self.sessions.get(&session_id) else {
+                    continue;
+                };
+                if matches!(
+                    meta.connection_state,
+                    ConnectionState::Disconnected { .. } | ConnectionState::Failed { .. }
+                ) {
+                    continue;
+                }
+                let title = single_pane_custom.map_or_else(
+                    || {
+                        if meta.title.is_empty() {
+                            tab.title.clone()
+                        } else {
+                            meta.title.clone()
+                        }
+                    },
+                    str::to_string,
+                );
+                out.push(CloseConfirmSessionItem {
+                    tab_id: tab.id,
+                    pane_id,
+                    session_id,
+                    title,
+                    is_remote: !meta.target.is_local(),
+                    running_command: meta.running_command.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Formats the native OS window title reflecting the active tab and optional running command.
+    pub fn active_window_title(&self) -> String {
+        let Some(tab) = self.active_tab_ref() else {
+            return "Pawsh".to_string();
+        };
+        let label = if tab.is_plugin_view() {
+            tab.custom_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| tab.title.trim())
+                .to_string()
+        } else {
+            let focused_meta = tab
+                .layout
+                .session_for_pane(tab.focused_pane)
+                .and_then(|sid| self.sessions.get(&sid));
+            let base_title = focused_meta
+                .map(|m| m.title.as_str())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(tab.title.as_str());
+            format_tab_title(
+                tab.custom_title.as_deref(),
+                base_title,
+                focused_meta.and_then(|m| m.running_command.as_deref()),
+                self.config.terminal.show_running_command_in_title,
+            )
+        };
+        if label.is_empty() {
+            "Pawsh".to_string()
+        } else {
+            format!("{label} — Pawsh")
+        }
+    }
+
     /// Promotes any secondary split panes across all multi-pane tabs into standalone top-level
     /// tabs so disabling `pawsh.split_panes` preserves 100% of live shell sessions.
     pub fn promote_splits_to_tabs(&mut self) -> bool {
@@ -353,34 +607,88 @@ impl CoreState {
         promoted_any
     }
 
+    /// Reorders `self.tabs` safely according to `ordered_ids` without ever dropping or duplicating
+    /// live tabs (any existing tabs omitted from `ordered_ids` are appended in their relative order).
+    /// Returns `true` if the resulting order actually changed.
+    pub fn reorder_tabs(&mut self, ordered_ids: &[TabId]) -> bool {
+        if self.tabs.len() <= 1 || ordered_ids.is_empty() {
+            return false;
+        }
+        let original_order: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        let mut remaining: Vec<Option<WorkspaceTab>> =
+            self.tabs.drain(..).map(Some).collect();
+        let mut next = Vec::with_capacity(remaining.len());
+
+        for &target_id in ordered_ids {
+            if let Some(slot) = remaining
+                .iter_mut()
+                .find(|slot| slot.as_ref().is_some_and(|t| t.id == target_id))
+                && let Some(tab) = slot.take()
+            {
+                next.push(tab);
+            }
+        }
+        next.extend(remaining.into_iter().flatten());
+        let changed = next
+            .iter()
+            .map(|t| t.id)
+            .ne(original_order.iter().copied());
+        self.tabs = next;
+        changed
+    }
+
+    /// Sets or clears a user-defined custom title override on `tab_id`.
+    pub fn set_tab_title(&mut self, tab_id: TabId, title: Option<String>) -> bool {
+        self.tabs
+            .iter_mut()
+            .find(|t| t.id == tab_id)
+            .is_some_and(|t| t.set_custom_title(title))
+    }
+
+    /// Sets or clears a user-defined custom color override on `tab_id`.
+    pub fn set_tab_color(&mut self, tab_id: TabId, color: Option<String>) -> bool {
+        self.tabs
+            .iter_mut()
+            .find(|t| t.id == tab_id)
+            .is_some_and(|t| t.set_custom_color(color))
+    }
+
     /// Builds lightweight [`TabSummary`] records for the titlebar and UI plugins.
     pub fn build_tab_summaries(&self) -> Vec<TabSummary> {
+        let show_running = self.config.terminal.show_running_command_in_title;
         self.tabs
             .iter()
             .map(|tab| {
+                let has_custom_title = tab.custom_title.is_some();
                 if let Some(pv) = &tab.plugin_view {
                     let connection_state = pv
                         .bound_session
                         .and_then(|sid| self.sessions.get(&sid))
                         .map_or(ConnectionState::Connected, |m| m.connection_state.clone());
+                    let title = tab
+                        .custom_title
+                        .clone()
+                        .unwrap_or_else(|| tab.title.clone());
                     return TabSummary {
                         id: tab.id,
-                        title: tab.title.clone(),
+                        title,
                         transport_id: pv.plugin_id.as_str().to_string(),
                         icon_path: pv.icon_path.clone(),
-                        color_tag: None,
+                        color_tag: tab.custom_color.clone(),
                         connection_state,
                         pane_count: 1,
                         is_active: tab.id == self.active_tab,
+                        focused_session_id: pv.bound_session,
+                        has_custom_title,
+                        is_plugin_view: true,
+                        running_command: None,
                     };
                 }
 
-                let focused_meta = tab
-                    .layout
-                    .session_for_pane(tab.focused_pane)
-                    .and_then(|sid| self.sessions.get(&sid));
+                let focused_session_id = tab.layout.session_for_pane(tab.focused_pane);
+                let focused_meta = focused_session_id.and_then(|sid| self.sessions.get(&sid));
 
-                let (transport_id, icon_path, color_tag, connection_state, title) =
+                let (transport_id, icon_path, base_color_tag, connection_state, base_title) =
                     match focused_meta {
                         Some(meta) => (
                             meta.target.transport_id.clone(),
@@ -402,15 +710,31 @@ impl CoreState {
                         ),
                     };
 
+                let shown_cmd = if show_running {
+                    focused_meta.and_then(|m| m.running_command.clone())
+                } else {
+                    None
+                };
+                let title = format_tab_title(
+                    tab.custom_title.as_deref(),
+                    &base_title,
+                    shown_cmd.as_deref(),
+                    show_running,
+                );
+
                 TabSummary {
                     id: tab.id,
                     title,
                     transport_id,
                     icon_path,
-                    color_tag,
+                    color_tag: tab.custom_color.clone().or(base_color_tag),
                     connection_state,
                     pane_count: tab.layout.pane_count(),
                     is_active: tab.id == self.active_tab,
+                    focused_session_id,
+                    has_custom_title,
+                    is_plugin_view: false,
+                    running_command: shown_cmd,
                 }
             })
             .collect()
@@ -419,10 +743,15 @@ impl CoreState {
     /// Builds the active session summary for status bars and plugins.
     pub fn build_active_session_summary(&self) -> Option<SessionSummary> {
         let meta = self.active_session_meta()?;
+        let show_running = self.config.terminal.show_running_command_in_title;
         Some(SessionSummary {
             id: meta.id,
             target: meta.target.clone(),
-            title: meta.title.clone(),
+            title: format_session_title(
+                &meta.title,
+                meta.running_command.as_deref(),
+                show_running,
+            ),
             detail_text: meta.target.subtitle.clone(),
             connection_state: meta.connection_state.clone(),
             size: meta.size,
@@ -431,12 +760,16 @@ impl CoreState {
 
     /// Builds lightweight entries for every open pane/session across all tabs (used by sidebars).
     pub fn build_all_session_summaries(&self) -> Vec<ActiveSessionSummary> {
+        let show_running = self.config.terminal.show_running_command_in_title;
         let active_pane = self
             .active_tab_ref()
             .filter(|t| !t.is_plugin_view())
             .map(|t| t.focused_pane);
         let mut out = Vec::new();
         for tab in &self.tabs {
+            let single_pane_custom_title = (tab.layout.pane_count() == 1)
+                .then_some(tab.custom_title.as_deref())
+                .flatten();
             for (pane_id, session_id) in tab.terminal_leaves() {
                 if let Some(meta) = self.sessions.get(&session_id) {
                     let subtitle = meta
@@ -444,13 +777,19 @@ impl CoreState {
                         .subtitle
                         .clone()
                         .unwrap_or_else(|| format!("{}×{}", meta.size.cols, meta.size.rows));
+                    let title = format_tab_title(
+                        single_pane_custom_title,
+                        &meta.title,
+                        meta.running_command.as_deref(),
+                        show_running,
+                    );
                     out.push(ActiveSessionSummary {
                         tab_id: tab.id,
                         pane_id,
                         session_id,
                         transport_id: meta.target.transport_id.clone(),
                         icon_path: meta.target.icon_path.clone(),
-                        title: meta.title.clone(),
+                        title,
                         subtitle,
                         connection_state: meta.connection_state.clone(),
                         is_active: tab.id == self.active_tab && active_pane == Some(pane_id),
@@ -530,5 +869,138 @@ mod tests {
         assert_eq!(state.tabs[0].title, "vim main.rs");
         assert!(!state.apply_session_title(s1, "vim main.rs"));
         assert!(!state.apply_session_title(s1, "   "));
+
+        // Custom title overrides summary while preserving live OSC updates underneath.
+        let tab_id = state.tabs[0].id;
+        assert!(state.set_tab_title(tab_id, Some("Deploy API".to_string())));
+        assert!(state.set_tab_color(tab_id, Some("#EF4444".to_string())));
+        assert!(state.apply_session_title(s1, "cargo test"));
+        let summaries = state.build_tab_summaries();
+        assert_eq!(summaries[0].title, "Deploy API");
+        assert!(summaries[0].has_custom_title);
+        assert_eq!(summaries[0].color_tag.as_deref(), Some("#EF4444"));
+        assert_eq!(summaries[0].focused_session_id, Some(s1));
+        assert!(!summaries[0].is_plugin_view);
+
+        // Clearing custom title restores the latest OSC title immediately.
+        assert!(state.set_tab_title(tab_id, None));
+        let restored = state.build_tab_summaries();
+        assert_eq!(restored[0].title, "cargo test");
+        assert!(!restored[0].has_custom_title);
+    }
+
+    #[test]
+    fn reorder_tabs_preserves_all_live_tabs_and_ignores_unknown_ids() {
+        let (mut state, _, _) = test_state();
+        let t1 = state.tabs[0].id;
+        let t2 = WorkspaceTab::single_pane("Second", PaneId::new(), SessionId::new());
+        let t2_id = t2.id;
+        let t3 = WorkspaceTab::single_pane("Third", PaneId::new(), SessionId::new());
+        let t3_id = t3.id;
+        state.tabs.push(t2);
+        state.tabs.push(t3);
+
+        let ghost = TabId::new();
+        assert!(state.reorder_tabs(&[t3_id, ghost, t1, t3_id]));
+        let ids: Vec<TabId> = state.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![t3_id, t1, t2_id]);
+        assert!(!state.reorder_tabs(&[t3_id, t1, t2_id]));
+    }
+
+    #[test]
+    fn running_command_title_formatting_deduplicates_and_respects_toggle() {
+        assert_eq!(
+            sanitize_running_command_for_title("  cargo\ttest\n--workspace  "),
+            Some("cargo test --workspace".to_string())
+        );
+        let long = "python3 scripts/very_long_pipeline_runner.py --stage=production --verbose";
+        let sanitized = sanitize_running_command_for_title(long).unwrap();
+        assert_eq!(sanitized.chars().count(), MAX_TITLE_COMMAND_CHARS);
+        assert!(sanitized.ends_with('…'));
+
+        // Composes "{cmd} · {base}" when distinct; deduplicates exact/prefix matches.
+        assert_eq!(
+            format_session_title("PowerShell", Some("cargo test"), true),
+            "cargo test · PowerShell"
+        );
+        assert_eq!(
+            format_session_title("vim main.rs", Some("vim main.rs"), true),
+            "vim main.rs"
+        );
+        assert_eq!(
+            format_session_title("cargo", Some("cargo test"), true),
+            "cargo test"
+        );
+        assert_eq!(
+            format_session_title("PowerShell", Some("cargo test"), false),
+            "PowerShell"
+        );
+
+        // Custom tab titles stay primary anchor with running command appended.
+        assert_eq!(
+            format_tab_title(Some("Prod API"), "ubuntu@prod", Some("docker logs"), true),
+            "Prod API · docker logs"
+        );
+        assert_eq!(
+            format_tab_title(Some("Prod API"), "ubuntu@prod", Some("docker logs"), false),
+            "Prod API"
+        );
+    }
+
+    #[test]
+    fn osc133_running_command_takes_precedence_and_close_confirm_filters_inactive_sessions() {
+        let (mut state, _, s1) = test_state();
+        state.apply_session_title(s1, "PowerShell");
+
+        // Fallback poll updates title before OSC 133 is observed.
+        assert!(state.has_non_osc133_live_local_session());
+        assert!(state.set_session_running_command(s1, Some("ping"), false));
+        assert!(!state.set_session_running_command(s1, Some("ping"), false));
+        assert_eq!(state.build_tab_summaries()[0].title, "ping · PowerShell");
+        assert_eq!(
+            state.build_tab_summaries()[0].running_command.as_deref(),
+            Some("ping")
+        );
+        assert_eq!(state.active_window_title(), "ping · PowerShell — Pawsh");
+
+        // Once OSC 133 reports, fallback polling is ignored.
+        assert!(state.set_session_running_command(s1, Some("cargo test"), true));
+        assert!(!state.has_non_osc133_live_local_session());
+        assert!(!state.set_session_running_command(s1, Some("rustc"), false));
+        assert_eq!(
+            state.build_tab_summaries()[0].title,
+            "cargo test · PowerShell"
+        );
+
+        // Disabling the config toggle hides the running command across tab/session/window titles.
+        state.config.terminal.show_running_command_in_title = false;
+        assert_eq!(state.build_tab_summaries()[0].title, "PowerShell");
+        assert_eq!(state.build_tab_summaries()[0].running_command, None);
+        assert_eq!(state.build_active_session_summary().unwrap().title, "PowerShell");
+        assert_eq!(state.active_window_title(), "PowerShell — Pawsh");
+        state.config.terminal.show_running_command_in_title = true;
+
+        // Add a disconnected terminal tab and a plugin tab — neither should appear in close confirm.
+        let s2 = SessionId::new();
+        let p2 = PaneId::new();
+        let mut dead_meta =
+            CoreSessionMeta::new(s2, SessionTarget::local_default(), TerminalSize::default());
+        dead_meta.connection_state = ConnectionState::Disconnected { reason: None };
+        state.sessions.insert(s2, dead_meta);
+        state
+            .tabs
+            .push(WorkspaceTab::single_pane("Exited", p2, s2));
+        state.tabs.push(WorkspaceTab::plugin_view(
+            "Tunnels",
+            PluginId::new("pawsh.ssh_tunnels"),
+            "tunnels".to_string(),
+            None,
+            None,
+        ));
+
+        let active = state.active_sessions_for_close_confirm();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].session_id, s1);
+        assert_eq!(active[0].running_command.as_deref(), Some("cargo test"));
     }
 }

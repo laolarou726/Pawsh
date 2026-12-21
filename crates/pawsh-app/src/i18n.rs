@@ -87,6 +87,87 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "toggle.copy_on_select_desc",
             "Automatically copy highlighted terminal text to the clipboard",
         ),
+        // Clipboard & mouse
+        ("clipboard.section", "CLIPBOARD & MOUSE"),
+        ("clipboard.right_click_label", "Right-Click Behavior"),
+        ("clipboard.right_click.context_menu", "Context Menu"),
+        (
+            "clipboard.right_click.quick_copy_paste",
+            "Quick Copy / Paste",
+        ),
+        ("clipboard.right_click.paste", "Paste"),
+        ("toggle.smart_ctrl_c", "Smart Ctrl+C"),
+        (
+            "toggle.smart_ctrl_c_desc",
+            "Copy and clear selection when text is selected; send SIGINT otherwise",
+        ),
+        ("toggle.ctrl_v_paste", "Paste with Ctrl+V"),
+        (
+            "toggle.ctrl_v_paste_desc",
+            "Paste clipboard text on Ctrl+V in the primary terminal screen",
+        ),
+        ("toggle.middle_click_paste", "Middle-Click Paste"),
+        (
+            "toggle.middle_click_paste_desc",
+            "Paste clipboard text when clicking the middle mouse button",
+        ),
+        ("toggle.osc52_clipboard", "OSC 52 Clipboard Sync"),
+        (
+            "toggle.osc52_clipboard_desc",
+            "Allow terminal applications and remote SSH tools to copy text via OSC 52",
+        ),
+        // Terminal right-click context menu
+        ("context_menu.copy", "Copy"),
+        ("context_menu.paste", "Paste"),
+        ("context_menu.select_all", "Select All"),
+        ("context_menu.find", "Find…"),
+        ("context_menu.clear_scrollback", "Clear Scrollback"),
+        // Window close confirmation & running command in session title
+        ("window.section", "WINDOW & SESSION TITLE"),
+        (
+            "window.close_behavior_label",
+            "When Closing Window with Active Sessions",
+        ),
+        (
+            "window.close_behavior_desc",
+            "Choose whether to ask for confirmation before terminating running terminal sessions",
+        ),
+        ("window.close_behavior.confirm", "Ask for Confirmation"),
+        ("window.close_behavior.exit_now", "Exit Immediately"),
+        (
+            "toggle.show_running_command_in_title",
+            "Show Running Command in Title",
+        ),
+        (
+            "toggle.show_running_command_in_title_desc",
+            "Display the currently executing command in tab titles, session list, and window title",
+        ),
+        ("close_confirm.title_window", "Close Window?"),
+        ("close_confirm.title_quit", "Quit Pawsh?"),
+        (
+            "close_confirm.subtitle_one",
+            "1 active terminal session is still running",
+        ),
+        (
+            "close_confirm.subtitle_many",
+            "{count} active terminal sessions are still running",
+        ),
+        (
+            "close_confirm.body",
+            "Closing now will terminate the following active sessions:",
+        ),
+        ("close_confirm.badge_ssh", "SSH"),
+        (
+            "close_confirm.more_sessions",
+            "+{count} more active sessions",
+        ),
+        (
+            "close_confirm.dont_ask_again",
+            "Always exit immediately (don't ask again)",
+        ),
+        ("close_confirm.cancel", "Cancel"),
+        ("close_confirm.confirm_window", "Close Window"),
+        ("close_confirm.confirm_quit", "Quit Now"),
         // Scrollback
         ("scrollback.section", "SCROLLBACK HISTORY"),
         ("scrollback.lines", "{count} lines"),
@@ -347,6 +428,42 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.env_isolation.desc",
             "Custom window top-bar colors, highlighted borders, subtle watermarks, and per-pane badges for Prod, Staging, Dev, and custom environments.",
         ),
+        ("plugins.meta.pawsh.tabs.name", "Tab Groups & Tree Sidebar"),
+        (
+            "plugins.meta.pawsh.tabs.desc",
+            "Chrome-like collapsible tab groups, pinned tabs, drag-and-drop reordering, right-click tab menus, session watermarks, unread hints, and a left tab tree sidebar.",
+        ),
+        ("plugins.meta.pawsh.search.name", "Console Search"),
+        (
+            "plugins.meta.pawsh.search.desc",
+            "High-performance SIMD console scrollback search with viewport highlights, regex, whole-word, and match navigation.",
+        ),
+        ("plugins.meta.pawsh.minimap.name", "Scrollbar & Minimap"),
+        (
+            "plugins.meta.pawsh.minimap.desc",
+            "Switch terminal scrollbars between standard overlay mode and a GPU-painted scrollback minimap with search match markers.",
+        ),
+        (
+            "plugins.meta.pawsh.notifications.name",
+            "Command Notifications",
+        ),
+        (
+            "plugins.meta.pawsh.notifications.desc",
+            "Native OS desktop notifications when long-running terminal commands finish, with duration thresholds, exit filters, and click-to-focus.",
+        ),
+        ("plugins.meta.pawsh.cloud_sync.name", "Settings Cloud Sync"),
+        (
+            "plugins.meta.pawsh.cloud_sync.desc",
+            "Zero-knowledge end-to-end encrypted configuration sync via GitHub Gist, WebDAV, S3-compatible storage, or a local synced folder.",
+        ),
+        (
+            "plugins.meta.pawsh.shortcuts_hud.name",
+            "Shortcuts Cheat Sheet HUD",
+        ),
+        (
+            "plugins.meta.pawsh.shortcuts_hud.desc",
+            "Hold a modifier key to preview all active Pawsh and plugin keyboard shortcuts in an interactive frosted overlay.",
+        ),
         // Plugin tabs & standalone windows
         (
             "plugin_view.unavailable",
@@ -432,6 +549,78 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "toggle.copy_on_select_desc",
             "自动将终端中选中的文本复制到剪贴板",
         ),
+        // 剪贴板与鼠标
+        ("clipboard.section", "剪贴板与鼠标"),
+        ("clipboard.right_click_label", "右键点击行为"),
+        ("clipboard.right_click.context_menu", "右键菜单"),
+        ("clipboard.right_click.quick_copy_paste", "快捷复制 / 粘贴"),
+        ("clipboard.right_click.paste", "直接粘贴"),
+        ("toggle.smart_ctrl_c", "智能 Ctrl+C"),
+        (
+            "toggle.smart_ctrl_c_desc",
+            "选中文本时复制并取消选区，无选区时发送 SIGINT 中断信号",
+        ),
+        ("toggle.ctrl_v_paste", "Ctrl+V 粘贴"),
+        (
+            "toggle.ctrl_v_paste_desc",
+            "在主终端屏幕中使用 Ctrl+V 直接粘贴剪贴板文本",
+        ),
+        ("toggle.middle_click_paste", "鼠标中键粘贴"),
+        (
+            "toggle.middle_click_paste_desc",
+            "点击鼠标中键时自动粘贴剪贴板文本",
+        ),
+        ("toggle.osc52_clipboard", "OSC 52 剪贴板写入"),
+        (
+            "toggle.osc52_clipboard_desc",
+            "允许终端应用及远程 SSH 工具通过 OSC 52 序列写入本地剪贴板",
+        ),
+        // 终端右键上下文菜单
+        ("context_menu.copy", "复制"),
+        ("context_menu.paste", "粘贴"),
+        ("context_menu.select_all", "全选"),
+        ("context_menu.find", "查找…"),
+        ("context_menu.clear_scrollback", "清空回滚缓冲区"),
+        // 窗口关闭确认与会话标题运行命令
+        ("window.section", "窗口与会话标题"),
+        ("window.close_behavior_label", "关闭含活动会话的窗口时"),
+        (
+            "window.close_behavior_desc",
+            "选择在终止正在运行的终端会话前是否弹出确认提示",
+        ),
+        ("window.close_behavior.confirm", "询问确认"),
+        ("window.close_behavior.exit_now", "直接退出"),
+        (
+            "toggle.show_running_command_in_title",
+            "在会话标题中显示当前运行命令",
+        ),
+        (
+            "toggle.show_running_command_in_title_desc",
+            "在标签页标题、会话列表与窗口标题中实时显示当前执行的命令",
+        ),
+        ("close_confirm.title_window", "关闭窗口？"),
+        ("close_confirm.title_quit", "退出 Pawsh？"),
+        (
+            "close_confirm.subtitle_one",
+            "当前有 1 个活动终端会话正在运行",
+        ),
+        (
+            "close_confirm.subtitle_many",
+            "当前有 {count} 个活动终端会话正在运行",
+        ),
+        (
+            "close_confirm.body",
+            "立即关闭将终止以下活动会话：",
+        ),
+        ("close_confirm.badge_ssh", "SSH"),
+        ("close_confirm.more_sessions", "另有 {count} 个活动会话"),
+        (
+            "close_confirm.dont_ask_again",
+            "总是直接退出（不再询问）",
+        ),
+        ("close_confirm.cancel", "取消"),
+        ("close_confirm.confirm_window", "关闭窗口"),
+        ("close_confirm.confirm_quit", "立即退出"),
         // Scrollback
         ("scrollback.section", "回滚历史行数"),
         ("scrollback.lines", "{count} 行"),
@@ -671,6 +860,36 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.env_isolation.desc",
             "为生产、预发、开发及自定义环境提供顶部色调、高亮边框、背景水印与窗格角标。",
         ),
+        ("plugins.meta.pawsh.tabs.name", "标签分组与标签树"),
+        (
+            "plugins.meta.pawsh.tabs.desc",
+            "Chrome 风格可折叠彩色标签分组、固定标签、拖拽排序、右键菜单、独立会话水印、未读提醒与左侧标签树侧边栏。",
+        ),
+        ("plugins.meta.pawsh.search.name", "终端内容搜索"),
+        (
+            "plugins.meta.pawsh.search.desc",
+            "基于 SIMD 加速的高性能滚屏缓冲区搜索，支持视口高亮、正则表达式、全词匹配与结果跳转。",
+        ),
+        ("plugins.meta.pawsh.minimap.name", "滚动条与小地图"),
+        (
+            "plugins.meta.pawsh.minimap.desc",
+            "支持在标准悬浮滚动条与 GPU 绘制的终端滚屏小地图之间切换，并显示搜索匹配标记。",
+        ),
+        ("plugins.meta.pawsh.notifications.name", "命令完成通知"),
+        (
+            "plugins.meta.pawsh.notifications.desc",
+            "耗时较长的终端命令执行结束时推送原生桌面通知，支持耗时阈值、退出状态过滤与点击跳转会话。",
+        ),
+        ("plugins.meta.pawsh.cloud_sync.name", "配置云同步"),
+        (
+            "plugins.meta.pawsh.cloud_sync.desc",
+            "通过 GitHub Gist、WebDAV、S3 兼容存储或本地同步目录进行零知识端到端加密配置同步。",
+        ),
+        ("plugins.meta.pawsh.shortcuts_hud.name", "快捷键速查浮层"),
+        (
+            "plugins.meta.pawsh.shortcuts_hud.desc",
+            "长按修饰键即可在毛玻璃交互浮层中实时预览所有 Pawsh 核心与已启用插件的快捷键。",
+        ),
         // Plugin tabs & standalone windows
         ("plugin_view.unavailable", "该插件视图已停用或不可用。"),
         ("notice.dismiss", "关闭"),
@@ -745,6 +964,21 @@ pub const APP_CMD_EN: TranslationBundle = TranslationBundle::new(
             "core.clear_scrollback.desc",
             "Clear scrollback history in the focused terminal",
         ),
+        ("core.copy_selection.title", "Copy Selection"),
+        (
+            "core.copy_selection.desc",
+            "Copy selected text from the focused terminal to the clipboard",
+        ),
+        ("core.paste_clipboard.title", "Paste Clipboard"),
+        (
+            "core.paste_clipboard.desc",
+            "Paste clipboard text into the focused terminal",
+        ),
+        ("core.select_all.title", "Select All"),
+        (
+            "core.select_all.desc",
+            "Select all visible and scrollback lines in the focused terminal",
+        ),
         ("core.font_zoom_in.title", "Zoom In Font"),
         ("core.font_zoom_in.desc", "Increase terminal font size"),
         ("core.font_zoom_out.title", "Zoom Out Font"),
@@ -754,6 +988,35 @@ pub const APP_CMD_EN: TranslationBundle = TranslationBundle::new(
             "core.font_zoom_reset.desc",
             "Restore baseline terminal font size",
         ),
+        ("core.next_tab.title", "Next Tab"),
+        ("core.next_tab.desc", "Switch to the next workspace tab"),
+        ("core.prev_tab.title", "Previous Tab"),
+        (
+            "core.prev_tab.desc",
+            "Switch to the previous workspace tab",
+        ),
+        ("core.select_tab_1_9.title", "Switch to Tab 1–9"),
+        (
+            "core.select_tab_1_9.desc",
+            "Jump directly to workspace tab 1 through 9",
+        ),
+        ("core.scroll_page_up.title", "Scroll Page Up"),
+        (
+            "core.scroll_page_up.desc",
+            "Scroll terminal scrollback up by one page",
+        ),
+        ("core.scroll_page_down.title", "Scroll Page Down"),
+        (
+            "core.scroll_page_down.desc",
+            "Scroll terminal scrollback down by one page",
+        ),
+        ("core.scroll_to_bottom.title", "Scroll to Bottom"),
+        (
+            "core.scroll_to_bottom.desc",
+            "Jump terminal viewport back to the live bottom line",
+        ),
+        ("core.quit.title", "Quit Pawsh"),
+        ("core.quit.desc", "Close all windows and exit Pawsh"),
         ("cat.terminal", "Terminal"),
         ("cat.preferences", "Preferences"),
         ("cat.view", "View"),
@@ -820,12 +1083,47 @@ pub const APP_CMD_ZH_CN: TranslationBundle = TranslationBundle::new(
             "core.clear_scrollback.desc",
             "清空当前焦点终端的历史回滚输出",
         ),
+        ("core.copy_selection.title", "复制选中文本"),
+        (
+            "core.copy_selection.desc",
+            "将当前焦点终端中选中的文本复制到剪贴板",
+        ),
+        ("core.paste_clipboard.title", "粘贴剪贴板内容"),
+        (
+            "core.paste_clipboard.desc",
+            "将剪贴板中的文本粘贴到当前焦点终端",
+        ),
+        ("core.select_all.title", "全选终端内容"),
+        (
+            "core.select_all.desc",
+            "选中当前焦点终端的全部可见与回滚历史文本",
+        ),
         ("core.font_zoom_in.title", "放大字体"),
         ("core.font_zoom_in.desc", "增大终端字体大小"),
         ("core.font_zoom_out.title", "缩小字体"),
         ("core.font_zoom_out.desc", "减小终端字体大小"),
         ("core.font_zoom_reset.title", "重置字体缩放"),
         ("core.font_zoom_reset.desc", "恢复默认基准终端字体大小"),
+        ("core.next_tab.title", "下一个标签页"),
+        ("core.next_tab.desc", "切换到下一个工作区标签页"),
+        ("core.prev_tab.title", "上一个标签页"),
+        ("core.prev_tab.desc", "切换到上一个工作区标签页"),
+        ("core.select_tab_1_9.title", "切换到标签页 1–9"),
+        (
+            "core.select_tab_1_9.desc",
+            "直接跳转到第 1 至第 9 个工作区标签页",
+        ),
+        ("core.scroll_page_up.title", "向上翻页"),
+        ("core.scroll_page_up.desc", "将终端回滚缓冲区向上滚动一页"),
+        ("core.scroll_page_down.title", "向下翻页"),
+        ("core.scroll_page_down.desc", "将终端回滚缓冲区向下滚动一页"),
+        ("core.scroll_to_bottom.title", "滚动到底部"),
+        (
+            "core.scroll_to_bottom.desc",
+            "将终端视口跳转回最新输出底部",
+        ),
+        ("core.quit.title", "退出 Pawsh"),
+        ("core.quit.desc", "关闭所有窗口并退出 Pawsh"),
         ("cat.terminal", "终端"),
         ("cat.preferences", "偏好设置"),
         ("cat.view", "视图"),

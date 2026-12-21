@@ -21,11 +21,131 @@ use pawsh_app::workspace_hub::{AppSharedContext, WorkspaceHubState};
 use pawsh_config::{AppConfig, ConfigStore};
 use pawsh_core::{BackdropMode, ThemeTone};
 use pawsh_motion::{MotionPolicy, detect_os_reduce_motion};
-use pawsh_plugin_api::{AsyncRuntimeService, PluginHost, WorkspaceHub};
+use pawsh_plugin_api::{AsyncRuntimeService, HostAction, PluginHost, WorkspaceHub};
 use pawsh_ui::window_chrome::{gpui_background_appearance, pawsh_window_options};
 use pawsh_ui::{PawshAssets, UiExtensionRegistry};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Stable OS application identity registered with GPUI 0.3 for native system notifications
+/// (WinRT Toast AUMID on Windows, XDG `appname` on Linux).
+const PAWSH_APP_IDENTIFIER: &str = "dev.pawsh.terminal";
+const PAWSH_APP_NAME: &str = "Pawsh";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotificationFocusTarget {
+    Session {
+        window_u64: u64,
+        tab_u64: u64,
+        pane_u64: u64,
+    },
+    ActivateApp,
+}
+
+/// Parses a Pawsh system notification tag emitted by `pawsh.notifications`:
+/// - `pawsh.cmd:<window_u64>:<tab_u64>:<pane_u64>:<block_id>`
+/// - `pawsh.bell:<window_u64>:<tab_u64>:<pane_u64>`
+/// - `pawsh.test` (or any other `pawsh.*` tag) -> activate app window
+fn parse_notification_target(tag: &str) -> Option<NotificationFocusTarget> {
+    let mut parts = tag.split(':');
+    let prefix = parts.next()?;
+    match prefix {
+        "pawsh.cmd" => {
+            let window_u64 = parts.next()?.parse::<u64>().ok()?;
+            let tab_u64 = parts.next()?.parse::<u64>().ok()?;
+            let pane_u64 = parts.next()?.parse::<u64>().ok()?;
+            let _block_id = parts.next()?.parse::<u64>().ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            Some(NotificationFocusTarget::Session {
+                window_u64,
+                tab_u64,
+                pane_u64,
+            })
+        }
+        "pawsh.bell" => {
+            let window_u64 = parts.next()?.parse::<u64>().ok()?;
+            let tab_u64 = parts.next()?.parse::<u64>().ok()?;
+            let pane_u64 = parts.next()?.parse::<u64>().ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            Some(NotificationFocusTarget::Session {
+                window_u64,
+                tab_u64,
+                pane_u64,
+            })
+        }
+        p if p.starts_with("pawsh.") => Some(NotificationFocusTarget::ActivateApp),
+        _ => None,
+    }
+}
+
+fn handle_system_notification_response(tag: &str, cx: &mut App) {
+    let Some(target) = parse_notification_target(tag) else {
+        return;
+    };
+    cx.activate(true);
+
+    let windows: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|handle| handle.downcast::<PawshWorkbench>())
+        .collect();
+
+    match target {
+        NotificationFocusTarget::Session {
+            window_u64,
+            tab_u64,
+            pane_u64,
+        } => {
+            let mut matched = false;
+            for handle in &windows {
+                let is_target_window = handle
+                    .read_with(cx, |wb, _| wb.state.window_id.as_u64() == window_u64)
+                    .unwrap_or(false);
+                if !is_target_window {
+                    continue;
+                }
+                matched = true;
+                let _ = handle.update(cx, |wb, window, cx| {
+                    window.activate_window();
+                    if let Some((tab_id, pane_id)) = wb.state.tabs.iter().find_map(|tab| {
+                        if tab.id.as_u64() != tab_u64 {
+                            return None;
+                        }
+                        let pane_id = tab
+                            .terminal_leaves()
+                            .into_iter()
+                            .find_map(|(pid, _)| (pid.as_u64() == pane_u64).then_some(pid))
+                            .unwrap_or(tab.focused_pane);
+                        Some((tab.id, pane_id))
+                    }) {
+                        wb.dispatch_host_action(
+                            HostAction::FocusSession { tab_id, pane_id },
+                            window,
+                            cx,
+                        );
+                    }
+                });
+                break;
+            }
+            if !matched && let Some(first) = windows.first() {
+                let _ = first.update(cx, |_, window, _| {
+                    window.activate_window();
+                });
+            }
+        }
+        NotificationFocusTarget::ActivateApp => {
+            if let Some(first) = windows.first() {
+                let _ = first.update(cx, |_, window, _| {
+                    window.activate_window();
+                });
+            }
+        }
+    }
+}
 
 /// Determines the initial OS window background appearance before the window is created
 /// so launching with `pawsh.window_effects` enabled avoids an opaque-to-blurred flash,
@@ -256,6 +376,11 @@ fn main() {
         .with_assets(assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
+            cx.set_app_identity(PAWSH_APP_IDENTIFIER, PAWSH_APP_NAME);
+            cx.on_system_notification_response(|response, cx| {
+                handle_system_notification_response(&response.tag, cx);
+            });
+
             let startup_os_reduce = detect_os_reduce_motion();
             let startup_reduce = config.ui.reduce_motion.unwrap_or(startup_os_reduce);
             cx.set_global(MotionPolicy::instant());
@@ -333,4 +458,37 @@ fn main() {
 
     // Ensure any remaining buffered log records flush cleanly on process exit.
     log_runtime_for_exit.flush();
+}
+
+#[cfg(test)]
+mod notification_response_tests {
+    use super::{NotificationFocusTarget, parse_notification_target};
+
+    #[test]
+    fn parses_command_bell_and_test_notification_tags() {
+        assert_eq!(
+            parse_notification_target("pawsh.cmd:11:22:33:44"),
+            Some(NotificationFocusTarget::Session {
+                window_u64: 11,
+                tab_u64: 22,
+                pane_u64: 33,
+            })
+        );
+        assert_eq!(
+            parse_notification_target("pawsh.bell:99:100:101"),
+            Some(NotificationFocusTarget::Session {
+                window_u64: 99,
+                tab_u64: 100,
+                pane_u64: 101,
+            })
+        );
+        assert_eq!(
+            parse_notification_target("pawsh.test"),
+            Some(NotificationFocusTarget::ActivateApp)
+        );
+        assert_eq!(parse_notification_target("pawsh.cmd:11:22"), None);
+        assert_eq!(parse_notification_target("pawsh.cmd:11:22:33:44:extra"), None);
+        assert_eq!(parse_notification_target("pawsh.cmd:bad:22:33:44"), None);
+        assert_eq!(parse_notification_target("other.app:1:2:3"), None);
+    }
 }

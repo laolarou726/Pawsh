@@ -81,6 +81,7 @@ pub fn render_plugins_tab(
             })
             .size(ControlSize::Sm)
             .icon(IconName::Check)
+            .disabled(active_count == total)
             .motion(*motion)
             .on_click(move |window, cx| {
                 for id in &all_ids_enable {
@@ -104,6 +105,7 @@ pub fn render_plugins_tab(
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
             .icon(IconName::Close)
+            .disabled(active_count == 0)
             .motion(*motion)
             .on_click(move |window, cx| {
                 for id in &all_ids_disable {
@@ -203,7 +205,12 @@ fn render_plugin_card(
         }
     };
 
-    let mut caps_row = div().w_full().flex().flex_wrap().gap(px(4.0));
+    let mut caps_row = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(4.0));
     let category_label = i18n.t(category_label_key(manifest.category)).into_owned();
     let mut seen_pills: Vec<String> = Vec::with_capacity(8);
     seen_pills.push(category_label.clone());
@@ -235,6 +242,7 @@ fn render_plugin_card(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
@@ -243,7 +251,11 @@ fn render_plugin_card(
                                 .min_w(px(0.0))
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
+                                .text_color(if desc.enabled || is_faulted {
+                                    theme.text
+                                } else {
+                                    theme.text_muted
+                                })
                                 .whitespace_nowrap()
                                 .truncate()
                                 .child(localized_name),
@@ -282,8 +294,8 @@ fn render_plugin_card(
         );
     }
 
-    Card::new(comp)
-        .padding(10.0)
+    let mut card = Card::new(comp)
+        .padding(12.0)
         .tone(if is_faulted {
             Tone::Danger
         } else {
@@ -291,7 +303,11 @@ fn render_plugin_card(
         })
         .motion(*motion)
         .child(card_body)
-        .into_any_element()
+        .into_any_element();
+    if !desc.enabled && !is_faulted {
+        card = div().w_full().opacity(0.78).child(card).into_any_element();
+    }
+    card
 }
 
 const fn category_label_key(category: PluginCategory) -> &'static str {
