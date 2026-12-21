@@ -34,7 +34,9 @@ pub use i18n::{
     set_global_locale, t, t_args, t_static,
 };
 pub use id::{PaneId, PluginId, SessionId, TabId, WindowId};
-pub use layout::{LayoutNode, SplitDirection};
+pub use layout::{
+    ExtractedPane, LayoutNode, PaneBounds, PaneRect, SpatialDirection, SplitDirection,
+};
 pub use logging::{
     DEFAULT_LOG_CHANNEL_CAPACITY, LOG_WRITER_BUF_CAPACITY, LogGuard, LogLevel, LogRotationConfig,
     LogStats, LogStatsSnapshot, NonBlockingLogSink, NonBlockingLogWriter, PluginLogger,
@@ -48,15 +50,19 @@ pub use palette::{
 pub use session::{
     CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
     DEFAULT_OUTPUT_CHANNEL_CAPACITY, LOCAL_TRANSPORT_ID, LocalShellConfig, NoticeLevel,
-    SessionControlEvent, SessionNotice, SessionTarget, TransportControl, TransportPluginEvent,
-    TransportStreams,
+    SessionControlEvent, SessionNotice, SessionTarget, TERMINAL_EVENT_CLIPBOARD_LOAD,
+    TERMINAL_EVENT_NOTIFICATION, TERMINAL_EVENT_PROGRESS, TERMINAL_EVENT_SOURCE_ID,
+    TerminalProtocolEvent, TransportControl, TransportPluginEvent, TransportStreams,
 };
 pub use terminal::{
-    CellExtra, CellFlags, CommandBlock, CommandBlockId, CommandBlockState, CommandBlockVisualSpan,
-    CompactCell, CursorBlinkStyle, CursorShape, CursorState, KeyCode, MinimapBucket,
-    MinimapSnapshot, Modifiers, MouseButton, MouseEventKind, Osc133Marker, PackedColor, RowFlags,
-    ScrollbarMode, SearchMatch, SearchMatchSnapshot, SearchQuery, SelectionPoint,
-    SessionScrollMetrics, TerminalCell, TerminalInputEvent, TerminalModeFlags, TerminalRow,
+    CellExtra, CellFlags, ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId,
+    CommandBlockState, CommandBlockVisualSpan, CompactCell, CursorBlinkStyle, CursorShape,
+    CursorState, HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, MinimapBucket,
+    MinimapSnapshot, Modifiers, ModifyOtherKeysMode, MouseButton, MouseEventKind,
+    NotificationProtocol, Osc133Marker, PackedColor, RowFlags, ScrollbarMode, SearchMatch,
+    SearchMatchSnapshot, SearchQuery, SelectionPoint, SessionScrollMetrics, TerminalCell,
+    TerminalInputEvent, TerminalKeyEvent, TerminalModeFlags, TerminalNotification,
+    TerminalNotificationUrgency, TerminalProgress, TerminalProgressState, TerminalRow,
     TerminalSelection, TerminalSize, TerminalSnapshot, empty_visible_blocks,
 };
 pub use transport::{SessionTransport, TransportError};

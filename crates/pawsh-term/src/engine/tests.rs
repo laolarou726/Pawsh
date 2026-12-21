@@ -1754,3 +1754,294 @@ fn extract_single_row_text(row: &TerminalRow) -> String {
         .trim_end()
         .to_string()
 }
+
+#[test]
+fn osc8_hyperlinks_preserved_in_cell_extra_and_invalidate_content_hash() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(60, 4), 100);
+    engine
+        .process_bytes(b"Click \x1b]8;id=doc42;https://pawsh.dev/docs\x1b\\here\x1b]8;;\x1b\\ now");
+    let snap1 = engine.sync_snapshot();
+
+    let row0 = snap1.row(0).unwrap();
+    assert!(row0.row_flags.contains(RowFlags::HAS_HYPERLINKS));
+    assert!(row0.hyperlink_at(0).is_none());
+    let link = row0.hyperlink_at(7).expect("expected OSC 8 hyperlink");
+    assert_eq!(link.uri.as_ref(), "https://pawsh.dev/docs");
+    assert_eq!(link.id.as_deref(), Some("doc42"));
+    assert_eq!(row0.hyperlink_span_at(8), Some((6, 10, link)));
+    assert!(
+        snap1
+            .cell_at(6, 0)
+            .unwrap()
+            .flags
+            .contains(CellFlags::HAS_HYPERLINK)
+    );
+    assert_eq!(
+        snap1.unpacked_cell_at(6, 0).unwrap().hyperlink.as_ref(),
+        Some(link)
+    );
+
+    // Scanner prioritizes OSC 8 over plain text on the same span
+    let hit = link_at_cell(&snap1, 7, 0).expect("link_at_cell OSC 8 hit");
+    assert_eq!(hit.start_col, 6);
+    assert_eq!(hit.end_col, 10);
+    assert_eq!(hit.matched_text, "here");
+    assert!(matches!(
+        hit.target,
+        LinkTarget::Osc8 { ref uri, .. } if uri.as_ref() == "https://pawsh.dev/docs"
+    ));
+
+    // Changing only the OSC 8 URI on identical visible text must change row `content_hash`!
+    let hash1 = row0.content_hash;
+    engine.process_bytes(
+        b"\rClick \x1b]8;id=doc42;https://pawsh.dev/other\x1b\\here\x1b]8;;\x1b\\ now",
+    );
+    let snap2 = engine.sync_snapshot();
+    assert_ne!(snap2.row(0).unwrap().content_hash, hash1);
+    assert_eq!(
+        snap2.hyperlink_at(7, 0).map(|h| h.uri.as_ref()),
+        Some("https://pawsh.dev/other")
+    );
+}
+
+#[test]
+fn kitty_keyboard_stack_queries_alt_screen_and_modify_other_keys_end_to_end() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 100);
+
+    // Initial query -> 0
+    engine.process_bytes(b"\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?0u".to_vec()]);
+    assert_eq!(engine.kitty_keyboard_flags(), KittyKeyboardFlags::empty());
+
+    // Push flag 1 (disambiguate), then push flag 3 (disambiguate + event types)
+    engine.process_bytes(b"\x1b[>1u\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?1u".to_vec()]);
+    assert_eq!(
+        engine.kitty_keyboard_flags(),
+        KittyKeyboardFlags::DISAMBIGUATE_ESC_CODES
+    );
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Key {
+            code: KeyCode::Enter,
+            modifiers: Modifiers::SHIFT,
+        }),
+        b"\x1b[13;2u"
+    );
+
+    engine.process_bytes(b"\x1b[>3u\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?3u".to_vec()]);
+
+    // CSI = 4 ; 2 u (union alternate keys -> 1|2|4 = 7), query reports 7
+    engine.process_bytes(b"\x1b[=4;2u\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?7u".to_vec()]);
+
+    // CSI = 2 ; 3 u (difference event types -> 1|4 = 5), query reports 5
+    engine.process_bytes(b"\x1b[=2;3u\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?5u".to_vec()]);
+
+    // Alt screen maintains its own independent keyboard stack!
+    engine.process_bytes(b"\x1b[?1049h\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?0u".to_vec()]);
+    engine.process_bytes(b"\x1b[>9u\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?9u".to_vec()]);
+
+    // Leaving alt screen restores primary stack (5)
+    engine.process_bytes(b"\x1b[?1049l\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?5u".to_vec()]);
+
+    // Pop 1 -> returns to 1; pop 1 -> returns to 0
+    engine.process_bytes(b"\x1b[<1u\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?1u".to_vec()]);
+    engine.process_bytes(b"\x1b[<1u\x1b[?u");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?0u".to_vec()]);
+
+    // modifyOtherKeys level 2 set & query + key encoding
+    engine.process_bytes(b"\x1b[>4;2m\x1b[?4m");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[>4;2m".to_vec()]);
+    assert_eq!(engine.modify_other_keys_mode(), ModifyOtherKeysMode::All);
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Key {
+            code: KeyCode::Char('i'),
+            modifiers: Modifiers::CTRL,
+        }),
+        b"\x1b[27;5;105~"
+    );
+    // Reset modifyOtherKeys
+    engine.process_bytes(b"\x1b[>4;0m\x1b[?4m");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[>4;0m".to_vec()]);
+    assert_eq!(
+        engine.modify_other_keys_mode(),
+        ModifyOtherKeysMode::Disabled
+    );
+}
+
+#[test]
+fn vt_queries_color_size_and_osc52_clipboard_load() {
+    let mut engine = TerminalEngine::new(TerminalSize::with_cell_px(80, 24, 9, 18), 100);
+    engine.set_theme_colors(
+        RgbColor::new(0xAA, 0xBB, 0xCC),
+        RgbColor::new(0x11, 0x22, 0x33),
+        RgbColor::new(0xFE, 0xDC, 0xBA),
+    );
+
+    // OSC 10 (fg), OSC 11 (bg), OSC 12 (cursor) queries
+    engine.process_bytes(b"\x1b]10;?\x07\x1b]11;?\x1b\\\x1b]12;?\x07");
+    let color_replies = engine.take_pty_writes();
+    assert_eq!(
+        color_replies,
+        vec![
+            b"\x1b]10;rgb:aaaa/bbbb/cccc\x07".to_vec(),
+            b"\x1b]11;rgb:1111/2222/3333\x1b\\".to_vec(),
+            b"\x1b]12;rgb:fefe/dcdc/baba\x07".to_vec(),
+        ]
+    );
+
+    // CSI 14t (text area pixels), CSI 16t (cell pixels, split across chunks), CSI 18t (chars)
+    engine.process_bytes(b"\x1b[14t\x1b[1");
+    engine.process_bytes(b"6t\x1b[18t");
+    let size_replies = engine.take_pty_writes();
+    assert_eq!(
+        size_replies,
+        vec![
+            b"\x1b[4;432;720t".to_vec(),
+            b"\x1b[6;18;9t".to_vec(),
+            b"\x1b[8;24;80t".to_vec(),
+        ]
+    );
+
+    // Updating cell pixel size updates subsequent CSI 14t/16t responses
+    engine.set_cell_pixel_size(10, 20);
+    engine.process_bytes(b"\x1b[14t\x1b[16t");
+    assert_eq!(
+        engine.take_pty_writes(),
+        vec![b"\x1b[4;480;800t".to_vec(), b"\x1b[6;20;10t".to_vec()]
+    );
+
+    // OSC 52 clipboard load emits structured request without auto-replying
+    engine.process_bytes(b"\x1b]52;c;?\x07\x1b]52;p;?\x1b\\");
+    assert_eq!(engine.take_pty_writes(), Vec::<Vec<u8>>::new());
+    let loads = engine.take_clipboard_loads();
+    assert_eq!(loads.len(), 2);
+    assert_eq!(loads[0].target, ClipboardTarget::Clipboard);
+    assert_eq!(loads[1].target, ClipboardTarget::Selection);
+
+    // Approved reply formats exact base64 OSC 52 sequence ("hello" -> "aGVsbG8=")
+    let reply = engine.respond_clipboard_load(&loads[0], "hello");
+    assert_eq!(reply, b"\x1b]52;c;aGVsbG8=\x07");
+    assert_eq!(
+        engine.take_pty_writes(),
+        vec![b"\x1b]52;c;aGVsbG8=\x07".to_vec()]
+    );
+}
+
+#[test]
+fn synchronized_output_dec_2026_freezes_snapshot_and_enforces_safety_timeout() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, 4), 50);
+    engine.set_sync_update_timeout(Duration::from_millis(50));
+    engine.process_bytes(b"before");
+    let snap_before = engine.sync_snapshot();
+    assert_eq!(row_text(&snap_before, 0), "before");
+
+    // DECRQM when inactive -> reset (2)
+    engine.process_bytes(b"\x1b[?2026$p");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?2026;2$y".to_vec()]);
+
+    // BSU opens synchronized frame: intermediate writes stay frozen from snapshot!
+    engine.process_bytes(b"\x1b[?2026h\rpartial");
+    assert!(engine.is_sync_update_active());
+    assert!(
+        engine
+            .mode_flags()
+            .contains(TerminalModeFlags::SYNCHRONIZED_OUTPUT)
+    );
+    let snap_mid = engine.sync_snapshot();
+    assert!(Arc::ptr_eq(&snap_mid, &snap_before));
+    assert_eq!(row_text(&snap_mid, 0), "before");
+
+    // ESU closes frame atomically and publishes final state
+    engine.process_bytes(b"_final\x1b[?2026l");
+    assert!(!engine.is_sync_update_active());
+    let snap_after = engine.sync_snapshot();
+    assert_eq!(row_text(&snap_after, 0), "partial_final");
+
+    // Stalled BSU without ESU auto-flushes after safety timeout cap!
+    engine.process_bytes(b"\x1b[?2026h\rstalled_ok");
+    assert!(engine.is_sync_update_active());
+    assert_eq!(row_text(&engine.sync_snapshot(), 0), "partial_final");
+    let deadline = engine.sync_update_deadline().expect("active sync deadline");
+    assert!(engine.flush_expired_sync_update(deadline + Duration::from_millis(1)));
+    assert!(!engine.is_sync_update_active());
+    assert_eq!(row_text(&engine.sync_snapshot(), 0), "stalled_oknal");
+}
+
+#[test]
+fn osc9_progress_and_osc9_99_777_desktop_notifications() {
+    use pawsh_core::{
+        NotificationProtocol, TerminalNotificationUrgency, TerminalProgress, TerminalProgressState,
+    };
+
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 6), 50);
+
+    // OSC 9;4 progress bar states 0..=4 and clamping
+    engine.process_bytes(b"\x1b]9;4;1;42\x07");
+    assert_eq!(
+        engine.progress(),
+        TerminalProgress::new(TerminalProgressState::Normal, Some(42))
+    );
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::new(
+            TerminalProgressState::Normal,
+            Some(42)
+        ))
+    );
+    assert_eq!(engine.take_progress_change(), None);
+
+    engine.process_bytes(b"\x1b]9;4;2;150\x1b\\");
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::new(
+            TerminalProgressState::Error,
+            Some(100)
+        ))
+    );
+    engine.process_bytes(b"\x1b]9;4;3\x07");
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::new(
+            TerminalProgressState::Indeterminate,
+            None
+        ))
+    );
+    engine.process_bytes(b"\x1b]9;4;4;80\x07");
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::new(
+            TerminalProgressState::Paused,
+            Some(80)
+        ))
+    );
+    engine.process_bytes(b"\x1b]9;4;0\x07");
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::HIDDEN)
+    );
+
+    // OSC 9 iTerm2 notification
+    engine.process_bytes(b"\x1b]9;Build succeeded!\x07");
+    // OSC 777 notification (including semicolon inside body)
+    engine.process_bytes(b"\x1b]777;notify;Deploy;Stage 1; all green\x1b\\");
+    // OSC 99 Kitty multi-chunk + base64 (`SGVsbG8=` = "Hello", `V29ybGQ=` = "World") + urgency 2
+    engine.process_bytes(b"\x1b]99;i=job1:d=0:p=title:e=1:u=2:o=unfocused;SGVsbG8=\x1b\\");
+    assert_eq!(engine.take_notifications().len(), 2); // OSC 99 not done yet
+    engine.process_bytes(b"\x1b]99;i=job1:d=1:p=body:e=1;V29ybGQ=\x1b\\");
+
+    let osc99 = engine.take_notifications();
+    assert_eq!(osc99.len(), 1);
+    assert_eq!(osc99[0].protocol, NotificationProtocol::Osc99);
+    assert_eq!(osc99[0].id.as_deref(), Some("job1"));
+    assert_eq!(osc99[0].title.as_deref(), Some("Hello"));
+    assert_eq!(osc99[0].body, "World");
+    assert_eq!(osc99[0].urgency, TerminalNotificationUrgency::Critical);
+    assert_eq!(osc99[0].occasion.as_deref(), Some("unfocused"));
+}

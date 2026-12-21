@@ -485,7 +485,9 @@ pub fn split_windows_commandline(cmdline: &str) -> Option<(String, Vec<String>)>
             if !tail.is_empty() {
                 let first_lower = tail[0].to_ascii_lowercase();
                 let first_has_ws = tail[0].chars().any(char::is_whitespace);
-                let is_batch = first_lower.ends_with(".bat") || first_lower.ends_with(".cmd");
+                let is_batch = Path::new(&first_lower).extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd")
+                });
                 let needs_call =
                     first_lower != "call" && first_has_ws && (tail.len() >= 2 || is_batch);
                 if needs_call {
@@ -783,7 +785,7 @@ pub fn parse_windows_terminal_settings(
             .starting_directory
             .as_deref()
             .map(|d| expand_windows_env_vars(d, |var| ctx.get_env(var)))
-            .and_then(str_to_nonempty_pathbuf);
+            .and_then(|s| str_to_nonempty_pathbuf(&s));
 
         let icon_hint = merged
             .icon
@@ -824,7 +826,7 @@ pub fn parse_windows_terminal_settings(
                     program: Some(program),
                     args,
                     working_dir: explicit_cwd,
-                    env: Default::default(),
+                    env: std::collections::BTreeMap::default(),
                 },
                 icon_hint,
                 kind,
@@ -881,7 +883,7 @@ pub fn parse_windows_terminal_settings(
                     program: Some(pwsh.to_string_lossy().into_owned()),
                     args: Vec::new(),
                     working_dir: explicit_cwd,
-                    env: Default::default(),
+                    env: std::collections::BTreeMap::default(),
                 },
                 icon_hint,
                 kind: LocalProfileKind::PowerShell,
@@ -921,7 +923,7 @@ pub fn parse_windows_terminal_settings(
                     program: Some("wsl.exe".to_string()),
                     args,
                     working_dir: explicit_cwd,
-                    env: Default::default(),
+                    env: std::collections::BTreeMap::default(),
                 },
                 icon_hint,
                 kind: LocalProfileKind::Wsl,
@@ -929,7 +931,6 @@ pub fn parse_windows_terminal_settings(
                 wt_source,
                 is_default,
             });
-            continue;
         }
 
         // Skip unlaunchable dynamic sources such as `Windows.Terminal.Azure`.
@@ -938,7 +939,7 @@ pub fn parse_windows_terminal_settings(
     profiles
 }
 
-fn str_to_nonempty_pathbuf(raw: String) -> Option<PathBuf> {
+fn str_to_nonempty_pathbuf(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
@@ -1002,7 +1003,7 @@ fn resolve_vs_source_profile(
                 program: Some(ctx.windows_powershell_exe()),
                 args: vec!["-NoExit".to_string(), "-Command".to_string(), cmd],
                 working_dir: explicit_cwd,
-                env: Default::default(),
+                env: std::collections::BTreeMap::default(),
             },
         ))
     } else {
@@ -1020,7 +1021,7 @@ fn resolve_vs_source_profile(
                 program: Some(ctx.cmd_exe()),
                 args: vec!["/k".to_string(), "call".to_string(), script],
                 working_dir: explicit_cwd,
-                env: Default::default(),
+                env: std::collections::BTreeMap::default(),
             },
         ))
     }
@@ -1500,14 +1501,18 @@ fn probe_wsl_distros_windows() -> Vec<String> {
 fn decode_wsl_output(bytes: &[u8]) -> Vec<String> {
     let text = if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
             .collect();
         String::from_utf16_lossy(&u16s)
     } else if bytes.len() >= 2 && bytes.len().is_multiple_of(2) && bytes.contains(&0) {
         let u16s: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
             .collect();
         String::from_utf16_lossy(&u16s)
     } else {

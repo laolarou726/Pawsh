@@ -7,6 +7,7 @@
 //! only newly exposed rows.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Line;
@@ -19,7 +20,8 @@ use pawsh_core::{
 
 use super::TerminalEngine;
 use super::convert::{
-    build_collapsed_summary_row, build_terminal_row, convert_cursor_shape, convert_mode,
+    build_collapsed_summary_row, build_terminal_row, convert_cursor_shape,
+    convert_mode_with_protocols,
 };
 use super::osc133::format_duration_compact;
 
@@ -59,6 +61,17 @@ impl TerminalEngine {
     /// fast paths verbatim. When one or more blocks are collapsed, it projects synthetic
     /// summary rows over collapsed output ranges without mutating `alacritty_terminal::Grid`.
     pub fn sync_snapshot(&mut self) -> Arc<TerminalSnapshot> {
+        // DEC Mode 2026 synchronized output: flush if the safety timeout expired, otherwise
+        // hold/freeze the pre-BSU snapshot so high-refresh TUIs never render torn frames.
+        if self.is_sync_update_active() {
+            let _ = self.flush_expired_sync_update(Instant::now());
+            if self.is_sync_update_active()
+                && let Some(prev) = &self.last_snapshot
+            {
+                return Arc::clone(prev);
+            }
+        }
+
         let (cols, rows, history_size, display_offset) = {
             let grid = self.term.grid();
             let cols = grid.columns();
@@ -248,8 +261,11 @@ impl TerminalEngine {
         self.last_display_offset = display_offset;
         self.last_history_size = history_size;
 
+        let kitty_flags = self.kitty_keyboard_flags();
+        let mok_mode = self.modify_other_keys_mode();
+        let sync_active = self.is_sync_update_active();
         let renderable = self.term.renderable_content();
-        let mode = convert_mode(renderable.mode);
+        let mode = convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
         let in_vi_mode = renderable.mode.contains(TermMode::VI);
 
         let raw_cursor = renderable.cursor;
@@ -486,8 +502,11 @@ impl TerminalEngine {
         let visible_blocks =
             collect_projected_visible_blocks(blocks, &rev_sources, cursor_abs_line);
 
+        let kitty_flags = self.kitty_keyboard_flags();
+        let mok_mode = self.modify_other_keys_mode();
+        let sync_active = self.is_sync_update_active();
         let renderable = self.term.renderable_content();
-        let mode = convert_mode(renderable.mode);
+        let mode = convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
         let in_vi_mode = renderable.mode.contains(TermMode::VI);
         let raw_cursor = renderable.cursor;
         let shape = convert_cursor_shape(raw_cursor.shape);

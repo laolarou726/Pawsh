@@ -14,6 +14,90 @@ pub enum SplitDirection {
     Vertical,
 }
 
+/// Cardinal spatial direction for geometric pane navigation and boundary resizing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpatialDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl SpatialDirection {
+    /// Returns the split container orientation whose divider separates panes along this direction.
+    #[inline]
+    pub const fn split_axis(self) -> SplitDirection {
+        match self {
+            Self::Left | Self::Right => SplitDirection::Horizontal,
+            Self::Up | Self::Down => SplitDirection::Vertical,
+        }
+    }
+}
+
+/// Normalized bounding box of a leaf pane inside `[0.0, 1.0] × [0.0, 1.0]` tab-viewport space.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PaneRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl PaneRect {
+    pub const UNIT: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
+
+    #[inline]
+    pub const fn left(self) -> f32 {
+        self.x
+    }
+
+    #[inline]
+    pub const fn right(self) -> f32 {
+        self.x + self.width
+    }
+
+    #[inline]
+    pub const fn top(self) -> f32 {
+        self.y
+    }
+
+    #[inline]
+    pub const fn bottom(self) -> f32 {
+        self.y + self.height
+    }
+
+    #[inline]
+    pub const fn center(self) -> (f32, f32) {
+        (self.x + self.width * 0.5, self.y + self.height * 0.5)
+    }
+
+    #[inline]
+    pub const fn area(self) -> f32 {
+        self.width * self.height
+    }
+}
+
+/// Leaf pane identity paired with its normalized [`PaneRect`] geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PaneBounds {
+    pub pane_id: PaneId,
+    pub session_id: SessionId,
+    pub rect: PaneRect,
+}
+
+/// Pane identity extracted when breaking a pane out of a split layout tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ExtractedPane {
+    pub pane_id: PaneId,
+    pub session_id: SessionId,
+}
+
 /// Recursive binary tree describing the split-pane layout inside a tab.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LayoutNode {
@@ -212,6 +296,401 @@ impl LayoutNode {
         let idx = panes.iter().position(|&p| p == current)?;
         Some(panes[(idx + panes.len() - 1) % panes.len()])
     }
+
+    /// Computes normalized `[0.0, 1.0] × [0.0, 1.0]` bounding boxes for all leaf panes in DFS order.
+    pub fn compute_bounds(&self) -> Vec<PaneBounds> {
+        let mut out = Vec::with_capacity(self.pane_count());
+        self.collect_bounds(PaneRect::UNIT, &mut out);
+        out
+    }
+
+    fn collect_bounds(&self, rect: PaneRect, out: &mut Vec<PaneBounds>) {
+        match self {
+            Self::Leaf {
+                pane_id,
+                session_id,
+            } => out.push(PaneBounds {
+                pane_id: *pane_id,
+                session_id: *session_id,
+                rect,
+            }),
+            Self::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                let r = if ratio.is_finite() {
+                    ratio.clamp(Self::MIN_RATIO, Self::MAX_RATIO)
+                } else {
+                    0.5
+                };
+                let (first_rect, second_rect) = match direction {
+                    SplitDirection::Horizontal => {
+                        let first_w = rect.width * r;
+                        (
+                            PaneRect {
+                                x: rect.x,
+                                y: rect.y,
+                                width: first_w,
+                                height: rect.height,
+                            },
+                            PaneRect {
+                                x: rect.x + first_w,
+                                y: rect.y,
+                                width: rect.width - first_w,
+                                height: rect.height,
+                            },
+                        )
+                    }
+                    SplitDirection::Vertical => {
+                        let first_h = rect.height * r;
+                        (
+                            PaneRect {
+                                x: rect.x,
+                                y: rect.y,
+                                width: rect.width,
+                                height: first_h,
+                            },
+                            PaneRect {
+                                x: rect.x,
+                                y: rect.y + first_h,
+                                width: rect.width,
+                                height: rect.height - first_h,
+                            },
+                        )
+                    }
+                };
+                first.collect_bounds(first_rect, out);
+                second.collect_bounds(second_rect, out);
+            }
+        }
+    }
+
+    /// Returns the normalized [`PaneRect`] of `target`, if present in this tree.
+    pub fn pane_rect(&self, target: PaneId) -> Option<PaneRect> {
+        self.compute_bounds()
+            .into_iter()
+            .find(|b| b.pane_id == target)
+            .map(|b| b.rect)
+    }
+
+    /// Finds the spatially adjacent neighbor pane in `direction` from `current`.
+    ///
+    /// Prefers panes touching or closest along the primary axis that share overlap along the
+    /// perpendicular axis, breaking ties by perpendicular proximity to `current`'s center.
+    pub fn neighbor_in_direction(
+        &self,
+        current: PaneId,
+        direction: SpatialDirection,
+    ) -> Option<PaneId> {
+        const EPS: f32 = 1e-4;
+        let bounds = self.compute_bounds();
+        let src = bounds.iter().find(|b| b.pane_id == current)?.rect;
+        let (src_cx, src_cy) = src.center();
+
+        let mut best: Option<(PaneId, f32, bool, f32, f32)> = None;
+
+        for cand in &bounds {
+            if cand.pane_id == current {
+                continue;
+            }
+            let r = cand.rect;
+            let (cand_cx, cand_cy) = r.center();
+
+            let (primary_gap, perp_overlap, perp_dist) = match direction {
+                SpatialDirection::Right => {
+                    if r.left() < src.right() - EPS {
+                        continue;
+                    }
+                    let gap = (r.left() - src.right()).max(0.0);
+                    let overlap = (src.bottom().min(r.bottom()) - src.top().max(r.top())).max(0.0);
+                    let dist = (cand_cy - src_cy).abs();
+                    (gap, overlap, dist)
+                }
+                SpatialDirection::Left => {
+                    if r.right() > src.left() + EPS {
+                        continue;
+                    }
+                    let gap = (src.left() - r.right()).max(0.0);
+                    let overlap = (src.bottom().min(r.bottom()) - src.top().max(r.top())).max(0.0);
+                    let dist = (cand_cy - src_cy).abs();
+                    (gap, overlap, dist)
+                }
+                SpatialDirection::Down => {
+                    if r.top() < src.bottom() - EPS {
+                        continue;
+                    }
+                    let gap = (r.top() - src.bottom()).max(0.0);
+                    let overlap = (src.right().min(r.right()) - src.left().max(r.left())).max(0.0);
+                    let dist = (cand_cx - src_cx).abs();
+                    (gap, overlap, dist)
+                }
+                SpatialDirection::Up => {
+                    if r.bottom() > src.top() + EPS {
+                        continue;
+                    }
+                    let gap = (src.top() - r.bottom()).max(0.0);
+                    let overlap = (src.right().min(r.right()) - src.left().max(r.left())).max(0.0);
+                    let dist = (cand_cx - src_cx).abs();
+                    (gap, overlap, dist)
+                }
+            };
+
+            let has_overlap = perp_overlap > EPS;
+            let is_better = match best {
+                None => true,
+                Some((_, best_gap, best_has_overlap, best_dist, best_overlap)) => {
+                    if has_overlap != best_has_overlap {
+                        has_overlap
+                    } else if (primary_gap - best_gap).abs() > EPS {
+                        primary_gap < best_gap
+                    } else if (perp_dist - best_dist).abs() > EPS {
+                        perp_dist < best_dist
+                    } else {
+                        perp_overlap > best_overlap
+                    }
+                }
+            };
+
+            if is_better {
+                best = Some((
+                    cand.pane_id,
+                    primary_gap,
+                    has_overlap,
+                    perp_dist,
+                    perp_overlap,
+                ));
+            }
+        }
+
+        best.map(|(id, _, _, _, _)| id)
+    }
+
+    /// Returns the binary tree path (`false` = `first`, `true` = `second`) from the root
+    /// to leaf `target`, if present.
+    pub fn split_path_for_pane(&self, target: PaneId) -> Option<Vec<bool>> {
+        let mut path = Vec::new();
+        if self.find_path(target, &mut path) {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    fn find_path(&self, target: PaneId, path: &mut Vec<bool>) -> bool {
+        match self {
+            Self::Leaf { pane_id, .. } => *pane_id == target,
+            Self::Split { first, second, .. } => {
+                path.push(false);
+                if first.find_path(target, path) {
+                    return true;
+                }
+                path.pop();
+                path.push(true);
+                if second.find_path(target, path) {
+                    return true;
+                }
+                path.pop();
+                false
+            }
+        }
+    }
+
+    /// Shifts the active split boundary associated with `target` toward `direction` by `delta`
+    /// (in normalized ratio units, clamped to [`Self::MIN_RATIO`]..=[`Self::MAX_RATIO`]).
+    ///
+    /// Prefers the nearest ancestor split along `direction.split_axis()` where `target` resides
+    /// in the `first` child (moving its right/bottom border), falling back to the nearest
+    /// same-axis ancestor where `target` resides in `second` (moving its left/top border).
+    /// Returns `true` if a matching split boundary was found and its ratio changed.
+    pub fn resize_pane(&mut self, target: PaneId, direction: SpatialDirection, delta: f32) -> bool {
+        if !delta.is_finite() || delta.abs() <= f32::EPSILON {
+            return false;
+        }
+        let axis = direction.split_axis();
+        let Some(ancestors) = self.collect_axis_ancestors(target, axis) else {
+            return false;
+        };
+        if ancestors.is_empty() {
+            return false;
+        }
+
+        // Prefer the nearest ancestor where `target` is in `first` (`go_second == false`);
+        // otherwise use the nearest same-axis ancestor (`go_second == true`).
+        let chosen_path = ancestors
+            .iter()
+            .rev()
+            .find(|(_, go_second)| !*go_second)
+            .or_else(|| ancestors.last())
+            .map(|(path, _)| path.clone());
+
+        let Some(path) = chosen_path else {
+            return false;
+        };
+        let signed = match direction {
+            SpatialDirection::Right | SpatialDirection::Down => delta.abs(),
+            SpatialDirection::Left | SpatialDirection::Up => -delta.abs(),
+        };
+        self.adjust_ratio_at_path(&path, signed)
+    }
+
+    /// Grows (`delta > 0.0`) or shrinks (`delta < 0.0`) `target` along `axis` by adjusting
+    /// its nearest ancestor split of orientation `axis`.
+    ///
+    /// Returns `true` if a matching split ancestor was found and its ratio changed.
+    pub fn resize_pane_axis(&mut self, target: PaneId, axis: SplitDirection, delta: f32) -> bool {
+        if !delta.is_finite() || delta.abs() <= f32::EPSILON {
+            return false;
+        }
+        let Some(ancestors) = self.collect_axis_ancestors(target, axis) else {
+            return false;
+        };
+        let Some((path, go_second)) = ancestors.last() else {
+            return false;
+        };
+        // Growing `first` increases `ratio`; growing `second` decreases `ratio`.
+        let signed = if *go_second { -delta } else { delta };
+        self.adjust_ratio_at_path(path, signed)
+    }
+
+    fn collect_axis_ancestors(
+        &self,
+        target: PaneId,
+        axis: SplitDirection,
+    ) -> Option<Vec<(Vec<bool>, bool)>> {
+        let full_path = self.split_path_for_pane(target)?;
+        let mut out = Vec::new();
+        let mut cursor = self;
+        let mut prefix = Vec::new();
+        for &go_second in &full_path {
+            match cursor {
+                Self::Split {
+                    direction,
+                    first,
+                    second,
+                    ..
+                } => {
+                    if *direction == axis {
+                        out.push((prefix.clone(), go_second));
+                    }
+                    prefix.push(go_second);
+                    cursor = if go_second { second } else { first };
+                }
+                Self::Leaf { .. } => break,
+            }
+        }
+        Some(out)
+    }
+
+    fn adjust_ratio_at_path(&mut self, path: &[bool], signed_delta: f32) -> bool {
+        match (self, path.split_first()) {
+            (Self::Split { ratio, .. }, None) => {
+                let prev = *ratio;
+                let next = (*ratio + signed_delta).clamp(Self::MIN_RATIO, Self::MAX_RATIO);
+                *ratio = next;
+                (next - prev).abs() > f32::EPSILON
+            }
+            (Self::Split { first, second, .. }, Some((go_second, rest))) => {
+                if *go_second {
+                    second.adjust_ratio_at_path(rest, signed_delta)
+                } else {
+                    first.adjust_ratio_at_path(rest, signed_delta)
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Recursively equalizes split ratios so sibling panes stacked or placed side-by-side
+    /// along each split axis receive equal proportional widths/heights.
+    pub fn equalize(&mut self) {
+        if let Self::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } = self
+        {
+            let w1 = first.count_along_axis(*direction) as f32;
+            let w2 = second.count_along_axis(*direction) as f32;
+            let total = (w1 + w2).max(1.0);
+            *ratio = (w1 / total).clamp(Self::MIN_RATIO, Self::MAX_RATIO);
+            first.equalize();
+            second.equalize();
+        }
+    }
+
+    fn count_along_axis(&self, axis: SplitDirection) -> usize {
+        match self {
+            Self::Split {
+                direction,
+                first,
+                second,
+                ..
+            } if *direction == axis => first.count_along_axis(axis) + second.count_along_axis(axis),
+            Self::Leaf { .. } | Self::Split { .. } => 1,
+        }
+    }
+
+    /// Swaps the leaf positions of panes `a` and `b` (including their bound [`SessionId`]s).
+    ///
+    /// Returns `true` if both panes existed in the tree (including `a == b`), or `false`
+    /// without mutating the tree if either pane was absent.
+    pub fn swap_panes(&mut self, a: PaneId, b: PaneId) -> bool {
+        if a == b {
+            return self.contains_pane(a);
+        }
+        let (Some(sess_a), Some(sess_b)) = (self.session_for_pane(a), self.session_for_pane(b))
+        else {
+            return false;
+        };
+        self.swap_leaves_in_place(a, sess_a, b, sess_b);
+        true
+    }
+
+    fn swap_leaves_in_place(&mut self, a: PaneId, sess_a: SessionId, b: PaneId, sess_b: SessionId) {
+        match self {
+            Self::Leaf {
+                pane_id,
+                session_id,
+            } => {
+                if *pane_id == a {
+                    *pane_id = b;
+                    *session_id = sess_b;
+                } else if *pane_id == b {
+                    *pane_id = a;
+                    *session_id = sess_a;
+                }
+            }
+            Self::Split { first, second, .. } => {
+                first.swap_leaves_in_place(a, sess_a, b, sess_b);
+                second.swap_leaves_in_place(a, sess_a, b, sess_b);
+            }
+        }
+    }
+
+    /// Removes `target` from the tree for break-pane operations, returning the extracted
+    /// [`ExtractedPane`] and the collapsed remaining layout tree (`None` if `target` was
+    /// the sole root pane). Returns `Err(self)` untouched if `target` was not found.
+    pub fn extract_pane(self, target: PaneId) -> Result<(ExtractedPane, Option<Self>), Self> {
+        let Some(session_id) = self.session_for_pane(target) else {
+            return Err(self);
+        };
+        let extracted = ExtractedPane {
+            pane_id: target,
+            session_id,
+        };
+        match self.remove_pane(target) {
+            Some(remaining) => Ok((extracted, remaining)),
+            None => unreachable!("pane presence verified before removal"),
+        }
+    }
+
+    /// Convenience wrapper around [`Self::extract_pane`] returning `Option<(ExtractedPane, Option<Self>)>`.
+    pub fn remove_and_extract(self, target: PaneId) -> Option<(ExtractedPane, Option<Self>)> {
+        self.extract_pane(target).ok()
+    }
 }
 
 #[cfg(test)]
@@ -254,8 +733,155 @@ mod tests {
         tree.split_pane(p1, SplitDirection::Horizontal, p2, SessionId::new());
         assert!(tree.set_ratio_at_path(&[], 0.99));
         match tree {
-            LayoutNode::Split { ratio, .. } => assert_eq!(ratio, LayoutNode::MAX_RATIO),
+            LayoutNode::Split { ratio, .. } => {
+                assert!((ratio - LayoutNode::MAX_RATIO).abs() < 1e-6);
+            }
             LayoutNode::Leaf { .. } => panic!("expected split"),
         }
+    }
+
+    #[test]
+    fn compute_bounds_and_spatial_neighbors_on_grid_and_asymmetric_splits() {
+        // Layout:
+        // +------+------+
+        // |      |  p2  |
+        // |  p1  +------+
+        // |      |  p3  |
+        // +------+------+
+        let p1 = PaneId::new();
+        let p2 = PaneId::new();
+        let p3 = PaneId::new();
+        let mut tree = LayoutNode::leaf(p1, SessionId::new());
+        assert!(tree.split_pane(p1, SplitDirection::Horizontal, p2, SessionId::new()));
+        assert!(tree.split_pane(p2, SplitDirection::Vertical, p3, SessionId::new()));
+
+        let bounds = tree.compute_bounds();
+        assert_eq!(bounds.len(), 3);
+        let r1 = tree.pane_rect(p1).unwrap();
+        let r2 = tree.pane_rect(p2).unwrap();
+        let r3 = tree.pane_rect(p3).unwrap();
+        assert!((r1.width - 0.5).abs() < 1e-5 && (r1.height - 1.0).abs() < 1e-5);
+        assert!(
+            (r2.x - 0.5).abs() < 1e-5
+                && (r2.y - 0.0).abs() < 1e-5
+                && (r2.height - 0.5).abs() < 1e-5
+        );
+        assert!(
+            (r3.x - 0.5).abs() < 1e-5
+                && (r3.y - 0.5).abs() < 1e-5
+                && (r3.height - 0.5).abs() < 1e-5
+        );
+
+        // Directional navigation
+        assert_eq!(
+            tree.neighbor_in_direction(p2, SpatialDirection::Left),
+            Some(p1)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p3, SpatialDirection::Left),
+            Some(p1)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p2, SpatialDirection::Down),
+            Some(p3)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p3, SpatialDirection::Up),
+            Some(p2)
+        );
+        assert_eq!(tree.neighbor_in_direction(p1, SpatialDirection::Left), None);
+        assert_eq!(tree.neighbor_in_direction(p2, SpatialDirection::Up), None);
+        assert_eq!(tree.neighbor_in_direction(p3, SpatialDirection::Down), None);
+        // p1 -> Right picks one of the touching right-side panes (p2 or p3)
+        let right_of_p1 = tree.neighbor_in_direction(p1, SpatialDirection::Right);
+        assert!(right_of_p1 == Some(p2) || right_of_p1 == Some(p3));
+
+        // 2x2 grid: split p1 vertically into p1 / p4
+        let p4 = PaneId::new();
+        assert!(tree.split_pane(p1, SplitDirection::Vertical, p4, SessionId::new()));
+        assert_eq!(
+            tree.neighbor_in_direction(p1, SpatialDirection::Right),
+            Some(p2)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p4, SpatialDirection::Right),
+            Some(p3)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p2, SpatialDirection::Left),
+            Some(p1)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p3, SpatialDirection::Left),
+            Some(p4)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p1, SpatialDirection::Down),
+            Some(p4)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p4, SpatialDirection::Up),
+            Some(p1)
+        );
+    }
+
+    #[test]
+    fn keyboard_resize_equalize_swap_and_extract() {
+        let p1 = PaneId::new();
+        let s1 = SessionId::new();
+        let p2 = PaneId::new();
+        let s2 = SessionId::new();
+        let p3 = PaneId::new();
+        let s3 = SessionId::new();
+
+        // 3 columns: Split(H, p1, Split(H, p2, p3))
+        let mut tree = LayoutNode::leaf(p1, s1);
+        tree.split_pane(p1, SplitDirection::Horizontal, p2, s2);
+        tree.split_pane(p2, SplitDirection::Horizontal, p3, s3);
+
+        // Before equalize: p1 = 0.5, p2 = 0.25, p3 = 0.25
+        assert!((tree.pane_rect(p1).unwrap().width - 0.5).abs() < 1e-5);
+        assert!((tree.pane_rect(p2).unwrap().width - 0.25).abs() < 1e-5);
+
+        // Proportional equalize -> exact 1/3 each!
+        tree.equalize();
+        for p in [p1, p2, p3] {
+            let w = tree.pane_rect(p).unwrap().width;
+            assert!((w - (1.0 / 3.0)).abs() < 1e-4, "expected 1/3, got {w}");
+        }
+
+        // Resize p1 right by 0.1 -> grows p1
+        let w1_before = tree.pane_rect(p1).unwrap().width;
+        assert!(tree.resize_pane(p1, SpatialDirection::Right, 0.1));
+        assert!(tree.pane_rect(p1).unwrap().width > w1_before + 0.05);
+
+        // Resize p3 axis grow -> grows p3
+        let w3_before = tree.pane_rect(p3).unwrap().width;
+        assert!(tree.resize_pane_axis(p3, SplitDirection::Horizontal, 0.1));
+        assert!(tree.pane_rect(p3).unwrap().width > w3_before);
+
+        // Vertical resize on horizontal-only tree returns false cleanly
+        assert!(!tree.resize_pane(p1, SpatialDirection::Down, 0.1));
+
+        // Swap p1 and p3
+        assert!(tree.swap_panes(p1, p3));
+        assert_eq!(tree.pane_ids(), vec![p3, p2, p1]);
+        assert_eq!(tree.session_for_pane(p1), Some(s1));
+        assert_eq!(tree.session_for_pane(p3), Some(s3));
+        assert!(!tree.swap_panes(p1, PaneId::new()));
+
+        // Extract p2 for break-pane
+        let missing = PaneId::new();
+        let tree = tree.extract_pane(missing).unwrap_err();
+        let (extracted, remaining) = tree.remove_and_extract(p2).unwrap();
+        assert_eq!(
+            extracted,
+            ExtractedPane {
+                pane_id: p2,
+                session_id: s2
+            }
+        );
+        let remaining = remaining.unwrap();
+        assert_eq!(remaining.pane_ids(), vec![p3, p1]);
     }
 }

@@ -108,6 +108,7 @@ impl TerminalEngine {
 
     /// Clears the active text selection.
     pub fn clear_selection(&mut self) {
+        self.vi.clear_selection();
         if self.term.selection.take().is_some() {
             self.bump_generation();
         }

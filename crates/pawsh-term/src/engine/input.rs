@@ -1,14 +1,38 @@
-//! VT/xterm input encoding (keys, DECCKM arrows, function keys, bracketed paste,
+//! VT/xterm, Kitty Keyboard Protocol (`CSI u`), and xterm `modifyOtherKeys` input encoding
+//! (keys, DECCKM arrows, function keys, progressive enhancement flags, bracketed paste,
 //! SGR/X10 mouse reporting, alternate scroll, and focus events).
 
-use alacritty_terminal::term::TermMode;
-use pawsh_core::{KeyCode, Modifiers, MouseButton, MouseEventKind, TerminalInputEvent};
+use std::fmt::Write as _;
 
-/// Encodes a [`TerminalInputEvent`] against an `alacritty_terminal::term::TermMode` bitmask.
-pub(crate) fn encode_input_for_term_mode(event: &TerminalInputEvent, mode: TermMode) -> Vec<u8> {
+use alacritty_terminal::term::TermMode;
+use pawsh_core::{
+    KeyCode, KeyEventKind, KittyKeyboardFlags, Modifiers, ModifyOtherKeysMode, MouseButton,
+    MouseEventKind, TerminalInputEvent, TerminalKeyEvent,
+};
+
+/// Encodes a [`TerminalInputEvent`] using full terminal mode, Kitty Keyboard Protocol flags,
+/// and xterm `modifyOtherKeys` state.
+pub fn encode_input_with_protocols(
+    event: &TerminalInputEvent,
+    mode: TermMode,
+    kitty: KittyKeyboardFlags,
+    modify_other_keys: ModifyOtherKeysMode,
+) -> Vec<u8> {
     match event {
         TerminalInputEvent::RawBytes(bytes) => bytes.clone(),
-        TerminalInputEvent::Text(text) => text.as_bytes().to_vec(),
+        TerminalInputEvent::Text(text) => {
+            if kitty.contains(KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESC) {
+                let mut out = Vec::new();
+                for ch in text.chars() {
+                    let ev = TerminalKeyEvent::press(KeyCode::Char(ch), Modifiers::empty())
+                        .with_text(ch.to_string());
+                    out.extend_from_slice(&encode_key_event(&ev, mode, kitty, modify_other_keys));
+                }
+                out
+            } else {
+                text.as_bytes().to_vec()
+            }
+        }
         TerminalInputEvent::Paste(text) => encode_paste(text, mode),
         TerminalInputEvent::FocusChanged(focused) => {
             if mode.contains(TermMode::FOCUS_IN_OUT) {
@@ -22,7 +46,13 @@ pub(crate) fn encode_input_for_term_mode(event: &TerminalInputEvent, mode: TermM
             }
         }
         TerminalInputEvent::Resize(_) => Vec::new(),
-        TerminalInputEvent::Key { code, modifiers } => encode_key(*code, *modifiers, mode),
+        TerminalInputEvent::Key { code, modifiers } => {
+            let key_ev = TerminalKeyEvent::press(*code, *modifiers);
+            encode_key_event(&key_ev, mode, kitty, modify_other_keys)
+        }
+        TerminalInputEvent::KeyEvent(key_ev) => {
+            encode_key_event(key_ev, mode, kitty, modify_other_keys)
+        }
         TerminalInputEvent::Mouse {
             kind,
             button,
@@ -31,6 +61,32 @@ pub(crate) fn encode_input_for_term_mode(event: &TerminalInputEvent, mode: TermM
             modifiers,
         } => encode_mouse(*kind, *button, *col, *row, *modifiers, mode),
     }
+}
+
+/// Encodes a rich [`TerminalKeyEvent`] honoring Kitty Keyboard Protocol (`CSI u`),
+/// xterm `modifyOtherKeys`, and legacy VT/xterm fallback semantics.
+pub fn encode_key_event(
+    event: &TerminalKeyEvent,
+    mode: TermMode,
+    kitty: KittyKeyboardFlags,
+    modify_other_keys: ModifyOtherKeysMode,
+) -> Vec<u8> {
+    let report_events = kitty.contains(KittyKeyboardFlags::REPORT_EVENT_TYPES);
+    if event.kind == KeyEventKind::Release && !report_events {
+        return Vec::new();
+    }
+
+    if !kitty.is_empty() {
+        return encode_kitty_key(event, mode, kitty);
+    }
+
+    if modify_other_keys != ModifyOtherKeysMode::Disabled
+        && let Some(mok_bytes) = encode_modify_other_keys(event, modify_other_keys)
+    {
+        return mok_bytes;
+    }
+
+    encode_legacy_key(event.code, event.modifiers, mode)
 }
 
 fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
@@ -112,7 +168,8 @@ fn normalize_newlines_to_cr(bytes: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-fn xterm_modifier_param(modifiers: Modifiers) -> Option<u8> {
+#[inline]
+fn xterm_modifier_value(modifiers: Modifiers) -> u8 {
     let mut code = 1u8;
     if modifiers.contains(Modifiers::SHIFT) {
         code += 1;
@@ -126,7 +183,346 @@ fn xterm_modifier_param(modifiers: Modifiers) -> Option<u8> {
     if modifiers.contains(Modifiers::SUPER) {
         code += 8;
     }
+    code
+}
+
+#[inline]
+fn xterm_modifier_param(modifiers: Modifiers) -> Option<u8> {
+    let code = xterm_modifier_value(modifiers);
     (code > 1).then_some(code)
+}
+
+/// Encodes xterm `modifyOtherKeys` (`CSI 27 ; <modifier> ; <codepoint> ~`).
+fn encode_modify_other_keys(event: &TerminalKeyEvent, mok: ModifyOtherKeysMode) -> Option<Vec<u8>> {
+    let mods = event.modifiers;
+    let mod_val = xterm_modifier_param(mods)?;
+    let ctrl = mods.contains(Modifiers::CTRL);
+    let alt = mods.contains(Modifiers::ALT);
+    let shift = mods.contains(Modifiers::SHIFT);
+    let super_key = mods.contains(Modifiers::SUPER);
+
+    let (codepoint, well_defined_legacy) = match event.code {
+        KeyCode::Enter => (13u32, !ctrl && !shift && !super_key),
+        KeyCode::Tab => (9u32, !(ctrl || super_key || (shift && alt))),
+        KeyCode::Escape => (27u32, !ctrl && !shift && !super_key),
+        KeyCode::Backspace => (127u32, !shift && !super_key),
+        KeyCode::Char(c) => {
+            // Plain Shift+printable without Ctrl/Alt/Super is regular text input.
+            if !ctrl && !alt && !super_key {
+                return None;
+            }
+            let effective = if shift && c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            };
+            // Well-defined legacy Ctrl combinations: single Ctrl+<letter/symbol> without Shift/Super.
+            let is_well_defined = if !super_key && !shift {
+                if ctrl {
+                    ctrl_char_byte(c).is_some()
+                } else {
+                    alt
+                }
+            } else {
+                false
+            };
+            (effective as u32, is_well_defined)
+        }
+        _ => return None,
+    };
+
+    match mok {
+        ModifyOtherKeysMode::Disabled => None,
+        ModifyOtherKeysMode::ExceptWellDefined => {
+            if well_defined_legacy {
+                None
+            } else {
+                Some(format!("\x1b[27;{mod_val};{codepoint}~").into_bytes())
+            }
+        }
+        ModifyOtherKeysMode::All => Some(format!("\x1b[27;{mod_val};{codepoint}~").into_bytes()),
+    }
+}
+
+/// Encodes a key event according to the Kitty Keyboard Protocol specification.
+fn encode_kitty_key(
+    event: &TerminalKeyEvent,
+    mode: TermMode,
+    kitty: KittyKeyboardFlags,
+) -> Vec<u8> {
+    let disambiguate = kitty.contains(KittyKeyboardFlags::DISAMBIGUATE_ESC_CODES);
+    let report_events = kitty.contains(KittyKeyboardFlags::REPORT_EVENT_TYPES);
+    let report_alt_keys = kitty.contains(KittyKeyboardFlags::REPORT_ALTERNATE_KEYS);
+    let report_all = kitty.contains(KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESC);
+    let report_text = kitty.contains(KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT);
+
+    let mods = event.modifiers;
+    let mod_val = xterm_modifier_value(mods);
+    let has_mods = mod_val > 1;
+    let event_suffix: Option<u8> = if report_events && event.kind != KeyEventKind::Press {
+        Some(event.kind as u8)
+    } else {
+        None
+    };
+    let needs_event_param = event_suffix.is_some();
+
+    // Functional keys (`Up/Down/Left/Right/Home/End/Insert/Delete/PageUp/PageDown/F1..F12`).
+    match event.code {
+        KeyCode::Up => {
+            return encode_kitty_letter_func(
+                'A',
+                mod_val,
+                event_suffix,
+                mode.contains(TermMode::APP_CURSOR),
+                report_all,
+            );
+        }
+        KeyCode::Down => {
+            return encode_kitty_letter_func(
+                'B',
+                mod_val,
+                event_suffix,
+                mode.contains(TermMode::APP_CURSOR),
+                report_all,
+            );
+        }
+        KeyCode::Right => {
+            return encode_kitty_letter_func(
+                'C',
+                mod_val,
+                event_suffix,
+                mode.contains(TermMode::APP_CURSOR),
+                report_all,
+            );
+        }
+        KeyCode::Left => {
+            return encode_kitty_letter_func(
+                'D',
+                mod_val,
+                event_suffix,
+                mode.contains(TermMode::APP_CURSOR),
+                report_all,
+            );
+        }
+        KeyCode::Home => {
+            return encode_kitty_letter_func(
+                'H',
+                mod_val,
+                event_suffix,
+                mode.contains(TermMode::APP_CURSOR),
+                report_all,
+            );
+        }
+        KeyCode::End => {
+            return encode_kitty_letter_func(
+                'F',
+                mod_val,
+                event_suffix,
+                mode.contains(TermMode::APP_CURSOR),
+                report_all,
+            );
+        }
+        KeyCode::Insert => return encode_kitty_tilde_func(2, mod_val, event_suffix),
+        KeyCode::Delete => return encode_kitty_tilde_func(3, mod_val, event_suffix),
+        KeyCode::PageUp => return encode_kitty_tilde_func(5, mod_val, event_suffix),
+        KeyCode::PageDown => return encode_kitty_tilde_func(6, mod_val, event_suffix),
+        KeyCode::F(n) => {
+            return match n {
+                1 => encode_kitty_f1_f4('P', mod_val, event_suffix, report_all),
+                2 => encode_kitty_f1_f4('Q', mod_val, event_suffix, report_all),
+                // Kitty spec uses CSI 13 ~ for F3 when modifiers/event-types/report-all apply
+                // to avoid ambiguity with Cursor Position Report (`CSI row ; col R`).
+                3 => {
+                    if has_mods || needs_event_param || report_all {
+                        encode_kitty_tilde_func(13, mod_val, event_suffix)
+                    } else {
+                        b"\x1bOR".to_vec()
+                    }
+                }
+                4 => encode_kitty_f1_f4('S', mod_val, event_suffix, report_all),
+                5 => encode_kitty_tilde_func(15, mod_val, event_suffix),
+                6 => encode_kitty_tilde_func(17, mod_val, event_suffix),
+                7 => encode_kitty_tilde_func(18, mod_val, event_suffix),
+                8 => encode_kitty_tilde_func(19, mod_val, event_suffix),
+                9 => encode_kitty_tilde_func(20, mod_val, event_suffix),
+                10 => encode_kitty_tilde_func(21, mod_val, event_suffix),
+                11 => encode_kitty_tilde_func(23, mod_val, event_suffix),
+                12 => encode_kitty_tilde_func(24, mod_val, event_suffix),
+                _ => Vec::new(),
+            };
+        }
+        _ => {}
+    }
+
+    // `CSI u` keys (`Escape`, `Enter`, `Tab`, `Backspace`, `Char`).
+    let (unicode_key, shifted_key, use_csi_u, default_text): (
+        u32,
+        Option<char>,
+        bool,
+        Option<String>,
+    ) = match event.code {
+        KeyCode::Escape => (
+            27,
+            None,
+            disambiguate || report_all || has_mods || needs_event_param,
+            None,
+        ),
+        KeyCode::Enter => (13, None, report_all || has_mods || needs_event_param, None),
+        KeyCode::Tab => (9, None, report_all || has_mods || needs_event_param, None),
+        KeyCode::Backspace => (127, None, report_all || has_mods || needs_event_param, None),
+        KeyCode::Char(c) => {
+            let (base_char, inferred_shifted) = if mods.contains(Modifiers::SHIFT) {
+                if c.is_ascii_uppercase() {
+                    (c.to_ascii_lowercase(), Some(c))
+                } else if c.is_ascii_lowercase() {
+                    (c, Some(c.to_ascii_uppercase()))
+                } else {
+                    (c, event.shifted_key)
+                }
+            } else {
+                (c, event.shifted_key)
+            };
+            let shifted = event.shifted_key.or(inferred_shifted);
+            let non_shift_mods =
+                mods.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::SUPER);
+            let should_csi = report_all || needs_event_param || (disambiguate && non_shift_mods);
+            let generated = if !non_shift_mods && event.kind != KeyEventKind::Release {
+                let ch = if mods.contains(Modifiers::SHIFT) {
+                    shifted.unwrap_or(base_char)
+                } else {
+                    base_char
+                };
+                Some(ch.to_string())
+            } else {
+                None
+            };
+            (base_char as u32, shifted, should_csi, generated)
+        }
+        _ => unreachable!("functional keys handled above"),
+    };
+
+    if !use_csi_u {
+        return encode_legacy_key(event.code, mods, mode);
+    }
+
+    let mut out = String::with_capacity(24);
+    out.push_str("\x1b[");
+    let _ = write!(out, "{unicode_key}");
+
+    // Alternate key codepoints (`:shifted[:base_layout]`) when `REPORT_ALTERNATE_KEYS` is enabled.
+    if report_alt_keys {
+        let shifted_cp = shifted_key
+            .filter(|&sc| mods.contains(Modifiers::SHIFT) && (sc as u32) != unicode_key)
+            .map(|sc| sc as u32);
+        let base_cp = event
+            .base_layout_key
+            .filter(|&bc| (bc as u32) != unicode_key)
+            .map(|bc| bc as u32);
+        match (shifted_cp, base_cp) {
+            (Some(s), Some(b)) => {
+                let _ = write!(out, ":{s}:{b}");
+            }
+            (Some(s), None) => {
+                let _ = write!(out, ":{s}");
+            }
+            (None, Some(b)) => {
+                let _ = write!(out, "::{b}");
+            }
+            (None, None) => {}
+        }
+    }
+
+    // Associated text (`;cp1:cp2:...`) when `REPORT_ASSOCIATED_TEXT` is enabled (never on Release).
+    let assoc_codepoints: Vec<u32> = if report_text && event.kind != KeyEventKind::Release {
+        event
+            .text
+            .as_deref()
+            .or(default_text.as_deref())
+            .map_or_default(|t| {
+                t.chars()
+                    .map(|c| c as u32)
+                    .filter(|&cp| cp >= 32 && cp != 127)
+                    .collect()
+            })
+    } else {
+        Vec::new()
+    };
+
+    if has_mods || needs_event_param || !assoc_codepoints.is_empty() {
+        out.push(';');
+        if has_mods || needs_event_param {
+            let _ = write!(out, "{mod_val}");
+            if let Some(ev_ty) = event_suffix {
+                let _ = write!(out, ":{ev_ty}");
+            }
+        }
+        if !assoc_codepoints.is_empty() {
+            out.push(';');
+            for (idx, cp) in assoc_codepoints.iter().enumerate() {
+                if idx > 0 {
+                    out.push(':');
+                }
+                let _ = write!(out, "{cp}");
+            }
+        }
+    }
+
+    out.push('u');
+    out.into_bytes()
+}
+
+fn encode_kitty_letter_func(
+    letter: char,
+    mod_val: u8,
+    event_suffix: Option<u8>,
+    app_cursor: bool,
+    report_all: bool,
+) -> Vec<u8> {
+    if mod_val > 1 || event_suffix.is_some() {
+        let mut s = format!("\x1b[1;{mod_val}");
+        if let Some(ev) = event_suffix {
+            let _ = write!(s, ":{ev}");
+        }
+        s.push(letter);
+        s.into_bytes()
+    } else if app_cursor && !report_all {
+        vec![0x1b, b'O', letter as u8]
+    } else {
+        vec![0x1b, b'[', letter as u8]
+    }
+}
+
+fn encode_kitty_f1_f4(
+    letter: char,
+    mod_val: u8,
+    event_suffix: Option<u8>,
+    report_all: bool,
+) -> Vec<u8> {
+    if mod_val > 1 || event_suffix.is_some() {
+        let mut s = format!("\x1b[1;{mod_val}");
+        if let Some(ev) = event_suffix {
+            let _ = write!(s, ":{ev}");
+        }
+        s.push(letter);
+        s.into_bytes()
+    } else if report_all {
+        format!("\x1b[1{letter}").into_bytes()
+    } else {
+        vec![0x1b, b'O', letter as u8]
+    }
+}
+
+fn encode_kitty_tilde_func(num: u8, mod_val: u8, event_suffix: Option<u8>) -> Vec<u8> {
+    if mod_val > 1 || event_suffix.is_some() {
+        let mut s = format!("\x1b[{num};{mod_val}");
+        if let Some(ev) = event_suffix {
+            let _ = write!(s, ":{ev}");
+        }
+        s.push('~');
+        s.into_bytes()
+    } else {
+        format!("\x1b[{num}~").into_bytes()
+    }
 }
 
 fn encode_cursor_or_ss3_key(letter: u8, modifiers: Modifiers, app_cursor: bool) -> Vec<u8> {
@@ -170,7 +566,7 @@ fn ctrl_char_byte(c: char) -> Option<u8> {
     }
 }
 
-fn encode_key(code: KeyCode, modifiers: Modifiers, mode: TermMode) -> Vec<u8> {
+fn encode_legacy_key(code: KeyCode, modifiers: Modifiers, mode: TermMode) -> Vec<u8> {
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
     let alt = modifiers.contains(Modifiers::ALT);
     let ctrl = modifiers.contains(Modifiers::CTRL);
@@ -388,11 +784,188 @@ mod tests {
             encode_paste("a\x1b[200~b\x1b[201~c", mode),
             b"\x1b[200~abc\x1b[201~"
         );
-        // Nested injection attempt: stripping inner `\x1b[201~` forms outer `\x1b[201~`,
-        // which is also stripped by the iterative sanitizer.
         assert_eq!(
             encode_paste("x\x1b[20\x1b[201~1~y", mode),
             b"\x1b[200~xy\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn kitty_keyboard_disambiguates_shift_enter_ctrl_i_ctrl_m_and_ctrl_shift() {
+        let disamb = KittyKeyboardFlags::DISAMBIGUATE_ESC_CODES;
+        let mode = TermMode::empty();
+
+        // Shift+Enter vs plain Enter
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Enter, Modifiers::SHIFT),
+                mode,
+                disamb,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\x1b[13;2u"
+        );
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Enter, Modifiers::empty()),
+                mode,
+                disamb,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\r"
+        );
+
+        // Ctrl+I vs Tab, Ctrl+M vs Enter
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Char('i'), Modifiers::CTRL),
+                mode,
+                disamb,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\x1b[105;5u"
+        );
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Tab, Modifiers::empty()),
+                mode,
+                disamb,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\t"
+        );
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Char('m'), Modifiers::CTRL),
+                mode,
+                disamb,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\x1b[109;5u"
+        );
+
+        // Escape and Ctrl+Shift+A
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Escape, Modifiers::empty()),
+                mode,
+                disamb,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\x1b[27u"
+        );
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Char('a'), Modifiers::CTRL | Modifiers::SHIFT),
+                mode,
+                disamb,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\x1b[97;6u"
+        );
+    }
+
+    #[test]
+    fn kitty_keyboard_event_types_alternate_keys_and_associated_text() {
+        let full = KittyKeyboardFlags::DISAMBIGUATE_ESC_CODES
+            | KittyKeyboardFlags::REPORT_EVENT_TYPES
+            | KittyKeyboardFlags::REPORT_ALTERNATE_KEYS
+            | KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESC
+            | KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT;
+        let mode = TermMode::empty();
+
+        // Key release suppressed without REPORT_EVENT_TYPES
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Char('a'), Modifiers::empty())
+                    .with_kind(KeyEventKind::Release),
+                mode,
+                KittyKeyboardFlags::DISAMBIGUATE_ESC_CODES,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b""
+        );
+
+        // Key release emitted with :3 and NO associated text
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Char('a'), Modifiers::empty())
+                    .with_kind(KeyEventKind::Release)
+                    .with_text("a"),
+                mode,
+                full,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\x1b[97;1:3u"
+        );
+
+        // Key repeat with shifted + base layout alternate keys and associated text
+        let ev = TerminalKeyEvent::press(KeyCode::Char('a'), Modifiers::SHIFT)
+            .with_kind(KeyEventKind::Repeat)
+            .with_shifted_key('A')
+            .with_base_layout_key('q')
+            .with_text("A");
+        assert_eq!(
+            encode_key_event(&ev, mode, full, ModifyOtherKeysMode::Disabled),
+            b"\x1b[97:65:113;2:2;65u"
+        );
+
+        // Functional key F3 with modifier uses CSI 13;mod~
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::F(3), Modifiers::CTRL)
+                    .with_kind(KeyEventKind::Repeat),
+                mode,
+                full,
+                ModifyOtherKeysMode::Disabled,
+            ),
+            b"\x1b[13;5:2~"
+        );
+    }
+
+    #[test]
+    fn modify_other_keys_levels_one_and_two() {
+        let mode = TermMode::empty();
+        let no_kitty = KittyKeyboardFlags::empty();
+
+        // Level 1: Shift+Enter -> CSI 27;2;13~, Ctrl+C stays legacy 0x03
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Enter, Modifiers::SHIFT),
+                mode,
+                no_kitty,
+                ModifyOtherKeysMode::ExceptWellDefined,
+            ),
+            b"\x1b[27;2;13~"
+        );
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Char('c'), Modifiers::CTRL),
+                mode,
+                no_kitty,
+                ModifyOtherKeysMode::ExceptWellDefined,
+            ),
+            vec![0x03]
+        );
+
+        // Level 2: Ctrl+I -> CSI 27;5;105~, Ctrl+M -> CSI 27;5;109~
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Char('i'), Modifiers::CTRL),
+                mode,
+                no_kitty,
+                ModifyOtherKeysMode::All,
+            ),
+            b"\x1b[27;5;105~"
+        );
+        assert_eq!(
+            encode_key_event(
+                &TerminalKeyEvent::press(KeyCode::Char('m'), Modifiers::CTRL),
+                mode,
+                no_kitty,
+                ModifyOtherKeysMode::All,
+            ),
+            b"\x1b[27;5;109~"
         );
     }
 }

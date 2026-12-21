@@ -1,5 +1,7 @@
 use crate::id::SessionId;
-use crate::terminal::{CommandBlockId, Osc133Marker};
+use crate::terminal::{
+    ClipboardLoadRequest, CommandBlockId, Osc133Marker, TerminalNotification, TerminalProgress,
+};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -23,6 +25,63 @@ pub const CONTROL_NETWORK_CHANGED: &str = "core.network_changed";
 
 /// Standard [`TransportControl::kind`] requesting a transport perform an in-place silent reconnect.
 pub const CONTROL_SILENT_RECONNECT: &str = "core.silent_reconnect";
+
+/// Source identifier used for [`TransportPluginEvent`]s emitted by the terminal emulation engine.
+pub const TERMINAL_EVENT_SOURCE_ID: &str = "terminal";
+
+/// [`TransportPluginEvent::kind`] for OSC 9;4 progress bar updates.
+pub const TERMINAL_EVENT_PROGRESS: &str = "terminal.progress";
+
+/// [`TransportPluginEvent::kind`] for OSC 9 / 99 / 777 desktop notifications.
+pub const TERMINAL_EVENT_NOTIFICATION: &str = "terminal.notification";
+
+/// [`TransportPluginEvent::kind`] for OSC 52 clipboard read (`?`) requests.
+pub const TERMINAL_EVENT_CLIPBOARD_LOAD: &str = "terminal.clipboard_load";
+
+/// Typed modern terminal protocol events emitted by `pawsh-term` over
+/// [`SessionControlEvent::PluginEvent`] without breaking existing exhaustive control matches.
+#[derive(Clone, Debug)]
+pub enum TerminalProtocolEvent {
+    /// OSC 9;4 progress bar state update.
+    ProgressChanged(TerminalProgress),
+    /// OSC 9, OSC 99, or OSC 777 desktop notification.
+    Notification(TerminalNotification),
+    /// OSC 52 clipboard read query awaiting app-layer policy enforcement (`disabled | prompt | allow`).
+    ClipboardLoad(ClipboardLoadRequest),
+}
+
+impl TerminalProtocolEvent {
+    /// Wraps this terminal protocol event into a [`TransportPluginEvent`] suitable for
+    /// [`SessionControlEvent::PluginEvent`].
+    pub fn into_plugin_event(self, session_id: SessionId) -> TransportPluginEvent {
+        let kind = match &self {
+            Self::ProgressChanged(_) => TERMINAL_EVENT_PROGRESS,
+            Self::Notification(_) => TERMINAL_EVENT_NOTIFICATION,
+            Self::ClipboardLoad(_) => TERMINAL_EVENT_CLIPBOARD_LOAD,
+        };
+        TransportPluginEvent::new(TERMINAL_EVENT_SOURCE_ID, session_id, kind, self)
+    }
+
+    /// Extracts a [`TerminalProtocolEvent`] from an opaque [`TransportPluginEvent`].
+    pub fn from_plugin_event(event: &TransportPluginEvent) -> Option<Self> {
+        if event.transport_id != TERMINAL_EVENT_SOURCE_ID {
+            return None;
+        }
+        if let Some(ev) = event.downcast_ref::<Self>() {
+            return Some(ev.clone());
+        }
+        if let Some(progress) = event.downcast_ref::<TerminalProgress>() {
+            return Some(Self::ProgressChanged(*progress));
+        }
+        if let Some(notif) = event.downcast_ref::<TerminalNotification>() {
+            return Some(Self::Notification(notif.clone()));
+        }
+        if let Some(req) = event.downcast_ref::<ClipboardLoadRequest>() {
+            return Some(Self::ClipboardLoad(req.clone()));
+        }
+        None
+    }
+}
 
 /// Configuration for spawning a local PTY shell session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,5 +410,37 @@ mod tests {
             ev.downcast_ref::<String>().map(String::as_str),
             Some("SHA256:abc")
         );
+    }
+
+    #[test]
+    fn terminal_protocol_event_roundtrips_through_plugin_event() {
+        use crate::terminal::{
+            NotificationProtocol, TerminalNotificationUrgency, TerminalProgressState,
+        };
+
+        let sid = SessionId::new();
+        let prog = TerminalProgress::new(TerminalProgressState::Normal, Some(75));
+        let wrapped = TerminalProtocolEvent::ProgressChanged(prog).into_plugin_event(sid);
+        assert_eq!(wrapped.transport_id, TERMINAL_EVENT_SOURCE_ID);
+        assert_eq!(wrapped.kind, TERMINAL_EVENT_PROGRESS);
+        assert!(matches!(
+            TerminalProtocolEvent::from_plugin_event(&wrapped),
+            Some(TerminalProtocolEvent::ProgressChanged(p)) if p == prog
+        ));
+
+        let notif = TerminalNotification {
+            protocol: NotificationProtocol::Osc777,
+            id: None,
+            title: Some("Build".to_string()),
+            body: "Done".to_string(),
+            urgency: TerminalNotificationUrgency::Normal,
+            occasion: None,
+        };
+        let wrapped_n = TerminalProtocolEvent::Notification(notif.clone()).into_plugin_event(sid);
+        assert_eq!(wrapped_n.kind, TERMINAL_EVENT_NOTIFICATION);
+        assert!(matches!(
+            TerminalProtocolEvent::from_plugin_event(&wrapped_n),
+            Some(TerminalProtocolEvent::Notification(n)) if n == notif
+        ));
     }
 }

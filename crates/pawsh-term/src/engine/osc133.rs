@@ -28,22 +28,39 @@ use alacritty_terminal::vte::ansi::{
     StandardCharset, TabulationClearMode,
 };
 use memchr::memmem;
-use pawsh_core::{CommandBlock, CommandBlockId, CommandBlockState, Osc133Marker};
+use pawsh_core::{
+    CommandBlock, CommandBlockId, CommandBlockState, KittyKeyboardFlags, ModifyOtherKeysMode,
+    NotificationProtocol, Osc133Marker, TerminalNotification, TerminalNotificationUrgency,
+    TerminalProgress, TerminalProgressState,
+};
 
 /// Maximum number of command blocks retained per terminal session.
 pub const MAX_COMMAND_BLOCKS: usize = 2_000;
 
-/// Maximum OSC payload size buffered on the stack (`1 KiB`) before discarding overflowed sequence.
-const MAX_OSC_PAYLOAD_LEN: usize = 1024;
+/// Maximum OSC payload size buffered (`8 KiB`) before discarding overflowed sequence.
+const MAX_OSC_PAYLOAD_LEN: usize = 8_192;
 
-/// Maximum OSC numeric prefix digits buffered before `;` (e.g. `133` = 3 bytes).
+/// Maximum OSC numeric prefix digits buffered before `;` (e.g. `777` = 3 bytes).
 const MAX_OSC_CODE_LEN: usize = 8;
+
+/// Maximum Kitty keyboard mode stack depth per screen buffer.
+const MAX_KEYBOARD_STACK_DEPTH: usize = 4_096;
+
+/// Maximum concurrent in-flight multi-chunk OSC 99 notifications retained per session.
+const MAX_PENDING_OSC99: usize = 16;
+
+/// Exact CSI 16t cell-pixel-size query sequence (`\x1b[16t`), intercepted because `vte 0.15`
+/// only dispatches CSI `14t` and `18t`.
+const CSI_16T: &[u8] = b"\x1b[16t";
 
 /// Kind of OSC sequence intercepted by [`OscScanner`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InterceptedOscKind {
     Osc133,
     Osc7,
+    Osc9,
+    Osc99,
+    Osc777,
 }
 
 /// Chunk emitted in strict byte order by [`OscScanner::scan`].
@@ -51,6 +68,7 @@ pub(crate) enum InterceptedOscKind {
 pub(crate) enum OscScanChunk<'a> {
     Passthrough(&'a [u8]),
     Osc(InterceptedOscKind, &'a [u8]),
+    Csi16tCellSizeQuery,
 }
 
 /// Parsed semantic OSC event emitted by [`OscScanner`].
@@ -61,12 +79,16 @@ pub(crate) enum ParsedOscEvent {
         cmdline_hint: Option<String>,
     },
     Osc7Cwd(String),
+    Osc9Progress(TerminalProgress),
+    Notification(TerminalNotification),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScannerState {
     Ground,
     SawEsc,
+    /// Matched `len` (`2..=4`) prefix bytes of `\x1b[16t` across a chunk boundary.
+    MatchingCsi16t(u8),
     CollectingCode,
     CollectingPayload {
         kind: InterceptedOscKind,
@@ -75,14 +97,16 @@ enum ScannerState {
     },
 }
 
-/// Zero-allocation streaming byte scanner intercepting `OSC 133` and `OSC 7` across
-/// arbitrary chunk boundaries while forwarding all other terminal bytes verbatim.
+/// Zero-allocation streaming byte scanner intercepting `OSC 133`, `OSC 7`, `OSC 9`,
+/// `OSC 99`, `OSC 777`, and `CSI 16t` across arbitrary chunk boundaries while forwarding
+/// all other terminal bytes verbatim.
 pub(crate) struct OscScanner {
     finder: memmem::Finder<'static>,
+    csi16t_finder: memmem::Finder<'static>,
     state: ScannerState,
     code_buf: [u8; MAX_OSC_CODE_LEN],
     code_len: usize,
-    payload_buf: [u8; MAX_OSC_PAYLOAD_LEN],
+    payload_buf: Box<[u8; MAX_OSC_PAYLOAD_LEN]>,
     payload_len: usize,
 }
 
@@ -96,10 +120,11 @@ impl OscScanner {
     pub(crate) fn new() -> Self {
         Self {
             finder: memmem::Finder::new(b"\x1b]"),
+            csi16t_finder: memmem::Finder::new(CSI_16T),
             state: ScannerState::Ground,
             code_buf: [0u8; MAX_OSC_CODE_LEN],
             code_len: 0,
-            payload_buf: [0u8; MAX_OSC_PAYLOAD_LEN],
+            payload_buf: Box::new([0u8; MAX_OSC_PAYLOAD_LEN]),
             payload_len: 0,
         }
     }
@@ -112,7 +137,7 @@ impl OscScanner {
     }
 
     /// Feeds `bytes` through the scanner, invoking `on_chunk` in strict byte order for
-    /// non-intercepted slices and intercepted `OSC 133`/`OSC 7` payloads.
+    /// non-intercepted slices, intercepted OSC payloads, and `CSI 16t` queries.
     #[inline]
     pub(crate) fn scan<F>(&mut self, bytes: &[u8], mut on_chunk: F)
     where
@@ -122,15 +147,24 @@ impl OscScanner {
             return;
         }
 
-        // Ultra-fast common case: in Ground state with no `\x1b]` anywhere in `bytes`.
-        if self.state == ScannerState::Ground && self.finder.find(bytes).is_none() {
-            if bytes[bytes.len() - 1] == 0x1b {
-                if bytes.len() > 1 {
-                    on_chunk(OscScanChunk::Passthrough(&bytes[..bytes.len() - 1]));
-                }
-                self.state = ScannerState::SawEsc;
-            } else {
+        // Ultra-fast common case: in Ground state with no `\x1b]` and no `\x1b[16t`.
+        if self.state == ScannerState::Ground
+            && self.finder.find(bytes).is_none()
+            && self.csi16t_finder.find(bytes).is_none()
+        {
+            let tail_prefix = trailing_csi16t_prefix_len(bytes);
+            if tail_prefix == 0 {
                 on_chunk(OscScanChunk::Passthrough(bytes));
+            } else {
+                let split = bytes.len() - tail_prefix;
+                if split > 0 {
+                    on_chunk(OscScanChunk::Passthrough(&bytes[..split]));
+                }
+                self.state = if tail_prefix == 1 {
+                    ScannerState::SawEsc
+                } else {
+                    ScannerState::MatchingCsi16t(tail_prefix as u8)
+                };
             }
             return;
         }
@@ -149,22 +183,49 @@ impl OscScanner {
             match self.state {
                 ScannerState::Ground => {
                     let rem = &bytes[i..];
-                    if let Some(rel) = self.finder.find(rem) {
-                        if rel > 0 {
-                            on_chunk(OscScanChunk::Passthrough(&rem[..rel]));
+                    let osc_pos = self.finder.find(rem);
+                    let csi16_pos = self.csi16t_finder.find(rem);
+
+                    match (osc_pos, csi16_pos) {
+                        (Some(o), Some(c)) if c < o => {
+                            if c > 0 {
+                                on_chunk(OscScanChunk::Passthrough(&rem[..c]));
+                            }
+                            on_chunk(OscScanChunk::Csi16tCellSizeQuery);
+                            i += c + CSI_16T.len();
                         }
-                        i += rel + 2;
-                        self.code_len = 0;
-                        self.state = ScannerState::CollectingCode;
-                    } else if rem[rem.len() - 1] == 0x1b {
-                        if rem.len() > 1 {
-                            on_chunk(OscScanChunk::Passthrough(&rem[..rem.len() - 1]));
+                        (Some(o), _) => {
+                            if o > 0 {
+                                on_chunk(OscScanChunk::Passthrough(&rem[..o]));
+                            }
+                            i += o + 2;
+                            self.code_len = 0;
+                            self.state = ScannerState::CollectingCode;
                         }
-                        self.state = ScannerState::SawEsc;
-                        i = len;
-                    } else {
-                        on_chunk(OscScanChunk::Passthrough(rem));
-                        i = len;
+                        (None, Some(c)) => {
+                            if c > 0 {
+                                on_chunk(OscScanChunk::Passthrough(&rem[..c]));
+                            }
+                            on_chunk(OscScanChunk::Csi16tCellSizeQuery);
+                            i += c + CSI_16T.len();
+                        }
+                        (None, None) => {
+                            let tail_prefix = trailing_csi16t_prefix_len(rem);
+                            if tail_prefix == 0 {
+                                on_chunk(OscScanChunk::Passthrough(rem));
+                            } else {
+                                let split = rem.len() - tail_prefix;
+                                if split > 0 {
+                                    on_chunk(OscScanChunk::Passthrough(&rem[..split]));
+                                }
+                                self.state = if tail_prefix == 1 {
+                                    ScannerState::SawEsc
+                                } else {
+                                    ScannerState::MatchingCsi16t(tail_prefix as u8)
+                                };
+                            }
+                            i = len;
+                        }
                     }
                 }
                 ScannerState::SawEsc => {
@@ -172,8 +233,27 @@ impl OscScanner {
                         i += 1;
                         self.code_len = 0;
                         self.state = ScannerState::CollectingCode;
+                    } else if bytes[i] == b'[' {
+                        i += 1;
+                        self.state = ScannerState::MatchingCsi16t(2);
                     } else {
                         on_chunk(OscScanChunk::Passthrough(&[0x1b]));
+                        self.state = ScannerState::Ground;
+                        // Do not consume `bytes[i]`; re-process it in Ground state.
+                    }
+                }
+                ScannerState::MatchingCsi16t(matched) => {
+                    let m = usize::from(matched);
+                    if bytes[i] == CSI_16T[m] {
+                        i += 1;
+                        if m + 1 == CSI_16T.len() {
+                            on_chunk(OscScanChunk::Csi16tCellSizeQuery);
+                            self.state = ScannerState::Ground;
+                        } else {
+                            self.state = ScannerState::MatchingCsi16t((m + 1) as u8);
+                        }
+                    } else {
+                        on_chunk(OscScanChunk::Passthrough(&CSI_16T[..m]));
                         self.state = ScannerState::Ground;
                         // Do not consume `bytes[i]`; re-process it in Ground state.
                     }
@@ -187,22 +267,23 @@ impl OscScanner {
                     } else if b == b';' {
                         i += 1;
                         let code = &self.code_buf[..self.code_len];
-                        if code == b"133" {
+                        let intercepted = match code {
+                            b"133" => Some(InterceptedOscKind::Osc133),
+                            b"7" => Some(InterceptedOscKind::Osc7),
+                            b"9" => Some(InterceptedOscKind::Osc9),
+                            b"99" => Some(InterceptedOscKind::Osc99),
+                            b"777" => Some(InterceptedOscKind::Osc777),
+                            _ => None,
+                        };
+                        if let Some(kind) = intercepted {
                             self.payload_len = 0;
                             self.state = ScannerState::CollectingPayload {
-                                kind: InterceptedOscKind::Osc133,
-                                saw_esc: false,
-                                overflowed: false,
-                            };
-                        } else if code == b"7" {
-                            self.payload_len = 0;
-                            self.state = ScannerState::CollectingPayload {
-                                kind: InterceptedOscKind::Osc7,
+                                kind,
                                 saw_esc: false,
                                 overflowed: false,
                             };
                         } else {
-                            // Replay normal OSC prefix (e.g. `\x1b]0;`, `\x1b]52;`) to VTE.
+                            // Replay normal OSC prefix (e.g. `\x1b]0;`, `\x1b]8;`, `\x1b]52;`) to VTE.
                             let mut replay = [0u8; MAX_OSC_CODE_LEN + 3];
                             replay[0] = 0x1b;
                             replay[1] = b']';
@@ -214,7 +295,7 @@ impl OscScanner {
                             self.state = ScannerState::Ground;
                         }
                     } else {
-                        // Not a semicolon-delimited 133/7 OSC: replay buffered `\x1b]<code>`.
+                        // Not a semicolon-delimited intercepted OSC: replay buffered `\x1b]<code>`.
                         let mut replay = [0u8; MAX_OSC_CODE_LEN + 2];
                         replay[0] = 0x1b;
                         replay[1] = b']';
@@ -316,14 +397,430 @@ impl OscScanner {
     }
 }
 
-/// Parses an intercepted `OSC 133` or `OSC 7` payload into a [`ParsedOscEvent`].
-pub(crate) fn parse_osc_payload(
-    kind: InterceptedOscKind,
-    payload: &[u8],
-) -> Option<ParsedOscEvent> {
-    match kind {
-        InterceptedOscKind::Osc133 => parse_osc133_payload(payload),
-        InterceptedOscKind::Osc7 => parse_osc7_cwd(payload).map(ParsedOscEvent::Osc7Cwd),
+/// Returns the length (`0..=4`) of the longest suffix of `bytes` that is a proper prefix
+/// of `\x1b[16t` (so split chunks like `\x1b[1` + `6t` are recognized cleanly).
+#[inline]
+fn trailing_csi16t_prefix_len(bytes: &[u8]) -> usize {
+    let max_check = bytes.len().min(CSI_16T.len() - 1);
+    for len in (1..=max_check).rev() {
+        if bytes.ends_with(&CSI_16T[..len]) {
+            return len;
+        }
+    }
+    0
+}
+
+/// Bounded assembler for multi-chunk Kitty OSC 99 notifications alongside single-shot
+/// OSC 9 and OSC 777 notifications.
+#[derive(Default)]
+pub(crate) struct NotificationAssembler {
+    pending_osc99: Vec<PendingOsc99>,
+}
+
+struct PendingOsc99 {
+    id: String,
+    title: Option<String>,
+    body: String,
+    urgency: TerminalNotificationUrgency,
+    occasion: Option<String>,
+}
+
+impl NotificationAssembler {
+    pub(crate) fn clear(&mut self) {
+        self.pending_osc99.clear();
+    }
+
+    /// Parses an intercepted `OSC 133`, `OSC 7`, `OSC 9`, `OSC 99`, or `OSC 777` payload.
+    pub(crate) fn parse_osc_payload(
+        &mut self,
+        kind: InterceptedOscKind,
+        payload: &[u8],
+    ) -> Option<ParsedOscEvent> {
+        match kind {
+            InterceptedOscKind::Osc133 => parse_osc133_payload(payload),
+            InterceptedOscKind::Osc7 => parse_osc7_cwd(payload).map(ParsedOscEvent::Osc7Cwd),
+            InterceptedOscKind::Osc9 => parse_osc9_payload(payload),
+            InterceptedOscKind::Osc99 => self
+                .parse_osc99_payload(payload)
+                .map(ParsedOscEvent::Notification),
+            InterceptedOscKind::Osc777 => {
+                parse_osc777_payload(payload).map(ParsedOscEvent::Notification)
+            }
+        }
+    }
+
+    fn parse_osc99_payload(&mut self, payload: &[u8]) -> Option<TerminalNotification> {
+        let raw = std::str::from_utf8(payload).ok()?;
+        let (meta_str, data_str) = raw.split_once(';')?;
+
+        let mut id: Option<String> = None;
+        let mut done = true;
+        let mut payload_type = "title";
+        let mut base64_encoded = false;
+        let mut urgency: Option<TerminalNotificationUrgency> = None;
+        let mut occasion: Option<String> = None;
+
+        for pair in meta_str.split(':').filter(|p| !p.is_empty()) {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            match k {
+                "i" if !v.is_empty() => id = Some(v.to_string()),
+                "d" => done = v != "0",
+                "p" if !v.is_empty() => payload_type = v,
+                "e" => base64_encoded = v == "1",
+                "u" => {
+                    urgency = match v {
+                        "0" => Some(TerminalNotificationUrgency::Low),
+                        "1" => Some(TerminalNotificationUrgency::Normal),
+                        "2" => Some(TerminalNotificationUrgency::Critical),
+                        _ => None,
+                    };
+                }
+                "o" if !v.is_empty() => occasion = Some(v.to_string()),
+                _ => {}
+            }
+        }
+
+        // Ignore Kitty control/query notification payloads (`alive`, `close`, `icon`, `buttons`).
+        if !matches!(payload_type, "title" | "body") {
+            if payload_type == "close"
+                && let Some(ref target_id) = id
+            {
+                self.pending_osc99.retain(|p| p.id != *target_id);
+            }
+            return None;
+        }
+
+        let decoded_text = if base64_encoded {
+            decode_base64_utf8(data_str)?
+        } else {
+            data_str.to_string()
+        };
+
+        // Chunked / multi-part notification keyed by `i=<id>` (or anonymous `""` while `d=0`).
+        let key = id.clone().unwrap_or_default();
+        let existing_idx = self.pending_osc99.iter().position(|p| p.id == key);
+
+        if !done {
+            let entry = if let Some(idx) = existing_idx {
+                &mut self.pending_osc99[idx]
+            } else {
+                if self.pending_osc99.len() >= MAX_PENDING_OSC99 {
+                    self.pending_osc99.remove(0);
+                }
+                self.pending_osc99.push(PendingOsc99 {
+                    id: key,
+                    title: None,
+                    body: String::new(),
+                    urgency: TerminalNotificationUrgency::Normal,
+                    occasion: None,
+                });
+                self.pending_osc99.last_mut().expect("just pushed")
+            };
+            if let Some(u) = urgency {
+                entry.urgency = u;
+            }
+            if let Some(occ) = occasion {
+                entry.occasion = Some(occ);
+            }
+            match payload_type {
+                "title" => {
+                    entry
+                        .title
+                        .get_or_insert_with(String::new)
+                        .push_str(&decoded_text);
+                }
+                "body" => entry.body.push_str(&decoded_text),
+                _ => {}
+            }
+            return None;
+        }
+
+        // Final chunk (`d=1` or omitted): merge any buffered fragments for this `id`.
+        let mut pending = existing_idx.map(|idx| self.pending_osc99.remove(idx));
+        let mut title = pending.as_mut().and_then(|p| p.title.take());
+        let mut body = pending
+            .as_mut()
+            .map_or_else(String::new, |p| std::mem::take(&mut p.body));
+        let final_urgency = urgency
+            .or_else(|| pending.as_ref().map(|p| p.urgency))
+            .unwrap_or(TerminalNotificationUrgency::Normal);
+        let final_occasion = occasion.or_else(|| pending.and_then(|p| p.occasion));
+
+        match payload_type {
+            "title" => {
+                if !decoded_text.is_empty() {
+                    title
+                        .get_or_insert_with(String::new)
+                        .push_str(&decoded_text);
+                }
+            }
+            "body" => body.push_str(&decoded_text),
+            _ => {}
+        }
+
+        if title.as_deref().is_none_or(str::is_empty) && body.is_empty() {
+            return None;
+        }
+
+        Some(TerminalNotification {
+            protocol: NotificationProtocol::Osc99,
+            id,
+            title,
+            body,
+            urgency: final_urgency,
+            occasion: final_occasion,
+        })
+    }
+}
+
+/// Parses `OSC 9 ; 4 ; <state> [; <progress>]` (progress bar) or `OSC 9 ; <message>` (notification).
+fn parse_osc9_payload(payload: &[u8]) -> Option<ParsedOscEvent> {
+    let raw = std::str::from_utf8(payload).ok()?;
+    if raw == "4" || raw.starts_with("4;") {
+        let mut parts = raw.split(';');
+        let _four = parts.next()?;
+        let state_code = parts
+            .next()
+            .and_then(|s| s.trim().parse::<u8>().ok())
+            .unwrap_or(0);
+        let state = TerminalProgressState::from_osc_code(state_code)?;
+        let progress = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| s.parse::<u8>().ok());
+        return Some(ParsedOscEvent::Osc9Progress(TerminalProgress::new(
+            state, progress,
+        )));
+    }
+
+    // Ignore ConEmu non-notification numeric subcommands such as `9;9;"C:\cwd"` (CWD).
+    if raw.starts_with("9;") {
+        return None;
+    }
+
+    let msg = raw.trim();
+    if msg.is_empty() {
+        return None;
+    }
+    Some(ParsedOscEvent::Notification(TerminalNotification {
+        protocol: NotificationProtocol::Osc9,
+        id: None,
+        title: None,
+        body: msg.to_string(),
+        urgency: TerminalNotificationUrgency::Normal,
+        occasion: None,
+    }))
+}
+
+/// Parses `OSC 777 ; notify ; <title> ; <body>`.
+fn parse_osc777_payload(payload: &[u8]) -> Option<TerminalNotification> {
+    let raw = std::str::from_utf8(payload).ok()?;
+    let mut parts = raw.splitn(3, ';');
+    let subcmd = parts.next()?.trim();
+    if !subcmd.eq_ignore_ascii_case("notify") {
+        return None;
+    }
+    let title = parts.next().unwrap_or("").trim();
+    let body = parts.next().unwrap_or("").trim();
+    if title.is_empty() && body.is_empty() {
+        return None;
+    }
+    Some(TerminalNotification {
+        protocol: NotificationProtocol::Osc777,
+        id: None,
+        title: (!title.is_empty()).then(|| title.to_string()),
+        body: body.to_string(),
+        urgency: TerminalNotificationUrgency::Normal,
+        occasion: None,
+    })
+}
+
+/// Pure-Rust RFC 4648 base64 decoder (handles padded & unpadded input, ignores ASCII whitespace).
+fn decode_base64_utf8(input: &str) -> Option<String> {
+    #[inline]
+    const fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for &b in input.as_bytes() {
+        if b == b'=' || b.is_ascii_whitespace() {
+            continue;
+        }
+        let v = val(b)?;
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Tracks the Kitty Keyboard Protocol progressive enhancement stack (separate stacks for
+/// primary and alternate screens per spec) and xterm `modifyOtherKeys` mode.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct KeyboardProtocolState {
+    primary_stack: Vec<KittyKeyboardFlags>,
+    alt_stack: Vec<KittyKeyboardFlags>,
+    in_alt_screen: bool,
+    modify_other_keys: ModifyOtherKeysMode,
+}
+
+impl KeyboardProtocolState {
+    #[inline]
+    fn active_stack(&self) -> &[KittyKeyboardFlags] {
+        if self.in_alt_screen {
+            &self.alt_stack
+        } else {
+            &self.primary_stack
+        }
+    }
+
+    #[inline]
+    fn active_stack_mut(&mut self) -> &mut Vec<KittyKeyboardFlags> {
+        if self.in_alt_screen {
+            &mut self.alt_stack
+        } else {
+            &mut self.primary_stack
+        }
+    }
+
+    #[inline]
+    pub(crate) fn active_kitty_flags(&self) -> KittyKeyboardFlags {
+        self.active_stack()
+            .last()
+            .copied()
+            .unwrap_or_else(KittyKeyboardFlags::empty)
+    }
+
+    #[inline]
+    pub(crate) fn modify_other_keys(&self) -> ModifyOtherKeysMode {
+        self.modify_other_keys
+    }
+
+    pub(crate) fn push_kitty(&mut self, flags: KittyKeyboardFlags) {
+        let stack = self.active_stack_mut();
+        if stack.len() >= MAX_KEYBOARD_STACK_DEPTH {
+            stack.remove(0);
+        }
+        stack.push(flags);
+    }
+
+    pub(crate) fn pop_kitty(&mut self, count: u16) {
+        let stack = self.active_stack_mut();
+        let new_len = stack.len().saturating_sub(usize::from(count));
+        stack.truncate(new_len);
+    }
+
+    pub(crate) fn set_kitty(
+        &mut self,
+        flags: KittyKeyboardFlags,
+        behavior: KeyboardModesApplyBehavior,
+    ) {
+        let stack = self.active_stack_mut();
+        let current = stack
+            .last()
+            .copied()
+            .unwrap_or_else(KittyKeyboardFlags::empty);
+        let next = match behavior {
+            KeyboardModesApplyBehavior::Replace => flags,
+            KeyboardModesApplyBehavior::Union => current.union(flags),
+            KeyboardModesApplyBehavior::Difference => current.difference(flags),
+        };
+        if let Some(top) = stack.last_mut() {
+            *top = next;
+        } else {
+            stack.push(next);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn query_kitty_reply(&self) -> Vec<u8> {
+        format!("\x1b[?{}u", self.active_kitty_flags().bits()).into_bytes()
+    }
+
+    #[inline]
+    pub(crate) fn set_modify_other_keys(&mut self, mode: ModifyOtherKeysMode) {
+        self.modify_other_keys = mode;
+    }
+
+    #[inline]
+    pub(crate) fn query_modify_other_keys_reply(&self) -> Vec<u8> {
+        format!("\x1b[>4;{}m", self.modify_other_keys as u8).into_bytes()
+    }
+
+    #[inline]
+    pub(crate) fn set_alt_screen(&mut self, in_alt: bool) {
+        self.in_alt_screen = in_alt;
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.primary_stack.clear();
+        self.alt_stack.clear();
+        self.in_alt_screen = false;
+        self.modify_other_keys = ModifyOtherKeysMode::Disabled;
+    }
+
+    /// Packs `(kitty_flags, modify_other_keys)` into a single `u16` for lock-free atomic mirroring.
+    #[inline]
+    pub(crate) fn pack_u16(&self) -> u16 {
+        u16::from(self.active_kitty_flags().bits()) | (u16::from(self.modify_other_keys as u8) << 8)
+    }
+
+    /// Unpacks a value produced by [`Self::pack_u16`].
+    #[inline]
+    pub(crate) fn unpack_u16(packed: u16) -> (KittyKeyboardFlags, ModifyOtherKeysMode) {
+        let kitty = KittyKeyboardFlags::from_bits_truncate((packed & 0xFF) as u8);
+        let mok = match (packed >> 8) as u8 {
+            1 => ModifyOtherKeysMode::ExceptWellDefined,
+            2 => ModifyOtherKeysMode::All,
+            _ => ModifyOtherKeysMode::Disabled,
+        };
+        (kitty, mok)
+    }
+}
+
+#[inline]
+fn convert_vte_keyboard_modes(mode: KeyboardModes) -> KittyKeyboardFlags {
+    let mut flags = KittyKeyboardFlags::empty();
+    if mode.contains(KeyboardModes::DISAMBIGUATE_ESC_CODES) {
+        flags.insert(KittyKeyboardFlags::DISAMBIGUATE_ESC_CODES);
+    }
+    if mode.contains(KeyboardModes::REPORT_EVENT_TYPES) {
+        flags.insert(KittyKeyboardFlags::REPORT_EVENT_TYPES);
+    }
+    if mode.contains(KeyboardModes::REPORT_ALTERNATE_KEYS) {
+        flags.insert(KittyKeyboardFlags::REPORT_ALTERNATE_KEYS);
+    }
+    if mode.contains(KeyboardModes::REPORT_ALL_KEYS_AS_ESC) {
+        flags.insert(KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESC);
+    }
+    if mode.contains(KeyboardModes::REPORT_ASSOCIATED_TEXT) {
+        flags.insert(KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT);
+    }
+    flags
+}
+
+#[inline]
+fn convert_vte_modify_other_keys(mode: ModifyOtherKeys) -> ModifyOtherKeysMode {
+    match mode {
+        ModifyOtherKeys::Reset => ModifyOtherKeysMode::Disabled,
+        ModifyOtherKeys::EnableExceptWellDefined => ModifyOtherKeysMode::ExceptWellDefined,
+        ModifyOtherKeys::EnableAll => ModifyOtherKeysMode::All,
     }
 }
 
@@ -527,21 +1024,33 @@ impl AbsLineTracker {
 }
 
 /// Zero-overhead `vte::ansi::Handler` wrapper forwarding every method to `alacritty_terminal::Term`
-/// while maintaining exact monotonic [`AbsLineTracker::abs_line_zero`] even when
-/// `history_size == scrollback_lines`.
+/// while maintaining exact monotonic [`AbsLineTracker::abs_line_zero`], Kitty Keyboard Protocol
+/// + `modifyOtherKeys` state, and accurate DEC 2026 DECRQM responses.
 pub(crate) struct TermProxy<'a, T: EventListener> {
     pub(crate) term: &'a mut Term<T>,
     pub(crate) tracker: &'a mut AbsLineTracker,
+    pub(crate) kbd: &'a mut KeyboardProtocolState,
+    pub(crate) event_proxy: &'a super::EngineEventProxy,
+    pub(crate) sync_update_active: bool,
     cols: usize,
 }
 
 impl<'a, T: EventListener> TermProxy<'a, T> {
     #[inline]
-    pub(crate) fn new(term: &'a mut Term<T>, tracker: &'a mut AbsLineTracker) -> Self {
+    pub(crate) fn new(
+        term: &'a mut Term<T>,
+        tracker: &'a mut AbsLineTracker,
+        kbd: &'a mut KeyboardProtocolState,
+        event_proxy: &'a super::EngineEventProxy,
+        sync_update_active: bool,
+    ) -> Self {
         let cols = term.columns();
         Self {
             term,
             tracker,
+            kbd,
+            event_proxy,
+            sync_update_active,
             cols,
         }
     }
@@ -858,6 +1367,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         let screen_lines = self.term.screen_lines();
         self.tracker.on_reset(screen_lines);
         self.tracker.saw_reset = true;
+        self.kbd.reset();
     }
 
     #[inline(always)]
@@ -887,24 +1397,48 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn set_private_mode(&mut self, mode: PrivateMode) {
-        if matches!(mode, PrivateMode::Named(NamedPrivateMode::ColumnMode)) {
-            self.tracker.scroll_region_top = 0;
-            self.tracker.scroll_region_bottom = self.term.screen_lines() as i32;
+        match mode {
+            PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
+                self.tracker.scroll_region_top = 0;
+                self.tracker.scroll_region_bottom = self.term.screen_lines() as i32;
+            }
+            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
+                self.kbd.set_alt_screen(true);
+            }
+            PrivateMode::Named(NamedPrivateMode::SyncUpdate) => {
+                self.sync_update_active = true;
+            }
+            _ => {}
         }
         self.term.set_private_mode(mode);
     }
 
     #[inline(always)]
     fn unset_private_mode(&mut self, mode: PrivateMode) {
-        if matches!(mode, PrivateMode::Named(NamedPrivateMode::ColumnMode)) {
-            self.tracker.scroll_region_top = 0;
-            self.tracker.scroll_region_bottom = self.term.screen_lines() as i32;
+        match mode {
+            PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
+                self.tracker.scroll_region_top = 0;
+                self.tracker.scroll_region_bottom = self.term.screen_lines() as i32;
+            }
+            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
+                self.kbd.set_alt_screen(false);
+            }
+            PrivateMode::Named(NamedPrivateMode::SyncUpdate) => {
+                self.sync_update_active = false;
+            }
+            _ => {}
         }
         self.term.unset_private_mode(mode);
     }
 
     #[inline(always)]
     fn report_private_mode(&mut self, mode: PrivateMode) {
+        if matches!(mode, PrivateMode::Named(NamedPrivateMode::SyncUpdate)) {
+            let state = if self.sync_update_active { 1u8 } else { 2u8 };
+            self.event_proxy
+                .push_raw_reply(format!("\x1b[?2026;{state}$y").into_bytes());
+            return;
+        }
         self.term.report_private_mode(mode);
     }
 
@@ -998,32 +1532,40 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn report_keyboard_mode(&mut self) {
-        self.term.report_keyboard_mode();
+        self.event_proxy
+            .push_raw_reply(self.kbd.query_kitty_reply());
     }
 
     #[inline(always)]
     fn push_keyboard_mode(&mut self, mode: KeyboardModes) {
+        self.kbd.push_kitty(convert_vte_keyboard_modes(mode));
         self.term.push_keyboard_mode(mode);
     }
 
     #[inline(always)]
     fn pop_keyboard_modes(&mut self, to_pop: u16) {
+        self.kbd.pop_kitty(to_pop);
         self.term.pop_keyboard_modes(to_pop);
     }
 
     #[inline(always)]
     fn set_keyboard_mode(&mut self, mode: KeyboardModes, behavior: KeyboardModesApplyBehavior) {
+        self.kbd
+            .set_kitty(convert_vte_keyboard_modes(mode), behavior);
         self.term.set_keyboard_mode(mode, behavior);
     }
 
     #[inline(always)]
     fn set_modify_other_keys(&mut self, mode: ModifyOtherKeys) {
+        self.kbd
+            .set_modify_other_keys(convert_vte_modify_other_keys(mode));
         self.term.set_modify_other_keys(mode);
     }
 
     #[inline(always)]
     fn report_modify_other_keys(&mut self) {
-        self.term.report_modify_other_keys();
+        self.event_proxy
+            .push_raw_reply(self.kbd.query_modify_other_keys_reply());
     }
 
     #[inline(always)]

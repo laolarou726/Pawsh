@@ -1,47 +1,171 @@
 //! High-performance VT/ANSI terminal emulation engine wrapping `alacritty_terminal::Term`
 //! and `vte::ansi::Processor`, decomposed into focused submodules:
-//! - [`convert`]: single-pass 16B `CompactCell` + `RowFlags` + streaming `FxHash64` conversion
-//! - [`snapshot`]: `Term::damage()` incremental `Arc<TerminalRow>` snapshot synchronization
-//! - [`input`]: VT/xterm key, paste, mouse, and focus wire encoding
+//! - [`convert`]: single-pass 16B `CompactCell` + `RowFlags` + OSC 8 hyperlinks + streaming `FxHash64`
+//! - [`snapshot`]: `Term::damage()` incremental `Arc<TerminalRow>` snapshot synchronization + DEC 2026 sync freeze
+//! - [`input`]: VT/xterm, Kitty Keyboard Protocol (`CSI u`), and `modifyOtherKeys` wire encoding
 //! - [`selection`]: viewport/scrollback character, word, line, and block selection
+//! - [`vi_mode`]: complete Vi / Copy Mode keyboard navigation, search, visual selection, and yank
+//! - [`hyperlinks`]: fast viewport/row OSC 8, bare URL, and local file path (`:line[:col]`) scanner
+//! - [`hints`]: Quick Select / Hints viewport scanner with deterministic prefix-free home-row labels
 //! - [`search`]: SIMD `memchr::memmem`/`aho_corasick`/`regex` chunked scrollback search
 //! - [`minimap`]: strided `O(max_buckets <= 512)` scrollback minimap sampler
-//! - [`osc133`]: zero-alloc streaming OSC 133/7 scanner, exact `TermProxy` scroll tracker, and command blocks
+//! - [`osc133`]: zero-alloc streaming OSC 133/7/9/99/777 + CSI 16t scanner, exact `TermProxy`, and command blocks
 
-mod convert;
+pub(crate) mod convert;
+pub mod hints;
+pub mod hyperlinks;
 mod input;
 mod minimap;
 mod osc133;
 mod search;
 mod selection;
 mod snapshot;
+pub mod vi_mode;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::Term;
-use alacritty_terminal::event::{Event as TermEvent, EventListener};
+use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Column;
 use alacritty_terminal::term::cell::Flags as AlacFlags;
-use alacritty_terminal::term::{Config as TermConfig, TermMode};
-use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor};
+use alacritty_terminal::term::color::COUNT as ALAC_COLOR_COUNT;
+use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermMode};
+use alacritty_terminal::vte::ansi::{ClearMode, Handler, NamedColor, Processor, Rgb, Timeout};
 use parking_lot::Mutex;
 use pawsh_core::{
-    CommandBlock, CommandBlockId, CommandBlockState, MinimapSnapshot, Osc133Marker,
-    TerminalInputEvent, TerminalModeFlags, TerminalRow, TerminalSize, TerminalSnapshot,
+    ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId, CommandBlockState,
+    KittyKeyboardFlags, MinimapSnapshot, ModifyOtherKeysMode, Osc133Marker, RgbColor, SessionId,
+    TerminalInputEvent, TerminalModeFlags, TerminalNotification, TerminalProgress, TerminalRow,
+    TerminalSize, TerminalSnapshot, ThemePalette, resolve_xterm_256,
 };
 
-pub(crate) use input::encode_input_for_term_mode;
+pub use hints::{
+    DEFAULT_HINT_ALPHABET, DEFAULT_MAX_HINTS, HintCategories, HintCategory, HintInputOutcome,
+    HintMatch, HintScanConfig, HintSession, generate_hint_labels, scan_viewport_hints,
+};
+pub use hyperlinks::{
+    DetectedLink, LinkTarget, link_at_cell, parse_file_path_target, scan_row_links,
+    scan_viewport_links,
+};
+pub use input::{encode_input_with_protocols, encode_key_event};
 pub use minimap::MAX_MINIMAP_BUCKETS;
 pub use osc133::MAX_COMMAND_BLOCKS;
 pub use search::{
     EXTRACT_SLICE_ROWS, MAX_SEARCH_MATCHES, SEARCH_PAGE_LINES, SearchIndex, TextPage,
     nearest_match_index,
 };
+pub use vi_mode::{ViKeyOutcome, ViModeState, ViMotionKind, ViSearchDirection, ViSelectionMode};
+
+use crate::observers::{
+    ObservedLine, ObservedRawOutput, ObserverHub, ObserverId, ObserverSubscription,
+};
 
 /// Default scrollback history capacity (10,000 lines).
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
+
+/// Default safety timeout cap (`250 ms`) for DEC Mode 2026 synchronized output frames.
+pub const DEFAULT_SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Custom `vte::ansi::Timeout` handler enforcing a configurable DEC Mode 2026 safety timeout cap
+/// (default `250 ms`) so stalled TUIs never freeze snapshot publication indefinitely.
+pub(crate) struct PawshSyncTimeout {
+    deadline: Option<Instant>,
+    cap_us: AtomicU64,
+}
+
+impl Default for PawshSyncTimeout {
+    fn default() -> Self {
+        Self {
+            deadline: None,
+            cap_us: AtomicU64::new(DEFAULT_SYNC_UPDATE_TIMEOUT.as_micros() as u64),
+        }
+    }
+}
+
+impl PawshSyncTimeout {
+    #[inline]
+    pub(crate) fn set_cap(&self, timeout: Duration) {
+        let us = timeout.as_micros().clamp(1, u64::MAX as u128) as u64;
+        self.cap_us.store(us, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    #[inline]
+    pub(crate) fn is_expired(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|d| now >= d)
+    }
+}
+
+impl Timeout for PawshSyncTimeout {
+    #[inline]
+    fn set_timeout(&mut self, _duration: Duration) {
+        let cap = Duration::from_micros(self.cap_us.load(Ordering::Relaxed));
+        self.deadline = Some(Instant::now() + cap);
+    }
+
+    #[inline]
+    fn clear_timeout(&mut self) {
+        self.deadline = None;
+    }
+
+    #[inline]
+    fn pending_timeout(&self) -> bool {
+        self.deadline.is_some()
+    }
+}
+
+/// Active theme RGB color state consulted when answering OSC 4/10/11/12 color queries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TerminalColorState {
+    fg: RgbColor,
+    bg: RgbColor,
+    cursor: RgbColor,
+    ansi16: [RgbColor; 16],
+}
+
+impl Default for TerminalColorState {
+    fn default() -> Self {
+        Self::from_palette(&ThemePalette::core_default())
+    }
+}
+
+impl TerminalColorState {
+    fn from_palette(palette: &ThemePalette) -> Self {
+        Self {
+            fg: palette.colors.term_fg,
+            bg: palette.colors.term_bg,
+            cursor: palette.colors.cursor,
+            ansi16: palette.ansi.as_array(),
+        }
+    }
+
+    fn resolve_index(&self, index: usize) -> RgbColor {
+        if index <= 255 {
+            resolve_xterm_256(index as u8, &self.ansi16)
+        } else if index == NamedColor::Foreground as usize
+            || index == NamedColor::BrightForeground as usize
+            || index == NamedColor::DimForeground as usize
+        {
+            self.fg
+        } else if index == NamedColor::Background as usize {
+            self.bg
+        } else if index == NamedColor::Cursor as usize {
+            self.cursor
+        } else if index >= NamedColor::DimBlack as usize && index <= NamedColor::DimWhite as usize {
+            let base = (index - NamedColor::DimBlack as usize) as u8;
+            resolve_xterm_256(base, &self.ansi16)
+        } else {
+            self.fg
+        }
+    }
+}
 
 /// Immutable snapshot of the active interactive shell prompt input and optional prompt-derived
 /// CWD hint, published lock-freely via `ArcSwap` for zero-blocking IntelliSense reads.
@@ -84,13 +208,24 @@ impl Dimensions for TermDimensions {
     }
 }
 
+type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
+type SizeFormatter = Arc<dyn Fn(WindowSize) -> String + Sync + Send + 'static>;
+type ClipboardFormatter = Arc<dyn Fn(&str) -> String + Sync + Send + 'static>;
+
+enum PendingPtyReply {
+    Raw(Vec<u8>),
+    Color(usize, ColorFormatter),
+    TextAreaSize(SizeFormatter),
+}
+
 #[derive(Default)]
 struct EngineEventBuffer {
     #[allow(clippy::option_option)] // Tri-state: no change / cleared title / new title
     pending_title: Option<Option<String>>,
     bell_count: u64,
-    pty_writes: Vec<Vec<u8>>,
+    pty_replies: Vec<PendingPtyReply>,
     clipboard_store: Option<String>,
+    clipboard_loads: Vec<(ClipboardType, ClipboardFormatter)>,
 }
 
 /// Match-before-lock event listener for `alacritty_terminal::Term`.
@@ -113,6 +248,15 @@ impl EngineEventProxy {
         let mut guard = self.buffer.lock();
         Some(std::mem::take(&mut *guard))
     }
+
+    #[inline]
+    pub(crate) fn push_raw_reply(&self, bytes: Vec<u8>) {
+        self.buffer
+            .lock()
+            .pty_replies
+            .push(PendingPtyReply::Raw(bytes));
+        self.has_events.store(true, Ordering::Release);
+    }
 }
 
 impl EventListener for EngineEventProxy {
@@ -133,19 +277,37 @@ impl EventListener for EngineEventProxy {
                 self.has_events.store(true, Ordering::Release);
             }
             TermEvent::PtyWrite(text) => {
-                self.buffer.lock().pty_writes.push(text.into_bytes());
+                self.buffer
+                    .lock()
+                    .pty_replies
+                    .push(PendingPtyReply::Raw(text.into_bytes()));
                 self.has_events.store(true, Ordering::Release);
             }
             TermEvent::ClipboardStore(_, text) => {
                 self.buffer.lock().clipboard_store = Some(text);
                 self.has_events.store(true, Ordering::Release);
             }
+            TermEvent::ClipboardLoad(target, formatter) => {
+                self.buffer.lock().clipboard_loads.push((target, formatter));
+                self.has_events.store(true, Ordering::Release);
+            }
+            TermEvent::ColorRequest(index, formatter) => {
+                self.buffer
+                    .lock()
+                    .pty_replies
+                    .push(PendingPtyReply::Color(index, formatter));
+                self.has_events.store(true, Ordering::Release);
+            }
+            TermEvent::TextAreaSizeRequest(formatter) => {
+                self.buffer
+                    .lock()
+                    .pty_replies
+                    .push(PendingPtyReply::TextAreaSize(formatter));
+                self.has_events.store(true, Ordering::Release);
+            }
             TermEvent::Wakeup
             | TermEvent::MouseCursorDirty
             | TermEvent::CursorBlinkingChange
-            | TermEvent::ClipboardLoad(_, _)
-            | TermEvent::ColorRequest(_, _)
-            | TermEvent::TextAreaSizeRequest(_)
             | TermEvent::Exit
             | TermEvent::ChildExit(_) => {}
         }
@@ -158,7 +320,7 @@ pub struct TerminalEngine {
     pub(crate) size: TerminalSize,
     scrollback_lines: usize,
     pub(crate) term: Term<EngineEventProxy>,
-    parser: Processor,
+    parser: Processor<PawshSyncTimeout>,
     event_proxy: EngineEventProxy,
     pub(crate) title: Option<Arc<str>>,
     title_dirty: bool,
@@ -166,6 +328,16 @@ pub struct TerminalEngine {
     bell_count: u64,
     pty_writes: Vec<Vec<u8>>,
     clipboard_store: Option<String>,
+    clipboard_loads: Vec<ClipboardLoadRequest>,
+    next_clipboard_load_id: u64,
+    color_state: TerminalColorState,
+    pub(crate) keyboard_protocol: osc133::KeyboardProtocolState,
+    progress: TerminalProgress,
+    progress_dirty: bool,
+    notifications: Vec<TerminalNotification>,
+    notification_assembler: osc133::NotificationAssembler,
+    pub(crate) vi: vi_mode::ViController,
+    pub(crate) observers: Arc<ObserverHub>,
     pub(crate) generation: u64,
     /// Monotonically bumped on reflow/reset/clear-scrollback/capacity changes to invalidate
     /// cached historical search pages cleanly without affecting normal output bursts.
@@ -192,11 +364,21 @@ pub struct TerminalEngine {
 impl TerminalEngine {
     /// Creates a new terminal engine with the specified initial grid size and scrollback capacity.
     pub fn new(size: TerminalSize, scrollback_lines: usize) -> Self {
+        Self::with_observers(size, scrollback_lines, Arc::new(ObserverHub::default()))
+    }
+
+    pub(crate) fn with_observers(
+        size: TerminalSize,
+        scrollback_lines: usize,
+        observers: Arc<ObserverHub>,
+    ) -> Self {
         let sanitized = sanitize_size(size);
         let dims = TermDimensions::from_terminal_size(sanitized);
         let event_proxy = EngineEventProxy::default();
         let config = TermConfig {
             scrolling_history: scrollback_lines,
+            kitty_keyboard: true,
+            osc52: Osc52::CopyPaste,
             ..TermConfig::default()
         };
         let mut term = Term::new(config, &dims, event_proxy.clone());
@@ -214,6 +396,16 @@ impl TerminalEngine {
             bell_count: 0,
             pty_writes: Vec::new(),
             clipboard_store: None,
+            clipboard_loads: Vec::new(),
+            next_clipboard_load_id: 1,
+            color_state: TerminalColorState::default(),
+            keyboard_protocol: osc133::KeyboardProtocolState::default(),
+            progress: TerminalProgress::HIDDEN,
+            progress_dirty: false,
+            notifications: Vec::new(),
+            notification_assembler: osc133::NotificationAssembler::default(),
+            vi: vi_mode::ViController::default(),
+            observers,
             generation: 0,
             layout_epoch: 0,
             cached_minimap: None,
@@ -236,25 +428,75 @@ impl TerminalEngine {
         Self::new(size, DEFAULT_SCROLLBACK_LINES)
     }
 
+    /// Updates the [`SessionId`] stamped on non-blocking line/raw-output observer events.
+    pub fn set_session_id(&self, session_id: SessionId) {
+        self.observers.set_session_id(session_id);
+    }
+
+    /// Subscribes a non-blocking, bounded line observer (e.g. for trigger evaluation).
+    pub fn subscribe_line_observer(&self, capacity: usize) -> ObserverSubscription<ObservedLine> {
+        self.observers.subscribe_line(capacity)
+    }
+
+    /// Unsubscribes a previously registered line observer.
+    pub fn unsubscribe_line_observer(&self, id: ObserverId) -> bool {
+        self.observers.unsubscribe_line(id)
+    }
+
+    /// Subscribes a non-blocking, bounded raw-output observer (e.g. for asciinema recording).
+    pub fn subscribe_raw_output_observer(
+        &self,
+        capacity: usize,
+    ) -> ObserverSubscription<ObservedRawOutput> {
+        self.observers.subscribe_raw_output(capacity)
+    }
+
+    /// Unsubscribes a previously registered raw-output observer.
+    pub fn unsubscribe_raw_output_observer(&self, id: ObserverId) -> bool {
+        self.observers.unsubscribe_raw_output(id)
+    }
+
     /// Feeds raw VT/ANSI output bytes from a PTY or SSH stream into the terminal parser.
     pub fn process_bytes(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
+
+        // Safety flush if a prior synchronized update frame exceeded its timeout cap.
+        let _ = self.flush_expired_sync_update(Instant::now());
+
+        // Non-blocking, bounded observer hook dispatch (~1 ns when no observers registered).
+        self.observers
+            .observe_bytes(bytes, self.size, self.abs_tracker.abs_line_zero);
+
         {
             let osc_scanner = &mut self.osc_scanner;
             let term = &mut self.term;
             let parser = &mut self.parser;
             let abs_tracker = &mut self.abs_tracker;
             let blocks = &mut self.blocks;
+            let kbd = &mut self.keyboard_protocol;
+            let event_proxy = &self.event_proxy;
+            let progress = &mut self.progress;
+            let progress_dirty = &mut self.progress_dirty;
+            let notifications = &mut self.notifications;
+            let notif_assembler = &mut self.notification_assembler;
+            let size = self.size;
 
             osc_scanner.scan(bytes, |chunk| match chunk {
                 osc133::OscScanChunk::Passthrough(passthrough) => {
-                    let mut proxy = osc133::TermProxy::new(term, abs_tracker);
+                    let sync_active = parser.sync_timeout().pending_timeout();
+                    let mut proxy =
+                        osc133::TermProxy::new(term, abs_tracker, kbd, event_proxy, sync_active);
                     parser.advance(&mut proxy, passthrough);
                     if abs_tracker.saw_reset {
                         abs_tracker.saw_reset = false;
                         blocks.clear();
+                        notif_assembler.clear();
+                        if *progress != TerminalProgress::HIDDEN {
+                            *progress = TerminalProgress::HIDDEN;
+                            *progress_dirty = true;
+                        }
                     }
                     if abs_tracker.saw_clear_saved {
                         abs_tracker.saw_clear_saved = false;
@@ -265,13 +507,28 @@ impl TerminalEngine {
                         blocks.invalidate_active_prompt_origin();
                     }
                 }
+                osc133::OscScanChunk::Csi16tCellSizeQuery => {
+                    event_proxy.push_raw_reply(
+                        format!("\x1b[6;{};{}t", size.cell_height_px, size.cell_width_px)
+                            .into_bytes(),
+                    );
+                }
                 osc133::OscScanChunk::Osc(kind, payload) => {
-                    let Some(ev) = osc133::parse_osc_payload(kind, payload) else {
+                    let Some(ev) = notif_assembler.parse_osc_payload(kind, payload) else {
                         return;
                     };
                     match ev {
                         osc133::ParsedOscEvent::Osc7Cwd(cwd) => {
                             blocks.update_cwd(&cwd);
+                        }
+                        osc133::ParsedOscEvent::Osc9Progress(next_progress) => {
+                            if *progress != next_progress {
+                                *progress = next_progress;
+                                *progress_dirty = true;
+                            }
+                        }
+                        osc133::ParsedOscEvent::Notification(notif) => {
+                            notifications.push(notif);
                         }
                         osc133::ParsedOscEvent::Osc133 {
                             marker,
@@ -315,8 +572,10 @@ impl TerminalEngine {
         }
 
         self.flush_events();
-        self.grid_mutated_since_snapshot = true;
-        self.bump_generation();
+        if !self.is_sync_update_active() {
+            self.grid_mutated_since_snapshot = true;
+            self.bump_generation();
+        }
     }
 
     /// Resizes the terminal grid and reflows/adjusts visible content.
@@ -330,6 +589,9 @@ impl TerminalEngine {
             let dims = TermDimensions::from_terminal_size(sanitized);
             let old_hist = self.term.grid().history_size();
             self.term.resize(dims);
+            if self.term.selection.is_none() {
+                self.vi.clear_selection();
+            }
             let new_hist = self.term.grid().history_size();
             self.abs_tracker
                 .on_resize(dims.rows, new_hist as i64 - old_hist as i64);
@@ -351,6 +613,8 @@ impl TerminalEngine {
         self.scrollback_lines = scrollback_lines;
         let config = TermConfig {
             scrolling_history: scrollback_lines,
+            kitty_keyboard: true,
+            osc52: Osc52::CopyPaste,
             ..TermConfig::default()
         };
         self.term.set_options(config);
@@ -366,10 +630,19 @@ impl TerminalEngine {
 
     /// Resets the terminal emulator state (equivalent to RIS).
     pub fn reset(&mut self) {
+        let _ = self.force_flush_sync_update();
         self.term.reset_state();
         self.osc_scanner.reset();
         self.abs_tracker.on_reset(self.term.screen_lines());
         self.blocks.clear();
+        self.keyboard_protocol.reset();
+        self.notification_assembler.clear();
+        self.vi.clear_all();
+        self.observers.reset_line_buffer();
+        if self.progress != TerminalProgress::HIDDEN {
+            self.progress = TerminalProgress::HIDDEN;
+            self.progress_dirty = true;
+        }
         self.title = None;
         self.title_dirty = false;
         self.flush_events();
@@ -377,6 +650,158 @@ impl TerminalEngine {
         self.force_full_damage = true;
         self.grid_mutated_since_snapshot = true;
         self.bump_generation();
+    }
+
+    /// Updates the active theme palette used to answer OSC 4/10/11/12 color queries.
+    pub fn set_theme_palette(&mut self, palette: &ThemePalette) {
+        self.color_state = TerminalColorState::from_palette(palette);
+    }
+
+    /// Updates the default foreground, background, and cursor RGB colors used to answer
+    /// OSC 10/11/12 color queries.
+    pub fn set_theme_colors(&mut self, fg: RgbColor, bg: RgbColor, cursor: RgbColor) {
+        self.color_state.fg = fg;
+        self.color_state.bg = bg;
+        self.color_state.cursor = cursor;
+    }
+
+    /// Returns the active `(foreground, background, cursor)` RGB colors configured for OSC queries.
+    pub const fn theme_colors(&self) -> (RgbColor, RgbColor, RgbColor) {
+        (
+            self.color_state.fg,
+            self.color_state.bg,
+            self.color_state.cursor,
+        )
+    }
+
+    /// Updates the cell pixel dimensions used to answer CSI 14t and CSI 16t size queries.
+    pub fn set_cell_pixel_size(&mut self, cell_width_px: u16, cell_height_px: u16) {
+        if self.size.cell_width_px != cell_width_px || self.size.cell_height_px != cell_height_px {
+            self.size.cell_width_px = cell_width_px;
+            self.size.cell_height_px = cell_height_px;
+            self.bump_generation();
+        }
+    }
+
+    /// Returns the active Kitty Keyboard Protocol enhancement flags.
+    #[inline]
+    pub fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
+        self.keyboard_protocol.active_kitty_flags()
+    }
+
+    /// Returns the active xterm `modifyOtherKeys` mode.
+    #[inline]
+    pub fn modify_other_keys_mode(&self) -> ModifyOtherKeysMode {
+        self.keyboard_protocol.modify_other_keys()
+    }
+
+    /// Packs `(kitty_flags, modify_other_keys)` for lock-free atomic mirroring in `SessionWorkerHandle`.
+    #[inline]
+    pub(crate) fn packed_protocol_state(&self) -> u16 {
+        self.keyboard_protocol.pack_u16()
+    }
+
+    /// Unpacks a value produced by [`Self::packed_protocol_state`].
+    #[inline]
+    pub(crate) fn unpack_protocol_state(packed: u16) -> (KittyKeyboardFlags, ModifyOtherKeysMode) {
+        osc133::KeyboardProtocolState::unpack_u16(packed)
+    }
+
+    /// Returns `true` when DEC Mode 2026 synchronized output (`BSU`..`ESU`) is currently holding a frame.
+    #[inline]
+    pub fn is_sync_update_active(&self) -> bool {
+        self.parser.sync_timeout().pending_timeout()
+    }
+
+    /// Returns the safety deadline of the currently active DEC Mode 2026 synchronized update, if any.
+    #[inline]
+    pub fn sync_update_deadline(&self) -> Option<Instant> {
+        self.parser.sync_timeout().deadline()
+    }
+
+    /// Overrides the DEC Mode 2026 synchronized update safety timeout cap (default `250 ms`).
+    pub fn set_sync_update_timeout(&mut self, timeout: Duration) {
+        self.parser.sync_timeout().set_cap(timeout);
+    }
+
+    /// Flushes any buffered DEC Mode 2026 synchronized output frame if `now` has reached its
+    /// safety timeout deadline. Returns `true` if a stalled sync frame was flushed.
+    pub fn flush_expired_sync_update(&mut self, now: Instant) -> bool {
+        if !self.parser.sync_timeout().is_expired(now) {
+            return false;
+        }
+        self.force_flush_sync_update()
+    }
+
+    /// Immediately terminates and applies any in-progress DEC Mode 2026 synchronized output buffer.
+    pub fn force_flush_sync_update(&mut self) -> bool {
+        if !self.is_sync_update_active() {
+            return false;
+        }
+        {
+            let mut proxy = osc133::TermProxy::new(
+                &mut self.term,
+                &mut self.abs_tracker,
+                &mut self.keyboard_protocol,
+                &self.event_proxy,
+                true,
+            );
+            self.parser.stop_sync(&mut proxy);
+            if self.abs_tracker.saw_reset {
+                self.abs_tracker.saw_reset = false;
+                self.blocks.clear();
+                self.notification_assembler.clear();
+            }
+            if self.abs_tracker.saw_clear_saved {
+                self.abs_tracker.saw_clear_saved = false;
+                self.blocks.prune_before(self.abs_tracker.abs_line_zero);
+            }
+            if self.abs_tracker.saw_clear_all {
+                self.abs_tracker.saw_clear_all = false;
+                self.blocks.invalidate_active_prompt_origin();
+            }
+        }
+        self.flush_events();
+        self.grid_mutated_since_snapshot = true;
+        self.bump_generation();
+        true
+    }
+
+    /// Returns the latest OSC 9;4 progress bar state.
+    #[inline]
+    pub const fn progress(&self) -> TerminalProgress {
+        self.progress
+    }
+
+    /// Returns `Some(progress)` if the OSC 9;4 progress state changed since the last call.
+    pub fn take_progress_change(&mut self) -> Option<TerminalProgress> {
+        if self.progress_dirty {
+            self.progress_dirty = false;
+            Some(self.progress)
+        } else {
+            None
+        }
+    }
+
+    /// Drains all pending OSC 9 / OSC 99 / OSC 777 desktop notifications.
+    pub fn take_notifications(&mut self) -> Vec<TerminalNotification> {
+        std::mem::take(&mut self.notifications)
+    }
+
+    /// Drains all pending OSC 52 clipboard read (`?`) requests awaiting app-layer policy enforcement.
+    pub fn take_clipboard_loads(&mut self) -> Vec<ClipboardLoadRequest> {
+        std::mem::take(&mut self.clipboard_loads)
+    }
+
+    /// Formats an approved OSC 52 clipboard read reply and queues it in pending PTY writes.
+    pub fn respond_clipboard_load(
+        &mut self,
+        request: &ClipboardLoadRequest,
+        clipboard_text: &str,
+    ) -> Vec<u8> {
+        let reply = request.format_response(clipboard_text);
+        self.pty_writes.push(reply.clone());
+        reply
     }
 
     /// Updates focus state tracked by the underlying terminal.
@@ -708,9 +1133,15 @@ impl TerminalEngine {
         self.active_prompt_input().unwrap_or_default()
     }
 
-    /// Encodes a structured [`TerminalInputEvent`] into VT/xterm wire bytes for the active modes.
+    /// Encodes a structured [`TerminalInputEvent`] into VT/xterm/Kitty/`modifyOtherKeys` wire bytes
+    /// for the active terminal modes.
     pub fn encode_input(&self, event: &TerminalInputEvent) -> Vec<u8> {
-        encode_input_for_term_mode(event, *self.term.mode())
+        encode_input_with_protocols(
+            event,
+            *self.term.mode(),
+            self.kitty_keyboard_flags(),
+            self.modify_other_keys_mode(),
+        )
     }
 
     /// Returns the active window/tab title set via OSC 0/2, if any.
@@ -755,9 +1186,14 @@ impl TerminalEngine {
         self.clipboard_store.take()
     }
 
-    /// Returns active DEC/xterm terminal mode flags.
+    /// Returns active DEC/xterm/Kitty/sync terminal mode flags.
     pub fn mode_flags(&self) -> TerminalModeFlags {
-        convert::convert_mode(*self.term.mode())
+        convert::convert_mode_with_protocols(
+            *self.term.mode(),
+            self.kitty_keyboard_flags(),
+            self.modify_other_keys_mode(),
+            self.is_sync_update_active(),
+        )
     }
 
     /// Returns raw `alacritty_terminal::term::TermMode` bits for lock-free atomic mirroring.
@@ -793,11 +1229,46 @@ impl TerminalEngine {
             self.bell_count = self.bell_count.saturating_add(events.bell_count);
             self.bell_pending = true;
         }
-        if !events.pty_writes.is_empty() {
-            self.pty_writes.extend(events.pty_writes);
-        }
         if let Some(clip) = events.clipboard_store {
             self.clipboard_store = Some(clip);
+        }
+        for reply in events.pty_replies {
+            match reply {
+                PendingPtyReply::Raw(bytes) => self.pty_writes.push(bytes),
+                PendingPtyReply::Color(index, formatter) => {
+                    let override_rgb = (index < ALAC_COLOR_COUNT)
+                        .then(|| self.term.colors()[index])
+                        .flatten();
+                    let rgb = override_rgb.unwrap_or_else(|| {
+                        let c = self.color_state.resolve_index(index);
+                        Rgb {
+                            r: c.r,
+                            g: c.g,
+                            b: c.b,
+                        }
+                    });
+                    self.pty_writes.push(formatter(rgb).into_bytes());
+                }
+                PendingPtyReply::TextAreaSize(formatter) => {
+                    let win_size = WindowSize {
+                        num_lines: self.size.rows,
+                        num_cols: self.size.cols,
+                        cell_width: self.size.cell_width_px,
+                        cell_height: self.size.cell_height_px,
+                    };
+                    self.pty_writes.push(formatter(win_size).into_bytes());
+                }
+            }
+        }
+        for (clip_type, formatter) in events.clipboard_loads {
+            let id = self.next_clipboard_load_id;
+            self.next_clipboard_load_id = self.next_clipboard_load_id.saturating_add(1);
+            let target = match clip_type {
+                ClipboardType::Clipboard => ClipboardTarget::Clipboard,
+                ClipboardType::Selection => ClipboardTarget::Selection,
+            };
+            self.clipboard_loads
+                .push(ClipboardLoadRequest::new(id, target, formatter));
         }
     }
 

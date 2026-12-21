@@ -75,6 +75,7 @@ bitflags! {
         const LEADING_WIDE_CHAR_SPACER = 1 << 12;
         const HAS_ZEROWIDTH            = 1 << 13;
         const HAS_UNDERLINE_COLOR      = 1 << 14;
+        const HAS_HYPERLINK            = 1 << 15;
     }
 }
 
@@ -168,11 +169,39 @@ impl From<PackedColor> for ColorSpec {
     }
 }
 
-/// Sparse side-table payload for rare cell attributes (combining/ZWJ graphemes & custom underline color).
+/// Explicit OSC 8 hyperlink metadata stored sparsely inside [`CellExtra`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HyperlinkSpec {
+    /// Optional explicit or emulator-assigned grouping identifier (`id=...`).
+    pub id: Option<Arc<str>>,
+    /// Target URI (e.g. `https://example.com`, `file:///path/to/file`).
+    pub uri: Arc<str>,
+}
+
+impl HyperlinkSpec {
+    /// Creates a [`HyperlinkSpec`] without an explicit grouping identifier.
+    pub fn new(uri: impl Into<Arc<str>>) -> Self {
+        Self {
+            id: None,
+            uri: uri.into(),
+        }
+    }
+
+    /// Creates a [`HyperlinkSpec`] with an explicit grouping identifier and target URI.
+    pub fn with_id(id: impl Into<Arc<str>>, uri: impl Into<Arc<str>>) -> Self {
+        Self {
+            id: Some(id.into()),
+            uri: uri.into(),
+        }
+    }
+}
+
+/// Sparse side-table payload for rare cell attributes (combining/ZWJ graphemes, custom underline color, & OSC 8 hyperlinks).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CellExtra {
     pub underline_color: Option<ColorSpec>,
     pub zerowidth: Option<Box<str>>,
+    pub hyperlink: Option<HyperlinkSpec>,
 }
 
 /// Cache-dense 16-byte `Copy` terminal cell (4 cells per 64-byte cache line, zero drop glue).
@@ -223,6 +252,7 @@ impl CompactCell {
             underline_color: extra.and_then(|e| e.underline_color),
             flags: self.flags,
             zerowidth: extra.and_then(|e| e.zerowidth.clone()),
+            hyperlink: extra.and_then(|e| e.hyperlink.clone()),
         }
     }
 }
@@ -244,6 +274,8 @@ pub struct TerminalCell {
     pub flags: CellFlags,
     /// Optional trailing zero-width combining codepoints (diacritics, ZWJ emoji).
     pub zerowidth: Option<Box<str>>,
+    /// Optional explicit OSC 8 hyperlink metadata.
+    pub hyperlink: Option<HyperlinkSpec>,
 }
 
 impl Default for TerminalCell {
@@ -255,6 +287,7 @@ impl Default for TerminalCell {
             underline_color: None,
             flags: CellFlags::empty(),
             zerowidth: None,
+            hyperlink: None,
         }
     }
 }
@@ -273,6 +306,8 @@ bitflags! {
         const HAS_EXPLICIT_BG  = 1 << 3;
         /// Row contains underline, double-underline, undercurl, or strikeout decorations.
         const HAS_DECORATIONS  = 1 << 4;
+        /// Row contains at least one cell with an explicit OSC 8 hyperlink.
+        const HAS_HYPERLINKS   = 1 << 5;
     }
 }
 
@@ -329,6 +364,34 @@ impl TerminalRow {
         self.cells
             .get(col)
             .map(|c| c.unpack(self.extras.as_deref()))
+    }
+
+    /// Returns the explicit OSC 8 [`HyperlinkSpec`] attached to `col`, if any.
+    #[inline]
+    pub fn hyperlink_at(&self, col: usize) -> Option<&HyperlinkSpec> {
+        if !self.row_flags.contains(RowFlags::HAS_HYPERLINKS) {
+            return None;
+        }
+        let cell = self.cells.get(col)?;
+        if !cell.flags.contains(CellFlags::HAS_HYPERLINK) {
+            return None;
+        }
+        self.extra(cell.extra_idx)?.hyperlink.as_ref()
+    }
+
+    /// Returns the contiguous half-open column span `[start_col, end_col)` and [`HyperlinkSpec`]
+    /// for the explicit OSC 8 hyperlink covering `col`, if any.
+    pub fn hyperlink_span_at(&self, col: usize) -> Option<(usize, usize, &HyperlinkSpec)> {
+        let target = self.hyperlink_at(col)?;
+        let mut start = col;
+        while start > 0 && self.hyperlink_at(start - 1) == Some(target) {
+            start -= 1;
+        }
+        let mut end = col + 1;
+        while end < self.cells.len() && self.hyperlink_at(end) == Some(target) {
+            end += 1;
+        }
+        Some((start, end, target))
     }
 }
 
@@ -587,7 +650,251 @@ bitflags! {
         const SGR_MOUSE          = 1 << 9;
         const LINE_WRAP          = 1 << 10;
         const ORIGIN_MODE        = 1 << 11;
+        const VI_MODE            = 1 << 12;
+        const KITTY_DISAMBIGUATE_ESC_CODES = 1 << 13;
+        const KITTY_REPORT_EVENT_TYPES     = 1 << 14;
+        const KITTY_REPORT_ALTERNATE_KEYS  = 1 << 15;
+        const KITTY_REPORT_ALL_KEYS_AS_ESC = 1 << 16;
+        const KITTY_REPORT_ASSOCIATED_TEXT = 1 << 17;
+        const MODIFY_OTHER_KEYS_1          = 1 << 18;
+        const MODIFY_OTHER_KEYS_2          = 1 << 19;
+        const SYNCHRONIZED_OUTPUT          = 1 << 20;
     }
+}
+
+bitflags! {
+    /// Kitty Keyboard Protocol progressive enhancement flags (`CSI > flags u`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct KittyKeyboardFlags: u8 {
+        /// Bit 1: Disambiguate escape codes (`Esc`, `Ctrl+key`, modified `Enter`/`Tab`/`Backspace`).
+        const DISAMBIGUATE_ESC_CODES = 1 << 0;
+        /// Bit 2: Report key repeat (`:2`) and key release (`:3`) event types.
+        const REPORT_EVENT_TYPES     = 1 << 1;
+        /// Bit 4: Report shifted and base-layout alternate key codepoints.
+        const REPORT_ALTERNATE_KEYS  = 1 << 2;
+        /// Bit 8: Report all keys (including plain printable keys) as CSI escape codes.
+        const REPORT_ALL_KEYS_AS_ESC = 1 << 3;
+        /// Bit 16: Report associated generated UTF-8 text codepoints.
+        const REPORT_ASSOCIATED_TEXT = 1 << 4;
+    }
+}
+
+/// Xterm `modifyOtherKeys` resource mode (`CSI > 4 ; mode m`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum ModifyOtherKeysMode {
+    /// Disabled (`CSI > 4 ; 0 m` or `CSI > 4 m`).
+    #[default]
+    Disabled = 0,
+    /// Enabled except for keys with well-defined legacy encodings (`CSI > 4 ; 1 m`).
+    ExceptWellDefined = 1,
+    /// Enabled for all modified keys (`CSI > 4 ; 2 m`).
+    All = 2,
+}
+
+/// Physical key lifecycle event kind used by Kitty Keyboard Protocol (`REPORT_EVENT_TYPES`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum KeyEventKind {
+    #[default]
+    Press = 1,
+    Repeat = 2,
+    Release = 3,
+}
+
+/// Target clipboard buffer for OSC 52 operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardTarget {
+    /// System clipboard (`c`).
+    #[default]
+    Clipboard,
+    /// Primary / X11 selection buffer (`p` / `s`).
+    Selection,
+}
+
+/// Structured OSC 52 clipboard read request emitted when a terminal program queries `OSC 52 ; <target> ; ? ST`.
+///
+/// The engine never reads the host clipboard directly; instead, the app layer inspects the
+/// configured `disabled | prompt | allow` policy and, if permitted, calls [`Self::format_response`]
+/// to produce the exact wire-formatted OSC 52 reply bytes for PTY writeback.
+#[derive(Clone)]
+pub struct ClipboardLoadRequest {
+    pub id: u64,
+    pub target: ClipboardTarget,
+    formatter: Arc<dyn Fn(&str) -> String + Send + Sync>,
+}
+
+impl ClipboardLoadRequest {
+    /// Creates a new [`ClipboardLoadRequest`] with an engine-provided OSC 52 response formatter.
+    pub fn new(
+        id: u64,
+        target: ClipboardTarget,
+        formatter: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    ) -> Self {
+        Self {
+            id,
+            target,
+            formatter,
+        }
+    }
+
+    /// Formats `clipboard_text` into the exact OSC 52 reply escape sequence bytes expected by the requester.
+    pub fn format_response(&self, clipboard_text: &str) -> Vec<u8> {
+        (self.formatter)(clipboard_text).into_bytes()
+    }
+}
+
+impl fmt::Debug for ClipboardLoadRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClipboardLoadRequest")
+            .field("id", &self.id)
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Progress indicator state reported via `OSC 9 ; 4 ; <state> [; <progress>] ST`
+/// (ConEmu / Windows Terminal / Ghostty convention).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum TerminalProgressState {
+    /// `0` — Progress bar removed / hidden.
+    #[default]
+    Hidden = 0,
+    /// `1` — Normal determinate progress (`0..=100`).
+    Normal = 1,
+    /// `2` — Error state (red progress bar).
+    Error = 2,
+    /// `3` — Indeterminate / pulsing progress.
+    Indeterminate = 3,
+    /// `4` — Paused / warning state.
+    Paused = 4,
+}
+
+impl TerminalProgressState {
+    /// Converts a raw OSC 9;4 numeric state code (`0..=4`) into [`Self`].
+    #[inline]
+    pub const fn from_osc_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Hidden),
+            1 => Some(Self::Normal),
+            2 => Some(Self::Error),
+            3 => Some(Self::Indeterminate),
+            4 => Some(Self::Paused),
+            _ => None,
+        }
+    }
+
+    /// Returns the bilingual i18n key describing this progress state.
+    #[inline]
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Hidden => "core.progress.hidden",
+            Self::Normal => "core.progress.normal",
+            Self::Error => "core.progress.error",
+            Self::Indeterminate => "core.progress.indeterminate",
+            Self::Paused => "core.progress.paused",
+        }
+    }
+}
+
+/// Structured terminal task progress reported via `OSC 9;4`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TerminalProgress {
+    pub state: TerminalProgressState,
+    /// Optional completion percentage clamped to `0..=100`.
+    pub progress: Option<u8>,
+}
+
+impl TerminalProgress {
+    pub const HIDDEN: Self = Self {
+        state: TerminalProgressState::Hidden,
+        progress: None,
+    };
+
+    #[inline]
+    pub const fn new(state: TerminalProgressState, progress: Option<u8>) -> Self {
+        let clamped = match (state, progress) {
+            (TerminalProgressState::Hidden | TerminalProgressState::Indeterminate, _) => None,
+            (_, Some(p)) if p > 100 => Some(100),
+            (_, p) => p,
+        };
+        Self {
+            state,
+            progress: clamped,
+        }
+    }
+
+    #[inline]
+    pub const fn is_active(self) -> bool {
+        !matches!(self.state, TerminalProgressState::Hidden)
+    }
+
+    /// Packs this progress value into a single `u16` for lock-free atomic mirroring.
+    #[inline]
+    pub const fn to_packed_u16(self) -> u16 {
+        let state_bits = (self.state as u16) << 8;
+        let pct_bits = match self.progress {
+            Some(p) => (p as u16) & 0x7F,
+            None => 0xFF,
+        };
+        state_bits | pct_bits
+    }
+
+    /// Unpacks a value produced by [`Self::to_packed_u16`].
+    #[inline]
+    pub const fn from_packed_u16(packed: u16) -> Self {
+        let state = match TerminalProgressState::from_osc_code((packed >> 8) as u8) {
+            Some(s) => s,
+            None => TerminalProgressState::Hidden,
+        };
+        let low = (packed & 0xFF) as u8;
+        let progress = if low == 0xFF { None } else { Some(low) };
+        Self::new(state, progress)
+    }
+}
+
+/// Source protocol of an in-band terminal desktop notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationProtocol {
+    /// iTerm2 / ConEmu `OSC 9 ; <message> ST`.
+    Osc9,
+    /// Kitty Desktop Notification Protocol `OSC 99 ; <params> ; <payload> ST`.
+    Osc99,
+    /// rxvt-unicode / VTE / Ghostty `OSC 777 ; notify ; <title> ; <body> ST`.
+    Osc777,
+}
+
+/// Urgency level of a terminal desktop notification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum TerminalNotificationUrgency {
+    Low = 0,
+    #[default]
+    Normal = 1,
+    Critical = 2,
+}
+
+/// Structured desktop notification parsed from OSC 9, OSC 99, or OSC 777.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TerminalNotification {
+    pub protocol: NotificationProtocol,
+    /// Optional notification identifier (e.g. Kitty OSC 99 `i=<id>`).
+    pub id: Option<String>,
+    /// Optional notification title (e.g. OSC 777 title or OSC 99 `p=title`).
+    pub title: Option<String>,
+    /// Notification body text.
+    pub body: String,
+    pub urgency: TerminalNotificationUrgency,
+    /// Optional focus/occasion filter from OSC 99 `o=always|unfocused|invisible`.
+    pub occasion: Option<String>,
 }
 
 /// Immutable, row-shared point-in-time snapshot of the visible terminal grid for GPUI rendering.
@@ -674,6 +981,12 @@ impl TerminalSnapshot {
     pub fn unpacked_cell_at(&self, col: usize, row: usize) -> Option<TerminalCell> {
         self.rows.get(row).and_then(|r| r.unpacked_cell(col))
     }
+
+    /// Returns the explicit OSC 8 [`HyperlinkSpec`] at viewport `(col, row)`, if any.
+    #[inline]
+    pub fn hyperlink_at(&self, col: usize, row: usize) -> Option<&HyperlinkSpec> {
+        self.rows.get(row).and_then(|r| r.hyperlink_at(col))
+    }
 }
 
 bitflags! {
@@ -727,6 +1040,55 @@ pub enum MouseEventKind {
     Move,
 }
 
+/// Extended keyboard event supporting Kitty Keyboard Protocol progressive enhancements
+/// (repeat/release event types, shifted/base-layout alternate keys, and associated text).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TerminalKeyEvent {
+    pub code: KeyCode,
+    pub modifiers: Modifiers,
+    pub kind: KeyEventKind,
+    /// Shifted codepoint when Shift produces an alternate key (e.g. `'A'`, `'!'`).
+    pub shifted_key: Option<char>,
+    /// Base-layout codepoint (e.g. US QWERTY equivalent on non-Latin keyboard layouts).
+    pub base_layout_key: Option<char>,
+    /// Associated UTF-8 text generated by the keypress (for `REPORT_ASSOCIATED_TEXT`).
+    pub text: Option<String>,
+}
+
+impl TerminalKeyEvent {
+    /// Creates a standard key press event with no alternate key or associated text metadata.
+    pub const fn press(code: KeyCode, modifiers: Modifiers) -> Self {
+        Self {
+            code,
+            modifiers,
+            kind: KeyEventKind::Press,
+            shifted_key: None,
+            base_layout_key: None,
+            text: None,
+        }
+    }
+
+    pub const fn with_kind(mut self, kind: KeyEventKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub const fn with_shifted_key(mut self, shifted: char) -> Self {
+        self.shifted_key = Some(shifted);
+        self
+    }
+
+    pub const fn with_base_layout_key(mut self, base: char) -> Self {
+        self.base_layout_key = Some(base);
+        self
+    }
+
+    pub fn with_text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+}
+
 /// Structured input event sent from the UI canvas toward `TerminalEngine` / `SessionTransport`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalInputEvent {
@@ -734,6 +1096,8 @@ pub enum TerminalInputEvent {
         code: KeyCode,
         modifiers: Modifiers,
     },
+    /// Extended key event supporting Kitty Keyboard Protocol event types, alternate keys, and text.
+    KeyEvent(TerminalKeyEvent),
     Text(String),
     Paste(String),
     RawBytes(Vec<u8>),
@@ -937,5 +1301,73 @@ mod tests {
                 CursorBlinkStyle::MAX_PERIOD_MS as u64
             ))
         );
+    }
+
+    #[test]
+    fn hyperlink_extra_unpacks_and_spans_contiguously() {
+        let link = HyperlinkSpec::with_id("doc-1", "https://example.com/docs");
+        let mut cells = vec![CompactCell::blank(); 8];
+        for (i, ch) in "click".chars().enumerate() {
+            cells[i + 1] = CompactCell {
+                ch,
+                fg: PackedColor::DEFAULT_FG,
+                bg: PackedColor::DEFAULT_BG,
+                flags: CellFlags::HAS_HYPERLINK,
+                extra_idx: 0,
+            };
+        }
+        let row = TerminalRow {
+            generation: 1,
+            content_hash: 42,
+            cells: cells.into_boxed_slice(),
+            extras: Some(
+                vec![CellExtra {
+                    underline_color: None,
+                    zerowidth: None,
+                    hyperlink: Some(link.clone()),
+                }]
+                .into_boxed_slice(),
+            ),
+            last_visible_col: Some(5),
+            row_flags: RowFlags::ASCII_ONLY | RowFlags::HAS_HYPERLINKS,
+        };
+
+        assert_eq!(row.hyperlink_at(0), None);
+        assert_eq!(row.hyperlink_at(3), Some(&link));
+        assert_eq!(row.hyperlink_span_at(3), Some((1, 6, &link)));
+        let unpacked = row.unpacked_cell(2).unwrap();
+        assert_eq!(unpacked.hyperlink, Some(link));
+    }
+
+    #[test]
+    fn terminal_progress_packs_and_clamps() {
+        let p = TerminalProgress::new(TerminalProgressState::Normal, Some(150));
+        assert_eq!(p.progress, Some(100));
+        assert!(p.is_active());
+        assert_eq!(TerminalProgress::from_packed_u16(p.to_packed_u16()), p);
+
+        let ind = TerminalProgress::new(TerminalProgressState::Indeterminate, Some(50));
+        assert_eq!(ind.progress, None);
+        assert!(ind.is_active());
+        assert_eq!(TerminalProgress::from_packed_u16(ind.to_packed_u16()), ind);
+
+        let hidden = TerminalProgress::HIDDEN;
+        assert!(!hidden.is_active());
+        assert_eq!(
+            TerminalProgress::from_packed_u16(hidden.to_packed_u16()),
+            hidden
+        );
+    }
+
+    #[test]
+    fn clipboard_load_request_formats_wire_reply() {
+        let req = ClipboardLoadRequest::new(
+            7,
+            ClipboardTarget::Clipboard,
+            Arc::new(|text| format!("\x1b]52;c;{text}\x07")),
+        );
+        assert_eq!(req.id, 7);
+        assert_eq!(req.target, ClipboardTarget::Clipboard);
+        assert_eq!(req.format_response("YWJj"), b"\x1b]52;c;YWJj\x07");
     }
 }

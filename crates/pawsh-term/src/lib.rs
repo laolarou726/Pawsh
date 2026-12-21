@@ -1,15 +1,34 @@
 //! High-performance VT/ANSI terminal emulation engine, bounded local PTY transport,
-//! and GPUI-free background session worker.
+//! GPUI-free background session worker, non-blocking observers, transcript exporters,
+//! and asciinema v2 primitives.
 
+pub mod asciinema;
 pub mod engine;
+pub mod export;
+pub mod observers;
 pub mod profiles;
 pub mod pty;
 pub mod worker;
 
+pub use asciinema::{
+    ASCIINEMA_V2_VERSION, AsciinemaError, AsciinemaEvent, AsciinemaEventKind, AsciinemaHeader,
+    AsciinemaRecording, AsciinemaTheme, AsciinemaWriter, decode_cast, encode_cast,
+    format_event_line, parse_event_line, parse_header_line,
+};
 pub use engine::{
-    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_COMMAND_BLOCKS, MAX_MINIMAP_BUCKETS,
-    MAX_SEARCH_MATCHES, PromptSnapshot, SEARCH_PAGE_LINES, SearchIndex, TerminalEngine, TextPage,
-    nearest_match_index,
+    DEFAULT_HINT_ALPHABET, DEFAULT_MAX_HINTS, DEFAULT_SCROLLBACK_LINES,
+    DEFAULT_SYNC_UPDATE_TIMEOUT, DetectedLink, EXTRACT_SLICE_ROWS, HintCategories, HintCategory,
+    HintInputOutcome, HintMatch, HintScanConfig, HintSession, LinkTarget, MAX_COMMAND_BLOCKS,
+    MAX_MINIMAP_BUCKETS, MAX_SEARCH_MATCHES, PromptSnapshot, SEARCH_PAGE_LINES, SearchIndex,
+    TerminalEngine, TextPage, ViKeyOutcome, ViModeState, ViMotionKind, ViSearchDirection,
+    ViSelectionMode, encode_input_with_protocols, encode_key_event, generate_hint_labels,
+    link_at_cell, nearest_match_index, parse_file_path_target, scan_row_links, scan_viewport_hints,
+    scan_viewport_links,
+};
+pub use export::{ExportFormat, ExportOptions, ExportScope, export_engine_transcript};
+pub use observers::{
+    DEFAULT_OBSERVER_CAPACITY, MAX_OBSERVER_CAPACITY, MIN_OBSERVER_CAPACITY, ObservedLine,
+    ObservedRawOutput, ObserverHub, ObserverId, ObserverSubscription,
 };
 pub use profiles::{
     LocalProfileCatalog, LocalProfileKind, LocalProfileSource, LocalTerminalProfile,

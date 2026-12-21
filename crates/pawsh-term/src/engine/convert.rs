@@ -12,8 +12,8 @@ use alacritty_terminal::vte::ansi::{
     Color as AnsiColor, CursorShape as AnsiCursorShape, NamedColor,
 };
 use pawsh_core::{
-    CellExtra, CellFlags, ColorSpec, CompactCell, CursorShape, PackedColor, RgbColor, RowFlags,
-    TerminalModeFlags, TerminalRow,
+    CellExtra, CellFlags, ColorSpec, CompactCell, CursorShape, HyperlinkSpec, KittyKeyboardFlags,
+    ModifyOtherKeysMode, PackedColor, RgbColor, RowFlags, TerminalModeFlags, TerminalRow,
 };
 use rustc_hash::FxHasher;
 
@@ -145,7 +145,12 @@ pub(crate) fn convert_cursor_shape(shape: AnsiCursorShape) -> CursorShape {
 }
 
 #[inline]
-pub(crate) fn convert_mode(mode: TermMode) -> TerminalModeFlags {
+pub(crate) fn convert_mode_with_protocols(
+    mode: TermMode,
+    kitty: KittyKeyboardFlags,
+    mok: ModifyOtherKeysMode,
+    sync_update_active: bool,
+) -> TerminalModeFlags {
     let mut out = TerminalModeFlags::empty();
     if mode.contains(TermMode::SHOW_CURSOR) {
         out.insert(TerminalModeFlags::SHOW_CURSOR);
@@ -183,6 +188,46 @@ pub(crate) fn convert_mode(mode: TermMode) -> TerminalModeFlags {
     if mode.contains(TermMode::ORIGIN) {
         out.insert(TerminalModeFlags::ORIGIN_MODE);
     }
+    if mode.contains(TermMode::VI) {
+        out.insert(TerminalModeFlags::VI_MODE);
+    }
+    if kitty.contains(KittyKeyboardFlags::DISAMBIGUATE_ESC_CODES)
+        || mode.contains(TermMode::DISAMBIGUATE_ESC_CODES)
+    {
+        out.insert(TerminalModeFlags::KITTY_DISAMBIGUATE_ESC_CODES);
+    }
+    if kitty.contains(KittyKeyboardFlags::REPORT_EVENT_TYPES)
+        || mode.contains(TermMode::REPORT_EVENT_TYPES)
+    {
+        out.insert(TerminalModeFlags::KITTY_REPORT_EVENT_TYPES);
+    }
+    if kitty.contains(KittyKeyboardFlags::REPORT_ALTERNATE_KEYS)
+        || mode.contains(TermMode::REPORT_ALTERNATE_KEYS)
+    {
+        out.insert(TerminalModeFlags::KITTY_REPORT_ALTERNATE_KEYS);
+    }
+    if kitty.contains(KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESC)
+        || mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC)
+    {
+        out.insert(TerminalModeFlags::KITTY_REPORT_ALL_KEYS_AS_ESC);
+    }
+    if kitty.contains(KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT)
+        || mode.contains(TermMode::REPORT_ASSOCIATED_TEXT)
+    {
+        out.insert(TerminalModeFlags::KITTY_REPORT_ASSOCIATED_TEXT);
+    }
+    match mok {
+        ModifyOtherKeysMode::Disabled => {}
+        ModifyOtherKeysMode::ExceptWellDefined => {
+            out.insert(TerminalModeFlags::MODIFY_OTHER_KEYS_1);
+        }
+        ModifyOtherKeysMode::All => {
+            out.insert(TerminalModeFlags::MODIFY_OTHER_KEYS_2);
+        }
+    }
+    if sync_update_active {
+        out.insert(TerminalModeFlags::SYNCHRONIZED_OUTPUT);
+    }
     out
 }
 
@@ -214,7 +259,9 @@ pub(crate) fn build_terminal_row(
     let mut has_zerowidth = false;
     let mut has_explicit_bg = false;
     let mut has_decorations = false;
+    let mut has_hyperlinks = false;
     let mut last_visible_col: Option<u16> = None;
+    let mut cached_link: Option<HyperlinkSpec> = None;
 
     for col in 0..cols {
         let cell = &grid_row[Column(col)];
@@ -225,9 +272,11 @@ pub(crate) fn build_terminal_row(
 
         let zw_slice = cell.zerowidth().filter(|zw| !zw.is_empty());
         let ul_color = cell.underline_color().map(convert_color);
+        let raw_link = cell.hyperlink();
 
         let mut cell_has_zw = false;
-        let extra_idx = if zw_slice.is_some() || ul_color.is_some() {
+        let cell_has_link = raw_link.is_some();
+        let extra_idx = if zw_slice.is_some() || ul_color.is_some() || cell_has_link {
             let zerowidth = zw_slice.map(|zw| {
                 cell_has_zw = true;
                 flags.insert(CellFlags::HAS_ZEROWIDTH);
@@ -239,20 +288,50 @@ pub(crate) fn build_terminal_row(
             if ul_color.is_some() {
                 flags.insert(CellFlags::HAS_UNDERLINE_COLOR);
             }
+            let hyperlink = raw_link.map(|link| {
+                flags.insert(CellFlags::HAS_HYPERLINK);
+                has_hyperlinks = true;
+                let link_id = link.id();
+                let link_uri = link.uri();
+                if let Some(prev) = &cached_link
+                    && prev.uri.as_ref() == link_uri
+                    && prev.id.as_deref() == (!link_id.is_empty()).then_some(link_id)
+                {
+                    return prev.clone();
+                }
+                let spec = if link_id.is_empty() {
+                    HyperlinkSpec::new(link_uri)
+                } else {
+                    HyperlinkSpec::with_id(link_id, link_uri)
+                };
+                cached_link = Some(spec.clone());
+                spec
+            });
 
             let list = extras.get_or_insert_with(Vec::new);
             let idx = list.len();
             if idx < CompactCell::NO_EXTRA as usize {
                 // Mix sparse extra contents into row content_hash so LRU distinguishes them.
                 if let Some(ul) = ul_color {
+                    hasher.write_u8(0x01);
                     hasher.write_u32(PackedColor::from_spec(ul).raw_bits());
                 }
                 if let Some(zw_str) = zerowidth.as_deref() {
+                    hasher.write_u8(0x02);
                     hasher.write(zw_str.as_bytes());
+                }
+                if let Some(ref hl) = hyperlink {
+                    hasher.write_u8(0x03);
+                    if let Some(ref id) = hl.id {
+                        hasher.write(id.as_bytes());
+                    }
+                    hasher.write_u8(0x00);
+                    hasher.write(hl.uri.as_bytes());
                 }
                 list.push(CellExtra {
                     underline_color: ul_color,
                     zerowidth,
+                    hyperlink,
                 });
                 idx as u16
             } else {
@@ -277,7 +356,7 @@ pub(crate) fn build_terminal_row(
             ascii_only = false;
         }
 
-        if (ch != ' ' && ch != '\0') || cell_has_deco || cell_has_zw {
+        if (ch != ' ' && ch != '\0') || cell_has_deco || cell_has_zw || cell_has_link {
             last_visible_col = Some(col as u16);
         }
 
@@ -310,6 +389,9 @@ pub(crate) fn build_terminal_row(
     }
     if has_decorations {
         row_flags.insert(RowFlags::HAS_DECORATIONS);
+    }
+    if has_hyperlinks {
+        row_flags.insert(RowFlags::HAS_HYPERLINKS);
     }
 
     Arc::new(TerminalRow {

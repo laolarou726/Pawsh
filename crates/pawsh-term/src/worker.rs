@@ -3,23 +3,29 @@
 //! publication, atomic mode mirroring, and frame-paced visibility-gated UI wakeups.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    CommandBlock, CommandBlockId, ConnectionState, MinimapSnapshot, SearchMatchSnapshot,
-    SearchQuery, SessionControlEvent, SessionId, SessionScrollMetrics, SessionTransport,
-    TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot, TransportControl,
+    ClipboardLoadRequest, CommandBlock, CommandBlockId, ConnectionState, KeyCode,
+    KittyKeyboardFlags, MinimapSnapshot, Modifiers, ModifyOtherKeysMode, RgbColor,
+    SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionScrollMetrics,
+    SessionTransport, TerminalInputEvent, TerminalModeFlags, TerminalProgress,
+    TerminalProtocolEvent, TerminalSize, TerminalSnapshot, ThemePalette, TransportControl,
     TransportError,
 };
 use tokio::sync::{mpsc, watch};
 
 use crate::engine::{
     DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, PromptSnapshot, SearchIndex, TerminalEngine,
-    encode_input_for_term_mode,
+    ViKeyOutcome, ViModeState, encode_input_with_protocols,
+};
+use crate::export::{ExportOptions, ExportScope};
+use crate::observers::{
+    ObservedLine, ObservedRawOutput, ObserverHub, ObserverId, ObserverSubscription,
 };
 
 /// Bit value matching `pawsh_plugin_api::HookFlags::ON_OUTPUT_BURST.bits()`.
@@ -69,6 +75,9 @@ struct WorkerShared {
     prompt_populated: AtomicBool,
     mode_flags: AtomicU32,
     raw_term_mode: AtomicU32,
+    protocol_state: AtomicU16,
+    progress_packed: AtomicU16,
+    observers: Arc<ObserverHub>,
     dirty_gate: AtomicBool,
     is_visible: AtomicBool,
     /// Edge-triggered latch ensuring at most ONE `SessionControlEvent::BackgroundActivity`
@@ -99,6 +108,10 @@ impl WorkerShared {
             .store(engine.mode_flags().bits(), Ordering::Release);
         self.raw_term_mode
             .store(engine.raw_term_mode_bits(), Ordering::Release);
+        self.protocol_state
+            .store(engine.packed_protocol_state(), Ordering::Release);
+        self.progress_packed
+            .store(engine.progress().to_packed_u16(), Ordering::Release);
     }
 
     #[inline]
@@ -169,10 +182,17 @@ impl SessionWorkerHandle {
         on_frame_dirty: Arc<dyn Fn() + Send + Sync>,
         control_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
     ) -> Self {
-        let mut engine = TerminalEngine::new(config.initial_size, config.scrollback_lines);
+        let observers = Arc::new(ObserverHub::new(session_id));
+        let mut engine = TerminalEngine::with_observers(
+            config.initial_size,
+            config.scrollback_lines,
+            Arc::clone(&observers),
+        );
         let initial_snap = engine.sync_snapshot();
         let initial_mode_bits = engine.mode_flags().bits();
         let initial_raw_mode = engine.raw_term_mode_bits();
+        let initial_protocol_state = engine.packed_protocol_state();
+        let initial_progress = engine.progress().to_packed_u16();
         let initial_hook_bits = active_hooks.load(Ordering::Relaxed);
         let (initial_prompt, initial_prompt_populated) =
             if (initial_hook_bits & HOOK_ON_INTELLISENSE_BIT) != 0 {
@@ -193,6 +213,9 @@ impl SessionWorkerHandle {
             prompt_populated: AtomicBool::new(initial_prompt_populated),
             mode_flags: AtomicU32::new(initial_mode_bits),
             raw_term_mode: AtomicU32::new(initial_raw_mode),
+            protocol_state: AtomicU16::new(initial_protocol_state),
+            progress_packed: AtomicU16::new(initial_progress),
+            observers,
             dirty_gate: AtomicBool::new(false),
             is_visible: AtomicBool::new(true),
             background_activity_latched: AtomicBool::new(false),
@@ -360,12 +383,134 @@ impl SessionWorkerHandle {
         TerminalModeFlags::from_bits_truncate(self.shared.mode_flags.load(Ordering::Acquire))
     }
 
-    /// Lock-free input encoding using the atomically mirrored raw `TermMode` bits.
+    /// Lock-free input encoding using the atomically mirrored raw `TermMode` bits,
+    /// Kitty Keyboard Protocol flags, and xterm `modifyOtherKeys` mode.
     #[inline]
     pub fn encode_input(&self, event: &TerminalInputEvent) -> Vec<u8> {
         let raw_bits = self.shared.raw_term_mode.load(Ordering::Acquire);
         let mode = TerminalEngine::term_mode_from_bits(raw_bits);
-        encode_input_for_term_mode(event, mode)
+        let (kitty, mok) = TerminalEngine::unpack_protocol_state(
+            self.shared.protocol_state.load(Ordering::Acquire),
+        );
+        encode_input_with_protocols(event, mode, kitty, mok)
+    }
+
+    /// Lock-free read of the latest OSC 9;4 progress bar state (`AtomicU16`).
+    #[inline]
+    pub fn progress(&self) -> TerminalProgress {
+        TerminalProgress::from_packed_u16(self.shared.progress_packed.load(Ordering::Acquire))
+    }
+
+    /// Lock-free read of the active Kitty Keyboard Protocol enhancement flags.
+    #[inline]
+    pub fn kitty_keyboard_flags(&self) -> KittyKeyboardFlags {
+        TerminalEngine::unpack_protocol_state(self.shared.protocol_state.load(Ordering::Acquire)).0
+    }
+
+    /// Lock-free read of the active xterm `modifyOtherKeys` mode.
+    #[inline]
+    pub fn modify_other_keys_mode(&self) -> ModifyOtherKeysMode {
+        TerminalEngine::unpack_protocol_state(self.shared.protocol_state.load(Ordering::Acquire)).1
+    }
+
+    /// Updates the theme palette used by this session's engine when answering OSC 4/10/11/12 queries.
+    pub fn set_theme_palette(&self, palette: &ThemePalette) {
+        self.with_engine(|engine| engine.set_theme_palette(palette));
+    }
+
+    /// Updates the default foreground, background, and cursor colors used to answer OSC 10/11/12 queries.
+    pub fn set_theme_colors(&self, fg: RgbColor, bg: RgbColor, cursor: RgbColor) {
+        self.with_engine(|engine| engine.set_theme_colors(fg, bg, cursor));
+    }
+
+    /// Updates cell pixel geometry used when answering CSI 14t and CSI 16t queries.
+    pub fn set_cell_pixel_size(&self, cell_width_px: u16, cell_height_px: u16) {
+        self.with_engine(|engine| engine.set_cell_pixel_size(cell_width_px, cell_height_px));
+    }
+
+    /// Replies to an approved OSC 52 clipboard read request by writing the formatted response to the transport.
+    pub fn respond_clipboard_load(&self, request: &ClipboardLoadRequest, clipboard_text: &str) {
+        let reply = request.format_response(clipboard_text);
+        self.write_bytes(reply);
+    }
+
+    /// Subscribes a non-blocking, bounded line observer without locking the terminal engine.
+    pub fn subscribe_line_observer(&self, capacity: usize) -> ObserverSubscription<ObservedLine> {
+        self.shared.observers.subscribe_line(capacity)
+    }
+
+    /// Removes a previously registered line observer.
+    pub fn unsubscribe_line_observer(&self, id: ObserverId) -> bool {
+        self.shared.observers.unsubscribe_line(id)
+    }
+
+    /// Subscribes a non-blocking, bounded raw-output observer without locking the terminal engine.
+    pub fn subscribe_raw_output_observer(
+        &self,
+        capacity: usize,
+    ) -> ObserverSubscription<ObservedRawOutput> {
+        self.shared.observers.subscribe_raw_output(capacity)
+    }
+
+    /// Removes a previously registered raw-output observer.
+    pub fn unsubscribe_raw_output_observer(&self, id: ObserverId) -> bool {
+        self.shared.observers.unsubscribe_raw_output(id)
+    }
+
+    /// Exports terminal scrollback/viewport content using [`ExportOptions`].
+    pub fn export_transcript(&self, options: &ExportOptions) -> String {
+        self.with_engine(|engine| engine.export_transcript(options))
+    }
+
+    /// Exports terminal scrollback/viewport content as plain UTF-8 text.
+    pub fn export_plain_text(&self, scope: ExportScope) -> String {
+        self.with_engine(|engine| engine.export_plain_text(scope))
+    }
+
+    /// Exports terminal scrollback/viewport content as raw ANSI SGR + OSC 8 text.
+    pub fn export_ansi(&self, scope: ExportScope) -> String {
+        self.with_engine(|engine| engine.export_ansi(scope))
+    }
+
+    /// Exports terminal scrollback/viewport content as a standalone styled HTML5 document.
+    pub fn export_html(
+        &self,
+        scope: ExportScope,
+        palette: &ThemePalette,
+        title: Option<&str>,
+    ) -> String {
+        self.with_engine(|engine| engine.export_html(scope, palette, title))
+    }
+
+    /// Enters Vi / Copy Mode on this session and publishes the updated cursor snapshot.
+    pub fn enter_vi_mode(&self) {
+        self.with_engine(TerminalEngine::enter_vi_mode);
+    }
+
+    /// Exits Vi / Copy Mode on this session.
+    pub fn exit_vi_mode(&self) {
+        self.with_engine(TerminalEngine::exit_vi_mode);
+    }
+
+    /// Toggles Vi / Copy Mode and returns the resulting active state.
+    pub fn toggle_vi_mode(&self) -> bool {
+        self.with_engine(TerminalEngine::toggle_vi_mode)
+    }
+
+    /// Returns `true` when Vi / Copy Mode is currently active (lock-free).
+    #[inline]
+    pub fn is_vi_mode(&self) -> bool {
+        self.mode_flags().contains(TerminalModeFlags::VI_MODE)
+    }
+
+    /// Returns a snapshot of this session's current Vi / Copy Mode state.
+    pub fn vi_state(&self) -> ViModeState {
+        self.with_engine(|engine| engine.vi_state())
+    }
+
+    /// Dispatches a keyboard event into Vi / Copy Mode and publishes any resulting visual change.
+    pub fn vi_handle_key(&self, code: KeyCode, modifiers: Modifiers) -> ViKeyOutcome {
+        self.with_engine(|engine| engine.vi_handle_key(code, modifiers))
     }
 
     /// Atomically clears the frame-paced dirty gate and returns whether new content was pending.
@@ -842,6 +987,7 @@ async fn run_engine_worker_loop(
     let mut deferred_exit: Vec<SessionControlEvent> = Vec::new();
     let mut output_closed = false;
     let mut control_closed = false;
+    let mut pending_sync_deadline: Option<Instant> = None;
 
     loop {
         if shared.closed.load(Ordering::Acquire) || *close_rx.borrow() {
@@ -850,6 +996,15 @@ async fn run_engine_worker_loop(
         if output_closed && control_closed {
             break;
         }
+
+        let sync_sleep = async {
+            match pending_sync_deadline {
+                Some(deadline) => {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
 
         tokio::select! {
             biased;
@@ -865,6 +1020,11 @@ async fn run_engine_worker_loop(
                     Some(next) => WorkerLoopOutcome::Replace(next),
                     None => WorkerLoopOutcome::Closed,
                 };
+            }
+
+            () = sync_sleep, if pending_sync_deadline.is_some() => {
+                pending_sync_deadline = None;
+                flush_and_publish_engine_state(&shared, &control_tx, session_id, true);
             }
 
             maybe_ctrl = streams.control_rx.recv(), if !control_closed => {
@@ -991,38 +1151,10 @@ async fn run_engine_worker_loop(
                     .total_bytes_parsed
                     .fetch_add(burst_bytes as u64, Ordering::Relaxed);
 
-                // Flush engine side-effects and publish a fresh damage-tracked snapshot via ArcSwap.
-                let (
-                    snap,
-                    pty_writes,
-                    title_change,
-                    bell,
-                    cwd_change,
-                    block_events,
-                    clipboard_store,
-                ) = {
-                    let mut eng = shared.engine.lock();
-                    let pty_writes = eng.take_pty_writes();
-                    let title_change = eng.take_title_change();
-                    let bell = eng.take_bell();
-                    let cwd_change = eng.take_cwd_change();
-                    let block_events = eng.take_block_events();
-                    let clipboard_store = eng.take_clipboard_store();
-                    let snap = eng.sync_snapshot();
-                    shared.sync_mode_atomics(&eng);
-                    shared.sync_prompt_if_subscribed(&eng);
-                    (
-                        snap,
-                        pty_writes,
-                        title_change,
-                        bell,
-                        cwd_change,
-                        block_events,
-                        clipboard_store,
-                    )
-                };
-
-                shared.publish_and_maybe_notify(snap);
+                // Flush engine side-effects and publish a fresh damage-tracked snapshot via ArcSwap
+                // (holding publication while a DEC Mode 2026 synchronized output frame is open).
+                pending_sync_deadline =
+                    flush_and_publish_engine_state(&shared, &control_tx, session_id, false);
 
                 // Edge-triggered background output hint: fires at most ONCE per hidden period
                 // and incurs zero work when visible or when `ON_OUTPUT_BURST` has no subscribers.
@@ -1035,35 +1167,10 @@ async fn run_engine_worker_loop(
                     let _ = control_tx.send((session_id, SessionControlEvent::BackgroundActivity));
                 }
 
-                for reply in pty_writes {
-                    let _ = shared.cmd_tx.send(TransportCommand::Write(reply));
-                }
-                if let Some(Some(new_title)) = title_change {
-                    let _ = control_tx.send((
-                        session_id,
-                        SessionControlEvent::TitleChanged(new_title),
-                    ));
-                }
-                if bell {
-                    let _ = control_tx.send((session_id, SessionControlEvent::Bell));
-                }
-                if let Some(clip) = clipboard_store {
-                    let _ = control_tx.send((session_id, SessionControlEvent::ClipboardStore(clip)));
-                }
-                if let Some(new_cwd) = cwd_change {
-                    let _ = control_tx.send((
-                        session_id,
-                        SessionControlEvent::CwdChanged(new_cwd),
-                    ));
-                }
-                for (block_id, marker) in block_events {
-                    let _ = control_tx.send((
-                        session_id,
-                        SessionControlEvent::CommandBlockChanged { block_id, marker },
-                    ));
-                }
-
                 if output_closed {
+                    if pending_sync_deadline.take().is_some() {
+                        flush_and_publish_engine_state(&shared, &control_tx, session_id, true);
+                    }
                     for ev in deferred_exit.drain(..) {
                         let _ = control_tx.send((session_id, ev));
                     }
@@ -1075,11 +1182,112 @@ async fn run_engine_worker_loop(
         }
     }
 
-    // Flush any remaining deferred exit signals when the active transport streams finish naturally.
+    // Flush any pending DEC 2026 sync buffer and deferred exit signals on natural stream EOF.
+    if pending_sync_deadline.is_some() {
+        flush_and_publish_engine_state(&shared, &control_tx, session_id, true);
+    }
     for ev in deferred_exit.drain(..) {
         let _ = control_tx.send((session_id, ev));
     }
     WorkerLoopOutcome::StreamsEnded
+}
+
+fn flush_and_publish_engine_state(
+    shared: &WorkerShared,
+    control_tx: &mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    session_id: SessionId,
+    force_sync_flush: bool,
+) -> Option<Instant> {
+    let (
+        snap,
+        sync_deadline,
+        pty_writes,
+        title_change,
+        bell,
+        cwd_change,
+        block_events,
+        clipboard_store,
+        clipboard_loads,
+        progress_change,
+        notifications,
+    ) = {
+        let mut eng = shared.engine.lock();
+        if force_sync_flush {
+            let _ = eng.force_flush_sync_update();
+        } else {
+            let _ = eng.flush_expired_sync_update(Instant::now());
+        }
+        let sync_deadline = eng.sync_update_deadline();
+        let pty_writes = eng.take_pty_writes();
+        let title_change = eng.take_title_change();
+        let bell = eng.take_bell();
+        let cwd_change = eng.take_cwd_change();
+        let block_events = eng.take_block_events();
+        let clipboard_store = eng.take_clipboard_store();
+        let clipboard_loads = eng.take_clipboard_loads();
+        let progress_change = eng.take_progress_change();
+        let notifications = eng.take_notifications();
+        let snap = if sync_deadline.is_some() {
+            None
+        } else {
+            shared.sync_prompt_if_subscribed(&eng);
+            Some(eng.sync_snapshot())
+        };
+        shared.sync_mode_atomics(&eng);
+        (
+            snap,
+            sync_deadline,
+            pty_writes,
+            title_change,
+            bell,
+            cwd_change,
+            block_events,
+            clipboard_store,
+            clipboard_loads,
+            progress_change,
+            notifications,
+        )
+    };
+
+    if let Some(snap) = snap {
+        shared.publish_and_maybe_notify(snap);
+    }
+
+    for reply in pty_writes {
+        let _ = shared.cmd_tx.send(TransportCommand::Write(reply));
+    }
+    if let Some(Some(new_title)) = title_change {
+        let _ = control_tx.send((session_id, SessionControlEvent::TitleChanged(new_title)));
+    }
+    if bell {
+        let _ = control_tx.send((session_id, SessionControlEvent::Bell));
+    }
+    if let Some(clip) = clipboard_store {
+        let _ = control_tx.send((session_id, SessionControlEvent::ClipboardStore(clip)));
+    }
+    for req in clipboard_loads {
+        let ev = TerminalProtocolEvent::ClipboardLoad(req).into_plugin_event(session_id);
+        let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
+    }
+    if let Some(progress) = progress_change {
+        let ev = TerminalProtocolEvent::ProgressChanged(progress).into_plugin_event(session_id);
+        let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
+    }
+    for notif in notifications {
+        let ev = TerminalProtocolEvent::Notification(notif).into_plugin_event(session_id);
+        let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
+    }
+    if let Some(new_cwd) = cwd_change {
+        let _ = control_tx.send((session_id, SessionControlEvent::CwdChanged(new_cwd)));
+    }
+    for (block_id, marker) in block_events {
+        let _ = control_tx.send((
+            session_id,
+            SessionControlEvent::CommandBlockChanged { block_id, marker },
+        ));
+    }
+
+    sync_deadline
 }
 
 async fn parse_burst_with_cooperative_yield(
@@ -1802,6 +2010,138 @@ mod tests {
             .latest_prompt_snapshot()
             .expect("updated prompt snapshot");
         assert_eq!(updated.input.as_ref(), "git check");
+
+        worker.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_emits_protocol_events_observers_and_dec2026_timeout_flush() {
+        use pawsh_core::{
+            ClipboardTarget, NotificationProtocol, TerminalProgress, TerminalProgressState,
+        };
+
+        let sid = SessionId::new();
+        let mock = MockTransportHandle::new(sid);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            mock.transport,
+            WorkerConfig {
+                initial_size: TerminalSize::with_cell_px(80, 12, 8, 16),
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            event_tx,
+        );
+
+        let mut line_sub = worker.subscribe_line_observer(64);
+        let mut raw_sub = worker.subscribe_raw_output_observer(64);
+
+        // Configure shorter DEC 2026 timeout for fast deterministic async flush verification
+        worker.with_engine(|e| e.set_sync_update_timeout(Duration::from_millis(60)));
+
+        // Send OSC 9;4 progress, OSC 777 notification, OSC 52 clipboard load, and line output
+        mock.out_tx
+            .send(Bytes::from_static(
+                b"\x1b]9;4;1;65\x07\x1b]777;notify;CI;Passed\x1b\\\x1b]52;c;?\x07hello line\r\n",
+            ))
+            .await
+            .unwrap();
+
+        let mut saw_progress = false;
+        let mut saw_notif = false;
+        let mut clip_req = None;
+        let deadline = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(deadline);
+        while !(saw_progress && saw_notif && clip_req.is_some()) {
+            tokio::select! {
+                () = &mut deadline => panic!("timed out waiting for protocol events"),
+                ev = event_rx.recv() => match ev {
+                    Some((_, SessionControlEvent::PluginEvent(pe))) => {
+                        match TerminalProtocolEvent::from_plugin_event(&pe) {
+                            Some(TerminalProtocolEvent::ProgressChanged(p)) => {
+                                assert_eq!(p, TerminalProgress::new(TerminalProgressState::Normal, Some(65)));
+                                saw_progress = true;
+                            }
+                            Some(TerminalProtocolEvent::Notification(n)) => {
+                                assert_eq!(n.protocol, NotificationProtocol::Osc777);
+                                assert_eq!(n.title.as_deref(), Some("CI"));
+                                assert_eq!(n.body, "Passed");
+                                saw_notif = true;
+                            }
+                            Some(TerminalProtocolEvent::ClipboardLoad(req)) => {
+                                assert_eq!(req.target, ClipboardTarget::Clipboard);
+                                clip_req = Some(req);
+                            }
+                            None => {}
+                        }
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        }
+
+        // Lock-free progress mirror updated
+        assert_eq!(
+            worker.progress(),
+            TerminalProgress::new(TerminalProgressState::Normal, Some(65))
+        );
+
+        // Observer hooks received both raw bytes and ANSI-stripped line
+        let observed_line = tokio::time::timeout(Duration::from_secs(2), line_sub.rx.recv())
+            .await
+            .expect("line timeout")
+            .expect("line event");
+        assert_eq!(observed_line.text, "hello line");
+        let observed_raw = tokio::time::timeout(Duration::from_secs(2), raw_sub.rx.recv())
+            .await
+            .expect("raw timeout")
+            .expect("raw event");
+        assert!(!observed_raw.data.is_empty());
+
+        // Approve OSC 52 clipboard load -> wire reply reaches mock transport
+        worker.respond_clipboard_load(clip_req.as_ref().unwrap(), "secret");
+        let deadline_w = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline_w);
+        loop {
+            if mock
+                .writes
+                .lock()
+                .iter()
+                .any(|w| w.as_slice() == b"\x1b]52;c;c2VjcmV0\x07")
+            {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline_w => panic!("timed out waiting for OSC 52 reply write"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+
+        // DEC 2026 stalled BSU auto-flushes via async safety timer without needing ESU!
+        mock.out_tx
+            .send(Bytes::from_static(b"\x1b[?2026hsync_timeout_ok\r\n"))
+            .await
+            .unwrap();
+        let deadline_s = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline_s);
+        loop {
+            if worker
+                .export_plain_text(ExportScope::All)
+                .contains("sync_timeout_ok")
+            {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline_s => panic!("timed out waiting for DEC 2026 timeout flush"),
+                () = tokio::time::sleep(Duration::from_millis(15)) => {}
+            }
+        }
 
         worker.close();
     }
