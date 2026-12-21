@@ -2,13 +2,14 @@
 //! and GPUI keyboard/paste input routing for `pawsh-plugin-ssh`.
 
 use crate::quick_connect::{parse_quick_connect_target, profile_matches_query};
-use gpui::{Keystroke, SharedString};
+use gpui::{App, Keystroke, SharedString};
 use pawsh_core::SessionId;
 use pawsh_ssh::{
     AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, ProfileId,
     ProxyConfig, ProxyKind, ReconnectNotice, SecretString, SshAgentPreference, SshAuthMethod,
     SshEnvironmentTag, SshProfile, SshProfileSource,
 };
+use pawsh_ui::{TextEditOutcome, TextEditState};
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -159,6 +160,11 @@ pub enum SshUiMessage {
     SetSshConfigSyncNewHosts(bool),
     DismissSshSyncError,
     FocusInput(Option<SshInputFocus>),
+    SetInputSelection {
+        focus: SshInputFocus,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
     SetHostDraftAuth(HostAuthChoice),
     ToggleHostDraftFavorite,
     ToggleHostDraftSecretVisibility,
@@ -629,19 +635,67 @@ impl HostEditorDraft {
         fields
     }
 
+    /// Identifies the first invalid draft field so the Host Editor can highlight it directly.
+    pub fn invalid_field(&self) -> Option<HostDraftField> {
+        let hostname = self.hostname.trim();
+        if hostname.is_empty() || hostname.chars().any(char::is_whitespace) {
+            return Some(HostDraftField::Hostname);
+        }
+        if self.username.trim().is_empty() {
+            return Some(HostDraftField::Username);
+        }
+        let port_str = self.port.trim();
+        if !port_str.is_empty() && port_str.parse::<u16>().ok().is_none_or(|p| p < 1) {
+            return Some(HostDraftField::Port);
+        }
+        if self.auth == HostAuthChoice::PrivateKey && self.identity_file.trim().is_empty() {
+            return Some(HostDraftField::IdentityFile);
+        }
+        if self.agent_choice == HostAgentChoice::CustomPath
+            && self.custom_agent_path.trim().is_empty()
+        {
+            return Some(HostDraftField::CustomAgentPath);
+        }
+        if self.proxy_choice != HostProxyChoice::None {
+            let p_host = self.proxy_host.trim();
+            if p_host.is_empty() || p_host.chars().any(char::is_whitespace) {
+                return Some(HostDraftField::ProxyHost);
+            }
+            let p_port_str = self.proxy_port.trim();
+            if !p_port_str.is_empty() && p_port_str.parse::<u16>().ok().is_none_or(|p| p < 1) {
+                return Some(HostDraftField::ProxyPort);
+            }
+        }
+        if self.env_choice == HostEnvironmentChoice::Custom
+            && self.env_custom_label.trim().is_empty()
+        {
+            return Some(HostDraftField::EnvCustomLabel);
+        }
+        None
+    }
+
     /// Validates draft fields and produces a complete [`SshProfile`] ready to persist.
     pub fn validate_and_build(&self) -> Result<SshProfile, String> {
         let hostname = self.hostname.trim();
         if hostname.is_empty() {
-            return Err("Hostname or IP address is required.".to_string());
+            return Err(t_fallback(
+                "ssh.editor.err_hostname_required",
+                "Hostname or IP address is required.",
+            ));
         }
         if hostname.chars().any(char::is_whitespace) {
-            return Err("Hostname must not contain whitespace.".to_string());
+            return Err(t_fallback(
+                "ssh.editor.err_hostname_whitespace",
+                "Hostname must not contain whitespace.",
+            ));
         }
 
         let username = self.username.trim();
         if username.is_empty() {
-            return Err("Username is required.".to_string());
+            return Err(t_fallback(
+                "ssh.editor.err_username_required",
+                "Username is required.",
+            ));
         }
 
         let port_str = self.port.trim();
@@ -652,7 +706,12 @@ impl HostEditorDraft {
                 .parse::<u16>()
                 .ok()
                 .filter(|&p| p >= 1)
-                .ok_or_else(|| "Port must be a number between 1 and 65535.".to_string())?
+                .ok_or_else(|| {
+                    t_fallback(
+                        "ssh.editor.err_port_range",
+                        "Port must be a number between 1 and 65535.",
+                    )
+                })?
         };
 
         let (auth, identity_file) = match self.auth {
@@ -661,9 +720,10 @@ impl HostEditorDraft {
             HostAuthChoice::PrivateKey => {
                 let raw_path = self.identity_file.trim();
                 if raw_path.is_empty() {
-                    return Err(
-                        "Identity file path is required when using Private Key auth.".to_string(),
-                    );
+                    return Err(t_fallback(
+                        "ssh.editor.err_identity_required",
+                        "Identity file path is required when using Private Key auth.",
+                    ));
                 }
                 let path = PathBuf::from(raw_path);
                 (
@@ -695,10 +755,10 @@ impl HostEditorDraft {
             HostAgentChoice::CustomPath => {
                 let p = self.custom_agent_path.trim();
                 if p.is_empty() {
-                    return Err(
-                        "Custom SSH agent socket/pipe path is required when Custom agent is selected."
-                            .to_string(),
-                    );
+                    return Err(t_fallback(
+                        "ssh.editor.err_custom_agent_required",
+                        "Custom SSH agent socket/pipe path is required when Custom agent is selected.",
+                    ));
                 }
                 SshAgentPreference::CustomPath {
                     path: PathBuf::from(p),
@@ -711,10 +771,16 @@ impl HostEditorDraft {
             HostProxyChoice::HttpConnect | HostProxyChoice::Socks5 => {
                 let p_host = self.proxy_host.trim();
                 if p_host.is_empty() {
-                    return Err("Proxy host is required when proxy routing is enabled.".to_string());
+                    return Err(t_fallback(
+                        "ssh.editor.err_proxy_host_required",
+                        "Proxy host is required when proxy routing is enabled.",
+                    ));
                 }
                 if p_host.chars().any(char::is_whitespace) {
-                    return Err("Proxy host must not contain whitespace.".to_string());
+                    return Err(t_fallback(
+                        "ssh.editor.err_proxy_host_whitespace",
+                        "Proxy host must not contain whitespace.",
+                    ));
                 }
                 let default_port = if self.proxy_choice == HostProxyChoice::HttpConnect {
                     8080
@@ -730,7 +796,10 @@ impl HostEditorDraft {
                         .ok()
                         .filter(|&p| p >= 1)
                         .ok_or_else(|| {
-                            "Proxy port must be a number between 1 and 65535.".to_string()
+                            t_fallback(
+                                "ssh.editor.err_proxy_port_range",
+                                "Proxy port must be a number between 1 and 65535.",
+                            )
                         })?
                 };
                 let p_user = {
@@ -766,10 +835,10 @@ impl HostEditorDraft {
                     HostEnvironmentChoice::Custom => {
                         let lbl = self.env_custom_label.trim();
                         if lbl.is_empty() {
-                            return Err(
-                                "Custom environment label is required when Custom environment is selected."
-                                    .to_string(),
-                            );
+                            return Err(t_fallback(
+                                "ssh.editor.err_env_label_required",
+                                "Custom environment label is required when Custom environment is selected.",
+                            ));
                         }
                         EnvironmentPreset::Custom(lbl.to_string())
                     }
@@ -988,10 +1057,28 @@ fn cmp_ascii_case_insensitive(a: &str, b: &str) -> Ordering {
     a.len().cmp(&b.len())
 }
 
+#[inline]
+fn t_fallback(key: &str, fallback: &str) -> String {
+    let localized = pawsh_core::t(key);
+    if localized.as_ref() == key {
+        fallback.to_string()
+    } else {
+        localized.into_owned()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StoredSelection {
+    anchor: Option<usize>,
+    cursor: usize,
+    text_len: usize,
+}
+
 /// Interactive UI state owned by [`crate::SshUiPlugin`].
 #[derive(Clone, Debug, Default)]
 pub struct SshUiState {
     pub focused_input: Option<SshInputFocus>,
+    input_selections: HashMap<SshInputFocus, StoredSelection>,
     pub sidebar_filter: String,
     pub host_draft: HostEditorDraft,
     pub auth_input: String,
@@ -1058,11 +1145,13 @@ impl SshUiState {
         let mut draft = HostEditorDraft::new_blank();
         draft.sync_with_ssh_config = sync_default;
         self.host_draft = draft;
+        self.clear_host_draft_selections();
         self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
     }
 
     pub fn open_edit_host(&mut self, profile: &SshProfile) {
         self.host_draft = HostEditorDraft::from_profile(profile);
+        self.clear_host_draft_selections();
         self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
     }
 
@@ -1072,6 +1161,7 @@ impl SshUiState {
             draft.sync_with_ssh_config = false;
         }
         self.host_draft = draft;
+        self.clear_host_draft_selections();
         self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
     }
 
@@ -1104,6 +1194,7 @@ impl SshUiState {
             );
             self.bump_prompt_seq();
             self.auth_input.zeroize();
+            self.clear_selection(SshInputFocus::AuthSecret);
             self.auth_secret_visible = echo;
             self.auth_remember_credential = prompt.can_save && save_by_default;
             self.auth_error = None;
@@ -1131,6 +1222,7 @@ impl SshUiState {
     /// Pops the next queued auth prompt into `active_auth`. Returns `true` if another prompt is ready.
     pub fn advance_auth_queue(&mut self, save_by_default: bool) -> bool {
         self.auth_input.zeroize();
+        self.clear_selection(SshInputFocus::AuthSecret);
         self.auth_error = None;
         self.active_auth = self.queued_auths.pop_front();
         if let Some(ref next) = self.active_auth {
@@ -1157,6 +1249,7 @@ impl SshUiState {
         if matches!(self.focused_input, Some(SshInputFocus::HostDraft(_))) {
             self.focused_input = None;
         }
+        self.clear_host_draft_selections();
         self.host_draft.zeroize_secret();
         self.host_draft.clear_saved_secret = false;
         self.host_draft.clear_saved_proxy_password = false;
@@ -1213,6 +1306,7 @@ impl SshUiState {
     /// Clears all transient UI state, inputs, drafts, and queued prompts (used on plugin deactivate).
     pub fn reset_all(&mut self) {
         self.focused_input = None;
+        self.input_selections.clear();
         self.sidebar_filter.clear();
         self.sidebar_filter.shrink_to_fit();
         self.host_draft.zeroize_secret();
@@ -1230,7 +1324,187 @@ impl SshUiState {
         self.reconnect_notices.clear();
     }
 
-    /// Routes a keystroke for the active modal or focused sidebar filter.
+    /// Clears stored caret/selection metadata for a single input field.
+    pub fn clear_selection(&mut self, focus: SshInputFocus) {
+        self.input_selections.remove(&focus);
+    }
+
+    /// Clears stored caret/selection metadata for all Host Editor fields.
+    pub fn clear_host_draft_selections(&mut self) {
+        self.input_selections
+            .retain(|focus, _| !matches!(focus, SshInputFocus::HostDraft(_)));
+    }
+
+    /// Returns the text buffer backing `focus`.
+    pub fn input_text(&self, focus: SshInputFocus) -> &str {
+        match focus {
+            SshInputFocus::SidebarFilter => &self.sidebar_filter,
+            SshInputFocus::HostDraft(field) => self.host_draft.field_value(field),
+            SshInputFocus::AuthSecret => &self.auth_input,
+        }
+    }
+
+    /// Returns the active `(selection_anchor, cursor)` UTF-8 byte offsets for `focus`.
+    pub fn input_selection(&self, focus: SshInputFocus) -> (Option<usize>, usize) {
+        let text = self.input_text(focus);
+        if let Some(st) = self.input_selections.get(&focus)
+            && st.text_len == text.len()
+        {
+            return (st.anchor, st.cursor);
+        }
+        (None, text.len())
+    }
+
+    /// Updates focus and caret/selection offsets for `focus` from mouse click/drag events.
+    pub fn set_input_selection(
+        &mut self,
+        focus: SshInputFocus,
+        anchor: Option<usize>,
+        cursor: usize,
+    ) {
+        self.focused_input = Some(focus);
+        let mut edit = TextEditState::new(self.input_text(focus));
+        edit.set_selection(anchor, cursor);
+        self.input_selections.insert(
+            focus,
+            StoredSelection {
+                anchor: edit.selection_anchor(),
+                cursor: edit.cursor(),
+                text_len: edit.len(),
+            },
+        );
+    }
+
+    /// Returns `true` when `focus` currently masks its content (blocking copy/cut).
+    pub fn is_focus_masked(&self, focus: SshInputFocus) -> bool {
+        match focus {
+            SshInputFocus::AuthSecret => {
+                let force_echo = self.active_auth.as_ref().is_some_and(|p| {
+                    matches!(
+                        p.kind,
+                        pawsh_ssh::AuthPromptKind::KeyboardInteractive { echo: true, .. }
+                    )
+                });
+                !force_echo && !self.auth_secret_visible
+            }
+            SshInputFocus::HostDraft(HostDraftField::Secret) => !self.host_draft.secret_visible,
+            SshInputFocus::HostDraft(HostDraftField::ProxyPassword) => {
+                !self.host_draft.proxy_password_visible
+            }
+            _ => false,
+        }
+    }
+
+    fn build_edit_state(&self, focus: SshInputFocus) -> TextEditState {
+        let mut edit = TextEditState::new(self.input_text(focus));
+        let (anchor, cursor) = self.input_selection(focus);
+        edit.set_selection(anchor, cursor);
+        edit
+    }
+
+    fn commit_edit_state(
+        &mut self,
+        focus: SshInputFocus,
+        mut edit: TextEditState,
+        text_changed: bool,
+    ) {
+        if matches!(
+            focus,
+            SshInputFocus::HostDraft(HostDraftField::Port | HostDraftField::ProxyPort)
+        ) && edit.len() > 5
+        {
+            let truncated: String = edit.text().chars().take(5).collect();
+            let cur = edit.cursor().min(truncated.len());
+            let anc = edit.selection_anchor().map(|a| a.min(truncated.len()));
+            edit.set_text(truncated);
+            edit.set_selection(anc, cur);
+        }
+        let text_len = edit.len();
+        let anchor = edit.selection_anchor();
+        let cursor = edit.cursor();
+        if text_changed {
+            match focus {
+                SshInputFocus::SidebarFilter => {
+                    self.sidebar_filter = edit.text().to_string();
+                }
+                SshInputFocus::HostDraft(field) => {
+                    *self.host_draft.field_value_mut(field) = edit.text().to_string();
+                    self.host_draft.validation_error = None;
+                    if field == HostDraftField::Secret && !self.host_draft.secret_input.is_empty() {
+                        self.host_draft.clear_saved_secret = false;
+                    } else if field == HostDraftField::ProxyPassword
+                        && !self.host_draft.proxy_password.is_empty()
+                    {
+                        self.host_draft.clear_saved_proxy_password = false;
+                    }
+                }
+                SshInputFocus::AuthSecret => {
+                    self.auth_input = edit.text().to_string();
+                    self.auth_error = None;
+                }
+            }
+        }
+        self.input_selections.insert(
+            focus,
+            StoredSelection {
+                anchor,
+                cursor,
+                text_len,
+            },
+        );
+    }
+
+    fn active_text_focus(
+        &self,
+        active_overlay: Option<&str>,
+        sidebar_visible: bool,
+    ) -> Option<SshInputFocus> {
+        if active_overlay == Some(crate::OVERLAY_AUTH) {
+            return Some(SshInputFocus::AuthSecret);
+        }
+        if active_overlay == Some(crate::OVERLAY_HOST_EDITOR) {
+            return match self.focused_input {
+                Some(focus @ SshInputFocus::HostDraft(_)) => Some(focus),
+                _ => Some(SshInputFocus::HostDraft(HostDraftField::Name)),
+            };
+        }
+        if active_overlay.is_none()
+            && sidebar_visible
+            && self.focused_input == Some(SshInputFocus::SidebarFilter)
+        {
+            return Some(SshInputFocus::SidebarFilter);
+        }
+        None
+    }
+
+    /// Returns selected text for `UiPlugin::handle_copy` when an SSH text input is active.
+    ///
+    /// Returns `Some("")` for masked secrets or empty selections while focused so `Ctrl/Cmd+C`
+    /// is safely consumed instead of leaking to the terminal underneath.
+    pub fn copy_focused_selection(
+        &self,
+        active_overlay: Option<&str>,
+        sidebar_visible: bool,
+    ) -> Option<String> {
+        let focus = self.active_text_focus(active_overlay, sidebar_visible)?;
+        let edit = self.build_edit_state(focus);
+        let masked = self.is_focus_masked(focus);
+        Some(edit.copy_text(masked).unwrap_or_default())
+    }
+
+    /// Routes a keystroke for the active modal or focused sidebar filter with GPUI clipboard
+    /// access (`Ctrl/Cmd+C/V/X/A`, cursor navigation, shift-selection, word navigation).
+    pub fn handle_key_down_with_cx(
+        &mut self,
+        keystroke: &Keystroke,
+        active_overlay: Option<&str>,
+        sidebar_visible: bool,
+        cx: &mut App,
+    ) -> Option<InputOutcome> {
+        self.route_key_down(keystroke, active_overlay, sidebar_visible, Some(cx))
+    }
+
+    /// Routes a keystroke for the active modal or focused sidebar filter (headless-safe).
     ///
     /// Returns `Some(outcome)` when consumed, or `None` to let the keystroke reach the terminal.
     pub fn handle_key_down(
@@ -1238,6 +1512,16 @@ impl SshUiState {
         keystroke: &Keystroke,
         active_overlay: Option<&str>,
         sidebar_visible: bool,
+    ) -> Option<InputOutcome> {
+        self.route_key_down(keystroke, active_overlay, sidebar_visible, None)
+    }
+
+    fn route_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        active_overlay: Option<&str>,
+        sidebar_visible: bool,
+        cx: Option<&mut App>,
     ) -> Option<InputOutcome> {
         let key = keystroke.key.as_str();
         let mods = &keystroke.modifiers;
@@ -1269,18 +1553,21 @@ impl SshUiState {
             }
             if key == "enter" {
                 if let Some(prompt) = &self.active_auth {
+                    let session_id = prompt.session_id;
+                    let request_id = prompt.request_id;
                     let remember = prompt.can_save && self.auth_remember_credential;
                     let secret = std::mem::take(&mut self.auth_input);
+                    self.clear_selection(SshInputFocus::AuthSecret);
                     return Some(InputOutcome::SubmitAuth {
-                        session_id: prompt.session_id,
-                        request_id: prompt.request_id,
+                        session_id,
+                        request_id,
                         secret,
                         remember,
                     });
                 }
                 return Some(InputOutcome::Repaint);
             }
-            self.apply_text_editing(SshInputFocus::AuthSecret, keystroke);
+            let _ = self.apply_keystroke_to_focus(SshInputFocus::AuthSecret, keystroke, cx);
             return Some(InputOutcome::Repaint);
         }
 
@@ -1331,7 +1618,11 @@ impl SshUiState {
                     }
                 };
             }
-            self.apply_text_editing(SshInputFocus::HostDraft(current_field), keystroke);
+            let _ = self.apply_keystroke_to_focus(
+                SshInputFocus::HostDraft(current_field),
+                keystroke,
+                cx,
+            );
             return Some(InputOutcome::Repaint);
         }
 
@@ -1343,6 +1634,7 @@ impl SshUiState {
             if key == "escape" {
                 self.focused_input = None;
                 self.sidebar_filter.clear();
+                self.clear_selection(SshInputFocus::SidebarFilter);
                 return Some(InputOutcome::Repaint);
             }
             if key == "enter" {
@@ -1351,8 +1643,11 @@ impl SshUiState {
                 }
                 return Some(InputOutcome::Repaint);
             }
-            if self.apply_text_editing(SshInputFocus::SidebarFilter, keystroke) {
-                return Some(InputOutcome::Repaint);
+            match self.apply_keystroke_to_focus(SshInputFocus::SidebarFilter, keystroke, cx) {
+                TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                    return Some(InputOutcome::Repaint);
+                }
+                TextEditOutcome::Ignored => {}
             }
         }
 
@@ -1372,9 +1667,8 @@ impl SshUiState {
         }
 
         if active_overlay == Some(crate::OVERLAY_AUTH) {
-            self.auth_input.push_str(&sanitized);
-            self.auth_error = None;
-            return true;
+            self.focused_input = Some(SshInputFocus::AuthSecret);
+            return self.insert_text_at_focus(SshInputFocus::AuthSecret, &sanitized);
         }
 
         if active_overlay == Some(crate::OVERLAY_HOST_EDITOR) {
@@ -1382,16 +1676,14 @@ impl SshUiState {
                 Some(SshInputFocus::HostDraft(f)) => f,
                 _ => HostDraftField::Hostname,
             };
-            self.append_to_host_field(field, &sanitized);
-            return true;
+            return self.insert_text_at_focus(SshInputFocus::HostDraft(field), &sanitized);
         }
 
         if active_overlay.is_none()
             && sidebar_visible
             && self.focused_input == Some(SshInputFocus::SidebarFilter)
         {
-            self.sidebar_filter.push_str(&sanitized);
-            return true;
+            return self.insert_text_at_focus(SshInputFocus::SidebarFilter, &sanitized);
         }
 
         false
@@ -1411,9 +1703,7 @@ impl SshUiState {
 
         if active_overlay == Some(crate::OVERLAY_AUTH) {
             self.focused_input = Some(SshInputFocus::AuthSecret);
-            self.auth_input.push_str(&sanitized);
-            self.auth_error = None;
-            return true;
+            return self.insert_text_at_focus(SshInputFocus::AuthSecret, &sanitized);
         }
 
         if active_overlay == Some(crate::OVERLAY_HOST_EDITOR) {
@@ -1423,45 +1713,96 @@ impl SshUiState {
                 self.focused_input = Some(SshInputFocus::HostDraft(HostDraftField::Name));
                 HostDraftField::Name
             };
-            self.append_to_host_field(field, &sanitized);
-            return true;
+            return self.insert_text_at_focus(SshInputFocus::HostDraft(field), &sanitized);
         }
 
         if active_overlay.is_none()
             && sidebar_visible
             && self.focused_input == Some(SshInputFocus::SidebarFilter)
         {
-            self.sidebar_filter.push_str(&sanitized);
-            return true;
+            return self.insert_text_at_focus(SshInputFocus::SidebarFilter, &sanitized);
         }
 
         false
     }
 
-    fn apply_text_editing(&mut self, focus: SshInputFocus, keystroke: &Keystroke) -> bool {
+    fn apply_keystroke_to_focus(
+        &mut self,
+        focus: SshInputFocus,
+        keystroke: &Keystroke,
+        cx: Option<&mut App>,
+    ) -> TextEditOutcome {
         let key = keystroke.key.as_str();
         let mods = &keystroke.modifiers;
 
-        let clear_line =
-            (key == "backspace" && (mods.platform || mods.control)) || (key == "u" && mods.control);
-        if clear_line {
-            return self.mutate_buffer(focus, |buf| {
-                if buf.is_empty() {
-                    false
-                } else {
-                    buf.clear();
-                    true
+        if key == "u" && mods.control && !mods.platform && !mods.alt {
+            let mut edit = self.build_edit_state(focus);
+            let changed = !edit.is_empty();
+            edit.clear();
+            self.commit_edit_state(focus, edit, changed);
+            return if changed {
+                TextEditOutcome::TextChanged
+            } else {
+                TextEditOutcome::SelectionChanged
+            };
+        }
+
+        if let Some(cx) = cx {
+            let masked = self.is_focus_masked(focus);
+            let mut edit = self.build_edit_state(focus);
+            let outcome = if matches!(
+                focus,
+                SshInputFocus::HostDraft(HostDraftField::Port | HostDraftField::ProxyPort)
+            ) {
+                edit.handle_keystroke_with_filter(keystroke, cx, false, |c| c.is_ascii_digit())
+            } else {
+                edit.handle_keystroke(keystroke, cx, masked)
+            };
+            match outcome {
+                TextEditOutcome::TextChanged => {
+                    self.commit_edit_state(focus, edit, true);
+                    return TextEditOutcome::TextChanged;
                 }
-            });
+                TextEditOutcome::SelectionChanged => {
+                    self.commit_edit_state(focus, edit, false);
+                    return TextEditOutcome::SelectionChanged;
+                }
+                TextEditOutcome::Ignored => {}
+            }
+        } else {
+            let clear_line = key == "backspace" && (mods.platform || mods.control);
+            if clear_line {
+                let mut edit = self.build_edit_state(focus);
+                let changed = !edit.is_empty();
+                edit.clear();
+                self.commit_edit_state(focus, edit, changed);
+                return if changed {
+                    TextEditOutcome::TextChanged
+                } else {
+                    TextEditOutcome::SelectionChanged
+                };
+            }
+            if key == "backspace" {
+                let mut edit = self.build_edit_state(focus);
+                let changed = edit.backspace();
+                self.commit_edit_state(focus, edit, changed);
+                return if changed {
+                    TextEditOutcome::TextChanged
+                } else {
+                    TextEditOutcome::SelectionChanged
+                };
+            }
+            if key == "a" && (mods.platform || mods.control) && !mods.alt {
+                let mut edit = self.build_edit_state(focus);
+                edit.select_all();
+                self.commit_edit_state(focus, edit, false);
+                return TextEditOutcome::SelectionChanged;
+            }
         }
 
-        if key == "backspace" {
-            return self.mutate_buffer(focus, |buf| buf.pop().is_some());
-        }
-
-        // Let Cmd/Ctrl shortcuts (e.g. Cmd+V paste, Cmd+B toggle) pass through cleanly.
+        // Let unhandled Cmd/Ctrl shortcuts (e.g. Cmd+B toggle, Cmd+T new tab) pass through cleanly.
         if mods.platform || mods.control {
-            return false;
+            return TextEditOutcome::Ignored;
         }
 
         let text_to_insert: Option<&str> = if let Some(ch) = keystroke.key_char.as_deref() {
@@ -1479,71 +1820,40 @@ impl SshUiState {
         };
 
         let Some(text) = text_to_insert else {
-            return false;
+            return TextEditOutcome::Ignored;
         };
 
-        if let SshInputFocus::HostDraft(field) = focus {
-            return self.append_to_host_field(field, text);
+        if self.insert_text_at_focus(focus, text) {
+            TextEditOutcome::TextChanged
+        } else {
+            TextEditOutcome::SelectionChanged
         }
-
-        self.mutate_buffer(focus, |buf| {
-            buf.push_str(text);
-            true
-        })
     }
 
-    fn append_to_host_field(&mut self, field: HostDraftField, text: &str) -> bool {
-        if matches!(field, HostDraftField::Port | HostDraftField::ProxyPort) {
+    fn insert_text_at_focus(&mut self, focus: SshInputFocus, text: &str) -> bool {
+        let mut edit = self.build_edit_state(focus);
+        if matches!(
+            focus,
+            SshInputFocus::HostDraft(HostDraftField::Port | HostDraftField::ProxyPort)
+        ) {
             let digits: String = text.chars().filter(char::is_ascii_digit).collect();
             if digits.is_empty() {
                 return false;
             }
-            let buf = self.host_draft.field_value_mut(field);
-            let mut changed = false;
-            for ch in digits.chars() {
-                if buf.len() < 5 {
-                    buf.push(ch);
-                    changed = true;
-                }
+            let sel_len = edit.selection_range().map_or(0, |r| r.end - r.start);
+            let avail = 5usize.saturating_sub(edit.len().saturating_sub(sel_len));
+            if avail == 0 {
+                return false;
             }
-            if changed {
-                self.host_draft.validation_error = None;
-            }
+            let clamped: String = digits.chars().take(avail).collect();
+            let changed = edit.insert_filtered(&clamped, |c| c.is_ascii_digit());
+            self.commit_edit_state(focus, edit, changed);
             return changed;
         }
 
-        self.host_draft.field_value_mut(field).push_str(text);
-        if field == HostDraftField::Secret {
-            self.host_draft.clear_saved_secret = false;
-        } else if field == HostDraftField::ProxyPassword {
-            self.host_draft.clear_saved_proxy_password = false;
-        }
-        self.host_draft.validation_error = None;
-        true
-    }
-
-    fn mutate_buffer(
-        &mut self,
-        focus: SshInputFocus,
-        edit: impl FnOnce(&mut String) -> bool,
-    ) -> bool {
-        match focus {
-            SshInputFocus::SidebarFilter => edit(&mut self.sidebar_filter),
-            SshInputFocus::HostDraft(field) => {
-                let changed = edit(self.host_draft.field_value_mut(field));
-                if changed {
-                    self.host_draft.validation_error = None;
-                }
-                changed
-            }
-            SshInputFocus::AuthSecret => {
-                let changed = edit(&mut self.auth_input);
-                if changed {
-                    self.auth_error = None;
-                }
-                changed
-            }
-        }
+        let changed = edit.insert_single_line(text);
+        self.commit_edit_state(focus, edit, changed);
+        changed
     }
 }
 
@@ -1835,5 +2145,79 @@ mod tests {
         // `reset_all()` preserves monotonic counter so reactivating never collides with prior IDs.
         ui.reset_all();
         assert_eq!(ui.prompt_seq, seq3);
+    }
+
+    #[test]
+    fn text_selection_replace_and_masked_secret_copy_protection() {
+        let mut ui = SshUiState::new();
+        // 1. Sidebar filter: select slice, copy it, and replace via paste/text_input.
+        ui.sidebar_filter = "prod-web-01".into();
+        ui.set_input_selection(SshInputFocus::SidebarFilter, Some(5), 8);
+        assert_eq!(
+            ui.copy_focused_selection(None, true).as_deref(),
+            Some("web")
+        );
+        assert!(ui.handle_paste("api", None, true));
+        assert_eq!(ui.sidebar_filter, "prod-api-01");
+        assert_eq!(ui.input_selection(SshInputFocus::SidebarFilter), (None, 8));
+
+        // 2. Host Editor port field replaces selection and enforces 5-digit cap.
+        ui.open_new_host();
+        ui.host_draft.port = "22".into();
+        ui.set_input_selection(SshInputFocus::HostDraft(HostDraftField::Port), Some(0), 2);
+        assert!(ui.handle_paste("222299", Some(crate::OVERLAY_HOST_EDITOR), true));
+        assert_eq!(ui.host_draft.port, "22229");
+
+        // 3. Host Editor secret field blocks copy while masked and allows copy once revealed.
+        ui.host_draft.secret_input = "s3cr3t!".into();
+        ui.host_draft.secret_visible = false;
+        ui.set_input_selection(SshInputFocus::HostDraft(HostDraftField::Secret), Some(0), 7);
+        assert_eq!(
+            ui.copy_focused_selection(Some(crate::OVERLAY_HOST_EDITOR), true)
+                .as_deref(),
+            Some("")
+        );
+        ui.host_draft.secret_visible = true;
+        assert_eq!(
+            ui.copy_focused_selection(Some(crate::OVERLAY_HOST_EDITOR), true)
+                .as_deref(),
+            Some("s3cr3t!")
+        );
+
+        // 4. Auth modal masked secret blocks copy while hidden, allows replace on paste.
+        let sid = SessionId::new();
+        ui.enqueue_auth(
+            AuthPrompt {
+                request_id: 1,
+                session_id: sid,
+                host: "prod.example.com".into(),
+                port: 22,
+                username: "ops".into(),
+                kind: pawsh_ssh::AuthPromptKind::Password,
+                can_save: false,
+                status_hint: None,
+            },
+            false,
+        );
+        ui.auth_input = "old-pass".into();
+        ui.set_input_selection(SshInputFocus::AuthSecret, Some(0), 3);
+        assert_eq!(
+            ui.copy_focused_selection(Some(crate::OVERLAY_AUTH), true)
+                .as_deref(),
+            Some("")
+        );
+        assert!(ui.handle_paste("new", Some(crate::OVERLAY_AUTH), true));
+        assert_eq!(ui.auth_input, "new-pass");
+
+        // 5. Validation invalid_field highlights exact missing field.
+        let mut draft = HostEditorDraft::new_blank();
+        draft.hostname.clear();
+        assert_eq!(draft.invalid_field(), Some(HostDraftField::Hostname));
+        draft.hostname = "10.0.0.1".into();
+        draft.username.clear();
+        assert_eq!(draft.invalid_field(), Some(HostDraftField::Username));
+        draft.username = "ops".into();
+        draft.port = "99999".into();
+        assert_eq!(draft.invalid_field(), Some(HostDraftField::Port));
     }
 }

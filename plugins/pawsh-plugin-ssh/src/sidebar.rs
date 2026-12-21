@@ -13,29 +13,27 @@ use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_plugin_api::HostAction;
+use pawsh_core::TabId;
+use pawsh_plugin_api::{HostAction, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider};
 use pawsh_ssh::{EnvironmentPreset, SSH_TRANSPORT_ID, SshEnvironmentTag, SshProfile};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, ControlSize, EmptyState, IconButton, ListRow,
-    SearchInput, SectionHeader, Tone,
+    SearchInput, SectionHeader, Tone, TooltipView,
 };
 use pawsh_ui::motion::{MotionExt, MotionPolicy, SmoothScrollExt, TransitionPreset};
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
-    ResolvedTheme, WorkspaceRenderView, render_icon, resolve_color_tag, rgb_to_hsla,
-    status_dot_color,
+    ResolvedTheme, WorkspaceRenderView, hsla_relative_luminance, render_icon, resolve_color_tag,
+    rgb_to_hsla, status_dot_color,
 };
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[inline]
-fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
-}
+/// Runtime toggle between Flat and Tree presentation for the Active Sessions section
+/// whenever `pawsh.tabs` publishes [`TabOrganizationProvider`] in `ServiceRegistry`.
+static ACTIVE_SESSIONS_TREE_MODE: AtomicBool = AtomicBool::new(true);
 
 /// Renders the collapsible translucent SSH & Sessions sidebar body inside `DrawerContainer`
 /// using pre-computed [`SidebarFilterCache`] indices and `Arc<SshProfile>` handles.
@@ -54,7 +52,7 @@ pub fn render_ssh_sidebar(
     let theme = view.theme;
     let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let query = ui_state.sidebar_filter.trim();
     let query_lower = if query.is_empty() {
         String::new()
@@ -79,8 +77,10 @@ pub fn render_ssh_sidebar(
 
     // Top bar: SearchInput + `+` add-host IconButton
     let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
     let clear_sink = Rc::clone(sink);
     let add_sink = Rc::clone(sink);
+    let (filter_anchor, filter_cursor) = ui_state.input_selection(SshInputFocus::SidebarFilter);
 
     let search_input = SearchInput::new(
         "ssh-sidebar-search-input",
@@ -88,6 +88,7 @@ pub fn render_ssh_sidebar(
         IconName::Search,
         ct,
     )
+    .selection(filter_anchor, filter_cursor)
     .placeholder(view.t("ssh.sidebar.filter_placeholder").into_owned())
     .clear_icon(IconName::Close)
     .clear_tooltip(view.t("ssh.tooltip.clear").into_owned())
@@ -104,6 +105,20 @@ pub fn render_ssh_sidebar(
             cx,
         );
     })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        sel_sink(
+            HostAction::plugin_message(
+                PLUGIN_ID,
+                SshUiMessage::SetInputSelection {
+                    focus: SshInputFocus::SidebarFilter,
+                    anchor,
+                    cursor,
+                },
+            ),
+            window,
+            cx,
+        );
+    })
     .on_clear(move |window, cx| {
         cx.stop_propagation();
         clear_sink(
@@ -114,7 +129,7 @@ pub fn render_ssh_sidebar(
     });
 
     let add_btn = IconButton::new("ssh-sidebar-add-host", IconName::Plus, ct)
-        .variant(ButtonVariant::Secondary)
+        .variant(ButtonVariant::Subtle)
         .size(ControlSize::Sm)
         .icon_size(ICON_TOOLBAR)
         .tooltip_with_shortcut(
@@ -184,18 +199,62 @@ pub fn render_ssh_sidebar(
         );
     }
 
-    // 1. Active Sessions section
+    // 1. Active Sessions section (supports Flat / Tree view when `pawsh.tabs` is active)
     if !filtered_sessions.is_empty() {
-        let mut sec = div().flex().flex_col().gap(px(2.0)).child(
-            div().px(px(12.0)).py(px(2.0)).child(
-                SectionHeader::new(view.t("ssh.sidebar.active_sessions").into_owned(), ct)
-                    .trailing(format!("{}", filtered_sessions.len())),
-            ),
-        );
-        for session in &filtered_sessions {
-            sec = sec.child(render_active_session_row(
-                session, view, theme, &glass, motion, sink,
+        let tab_org_provider = view
+            .services
+            .get::<Arc<dyn TabOrganizationProvider>>()
+            .map(|outer| Arc::clone(&*outer));
+        let tree_mode = tab_org_provider.is_some()
+            && ACTIVE_SESSIONS_TREE_MODE.load(Ordering::Relaxed);
+
+        let mut header = SectionHeader::new(view.t("ssh.sidebar.active_sessions").into_owned(), ct)
+            .trailing(format!("{}", filtered_sessions.len()));
+
+        if tab_org_provider.is_some() {
+            let toggle_sink = Rc::clone(sink);
+            let tooltip = if tree_mode {
+                view.t("tabs.sidebar.view_flat").into_owned()
+            } else {
+                view.t("tabs.sidebar.view_tree").into_owned()
+            };
+            let tree_btn = IconButton::new("ssh-sidebar-sessions-tree-toggle", IconName::Layers, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .active(tree_mode)
+                .tooltip(tooltip)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    ACTIVE_SESSIONS_TREE_MODE.fetch_xor(true, Ordering::Relaxed);
+                    toggle_sink(HostAction::NotifyPluginUi, window, cx);
+                });
+            header = header.trailing_element(tree_btn);
+        }
+
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(div().px(px(12.0)).py(px(2.0)).child(header));
+
+        if let Some(provider) = tab_org_provider.filter(|_| tree_mode) {
+            let org = provider.snapshot();
+            sec = sec.child(render_active_sessions_tree(
+                &filtered_sessions,
+                &org,
+                &provider,
+                view,
+                theme,
+                motion,
+                sink,
             ));
+        } else {
+            for session in &filtered_sessions {
+                sec = sec.child(render_active_session_row(
+                    session, view, theme, motion, sink,
+                ));
+            }
         }
         scroll = scroll.child(sec);
     }
@@ -215,6 +274,7 @@ pub fn render_ssh_sidebar(
                     false,
                     sync_enabled,
                     cache.saved_group(pos),
+                    view,
                     theme,
                     &glass,
                     motion,
@@ -255,47 +315,20 @@ pub fn render_ssh_sidebar(
                 reload_sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
             });
 
-        let mut ssh_header_left = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .child("~/.ssh/config"),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.0))
-                    .text_color(rgb_to_hsla(theme.palette.colors.text_muted, 0.65))
-                    .child(format!("{}", imported_indices.len())),
-            );
+        let mut ssh_header = SectionHeader::new("~/.ssh/config", ct)
+            .trailing(format!("{}", imported_indices.len()))
+            .trailing_element(reload_btn);
         if sync_enabled {
-            ssh_header_left = ssh_header_left.child(
+            ssh_header = ssh_header.badge(
                 Badge::new(view.t("ssh.sidebar.sync_badge").into_owned(), ct).tone(Tone::Accent),
             );
         }
 
-        let mut sec = div().flex().flex_col().gap(px(2.0)).child(
-            div()
-                .px(px(12.0))
-                .py(px(2.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(ssh_header_left)
-                .child(reload_btn),
-        );
+        let mut sec = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(div().px(px(12.0)).py(px(2.0)).child(ssh_header));
 
         for (pos, &idx) in imported_indices.iter().enumerate() {
             if let Some(profile) = imported_profiles.get(idx) {
@@ -304,6 +337,7 @@ pub fn render_ssh_sidebar(
                     true,
                     sync_enabled,
                     cache.imported_group(pos),
+                    view,
                     theme,
                     &glass,
                     motion,
@@ -350,10 +384,10 @@ pub fn render_ssh_sidebar(
         .map_or_else(|| "SFTP".to_string(), |s| s.target.display_label());
 
     let footer_bar = div()
-        .h(px(34.0))
+        .h(px(38.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(8.0))
+        .px(px(10.0))
         .border_t_1()
         .border_color(glass.divider)
         .flex()
@@ -368,7 +402,7 @@ pub fn render_ssh_sidebar(
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Xs)
+                .size(ControlSize::Sm)
                 .icon(IconName::Folder)
                 .full_width()
                 .motion(motion)
@@ -395,7 +429,7 @@ pub fn render_ssh_sidebar(
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Xs)
+                .size(ControlSize::Sm)
                 .icon(IconName::Wifi)
                 .full_width()
                 .motion(motion)
@@ -427,11 +461,378 @@ pub fn render_ssh_sidebar(
         .child(footer_bar)
 }
 
+fn render_active_sessions_tree(
+    filtered_sessions: &[&ActiveSessionSummary],
+    org: &TabOrgSnapshot,
+    provider: &Arc<dyn TabOrganizationProvider>,
+    view: &WorkspaceRenderView<'_>,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let mut sessions_by_tab: HashMap<TabId, Vec<&ActiveSessionSummary>> = HashMap::new();
+    for &sess in filtered_sessions {
+        sessions_by_tab.entry(sess.tab_id).or_default().push(sess);
+    }
+    let unread_tabs: HashSet<TabId> = org.unread_tabs.iter().copied().collect();
+    let unread_sessions: HashSet<_> = org.unread_sessions.iter().copied().collect();
+    let pinned_set: HashSet<TabId> = org.pinned_tabs.iter().copied().collect();
+    let mut grouped_tabs: HashSet<TabId> = HashSet::new();
+    for g in &org.groups {
+        grouped_tabs.extend(g.tab_ids.iter().copied());
+    }
+
+    let mut tree = div().flex().flex_col().gap(px(3.0));
+
+    // 1. Pinned tabs section
+    let pinned_tabs: Vec<TabId> = view
+        .tabs
+        .iter()
+        .map(|t| t.id)
+        .filter(|id| pinned_set.contains(id) && sessions_by_tab.contains_key(id))
+        .collect();
+    if !pinned_tabs.is_empty() {
+        tree = tree.child(
+            div()
+                .px(px(14.0))
+                .pt(px(2.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(render_icon(IconName::Star, 11.0, theme.accent))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ct.text_muted)
+                        .child(view.t("tabs.sidebar.pinned").into_owned()),
+                ),
+        );
+        for tab_id in pinned_tabs {
+            if let Some(items) = sessions_by_tab.get(&tab_id) {
+                tree = tree.child(render_tree_tab_branch(
+                    tab_id,
+                    items,
+                    unread_tabs.contains(&tab_id),
+                    &unread_sessions,
+                    false,
+                    view,
+                    theme,
+                    motion,
+                    sink,
+                ));
+            }
+        }
+    }
+
+    // 2. Tab groups
+    for group in &org.groups {
+        let member_tabs: Vec<TabId> = group
+            .tab_ids
+            .iter()
+            .copied()
+            .filter(|id| !pinned_set.contains(id) && sessions_by_tab.contains_key(id))
+            .collect();
+        if member_tabs.is_empty() {
+            continue;
+        }
+        let group_has_unread = member_tabs.iter().any(|id| unread_tabs.contains(id));
+        tree = tree.child(render_ssh_tree_group_header(
+            group,
+            member_tabs.len(),
+            group_has_unread,
+            provider,
+            theme,
+            sink,
+        ));
+        if !group.collapsed {
+            let group_color = resolve_color_tag(Some(group.color.as_str()), theme)
+                .unwrap_or(theme.accent);
+            let mut branch = div()
+                .ml(px(14.0))
+                .pl(px(6.0))
+                .border_l_2()
+                .border_color(group_color.alpha(0.55))
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+            for tab_id in member_tabs {
+                if let Some(items) = sessions_by_tab.get(&tab_id) {
+                    branch = branch.child(render_tree_tab_branch(
+                        tab_id,
+                        items,
+                        unread_tabs.contains(&tab_id),
+                        &unread_sessions,
+                        true,
+                        view,
+                        theme,
+                        motion,
+                        sink,
+                    ));
+                }
+            }
+            tree = tree.child(branch);
+        }
+    }
+
+    // 3. Ungrouped tabs
+    let ungrouped_tabs: Vec<TabId> = view
+        .tabs
+        .iter()
+        .map(|t| t.id)
+        .filter(|id| {
+            !pinned_set.contains(id)
+                && !grouped_tabs.contains(id)
+                && sessions_by_tab.contains_key(id)
+        })
+        .collect();
+    for tab_id in ungrouped_tabs {
+        if let Some(items) = sessions_by_tab.get(&tab_id) {
+            tree = tree.child(render_tree_tab_branch(
+                tab_id,
+                items,
+                unread_tabs.contains(&tab_id),
+                &unread_sessions,
+                false,
+                view,
+                theme,
+                motion,
+                sink,
+            ));
+        }
+    }
+
+    tree.into_any_element()
+}
+
+fn render_ssh_tree_group_header(
+    group: &TabGroupSnapshot,
+    count: usize,
+    has_unread: bool,
+    provider: &Arc<dyn TabOrganizationProvider>,
+    theme: &ResolvedTheme,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let color = resolve_color_tag(Some(group.color.as_str()), theme).unwrap_or(theme.accent);
+    let group_id = group.id;
+    let toggle_provider = Arc::clone(provider);
+    let toggle_sink = Rc::clone(sink);
+    let hover_bg = ct.control_hover;
+    let chevron = if group.collapsed {
+        IconName::ChevronRight
+    } else {
+        IconName::ChevronDown
+    };
+    let label = if group.name.trim().is_empty() {
+        format!("Group {}", group.id)
+    } else {
+        group.name.clone()
+    };
+
+    let mut row = div()
+        .id(("ssh-sess-tree-grp", group_id as usize))
+        .mx(px(8.0))
+        .px(px(7.0))
+        .py(px(4.0))
+        .rounded(px(ct.radius_sm))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            toggle_provider.toggle_group_collapsed(group_id);
+            toggle_sink(HostAction::NotifyPluginUi, window, cx);
+        })
+        .child(render_icon(chevron, 12.0, ct.text_muted))
+        .child(
+            div()
+                .w(px(8.0))
+                .h(px(8.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(color),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.text)
+                .truncate()
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(ct.text_muted)
+                .child(count.to_string()),
+        );
+
+    if has_unread && group.collapsed {
+        row = row.child(
+            div()
+                .w(px(6.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(theme.accent),
+        );
+    }
+
+    row.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tree_tab_branch(
+    tab_id: TabId,
+    items: &[&ActiveSessionSummary],
+    tab_unread: bool,
+    unread_sessions: &HashSet<pawsh_core::SessionId>,
+    indented: bool,
+    view: &WorkspaceRenderView<'_>,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    if items.len() == 1 {
+        let item = items[0];
+        let has_unread = tab_unread || unread_sessions.contains(&item.session_id);
+        let row = render_active_session_row(item, view, theme, motion, sink);
+        if !has_unread {
+            return row;
+        }
+        return div()
+            .relative()
+            .child(row)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(8.0))
+                    .left(px(if indented { 4.0 } else { 10.0 }))
+                    .w(px(5.0))
+                    .h(px(5.0))
+                    .rounded_full()
+                    .bg(theme.accent),
+            )
+            .into_any_element();
+    }
+
+    // Multi-pane tab: render parent tab node with indented split-pane leaf rows
+    let tab_title = view
+        .tabs
+        .iter()
+        .find(|t| t.id == tab_id)
+        .map_or_else(|| items[0].title.clone(), |t| t.title.clone());
+    let is_active_tab = view.active_tab == tab_id;
+    let select_sink = Rc::clone(sink);
+    let hover_bg = ct.control_hover;
+
+    let mut header = div()
+        .id(("ssh-sess-tree-tab", tab_id.as_u64() as usize))
+        .mx(px(8.0))
+        .px(px(7.0))
+        .py(px(3.0))
+        .rounded(px(ct.radius_sm))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            select_sink(HostAction::SelectTab(tab_id), window, cx);
+        })
+        .child(render_icon(
+            IconName::SplitHorizontal,
+            12.0,
+            if is_active_tab {
+                theme.accent
+            } else {
+                ct.text_muted
+            },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(11.5))
+                .font_weight(if is_active_tab {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if is_active_tab {
+                    ct.text
+                } else {
+                    ct.text_muted
+                })
+                .truncate()
+                .child(tab_title),
+        )
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(ct.text_muted)
+                .child(format!("{}×", items.len())),
+        );
+
+    if tab_unread {
+        header = header.child(
+            div()
+                .w(px(6.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(theme.accent),
+        );
+    }
+
+    let mut container = div().flex().flex_col().gap(px(1.0)).child(header);
+    let mut panes = div()
+        .ml(px(14.0))
+        .pl(px(4.0))
+        .border_l_1()
+        .border_color(ct.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(1.0));
+    for &item in items {
+        let has_unread = unread_sessions.contains(&item.session_id);
+        let row = render_active_session_row(item, view, theme, motion, sink);
+        if has_unread {
+            panes = panes.child(
+                div()
+                    .relative()
+                    .child(row)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(8.0))
+                            .left(px(4.0))
+                            .w(px(5.0))
+                            .h(px(5.0))
+                            .rounded_full()
+                            .bg(theme.accent),
+                    ),
+            );
+        } else {
+            panes = panes.child(row);
+        }
+    }
+    container = container.child(panes);
+    container.into_any_element()
+}
+
 fn render_active_session_row(
     item: &ActiveSessionSummary,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -453,10 +854,11 @@ fn render_active_session_row(
     let mut action_pill = div()
         .px(px(2.0))
         .py(px(2.0))
-        .rounded(px(5.0))
-        .bg(theme.elevated)
+        .rounded(px(ct.radius_sm))
+        .bg(ct.popover_bg)
         .border_1()
-        .border_color(glass.subtle_border)
+        .border_color(ct.border_overlay)
+        .shadow(ct.control_shadow())
         .flex()
         .flex_row()
         .items_center()
@@ -468,7 +870,7 @@ fn render_active_session_row(
             .child(
                 IconButton::new(("ssh-sess-sftp", pane_key), IconName::Folder, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(20.0)
+                    .box_size(22.0)
                     .icon_size(ICON_SM)
                     .tooltip(view.t("ssh.tooltip.open_sftp").into_owned())
                     .motion(motion)
@@ -490,7 +892,7 @@ fn render_active_session_row(
             .child(
                 IconButton::new(("ssh-sess-tunnels", pane_key), IconName::Wifi, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(20.0)
+                    .box_size(22.0)
                     .icon_size(ICON_SM)
                     .tooltip(view.t("ssh.tooltip.open_tunnels").into_owned())
                     .motion(motion)
@@ -513,7 +915,8 @@ fn render_active_session_row(
     action_pill = action_pill.child(
         IconButton::new(("ssh-sess-close", pane_key), IconName::Close, ct)
             .variant(ButtonVariant::Ghost)
-            .box_size(20.0)
+            .danger_hover(true)
+            .box_size(22.0)
             .icon_size(ICON_SM)
             .tooltip(view.t("ssh.tooltip.close_session").into_owned())
             .motion(motion)
@@ -564,6 +967,7 @@ fn render_profile_row(
     is_imported: bool,
     sync_enabled: bool,
     grp: SharedString,
+    view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     glass: &GlassTokens,
     motion: MotionPolicy,
@@ -595,12 +999,14 @@ fn render_profile_row(
     let p_edit = Arc::clone(profile);
     let p_del_id = profile.id.clone();
     let p_fav_id = profile.id.clone();
+    let p_pill_fav_id = profile.id.clone();
 
     let click_sink = Rc::clone(sink);
     let split_sink = Rc::clone(sink);
     let edit_sink = Rc::clone(sink);
     let del_sink = Rc::clone(sink);
     let fav_sink = Rc::clone(sink);
+    let pill_fav_sink = Rc::clone(sink);
 
     let mut trailing = div()
         .flex()
@@ -612,11 +1018,26 @@ fn render_profile_row(
 
     if !is_imported && profile.favorite {
         has_trailing = true;
+        let fav_hover_bg = theme.control_hover_bg;
+        let fav_active_bg = theme.control_active_bg;
         trailing = trailing.child(
             div()
                 .id(("ssh-sav-fav", key))
+                .w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(4.0))
                 .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
                 .cursor_pointer()
+                .hover(move |s| s.bg(fav_hover_bg))
+                .active(move |s| s.bg(fav_active_bg))
+                .tooltip(TooltipView::for_text(
+                    view.t("ssh.tooltip.favorite_remove").into_owned(),
+                    ct,
+                    motion,
+                ))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_ev, window, cx| {
                     cx.stop_propagation();
@@ -662,32 +1083,64 @@ fn render_profile_row(
         && !group.trim().is_empty()
     {
         has_trailing = true;
-        trailing = trailing.child(
-            div()
-                .max_w(px(72.0))
-                .overflow_hidden()
-                .child(Badge::new(group.clone(), ct)),
-        );
+        trailing = trailing.child(Badge::new(group.clone(), ct).max_width(72.0));
     }
+
+    let edit_tip = if is_imported {
+        view.t("ssh.tooltip.clone_host").into_owned()
+    } else {
+        view.t("ssh.tooltip.edit_host").into_owned()
+    };
 
     let mut action_pill = div()
         .px(px(2.0))
         .py(px(2.0))
-        .rounded(px(5.0))
-        .bg(theme.elevated)
+        .rounded(px(ct.radius_sm))
+        .bg(ct.popover_bg)
         .border_1()
-        .border_color(glass.subtle_border)
+        .border_color(ct.border_overlay)
+        .shadow(ct.control_shadow())
         .flex()
         .flex_row()
         .items_center()
         .gap(px(2.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    if !is_imported {
+        let fav_tip = if profile.favorite {
+            view.t("ssh.tooltip.favorite_remove").into_owned()
+        } else {
+            view.t("ssh.tooltip.favorite_add").into_owned()
+        };
+        action_pill = action_pill.child(
+            IconButton::new(("ssh-sav-pill-fav", key), IconName::Star, ct)
+                .variant(ButtonVariant::Ghost)
+                .active(profile.favorite)
+                .box_size(22.0)
+                .icon_size(ICON_SM)
+                .tooltip(fav_tip)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cx.stop_propagation();
+                    pill_fav_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::ToggleProfileFavorite(p_pill_fav_id.clone()),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    action_pill = action_pill
         .child(
             IconButton::new((split_ns, key), IconName::SplitHorizontal, ct)
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(pawsh_core::t("ssh.tooltip.connect_split").into_owned())
+                .tooltip(view.t("ssh.tooltip.connect_split").into_owned())
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -706,7 +1159,7 @@ fn render_profile_row(
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(pawsh_core::t("ssh.tooltip.edit_host").into_owned())
+                .tooltip(edit_tip)
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -729,10 +1182,11 @@ fn render_profile_row(
         };
         action_pill = action_pill.child(
             IconButton::new((del_ns, key), IconName::Trash, ct)
-                .variant(ButtonVariant::DangerOutline)
+                .variant(ButtonVariant::Ghost)
+                .danger_hover(true)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(pawsh_core::t("ssh.tooltip.delete_host").into_owned())
+                .tooltip(view.t("ssh.tooltip.delete_host").into_owned())
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -796,18 +1250,30 @@ fn resolve_env_pill_colors(
     theme: &ResolvedTheme,
     glass: &GlassTokens,
 ) -> (gpui::Hsla, gpui::Hsla) {
+    let is_light = theme.components.is_light;
     if let Some(hex) = env.effective_top_bar_color()
         && let Ok(rgb) = pawsh_core::parse_hex_color(hex)
     {
-        return (rgb_to_hsla(rgb, 1.0), rgb_to_hsla(rgb, 0.16));
+        let mut fg = rgb_to_hsla(rgb, 1.0);
+        let lum = hsla_relative_luminance(fg);
+        if is_light && lum > 0.55 {
+            fg.l = (fg.l * 0.62).clamp(0.18, 0.42);
+        } else if !is_light && lum < 0.16 {
+            fg.l = (fg.l + 0.32).clamp(0.58, 0.82);
+        }
+        return (fg, rgb_to_hsla(rgb, if is_light { 0.14 } else { 0.18 }));
     }
     match env.preset {
         EnvironmentPreset::Production => (theme.danger, glass.danger_tint),
         EnvironmentPreset::Staging => (theme.warning, glass.warning_tint),
-        EnvironmentPreset::Development => (theme.success, glass.control_active_bg),
+        EnvironmentPreset::Development => (
+            theme.success,
+            theme.success.alpha(if is_light { 0.12 } else { 0.16 }),
+        ),
         EnvironmentPreset::Testing => (theme.accent, glass.accent_tint),
         EnvironmentPreset::Sandbox | EnvironmentPreset::Custom(_) => {
-            (rgb_to_hsla(theme.palette.ansi.magenta, 1.0), glass.pill_bg)
+            let mag = rgb_to_hsla(theme.palette.ansi.magenta, 1.0);
+            (mag, mag.alpha(if is_light { 0.12 } else { 0.16 }))
         }
     }
 }

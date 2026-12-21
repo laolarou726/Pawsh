@@ -9,6 +9,7 @@ use pawsh_ssh::{
     SshSessionRegistry, TunnelConfig, TunnelId, TunnelManager, TunnelSpec, TunnelState,
     TunnelStatsSnapshot, probe_local_port_conflict,
 };
+use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -141,14 +142,14 @@ pub enum TunnelDraftField {
 pub struct TunnelEditorDraft {
     pub editing_id: Option<TunnelId>,
     pub mode: TunnelModeChoice,
-    pub name: String,
+    pub name: TextEditState,
     pub profile_id: Option<ProfileId>,
-    pub bind_host: String,
-    pub local_port: String,
-    pub target_host: String,
-    pub target_port: String,
+    pub bind_host: TextEditState,
+    pub local_port: TextEditState,
+    pub target_host: TextEditState,
+    pub target_port: TextEditState,
     pub auto_start: bool,
-    pub notes: String,
+    pub notes: TextEditState,
     pub focused_field: Option<TunnelDraftField>,
     pub validation_error: Option<String>,
 }
@@ -163,14 +164,14 @@ impl TunnelEditorDraft {
         Self {
             editing_id: None,
             mode,
-            name: String::new(),
+            name: TextEditState::default(),
             profile_id: default_profile,
-            bind_host: "127.0.0.1".to_string(),
-            local_port,
-            target_host: "127.0.0.1".to_string(),
-            target_port,
+            bind_host: TextEditState::new("127.0.0.1"),
+            local_port: TextEditState::new(local_port),
+            target_host: TextEditState::new("127.0.0.1"),
+            target_port: TextEditState::new(target_port),
             auto_start: false,
-            notes: String::new(),
+            notes: TextEditState::default(),
             focused_field: Some(TunnelDraftField::Name),
             validation_error: None,
         }
@@ -216,14 +217,14 @@ impl TunnelEditorDraft {
         Self {
             editing_id: Some(cfg.id.clone()),
             mode,
-            name: cfg.name.clone(),
+            name: TextEditState::new(cfg.name.clone()),
             profile_id: (!cfg.profile_id.as_str().is_empty()).then(|| cfg.profile_id.clone()),
-            bind_host,
-            local_port,
-            target_host,
-            target_port,
+            bind_host: TextEditState::new(bind_host),
+            local_port: TextEditState::new(local_port),
+            target_host: TextEditState::new(target_host),
+            target_port: TextEditState::new(target_port),
             auto_start: cfg.auto_start,
-            notes: cfg.notes.clone().unwrap_or_default(),
+            notes: TextEditState::new(cfg.notes.clone().unwrap_or_default()),
             focused_field: Some(TunnelDraftField::Name),
             validation_error: None,
         }
@@ -250,8 +251,8 @@ impl TunnelEditorDraft {
 
     pub fn set_mode(&mut self, mode: TunnelModeChoice) {
         self.mode = mode;
-        if mode == TunnelModeChoice::Dynamic && self.local_port == "5432" {
-            self.local_port = "1080".to_string();
+        if mode == TunnelModeChoice::Dynamic && self.local_port.text() == "5432" {
+            self.local_port.set_text("1080");
         }
         if let Some(f) = self.focused_field
             && !self.ordered_fields().contains(&f)
@@ -262,6 +263,10 @@ impl TunnelEditorDraft {
     }
 
     pub fn field_value(&self, field: TunnelDraftField) -> &str {
+        self.field_edit(field).text()
+    }
+
+    pub fn field_edit(&self, field: TunnelDraftField) -> &TextEditState {
         match field {
             TunnelDraftField::Name => &self.name,
             TunnelDraftField::BindHost => &self.bind_host,
@@ -272,7 +277,7 @@ impl TunnelEditorDraft {
         }
     }
 
-    fn field_value_mut(&mut self, field: TunnelDraftField) -> &mut String {
+    pub fn field_edit_mut(&mut self, field: TunnelDraftField) -> &mut TextEditState {
         match field {
             TunnelDraftField::Name => &mut self.name,
             TunnelDraftField::BindHost => &mut self.bind_host,
@@ -280,6 +285,44 @@ impl TunnelEditorDraft {
             TunnelDraftField::TargetHost => &mut self.target_host,
             TunnelDraftField::TargetPort => &mut self.target_port,
             TunnelDraftField::Notes => &mut self.notes,
+        }
+    }
+
+    pub fn set_field_selection(
+        &mut self,
+        field: TunnelDraftField,
+        anchor: Option<usize>,
+        cursor: usize,
+    ) {
+        self.focused_field = Some(field);
+        self.field_edit_mut(field).set_selection(anchor, cursor);
+    }
+
+    pub fn invalid_field(&self) -> Option<TunnelDraftField> {
+        match self.validation_error.as_deref()? {
+            "ssh_tunnels.err.name_required" => Some(TunnelDraftField::Name),
+            "ssh_tunnels.err.invalid_local_port" => Some(TunnelDraftField::LocalPort),
+            "ssh_tunnels.err.invalid_target_host" => Some(TunnelDraftField::TargetHost),
+            "ssh_tunnels.err.invalid_target_port" => Some(TunnelDraftField::TargetPort),
+            _ => None,
+        }
+    }
+
+    fn clamp_field_len(field: TunnelDraftField, edit: &mut TextEditState) {
+        let is_port = matches!(
+            field,
+            TunnelDraftField::LocalPort | TunnelDraftField::TargetPort
+        );
+        if is_port && edit.len() > 5 {
+            let trimmed: String = edit.text().chars().take(5).collect();
+            edit.sync_text(&trimmed);
+        } else if !is_port && edit.len() > 256 {
+            let mut end = 256;
+            while end > 0 && !edit.text().is_char_boundary(end) {
+                end -= 1;
+            }
+            let trimmed = edit.text()[..end].to_string();
+            edit.sync_text(&trimmed);
         }
     }
 
@@ -291,32 +334,69 @@ impl TunnelEditorDraft {
             field,
             TunnelDraftField::LocalPort | TunnelDraftField::TargetPort
         );
+        let edit = self.field_edit_mut(field);
+        let sel_len = edit.selection_range().map_or(0, |r| r.len());
+        let base_len = edit.len().saturating_sub(sel_len);
         let filtered: String = if is_port {
-            text.chars().filter(char::is_ascii_digit).collect()
-        } else {
+            let take = 5usize.saturating_sub(base_len);
             text.chars()
-                .filter(|c| *c != '\r' && *c != '\n' && *c != '\0')
+                .filter(char::is_ascii_digit)
+                .take(take)
+                .collect()
+        } else {
+            if base_len >= 256 {
+                return false;
+            }
+            text.chars()
+                .filter(|c| *c != '\r' && *c != '\n' && *c != '\0' && !c.is_control())
                 .collect()
         };
         if filtered.is_empty() {
             return false;
         }
-        let target = self.field_value_mut(field);
-        if is_port && target.len() + filtered.len() > 5 {
-            let take = 5usize.saturating_sub(target.len());
-            target.push_str(&filtered[..take.min(filtered.len())]);
-        } else if target.len() < 256 {
-            target.push_str(&filtered);
+        let changed = edit.insert_str(&filtered);
+        Self::clamp_field_len(field, edit);
+        if changed {
+            self.validation_error = None;
         }
-        self.validation_error = None;
-        true
+        changed
+    }
+
+    pub fn handle_keystroke(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        cx: &mut gpui::App,
+    ) -> TextEditOutcome {
+        let Some(field) = self.focused_field else {
+            return TextEditOutcome::Ignored;
+        };
+        let is_port = matches!(
+            field,
+            TunnelDraftField::LocalPort | TunnelDraftField::TargetPort
+        );
+        let edit = self.field_edit_mut(field);
+        let outcome = if is_port {
+            edit.handle_keystroke_with_filter(keystroke, cx, false, |c| c.is_ascii_digit())
+        } else {
+            edit.handle_keystroke(keystroke, cx, false)
+        };
+        if outcome.text_changed() {
+            Self::clamp_field_len(field, edit);
+            self.validation_error = None;
+        }
+        outcome
+    }
+
+    pub fn copy_focused_selection(&self) -> Option<String> {
+        let field = self.focused_field?;
+        Some(self.field_edit(field).copy_text(false).unwrap_or_default())
     }
 
     pub fn backspace(&mut self) -> bool {
         let Some(field) = self.focused_field else {
             return false;
         };
-        let removed = self.field_value_mut(field).pop().is_some();
+        let removed = self.field_edit_mut(field).backspace();
         if removed {
             self.validation_error = None;
         }
@@ -327,7 +407,7 @@ impl TunnelEditorDraft {
         let Some(field) = self.focused_field else {
             return false;
         };
-        let target = self.field_value_mut(field);
+        let target = self.field_edit_mut(field);
         if target.is_empty() {
             return false;
         }
@@ -356,7 +436,7 @@ impl TunnelEditorDraft {
 
     /// Validates draft fields and returns a [`TunnelConfig`] (or an i18n error key on failure).
     pub fn build_config(&self) -> Result<TunnelConfig, &'static str> {
-        let name = self.name.trim();
+        let name = self.name.text().trim();
         if name.is_empty() {
             return Err("ssh_tunnels.err.name_required");
         }
@@ -364,7 +444,7 @@ impl TunnelEditorDraft {
             return Err("ssh_tunnels.err.host_required");
         };
         let bind_host = {
-            let trimmed = self.bind_host.trim();
+            let trimmed = self.bind_host.text().trim();
             if trimmed.is_empty() {
                 "127.0.0.1".to_string()
             } else {
@@ -373,18 +453,20 @@ impl TunnelEditorDraft {
         };
         let local_port = self
             .local_port
+            .text()
             .trim()
             .parse::<u16>()
             .map_err(|_| "ssh_tunnels.err.invalid_local_port")?;
 
         let spec = match self.mode {
             TunnelModeChoice::Local => {
-                let target_host = self.target_host.trim();
+                let target_host = self.target_host.text().trim();
                 if target_host.is_empty() {
                     return Err("ssh_tunnels.err.invalid_target_host");
                 }
                 let target_port = self
                     .target_port
+                    .text()
                     .trim()
                     .parse::<u16>()
                     .ok()
@@ -398,12 +480,13 @@ impl TunnelEditorDraft {
                 }
             }
             TunnelModeChoice::Remote => {
-                let target_host = self.target_host.trim();
+                let target_host = self.target_host.text().trim();
                 if target_host.is_empty() {
                     return Err("ssh_tunnels.err.invalid_target_host");
                 }
                 let target_port = self
                     .target_port
+                    .text()
                     .trim()
                     .parse::<u16>()
                     .ok()
@@ -423,7 +506,7 @@ impl TunnelEditorDraft {
         };
 
         let notes = {
-            let trimmed = self.notes.trim();
+            let trimmed = self.notes.text().trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         };
 

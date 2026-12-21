@@ -15,22 +15,13 @@ use gpui::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Modal, SecretInput,
-    SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
+    Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal, SecretInput,
+    SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, rgb_to_hsla};
 use std::path::Path;
 use std::rc::Rc;
-
-#[inline]
-fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
-}
 
 /// Renders the centered Z5 Add / Edit SSH Host modal sheet.
 #[allow(clippy::too_many_arguments)]
@@ -46,9 +37,13 @@ pub fn render_host_editor_modal(
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let draft = &ui_state.host_draft;
     let is_editing = draft.editing_profile_id.is_some() || draft.original_ssh_alias.is_some();
+    let invalid_field = draft
+        .validation_error
+        .as_ref()
+        .and_then(|_| draft.invalid_field());
 
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
@@ -57,10 +52,15 @@ pub fn render_host_editor_modal(
     } else {
         480.0
     };
-    let body_max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - 150.0).clamp(180.0, 520.0)
+    let modal_max_h = if vh.is_finite() && vh > 0.0 {
+        (vh - 40.0).max(260.0)
     } else {
-        520.0
+        700.0
+    };
+    let body_max_h = if vh.is_finite() && vh > 0.0 {
+        (vh - 180.0).clamp(160.0, 500.0)
+    } else {
+        500.0
     };
 
     let dismiss_sink = Rc::clone(sink);
@@ -79,7 +79,8 @@ pub fn render_host_editor_modal(
                 HostDraftField::IdentityFile,
                 &draft.identity_file,
                 "~/.ssh/id_ed25519",
-                ui_state.focused_input,
+                ui_state,
+                invalid_field,
                 theme,
                 motion,
                 sink,
@@ -101,7 +102,8 @@ pub fn render_host_editor_modal(
                 &view.t("ssh.editor.clear_passphrase_banner"),
                 SshUiMessage::ToggleHostDraftSecretVisibility,
                 SshUiMessage::ToggleHostDraftClearSavedSecret,
-                ui_state.focused_input,
+                ui_state,
+                invalid_field,
                 view,
                 motion,
                 sink,
@@ -132,7 +134,8 @@ pub fn render_host_editor_modal(
             &view.t("ssh.editor.clear_password_banner"),
             SshUiMessage::ToggleHostDraftSecretVisibility,
             SshUiMessage::ToggleHostDraftClearSavedSecret,
-            ui_state.focused_input,
+            ui_state,
+            invalid_field,
             view,
             motion,
             sink,
@@ -148,7 +151,8 @@ pub fn render_host_editor_modal(
                     HostDraftField::IdentityFile,
                     &draft.identity_file,
                     &view.t("ssh.editor.placeholder_sk_path"),
-                    ui_state.focused_input,
+                    ui_state,
+                    invalid_field,
                     theme,
                     motion,
                     sink,
@@ -191,13 +195,10 @@ pub fn render_host_editor_modal(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child(view.t("ssh.editor.section_agent").into_owned()),
-        )
+        .child(SectionHeader::new(
+            view.t("ssh.editor.section_agent").into_owned(),
+            ct,
+        ))
         .child(render_agent_selector(
             draft.agent_choice,
             view,
@@ -210,7 +211,8 @@ pub fn render_host_editor_modal(
             HostDraftField::CustomAgentPath,
             &draft.custom_agent_path,
             &view.t("ssh.editor.placeholder_custom_agent"),
-            ui_state.focused_input,
+            ui_state,
+            invalid_field,
             theme,
             motion,
             sink,
@@ -222,19 +224,17 @@ pub fn render_host_editor_modal(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child(view.t("ssh.editor.section_routing").into_owned()),
-        )
+        .child(SectionHeader::new(
+            view.t("ssh.editor.section_routing").into_owned(),
+            ct,
+        ))
         .child(render_text_field(
             &view.t("ssh.editor.field_jump_host"),
             HostDraftField::JumpHost,
             &draft.jump_host,
             &view.t("ssh.editor.placeholder_jump_host"),
-            ui_state.focused_input,
+            ui_state,
+            invalid_field,
             theme,
             motion,
             sink,
@@ -255,25 +255,29 @@ pub fn render_host_editor_modal(
         routing_section = routing_section
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .flex_row()
+                    .items_end()
                     .gap(px(10.0))
                     .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
                         &view.t("ssh.editor.field_proxy_host"),
                         HostDraftField::ProxyHost,
                         &draft.proxy_host,
                         &view.t("ssh.editor.placeholder_proxy_host"),
-                        ui_state.focused_input,
+                        ui_state,
+                        invalid_field,
                         theme,
                         motion,
                         sink,
                     )))
-                    .child(div().w(px(82.0)).flex_shrink_0().child(render_text_field(
+                    .child(div().w(px(96.0)).flex_shrink_0().child(render_text_field(
                         &view.t("ssh.editor.field_proxy_port"),
                         HostDraftField::ProxyPort,
                         &draft.proxy_port,
                         default_port_ph,
-                        ui_state.focused_input,
+                        ui_state,
+                        invalid_field,
                         theme,
                         motion,
                         sink,
@@ -284,7 +288,8 @@ pub fn render_host_editor_modal(
                 HostDraftField::ProxyUsername,
                 &draft.proxy_username,
                 "proxyuser",
-                ui_state.focused_input,
+                ui_state,
+                invalid_field,
                 theme,
                 motion,
                 sink,
@@ -308,7 +313,8 @@ pub fn render_host_editor_modal(
                 &view.t("ssh.editor.clear_proxy_pw_banner"),
                 SshUiMessage::ToggleHostDraftProxyPasswordVisibility,
                 SshUiMessage::ToggleHostDraftClearSavedProxyPassword,
-                ui_state.focused_input,
+                ui_state,
+                invalid_field,
                 view,
                 motion,
                 sink,
@@ -320,13 +326,10 @@ pub fn render_host_editor_modal(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child(view.t("ssh.editor.section_environment").into_owned()),
-        )
+        .child(SectionHeader::new(
+            view.t("ssh.editor.section_environment").into_owned(),
+            ct,
+        ))
         .child(render_env_selector(draft.env_choice, view, motion, sink));
 
     if draft.env_choice != HostEnvironmentChoice::None {
@@ -336,7 +339,8 @@ pub fn render_host_editor_modal(
                 HostDraftField::EnvCustomLabel,
                 &draft.env_custom_label,
                 &view.t("ssh.editor.placeholder_env_label"),
-                ui_state.focused_input,
+                ui_state,
+                invalid_field,
                 theme,
                 motion,
                 sink,
@@ -344,15 +348,18 @@ pub fn render_host_editor_modal(
         }
         env_section = env_section.child(
             div()
+                .w_full()
                 .flex()
                 .flex_row()
+                .items_end()
                 .gap(px(10.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
                     &view.t("ssh.editor.field_env_color"),
                     HostDraftField::EnvCustomColor,
                     &draft.env_custom_color,
                     &view.t("ssh.editor.placeholder_env_color"),
-                    ui_state.focused_input,
+                    ui_state,
+                    invalid_field,
                     theme,
                     motion,
                     sink,
@@ -362,7 +369,8 @@ pub fn render_host_editor_modal(
                     HostDraftField::EnvWatermark,
                     &draft.env_watermark,
                     &view.t("ssh.editor.placeholder_env_watermark"),
-                    ui_state.focused_input,
+                    ui_state,
+                    invalid_field,
                     theme,
                     motion,
                     sink,
@@ -408,6 +416,7 @@ pub fn render_host_editor_modal(
 
     let mut body = div()
         .id("ssh-host-editor-body")
+        .min_h_0()
         .max_h(px(body_max_h))
         .overflow_y_scroll()
         .flex()
@@ -418,32 +427,37 @@ pub fn render_host_editor_modal(
             HostDraftField::Name,
             &draft.name,
             &view.t("ssh.editor.placeholder_name"),
-            ui_state.focused_input,
+            ui_state,
+            invalid_field,
             theme,
             motion,
             sink,
         ))
         .child(
             div()
+                .w_full()
                 .flex()
                 .flex_row()
+                .items_end()
                 .gap(px(10.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
                     &view.t("ssh.editor.field_hostname"),
                     HostDraftField::Hostname,
                     &draft.hostname,
                     &view.t("ssh.editor.placeholder_hostname"),
-                    ui_state.focused_input,
+                    ui_state,
+                    invalid_field,
                     theme,
                     motion,
                     sink,
                 )))
-                .child(div().w(px(82.0)).flex_shrink_0().child(render_text_field(
+                .child(div().w(px(96.0)).flex_shrink_0().child(render_text_field(
                     &view.t("ssh.editor.field_port"),
                     HostDraftField::Port,
                     &draft.port,
                     "22",
-                    ui_state.focused_input,
+                    ui_state,
+                    invalid_field,
                     theme,
                     motion,
                     sink,
@@ -451,15 +465,18 @@ pub fn render_host_editor_modal(
         )
         .child(
             div()
+                .w_full()
                 .flex()
                 .flex_row()
+                .items_end()
                 .gap(px(10.0))
                 .child(div().flex_1().min_w(px(0.0)).child(render_text_field(
                     &view.t("ssh.editor.field_username"),
                     HostDraftField::Username,
                     &draft.username,
                     "ubuntu",
-                    ui_state.focused_input,
+                    ui_state,
+                    invalid_field,
                     theme,
                     motion,
                     sink,
@@ -469,29 +486,31 @@ pub fn render_host_editor_modal(
                     HostDraftField::Group,
                     &draft.group,
                     &view.t("ssh.editor.placeholder_group"),
-                    ui_state.focused_input,
+                    ui_state,
+                    invalid_field,
                     theme,
                     motion,
                     sink,
                 ))),
         )
+        .child(Divider::horizontal(ct))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(view.t("ssh.editor.section_auth").into_owned()),
-                )
+                .child(SectionHeader::new(
+                    view.t("ssh.editor.section_auth").into_owned(),
+                    ct,
+                ))
                 .child(auth_selector)
                 .child(auth_detail),
         )
+        .child(Divider::horizontal(ct))
         .child(agent_section)
+        .child(Divider::horizontal(ct))
         .child(routing_section)
+        .child(Divider::horizontal(ct))
         .child(env_section)
         .child(tag_fav_row);
 
@@ -537,10 +556,11 @@ pub fn render_host_editor_modal(
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .pl(px(24.0))
                             .text_size(px(10.5))
                             .text_color(theme.text_muted)
-                            .truncate()
                             .child(sync_desc),
                     ),
             );
@@ -552,19 +572,12 @@ pub fn render_host_editor_modal(
         HostDraftField::StartupCommand,
         &draft.startup_command,
         &view.t("ssh.editor.placeholder_startup_cmd"),
-        ui_state.focused_input,
+        ui_state,
+        invalid_field,
         theme,
         motion,
         sink,
     ));
-
-    if let Some(err) = &draft.validation_error {
-        body = body.child(
-            Banner::new("ssh-host-validation-error", err.clone(), ct)
-                .tone(Tone::Danger)
-                .motion(motion),
-        );
-    }
 
     // Footer
     let left_footer: AnyElement = if let Some(edit_id) = draft.editing_profile_id.clone() {
@@ -601,6 +614,7 @@ pub fn render_host_editor_modal(
         .w_full()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(8.0))
@@ -665,6 +679,7 @@ pub fn render_host_editor_modal(
     let mut modal = Modal::new("ssh-host-editor-card-enter", ct)
         .width(card_w)
         .max_width(480.0)
+        .max_height(modal_max_h)
         .icon(IconName::Server)
         .title(title)
         .close_icon(IconName::Close)
@@ -672,6 +687,16 @@ pub fn render_host_editor_modal(
         .motion(motion)
         .footer(footer)
         .child(body.smooth_scroll());
+
+    if let Some(err) = &draft.validation_error {
+        modal = modal.child(
+            div().flex_shrink_0().pt(px(2.0)).child(
+                Banner::new("ssh-host-validation-error", err.clone(), ct)
+                    .tone(Tone::Danger)
+                    .motion(motion),
+            ),
+        );
+    }
 
     if !exiting {
         modal = modal.on_dismiss(move |window, cx| {
@@ -699,24 +724,37 @@ fn render_text_field(
     field: HostDraftField,
     value: &str,
     placeholder: &str,
-    focused_input: Option<SshInputFocus>,
+    ui_state: &SshUiState,
+    invalid_field: Option<HostDraftField>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
-    let is_focused = focused_input == Some(SshInputFocus::HostDraft(field));
+    let focus = SshInputFocus::HostDraft(field);
+    let is_focused = ui_state.focused_input == Some(focus);
+    let is_invalid = invalid_field == Some(field);
+    let (sel_anchor, sel_cursor) = ui_state.input_selection(focus);
     let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
 
     div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(4.0))
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .whitespace_nowrap()
+                .truncate()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_focused {
+                .text_color(if is_invalid {
+                    theme.danger
+                } else if is_focused {
                     theme.accent
                 } else {
                     theme.text_muted
@@ -725,15 +763,31 @@ fn render_text_field(
         )
         .child(
             TextInput::new(("ssh-host-field", field as usize), value.to_string(), ct)
+                .selection(sel_anchor, sel_cursor)
                 .placeholder(placeholder.to_string())
                 .focused(is_focused)
+                .invalid(is_invalid)
                 .size(ControlSize::Md)
                 .motion(motion)
                 .on_focus(move |window, cx| {
                     focus_sink(
                         HostAction::plugin_message(
                             PLUGIN_ID,
-                            SshUiMessage::FocusInput(Some(SshInputFocus::HostDraft(field))),
+                            SshUiMessage::FocusInput(Some(focus)),
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .on_selection_change(move |anchor, cursor, window, cx| {
+                    sel_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::SetInputSelection {
+                                focus,
+                                anchor,
+                                cursor,
+                            },
                         ),
                         window,
                         cx,
@@ -757,26 +811,39 @@ fn render_secret_field(
     clear_banner_text: &str,
     toggle_vis_msg: SshUiMessage,
     toggle_clear_msg: SshUiMessage,
-    focused_input: Option<SshInputFocus>,
+    ui_state: &SshUiState,
+    invalid_field: Option<HostDraftField>,
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let is_focused = focused_input == Some(SshInputFocus::HostDraft(field));
+    let focus = SshInputFocus::HostDraft(field);
+    let is_focused = ui_state.focused_input == Some(focus);
+    let is_invalid = invalid_field == Some(field);
+    let (sel_anchor, sel_cursor) = ui_state.input_selection(focus);
     let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
     let toggle_vis_sink = Rc::clone(sink);
 
     let mut container = div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(5.0))
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .whitespace_nowrap()
+                .truncate()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_focused {
+                .text_color(if is_invalid {
+                    theme.danger
+                } else if is_focused {
                     theme.accent
                 } else {
                     theme.text_muted
@@ -792,19 +859,32 @@ fn render_secret_field(
                 IconName::EyeOff,
                 ct,
             )
+            .selection(sel_anchor, sel_cursor)
             .placeholder(placeholder.to_string())
             .focused(is_focused)
+            .invalid(is_invalid)
             .size(ControlSize::Md)
             .reveal_tooltips(
-                pawsh_core::t("ssh.tooltip.show_secret").into_owned(),
-                pawsh_core::t("ssh.tooltip.hide_secret").into_owned(),
+                view.t("ssh.tooltip.show_secret").into_owned(),
+                view.t("ssh.tooltip.hide_secret").into_owned(),
             )
             .motion(motion)
             .on_focus(move |window, cx| {
                 focus_sink(
+                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::FocusInput(Some(focus))),
+                    window,
+                    cx,
+                );
+            })
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                sel_sink(
                     HostAction::plugin_message(
                         PLUGIN_ID,
-                        SshUiMessage::FocusInput(Some(SshInputFocus::HostDraft(field))),
+                        SshUiMessage::SetInputSelection {
+                            focus,
+                            anchor,
+                            cursor,
+                        },
                     ),
                     window,
                     cx,
@@ -938,7 +1018,7 @@ fn render_agent_selector(
     let act_sink = Rc::clone(sink);
 
     SegmentedControl::new("ssh-host-agent-seg", items, active_idx, ct)
-        .size(ControlSize::Xs)
+        .size(ControlSize::Sm)
         .motion(motion)
         .on_change(move |idx, window, cx| {
             if let Some(&choice) = choices.get(idx) {
@@ -973,7 +1053,7 @@ fn render_proxy_selector(
     let act_sink = Rc::clone(sink);
 
     SegmentedControl::new("ssh-host-proxy-seg", items, active_idx, ct)
-        .size(ControlSize::Xs)
+        .size(ControlSize::Sm)
         .motion(motion)
         .on_change(move |idx, window, cx| {
             if let Some(&choice) = choices.get(idx) {

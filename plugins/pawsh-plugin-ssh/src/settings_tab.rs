@@ -20,11 +20,27 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, IconButton, SectionHeader,
     SegmentedControl, SegmentedItem, StatusDot, ToggleRow, Tone,
 };
-use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SECTION, ICON_SM, IconName, WorkspaceRenderView, render_icon,
+    GlassTokens, HostActionSink, ICON_SECTION, ICON_SM, IconName, WhenExt, WorkspaceRenderView,
+    render_icon,
 };
 use std::rc::Rc;
+
+#[inline]
+const fn platform_mono_font() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Consolas"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "monospace"
+    }
+}
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -37,15 +53,6 @@ fn dispatch_msg(
             window,
             cx,
         );
-    }
-}
-
-#[inline]
-fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
     }
 }
 
@@ -65,7 +72,7 @@ pub fn render_ssh_settings_tab(
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let glass = GlassTokens::from_theme(theme);
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let refresh_sink = Rc::clone(sink);
     let agents_refresh_sink = Rc::clone(sink);
 
@@ -227,8 +234,10 @@ pub fn render_ssh_settings_tab(
                     .id(("ssh-agent-item", idx))
                     .px(px(8.0))
                     .py(px(6.0))
-                    .rounded(px(7.0))
+                    .rounded(px(ct.radius_sm))
                     .bg(glass.control_bg)
+                    .border_1()
+                    .border_color(ct.border_subtle)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -252,6 +261,7 @@ pub fn render_ssh_settings_tab(
                                     .gap(px(1.0))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(12.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.text)
@@ -260,6 +270,8 @@ pub fn render_ssh_settings_tab(
                                     )
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .font_family(platform_mono_font())
                                             .text_size(px(10.5))
                                             .text_color(theme.text_muted)
                                             .truncate()
@@ -303,8 +315,9 @@ pub fn render_ssh_settings_tab(
         active_attempt_idx,
         ct,
     )
-    .size(ControlSize::Xs)
+    .size(ControlSize::Sm)
     .full_width(false)
+    .disabled(!reconnect.enabled)
     .motion(motion)
     .on_change(move |idx, window, cx| {
         if let Some(&val) = attempt_values.get(idx) {
@@ -316,7 +329,7 @@ pub fn render_ssh_settings_tab(
         }
     });
 
-    let attempts_row = Card::new(ct).padding(10.0).motion(motion).child(
+    let attempts_row = Card::new(ct).padding(12.0).motion(motion).child(
         div()
             .w_full()
             .flex()
@@ -332,6 +345,7 @@ pub fn render_ssh_settings_tab(
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
+                    .when(!reconnect.enabled, |d| d.opacity(0.55))
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -457,6 +471,7 @@ pub fn render_ssh_settings_tab(
                 )
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Sm)
+                .disabled(!sync_settings.enabled)
                 .motion(motion)
                 .on_click(move |window, cx| {
                     push_all_sink(
@@ -517,6 +532,7 @@ pub fn render_ssh_settings_tab(
                 ct,
             )
             .subtitle(view.t("ssh.settings.save_by_default_desc").into_owned())
+            .disabled(!settings.use_system_store)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -531,6 +547,7 @@ pub fn render_ssh_settings_tab(
                 ct,
             )
             .subtitle(verify_desc.into_owned())
+            .disabled(!settings.use_system_store)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -565,6 +582,7 @@ pub fn render_ssh_settings_tab(
                 ct,
             )
             .subtitle(view.t("ssh.settings.sync_watch_desc").into_owned())
+            .disabled(!sync_settings.enabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -579,6 +597,7 @@ pub fn render_ssh_settings_tab(
                 ct,
             )
             .subtitle(view.t("ssh.settings.sync_new_hosts_desc").into_owned())
+            .disabled(!sync_settings.enabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -618,6 +637,7 @@ pub fn render_ssh_settings_tab(
                 ct,
             )
             .subtitle(view.t("ssh.settings.reconnect_wake_desc").into_owned())
+            .disabled(!reconnect.enabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
@@ -632,6 +652,7 @@ pub fn render_ssh_settings_tab(
                 ct,
             )
             .subtitle(view.t("ssh.settings.reconnect_net_desc").into_owned())
+            .disabled(!reconnect.enabled)
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,

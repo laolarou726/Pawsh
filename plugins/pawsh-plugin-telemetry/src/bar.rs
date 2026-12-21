@@ -8,15 +8,15 @@ use crate::types::{
 };
 use crate::{PLUGIN_ID, TAB_TELEMETRY, TelemetryUiMsg};
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
+    AnyElement, App, AppContext, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, div, point, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 use parking_lot::Mutex;
 use pawsh_plugin_api::{HostAction, TerminalBarDock};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ComponentTheme, ControlSize, Divider, IconButton, ProgressBar,
-    StatusDot, Tone,
+    StatusDot, Tone, TooltipView,
 };
 use pawsh_ui::motion::{
     MotionExt, MotionPolicy, PrepaintMotionElement, PresenceController, PresencePhase,
@@ -24,7 +24,7 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_SM, IconName,
-    ResolvedTheme, WorkspaceRenderView, rgb_to_hsla,
+    ResolvedTheme, WorkspaceRenderView,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -37,11 +37,7 @@ const BAR_SLIDE_TRAVEL_PX: f32 = 10.0;
 /// Effective frame [`MotionPolicy`] respecting `view.reduce_motion`.
 #[inline]
 pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
+    view.effective_motion()
 }
 
 /// Color-codes utilization percentages using semantic thresholds (`<65%` green, `65..85%` amber, `>=85%` red).
@@ -289,6 +285,7 @@ fn build_telemetry_bar_div(
     let glass = GlassTokens::from_theme(theme);
 
     let mut left = div()
+        .h_full()
         .flex_1()
         .flex()
         .flex_row()
@@ -379,6 +376,7 @@ fn build_telemetry_bar_div(
     let settings_sink = Rc::clone(sink);
 
     let right = div()
+        .h_full()
         .flex()
         .flex_row()
         .items_center()
@@ -398,11 +396,16 @@ fn build_telemetry_bar_div(
                     );
                 }),
         )
-        .child(div().h(px(12.0)).child(Divider::vertical(ct).margin(1.0)))
+        .child(
+            div()
+                .h(px(12.0))
+                .flex_shrink_0()
+                .child(Divider::vertical(ct).margin(1.0)),
+        )
         .child(
             IconButton::new("telemetry-open-settings", IconName::Sliders, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
+                .box_size(22.0)
                 .icon_size(ICON_SM - 2.0)
                 .radius(4.0)
                 .tooltip(settings_tooltip)
@@ -460,10 +463,21 @@ pub fn render_status_bar_segments(
     if !config.enabled || config.position != TelemetryPosition::StatusBar {
         return Vec::new();
     }
+    let has_mem_metric = config.show_mem && snapshot.mem_total_bytes > 0;
+    if snapshot.status == TelemetryStatus::Ready
+        && !config.show_cpu
+        && !has_mem_metric
+        && !config.show_net
+    {
+        return Vec::new();
+    }
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = effective_motion(view);
     let hover_bg = ct.control_hover;
+    let active_bg = ct.control_active;
+    let tooltip_text = SharedString::from(view.t("telemetry.cmd.open_settings").into_owned());
+    let tooltip_ct = *ct;
     let click_sink = Rc::clone(sink);
 
     let mut cluster = div()
@@ -479,6 +493,12 @@ pub fn render_status_bar_segments(
         .items_center()
         .gap(px(6.0))
         .hover(move |s| s.bg(hover_bg))
+        .active(move |s| s.bg(active_bg))
+        .tooltip(move |_window, cx| {
+            let text = tooltip_text.clone();
+            cx.new(move |_| TooltipView::new(text, None, &tooltip_ct, motion))
+                .into()
+        })
         .on_click(move |_, window, cx| {
             click_sink(
                 HostAction::OpenSettingsTab(TAB_TELEMETRY.to_string()),
@@ -489,6 +509,7 @@ pub fn render_status_bar_segments(
 
     match &snapshot.status {
         TelemetryStatus::Ready => {
+            let mut has_prev = false;
             if config.show_cpu {
                 let cpu_tone = usage_threshold_tone(snapshot.cpu_usage_pct);
                 let cpu_color = usage_threshold_color(snapshot.cpu_usage_pct, theme);
@@ -514,6 +535,7 @@ pub fn render_status_bar_segments(
                             .child(format!("{cpu_label} {:.0}%", snapshot.cpu_usage_pct)),
                     );
                 }
+                has_prev = true;
             }
             if config.show_mem && snapshot.mem_total_bytes > 0 {
                 let mem_pct = snapshot.mem_usage_pct();
@@ -531,13 +553,18 @@ pub fn render_status_bar_segments(
                         motion,
                     ));
                 } else {
+                    let text = if has_prev {
+                        format!("· {mem_label} {pair}")
+                    } else {
+                        format!("{mem_label} {pair}")
+                    };
                     cluster = cluster.child(
                         div()
                             .flex_shrink_0()
                             .whitespace_nowrap()
                             .text_size(px(11.0))
                             .text_color(ct.text_muted)
-                            .child(format!("· {mem_label} {pair}")),
+                            .child(text),
                     );
                 }
             }
@@ -616,16 +643,11 @@ fn render_source_badge(
         }
     };
 
-    div()
-        .max_w(px(180.0))
-        .overflow_hidden()
-        .flex_shrink_0()
-        .child(
-            Badge::new(text, ct)
-                .tone(tone)
-                .size(ControlSize::Xs)
-                .icon(icon),
-        )
+    Badge::new(text, ct)
+        .tone(tone)
+        .size(ControlSize::Xs)
+        .max_width(180.0)
+        .icon(icon)
         .into_any_element()
 }
 
@@ -661,7 +683,7 @@ fn append_compact_metrics(
     if config.show_net {
         row = row.child(
             div()
-                .h(px(18.0))
+                .h(px(17.0))
                 .px(px(6.0))
                 .rounded(px(ct.radius_xs))
                 .bg(ct.pill_bg)
@@ -682,10 +704,12 @@ fn append_compact_metrics(
         if !model.is_empty() {
             row = row.child(
                 div()
-                    .flex_1()
+                    .flex_shrink(1.0)
                     .min_w(px(0.0))
+                    .max_w(px(260.0))
                     .text_size(px(11.0))
                     .text_color(ct.text_muted)
+                    .whitespace_nowrap()
                     .truncate()
                     .child(model),
             );
@@ -759,10 +783,12 @@ fn append_bars_metrics(
             };
             row = row.child(
                 div()
-                    .flex_1()
+                    .flex_shrink(1.0)
                     .min_w(px(0.0))
+                    .max_w(px(280.0))
                     .text_size(px(11.0))
                     .text_color(ct.text_muted)
+                    .whitespace_nowrap()
                     .truncate()
                     .child(label),
             );
@@ -832,6 +858,7 @@ fn append_minimal_metrics(
             .min_w(px(0.0))
             .text_size(px(11.0))
             .text_color(theme.components.text_muted)
+            .whitespace_nowrap()
             .truncate()
             .child(parts.join("  ·  ")),
     );
@@ -920,11 +947,7 @@ fn render_net_compact(rx_bps: u64, tx_bps: u64, theme: &ResolvedTheme) -> AnyEle
     } else {
         ct.text_muted
     };
-    let tx_color = if tx_bps > 0 {
-        ct.accent
-    } else {
-        rgb_to_hsla(theme.palette.colors.text_muted, 0.85)
-    };
+    let tx_color = if tx_bps > 0 { ct.accent } else { ct.text_muted };
 
     div()
         .flex()

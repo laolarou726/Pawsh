@@ -29,11 +29,12 @@ use pawsh_plugin_api::{
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
     PluginResult, SettingsTabDescriptor, StatusAlign,
 };
-use pawsh_ui::components::{Badge, ControlSize, Tone};
+use pawsh_ui::components::{Chip, ControlSize, Tone};
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -240,6 +241,10 @@ impl ScpUiPlugin {
                 self.shared.begin_edit_fallback_dir();
                 vec![HostAction::NotifyPluginUi]
             }
+            ScpUiMsg::SetFallbackDirSelection { anchor, cursor } => {
+                self.shared.set_fallback_dir_selection(anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
             ScpUiMsg::CommitFallbackDir => {
                 let cfg = self.shared.commit_fallback_dir();
                 vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
@@ -440,12 +445,50 @@ impl UiPlugin for ScpUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
+        if !self.shared.is_editing_fallback_dir() {
+            return None;
+        }
+        if !view.settings_open || view.active_settings_tab != Some(TAB_SCP) {
+            self.shared.cancel_edit_fallback_dir();
+            return None;
+        }
+        match keystroke.key.as_str() {
+            "enter" => return Some(self.process_message(&ScpUiMsg::CommitFallbackDir)),
+            "escape" => return Some(self.process_message(&ScpUiMsg::CancelEditFallbackDir)),
+            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                self.shared.edit_fallback_dir_clear();
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            _ => {}
+        }
+        if self
+            .shared
+            .handle_fallback_dir_keystroke(keystroke, cx)
+            .is_handled()
+        {
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
         self.process_key_down_gated(keystroke, view.settings_open, view.active_settings_tab)
     }
 
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if !view.settings_open || view.active_settings_tab != Some(TAB_SCP) {
+            return None;
+        }
+        self.shared.copy_fallback_dir_selection()
+    }
+
     fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        self.process_paste_gated(text, view.settings_open, view.active_settings_tab)
+    }
+
+    fn handle_text_input(
         &mut self,
         text: &str,
         view: &WorkspaceRenderView<'_>,
@@ -474,7 +517,7 @@ impl UiPlugin for ScpUiPlugin {
         }
         let cfg = self.shared.config();
         let editing = self.shared.is_editing_fallback_dir();
-        let draft = self.shared.fallback_dir_draft();
+        let draft = self.shared.fallback_dir_edit_state();
         let history = self.shared.all_transfers();
         Some(settings_tab::render_settings_tab(
             &cfg, editing, &draft, &history, view, sink,
@@ -495,7 +538,7 @@ impl UiPlugin for ScpUiPlugin {
         &self,
         align: StatusAlign,
         view: &WorkspaceRenderView<'_>,
-        _sink: &HostActionSink,
+        sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         if align != StatusAlign::Right
             || !self.shared.is_active()
@@ -508,7 +551,7 @@ impl UiPlugin for ScpUiPlugin {
             return Vec::new();
         };
         let ct = &view.theme.components;
-        let motion = overlay::effective_motion(view);
+        let motion = view.effective_motion();
         let pct = (first.fraction() * 100.0).round() as u32;
         let label = view.t_args(
             "scp.status.uploading",
@@ -518,15 +561,29 @@ impl UiPlugin for ScpUiPlugin {
                 ("total", &first.items_total.to_string()),
             ],
         );
+        let tip = format!(
+            "{} → {}:{} ({})",
+            first.current_item,
+            first.host_label,
+            first.target_dir,
+            format_rate(first.speed_bytes_per_sec)
+        );
+        let open_sink = Rc::clone(sink);
 
         vec![
             div()
                 .flex_shrink_0()
                 .child(
-                    Badge::new(label, ct)
+                    Chip::new("scp-status-chip", label, ct)
                         .tone(Tone::Accent)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::ArrowUp),
+                        .active(true)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::ArrowUp)
+                        .tooltip(tip)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            open_sink(HostAction::OpenSettingsTab(TAB_SCP.to_string()), window, cx);
+                        }),
                 )
                 .motion_enter("scp-status-segment", &motion, TransitionPreset::Fade),
         ]
@@ -837,5 +894,27 @@ mod tests {
                 .is_none()
         );
         assert!(!shared.is_editing_fallback_dir());
+    }
+
+    #[test]
+    fn fallback_dir_supports_selection_copy_and_caret_replace() {
+        let shared = Arc::new(ScpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let ui = ScpUiPlugin::with_shared(Arc::clone(&shared));
+
+        ui.process_message(&ScpUiMsg::BeginEditFallbackDir);
+        shared.edit_fallback_dir_clear();
+        shared.edit_fallback_dir_insert("/srv/uploads/tmp");
+        ui.process_message(&ScpUiMsg::SetFallbackDirSelection {
+            anchor: Some(5),
+            cursor: 12,
+        });
+        assert_eq!(
+            shared.copy_fallback_dir_selection().as_deref(),
+            Some("uploads")
+        );
+        shared.edit_fallback_dir_insert("releases");
+        assert_eq!(shared.fallback_dir_draft(), "/srv/releases/tmp");
     }
 }

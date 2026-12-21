@@ -57,6 +57,7 @@ pub fn render_settings_tab(
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
+                        .whitespace_nowrap()
                         .truncate()
                         .child(view.t("telemetry.header.title").into_owned()),
                 )
@@ -87,6 +88,8 @@ pub fn render_settings_tab(
         );
     });
 
+    let child_disabled = !config.enabled;
+
     // Position 3-way SegmentedControl (gliding active pill)
     let pos_idx = TelemetryPosition::ALL
         .iter()
@@ -99,6 +102,7 @@ pub fn render_settings_tab(
     let pos_sink = Rc::clone(sink);
     let pos_row = SegmentedControl::new("telemetry-pos-seg", pos_items, pos_idx, ct)
         .size(ControlSize::Sm)
+        .disabled(child_disabled)
         .motion(motion)
         .on_change(move |idx, window, cx| {
             if let Some(&pos) = TelemetryPosition::ALL.get(idx) {
@@ -122,6 +126,7 @@ pub fn render_settings_tab(
     let style_sink = Rc::clone(sink);
     let style_row = SegmentedControl::new("telemetry-style-seg", style_items, style_idx, ct)
         .size(ControlSize::Sm)
+        .disabled(child_disabled)
         .motion(motion)
         .on_change(move |idx, window, cx| {
             if let Some(&style) = TelemetryStyle::ALL.get(idx) {
@@ -146,6 +151,7 @@ pub fn render_settings_tab(
     let interval_row =
         SegmentedControl::new("telemetry-interval-seg", interval_items, interval_idx, ct)
             .size(ControlSize::Sm)
+            .disabled(child_disabled)
             .motion(motion)
             .on_change(move |idx, window, cx| {
                 if let Some(&secs) = TelemetryConfig::REFRESH_PRESETS.get(idx) {
@@ -167,6 +173,7 @@ pub fn render_settings_tab(
         ct,
     )
     .subtitle(view.t("telemetry.toggle.cpu.desc").into_owned())
+    .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
         cpu_sink(
@@ -185,6 +192,7 @@ pub fn render_settings_tab(
         ct,
     )
     .subtitle(view.t("telemetry.toggle.mem.desc").into_owned())
+    .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
         mem_sink(
@@ -203,6 +211,7 @@ pub fn render_settings_tab(
         ct,
     )
     .subtitle(view.t("telemetry.toggle.net.desc").into_owned())
+    .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
         net_sink(
@@ -221,6 +230,7 @@ pub fn render_settings_tab(
         ct,
     )
     .subtitle(view.t("telemetry.toggle.cpu_model.desc").into_owned())
+    .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
         model_sink(
@@ -239,6 +249,7 @@ pub fn render_settings_tab(
         ct,
     )
     .subtitle(view.t("telemetry.toggle.load_uptime.desc").into_owned())
+    .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
         load_sink(
@@ -257,6 +268,7 @@ pub fn render_settings_tab(
         ct,
     )
     .subtitle(view.t("telemetry.toggle.remote.desc").into_owned())
+    .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
         remote_sink(
@@ -323,6 +335,7 @@ pub fn render_settings_tab(
                             Badge::new(source_label, ct)
                                 .tone(source_tone)
                                 .size(ControlSize::Sm)
+                                .max_width(220.0)
                                 .icon(source_icon),
                         )
                         .child(StatusDot::from_tone(Tone::Success, ct).size(7.0)),
@@ -405,14 +418,20 @@ pub fn render_settings_tab(
                 );
             }
 
-            body = body.child(
-                div()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
-                    .text_color(ct.text_muted)
-                    .child(detail_parts.join("\n")),
-            );
+            let mut details_col = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
+            for part in detail_parts {
+                details_col = details_col.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(ct.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(part),
+                );
+            }
+            body = body.child(details_col);
 
             Card::new(ct)
                 .padding(11.0)
@@ -432,6 +451,8 @@ pub fn render_settings_tab(
                     .gap(px(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex()
                             .items_center()
                             .gap(px(6.0))
@@ -443,8 +464,12 @@ pub fn render_settings_tab(
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .text_size(px(11.5))
                                     .text_color(ct.text_muted)
+                                    .whitespace_nowrap()
+                                    .truncate()
                                     .child(view.t("telemetry.status.collecting").into_owned()),
                             ),
                     )
@@ -452,6 +477,7 @@ pub fn render_settings_tab(
                         Badge::new(source_label, ct)
                             .tone(source_tone)
                             .size(ControlSize::Xs)
+                            .max_width(180.0)
                             .icon(source_icon),
                     ),
             )
@@ -492,6 +518,8 @@ pub fn render_settings_tab(
         .child(enabled_toggle)
         .child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
@@ -506,6 +534,8 @@ pub fn render_settings_tab(
         )
         .child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .flex()
                 .flex_col()
                 .gap(px(5.0))

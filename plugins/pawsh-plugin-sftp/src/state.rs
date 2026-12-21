@@ -9,6 +9,7 @@ use crate::transfers::{
     TransferDirection, TransferId, TransferQueue, format_permissions_octal, normalize_remote_path,
     parse_octal_mode, parse_quick_connect_target, remote_parent_path, system_time_to_unix_secs,
 };
+use gpui::{App, Keystroke};
 use parking_lot::RwLock;
 use pawsh_core::SessionId;
 use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry};
@@ -17,6 +18,7 @@ use pawsh_ssh::{
     SshConfigLoader, SshConnectOptions, SshProfile, SshSessionRegistry, TransferCancelToken,
     TransferProgress, join_remote_path, validate_sftp_entry_name,
 };
+use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -216,6 +218,7 @@ pub struct SftpInstanceSnapshot {
     pub quick_connect_draft: String,
     pub active_input: SftpActiveInput,
     pub input_buffer: String,
+    pub input_edit: TextEditState,
     pub pending_delete: Option<SftpDirEntry>,
     pub status_banner: Option<(bool, String)>,
 }
@@ -330,6 +333,7 @@ impl SftpSessionPane {
                 quick_connect_draft: String::new(),
                 active_input: SftpActiveInput::None,
                 input_buffer: String::new(),
+                input_edit: TextEditState::default(),
                 pending_delete: None,
                 status_banner: None,
             },
@@ -343,6 +347,19 @@ impl SftpSessionPane {
     fn abort_watcher(&mut self) {
         if let Some(h) = self.epoch_watcher.take() {
             h.abort();
+        }
+    }
+
+    fn sync_input_buffer(&mut self) {
+        self.snap.input_buffer = self.snap.input_edit.text().to_string();
+        match self.snap.active_input {
+            SftpActiveInput::SearchFilter => {
+                self.snap.search_query = self.snap.input_buffer.clone();
+            }
+            SftpActiveInput::QuickConnect => {
+                self.snap.quick_connect_draft = self.snap.input_buffer.clone();
+            }
+            _ => {}
         }
     }
 }
@@ -360,6 +377,11 @@ pub enum SftpUiMsg {
         key: SftpInstanceKey,
         input: SftpActiveInput,
         initial: String,
+    },
+    SetInputSelection {
+        key: SftpInstanceKey,
+        anchor: Option<usize>,
+        cursor: usize,
     },
     CancelInput(SftpInstanceKey),
     SubmitInput(SftpInstanceKey),
@@ -536,6 +558,8 @@ impl SftpSharedState {
             pane.client = None;
             pane.snap.connection = SftpConnectionState::Disconnected;
             pane.snap.active_input = SftpActiveInput::None;
+            pane.snap.input_edit.clear();
+            pane.snap.input_buffer.clear();
         }
         *self.focused_instance.write() = None;
         self.bump_revision();
@@ -777,7 +801,8 @@ impl SftpSharedState {
             .entry(key)
             .or_insert_with(|| SftpSessionPane::new(key, &cfg));
         pane.snap.active_input = input.clone();
-        pane.snap.input_buffer = initial;
+        pane.snap.input_edit = TextEditState::new(initial);
+        pane.snap.input_buffer = pane.snap.input_edit.text().to_string();
         if matches!(input, SftpActiveInput::None) {
             *self.focused_instance.write() = None;
         } else {
@@ -786,13 +811,64 @@ impl SftpSharedState {
         self.bump_revision();
     }
 
+    pub fn set_input_selection(&self, key: SftpInstanceKey, anchor: Option<usize>, cursor: usize) {
+        let mut guard = self.instances.write();
+        let Some(pane) = guard.get_mut(&key) else {
+            return;
+        };
+        if !pane.snap.active_input.is_active() {
+            return;
+        }
+        pane.snap.input_edit.set_selection(anchor, cursor);
+        *self.focused_instance.write() = Some(key);
+        self.bump_revision();
+    }
+
+    pub fn handle_focused_keystroke(&self, keystroke: &Keystroke, cx: &mut App) -> TextEditOutcome {
+        let Some(key) = *self.focused_instance.read() else {
+            return TextEditOutcome::Ignored;
+        };
+        let mut guard = self.instances.write();
+        let Some(pane) = guard.get_mut(&key) else {
+            return TextEditOutcome::Ignored;
+        };
+        if !pane.snap.active_input.is_active() {
+            return TextEditOutcome::Ignored;
+        }
+        let outcome = pane.snap.input_edit.handle_keystroke(keystroke, cx, false);
+        match outcome {
+            TextEditOutcome::TextChanged => {
+                pane.sync_input_buffer();
+                drop(guard);
+                self.bump_revision();
+            }
+            TextEditOutcome::SelectionChanged => {
+                drop(guard);
+                self.bump_revision();
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        outcome
+    }
+
+    pub fn copy_focused_selection(&self) -> Option<String> {
+        let key = (*self.focused_instance.read())?;
+        let guard = self.instances.read();
+        let pane = guard.get(&key)?;
+        if !pane.snap.active_input.is_active() {
+            return None;
+        }
+        Some(pane.snap.input_edit.copy_text(false).unwrap_or_default())
+    }
+
     pub fn cancel_input(&self, key: SftpInstanceKey) {
         let mut guard = self.instances.write();
         if let Some(pane) = guard.get_mut(&key) {
             if matches!(pane.snap.active_input, SftpActiveInput::QuickConnect) {
-                pane.snap.quick_connect_draft = pane.snap.input_buffer.clone();
+                pane.snap.quick_connect_draft = pane.snap.input_edit.text().to_string();
             }
             pane.snap.active_input = SftpActiveInput::None;
+            pane.snap.input_edit.clear();
             pane.snap.input_buffer.clear();
         }
         if *self.focused_instance.read() == Some(key) {
@@ -811,25 +887,16 @@ impl SftpSharedState {
         }
         match op {
             InputEditOp::Insert(text) => {
-                let sanitized = text.replace(['\r', '\n'], "");
-                pane.snap.input_buffer.push_str(&sanitized);
+                pane.snap.input_edit.insert_single_line(&text);
             }
             InputEditOp::Backspace => {
-                pane.snap.input_buffer.pop();
+                pane.snap.input_edit.backspace();
             }
             InputEditOp::Clear => {
-                pane.snap.input_buffer.clear();
+                pane.snap.input_edit.clear();
             }
         }
-        match pane.snap.active_input {
-            SftpActiveInput::SearchFilter => {
-                pane.snap.search_query = pane.snap.input_buffer.clone();
-            }
-            SftpActiveInput::QuickConnect => {
-                pane.snap.quick_connect_draft = pane.snap.input_buffer.clone();
-            }
-            _ => {}
-        }
+        pane.sync_input_buffer();
         self.bump_revision();
         Some(key)
     }
@@ -842,7 +909,9 @@ impl SftpSharedState {
                 return;
             };
             let mode = std::mem::take(&mut pane.snap.active_input);
-            let text = std::mem::take(&mut pane.snap.input_buffer);
+            let text = pane.snap.input_edit.text().to_string();
+            pane.snap.input_edit.clear();
+            pane.snap.input_buffer.clear();
             if matches!(mode, SftpActiveInput::QuickConnect) {
                 pane.snap.quick_connect_draft.clone_from(&text);
             }

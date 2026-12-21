@@ -40,8 +40,8 @@ use pawsh_plugin_api::{
 use pawsh_ui::components::{Badge, ButtonVariant, IconButton, TooltipView};
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, Tone, UiPlugin,
-    WorkspaceRenderView, render_icon,
+    ControlSize, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, TextEditOutcome,
+    Tone, UiPlugin, WorkspaceRenderView, render_icon,
 };
 use std::any::Any;
 use std::path::Path;
@@ -249,6 +249,14 @@ impl SftpUiPlugin {
                 initial,
             } => {
                 self.shared.focus_input(key, &input, initial);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetInputSelection {
+                key,
+                anchor,
+                cursor,
+            } => {
+                self.shared.set_input_selection(key, anchor, cursor);
                 vec![HostAction::NotifyPluginUi]
             }
             SftpUiMsg::CancelInput(key) => {
@@ -478,6 +486,20 @@ fn is_sftp_tab_active(view: &WorkspaceRenderView<'_>) -> bool {
 }
 
 impl SftpUiPlugin {
+    fn has_active_input_context(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return false;
+        }
+        let Some((key, _)) = self.shared.focused_input() else {
+            return false;
+        };
+        match key {
+            SftpInstanceKey::BoundDrawer => self.shared.is_drawer_open(),
+            SftpInstanceKey::BoundTab(_) => is_sftp_tab_active(view),
+            SftpInstanceKey::Standalone => true,
+        }
+    }
+
     fn ensure_input_context_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
         if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
             return false;
@@ -632,10 +654,32 @@ impl UiPlugin for SftpUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         if !self.ensure_input_context_active(view) {
             return None;
+        }
+        let (key, _input) = self.shared.focused_input()?;
+        match keystroke.key.as_str() {
+            "enter" => {
+                self.shared.submit_input(key);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            "escape" => {
+                self.shared.cancel_input(key);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                self.shared.edit_focused_input(InputEditOp::Clear);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            _ => {}
+        }
+        match self.shared.handle_focused_keystroke(keystroke, cx) {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            TextEditOutcome::Ignored => {}
         }
         self.process_key_down(keystroke)
     }
@@ -654,6 +698,21 @@ impl UiPlugin for SftpUiPlugin {
         Some(vec![HostAction::NotifyPluginUi])
     }
 
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        self.handle_paste(text, view)
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if !self.has_active_input_context(view) {
+            return None;
+        }
+        self.shared.copy_focused_selection()
+    }
+
     fn render_titlebar_slot(
         &self,
         slot: TitlebarSlot,
@@ -664,6 +723,7 @@ impl UiPlugin for SftpUiPlugin {
             return Vec::new();
         }
         let theme = view.theme.as_ref();
+        let motion = view.effective_motion();
         let open = self.shared.is_drawer_open();
         let active_transfers = self.shared.transfers.active_count();
         let sink_click = Rc::clone(sink);
@@ -684,10 +744,10 @@ impl UiPlugin for SftpUiPlugin {
                     IconButton::new("sftp-titlebar-toggle", IconName::Folder, &theme.components)
                         .variant(ButtonVariant::Ghost)
                         .box_size(26.0)
-                        .icon_size(ICON_TOOLBAR - 1.0)
+                        .icon_size(ICON_TOOLBAR)
                         .active(open)
                         .tooltip_with_shortcut(tip, shortcut)
-                        .motion(*view.motion)
+                        .motion(motion)
                         .on_click(move |window, cx| {
                             sink_click(
                                 HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
@@ -706,6 +766,7 @@ impl UiPlugin for SftpUiPlugin {
             gpui::transparent_black()
         };
         let hover_bg = theme.control_hover_bg;
+        let active_bg = theme.control_active_bg;
 
         let btn = div()
             .id("sftp-titlebar-toggle")
@@ -720,11 +781,12 @@ impl UiPlugin for SftpUiPlugin {
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
+            .active(move |s| s.bg(active_bg))
             .tooltip(TooltipView::for_shortcut(
                 tip,
                 shortcut,
                 &theme.components,
-                *view.motion,
+                motion,
             ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
@@ -736,7 +798,7 @@ impl UiPlugin for SftpUiPlugin {
                     cx,
                 );
             })
-            .child(render_icon(IconName::Folder, ICON_TOOLBAR - 1.0, fg).flex_shrink_0())
+            .child(render_icon(IconName::Folder, ICON_TOOLBAR, fg).flex_shrink_0())
             .child(
                 Badge::new(active_transfers.to_string(), &theme.components)
                     .tone(Tone::Accent)
@@ -1343,5 +1405,32 @@ mod tests {
             assert!(!ui.drawer_presence_mut().is_animating());
             assert!(!ui.drawer_presence_mut().is_visible());
         }
+    }
+
+    #[test]
+    fn active_input_supports_selection_copy_and_caret_replace() {
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::Standalone;
+
+        let _ = ui.process_message(SftpUiMsg::FocusInput {
+            key,
+            input: SftpActiveInput::RemotePath,
+            initial: "/var/log/nginx".into(),
+        });
+        let _ = ui.process_message(SftpUiMsg::SetInputSelection {
+            key,
+            anchor: Some(5),
+            cursor: 8,
+        });
+        assert_eq!(shared.copy_focused_selection().as_deref(), Some("log"));
+
+        shared.edit_focused_input(InputEditOp::Insert("www".into()));
+        let snap = shared.ensure_instance(key);
+        assert_eq!(snap.input_buffer, "/var/www/nginx");
+        assert_eq!(snap.input_edit.text(), "/var/www/nginx");
+        assert_eq!(snap.input_edit.cursor(), 8);
     }
 }

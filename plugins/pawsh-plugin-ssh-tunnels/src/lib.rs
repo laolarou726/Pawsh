@@ -81,6 +81,11 @@ pub enum TunnelsUiMsg {
     DraftSetMode(TunnelModeChoice),
     DraftSelectProfile(ProfileId),
     DraftFocusField(TunnelDraftField),
+    DraftSetSelection {
+        field: TunnelDraftField,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
     DraftToggleAutoStart,
     SetAutoStartOnConnect(bool),
     SetProactiveConflictProbe(bool),
@@ -417,6 +422,16 @@ impl SshTunnelsUiPlugin {
                 }
                 vec![HostAction::NotifyPluginUi]
             }
+            TunnelsUiMsg::DraftSetSelection {
+                field,
+                anchor,
+                cursor,
+            } => {
+                if let Some(ref mut draft) = self.ui.draft {
+                    draft.set_field_selection(field, anchor, cursor);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
             TunnelsUiMsg::DraftToggleAutoStart => {
                 if let Some(ref mut draft) = self.ui.draft {
                     draft.auto_start = !draft.auto_start;
@@ -648,7 +663,7 @@ impl UiPlugin for SshTunnelsUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         if view.settings_open
             || view.active_overlay.is_some()
@@ -661,12 +676,39 @@ impl UiPlugin for SshTunnelsUiPlugin {
             return None;
         }
         let ctrl_or_cmd = keystroke.modifiers.control || keystroke.modifiers.platform;
+        if let Some(ref mut draft) = self.ui.draft
+            && draft.focused_field.is_some()
+        {
+            match keystroke.key.as_str() {
+                "escape" | "enter" | "tab" => {}
+                "u" if ctrl_or_cmd => {}
+                _ => {
+                    if draft.handle_keystroke(keystroke, cx).is_handled() {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                }
+            }
+        }
         self.apply_key(
             keystroke.key.as_str(),
             keystroke.key_char.as_deref(),
             ctrl_or_cmd,
             keystroke.modifiers.shift,
         )
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if view.settings_open
+            || view.active_overlay.is_some()
+            || view.active_popover.is_some()
+            || !is_tunnels_tab_active(view)
+        {
+            return None;
+        }
+        self.ui
+            .draft
+            .as_ref()
+            .and_then(TunnelEditorDraft::copy_focused_selection)
     }
 
     fn handle_paste(
@@ -685,6 +727,14 @@ impl UiPlugin for SshTunnelsUiPlugin {
             return None;
         }
         self.apply_paste(text)
+    }
+
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        self.handle_paste(text, view)
     }
 
     fn render_titlebar_slot(
@@ -1300,5 +1350,24 @@ Host prod-bastion
         assert!(shared.traffic_for(&tid).conflict.is_none());
 
         drop(blocker);
+    }
+
+    #[test]
+    fn tunnel_draft_supports_selection_copy_and_caret_replace() {
+        let mut draft = TunnelEditorDraft::new_for_mode(TunnelModeChoice::Local, None);
+        draft.name.set_text("prod-postgres");
+        draft.set_field_selection(TunnelDraftField::Name, Some(5), 13);
+        assert_eq!(draft.copy_focused_selection().as_deref(), Some("postgres"));
+        assert!(draft.insert_text("redis"));
+        assert_eq!(draft.name.text(), "prod-redis");
+
+        draft.set_field_selection(TunnelDraftField::LocalPort, Some(0), 4);
+        assert!(draft.insert_text("6379abc"));
+        assert_eq!(draft.local_port.text(), "6379");
+
+        draft.name.clear();
+        let err = draft.build_config().unwrap_err();
+        draft.validation_error = Some(err.to_string());
+        assert_eq!(draft.invalid_field(), Some(TunnelDraftField::Name));
     }
 }

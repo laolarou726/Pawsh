@@ -15,8 +15,8 @@ use crate::quick_connect::build_quick_connect_profile;
 use crate::settings_tab::render_ssh_settings_tab;
 use crate::sidebar::render_ssh_sidebar;
 use crate::state::{
-    HardwareKeyTouchPrompt, HostCredentialEdit, HostProxyChoice, InputOutcome, SidebarFilterCache,
-    SshUiMessage, SshUiState,
+    HardwareKeyTouchPrompt, HostCredentialEdit, HostDraftField, HostProxyChoice, InputOutcome,
+    SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState,
 };
 use crate::{
     CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_NEW_HOST, CMD_RECONNECT, CMD_SYNC_SSH_CONFIG,
@@ -329,7 +329,7 @@ impl SshUiPlugin {
         if !now_open
             && matches!(
                 self.ui_state.focused_input,
-                Some(crate::SshInputFocus::SidebarFilter)
+                Some(SshInputFocus::SidebarFilter)
             )
         {
             self.ui_state.focused_input = None;
@@ -646,6 +646,7 @@ impl SshUiPlugin {
                     .is_some_and(|p| p.can_save && self.ui_state.auth_remember_credential);
                 let secret = std::mem::take(&mut self.ui_state.auth_input);
                 self.ui_state.auth_input.zeroize();
+                self.ui_state.clear_selection(SshInputFocus::AuthSecret);
                 let response = if remember {
                     AuthResponse::SubmitAndSave(secret)
                 } else {
@@ -659,6 +660,7 @@ impl SshUiPlugin {
             } => self.resolve_auth(session_id, request_id, AuthResponse::Cancel),
             SshUiMessage::UpdateSidebarFilter(q) => {
                 self.ui_state.sidebar_filter = q;
+                self.ui_state.clear_selection(SshInputFocus::SidebarFilter);
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::ToggleAuthVisibility => {
@@ -728,10 +730,20 @@ impl SshUiPlugin {
                 self.ui_state.focused_input = focus;
                 vec![HostAction::NotifyPluginUi]
             }
+            SshUiMessage::SetInputSelection {
+                focus,
+                anchor,
+                cursor,
+            } => {
+                self.ui_state.set_input_selection(focus, anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
             SshUiMessage::SetHostDraftAuth(choice) => {
                 self.ui_state.host_draft.auth = choice;
                 self.ui_state.host_draft.secret_input.zeroize();
                 self.ui_state.host_draft.secret_input.shrink_to_fit();
+                self.ui_state
+                    .clear_selection(SshInputFocus::HostDraft(HostDraftField::Secret));
                 self.ui_state.host_draft.secret_visible = false;
                 self.ui_state.host_draft.clear_saved_secret = false;
                 self.ui_state.host_draft.validation_error = None;
@@ -806,6 +818,10 @@ impl SshUiPlugin {
                 self.ui_state.host_draft.proxy_choice = choice;
                 self.ui_state.host_draft.proxy_password.zeroize();
                 self.ui_state.host_draft.proxy_password.shrink_to_fit();
+                self.ui_state
+                    .clear_selection(SshInputFocus::HostDraft(HostDraftField::ProxyPassword));
+                self.ui_state
+                    .clear_selection(SshInputFocus::HostDraft(HostDraftField::ProxyPort));
                 self.ui_state.host_draft.proxy_password_visible = false;
                 self.ui_state.host_draft.clear_saved_proxy_password = false;
                 self.ui_state.host_draft.validation_error = None;
@@ -1053,6 +1069,20 @@ impl SshUiPlugin {
                 }
                 Vec::new()
             }
+            HostEvent::ActivePaneChanged(_)
+            | HostEvent::ActiveTabChanged(_)
+            | HostEvent::SessionOpened { .. } => {
+                // Release non-modal sidebar filter focus when the user focuses or opens a
+                // terminal pane so terminal keyboard input and copy/paste are never hijacked.
+                if matches!(
+                    self.ui_state.focused_input,
+                    Some(SshInputFocus::SidebarFilter)
+                ) {
+                    self.ui_state.focused_input = None;
+                    return vec![HostAction::NotifyPluginUi];
+                }
+                Vec::new()
+            }
             HostEvent::LocaleChanged(_) => vec![HostAction::NotifyPluginUi],
             HostEvent::CliFlag { flag, .. } => match flag.as_str() {
                 CLI_OPEN_SIDEBAR => {
@@ -1118,7 +1148,7 @@ impl UiPlugin for SshUiPlugin {
             || self.ui_state.active_hardware_touch.is_some()
             || matches!(
                 self.ui_state.focused_input,
-                Some(crate::SshInputFocus::HostDraft(_))
+                Some(SshInputFocus::HostDraft(_))
             );
 
         // Cancel any pending SSH prompts cleanly so background russh handshakes don't stall.
@@ -1255,9 +1285,12 @@ impl UiPlugin for SshUiPlugin {
         let sidebar_visible = self.sidebar_presence.is_visible()
             && !view.settings_open
             && view.active_popover.is_none();
-        let outcome = self
-            .ui_state
-            .handle_key_down(keystroke, active_overlay, sidebar_visible)?;
+        let outcome = self.ui_state.handle_key_down_with_cx(
+            keystroke,
+            active_overlay,
+            sidebar_visible,
+            cx,
+        )?;
         sync_windows_parent_hwnd(&self.shared, window);
         let actions = self.apply_input_outcome(outcome);
         self.flush_vault_tasks(window, cx);
@@ -1302,6 +1335,15 @@ impl UiPlugin for SshUiPlugin {
         }
     }
 
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        let active_overlay = view.active_overlay.map(OverlayId::as_str);
+        let sidebar_visible = self.sidebar_presence.is_visible()
+            && !view.settings_open
+            && view.active_popover.is_none();
+        self.ui_state
+            .copy_focused_selection(active_overlay, sidebar_visible)
+    }
+
     fn render_titlebar_slot(
         &self,
         slot: TitlebarSlot,
@@ -1312,11 +1354,7 @@ impl UiPlugin for SshUiPlugin {
             return Vec::new();
         }
         let ct = &view.theme.components;
-        let motion = if view.reduce_motion {
-            MotionPolicy::instant()
-        } else {
-            *view.motion
-        };
+        let motion = view.effective_motion();
         let sidebar_open = self.shared.read().sidebar_open;
         let toggle_sink = Rc::clone(sink);
 
@@ -1374,12 +1412,18 @@ impl UiPlugin for SshUiPlugin {
 
         let shared = self.shared.read();
         let vw = f32::from(view.viewport_size.width);
-        let max_sidebar_w = if vw.is_finite() && vw > 420.0 {
-            (vw * 0.42).clamp(210.0, 380.0)
+        let max_sidebar_w = if vw.is_finite() && vw > 0.0 {
+            if vw > 420.0 {
+                (vw * 0.42).clamp(210.0, 380.0)
+            } else {
+                (vw - 48.0).clamp(180.0, 380.0)
+            }
         } else {
             380.0
         };
-        let target_width = shared.sidebar_width.clamp(210.0, max_sidebar_w);
+        let target_width = shared
+            .sidebar_width
+            .clamp(180.0_f32.min(max_sidebar_w), max_sidebar_w);
         self.filter_cache.ensure_fresh(
             &self.ui_state.sidebar_filter,
             shared.profiles_version,
@@ -1401,11 +1445,7 @@ impl UiPlugin for SshUiPlugin {
 
         let is_animating = self.sidebar_presence.is_animating();
         let progress = self.sidebar_presence.clamped_value();
-        let motion = if view.reduce_motion {
-            MotionPolicy::instant()
-        } else {
-            *view.motion
-        };
+        let motion = view.effective_motion();
         let mut drawer_theme = view.theme.components;
         drawer_theme.surface = view.theme.sidebar_bg;
         let element = DrawerContainer::new(DrawerDock::Left, target_width, progress, &drawer_theme)
@@ -1438,11 +1478,7 @@ impl UiPlugin for SshUiPlugin {
         let theme = view.theme;
         let ct = &theme.components;
         let glass = GlassTokens::from_theme(theme);
-        let motion = if view.reduce_motion {
-            MotionPolicy::instant()
-        } else {
-            *view.motion
-        };
+        let motion = view.effective_motion();
         let session_id = session.id;
         let mut segments: Vec<AnyElement> = Vec::new();
         let mut actively_reconnecting = false;
@@ -1463,25 +1499,34 @@ impl UiPlugin for SshUiPlugin {
                         div()
                             .id("ssh-statusbar-reconnecting-pill")
                             .h(px(22.0))
-                            .px(px(6.0))
-                            .rounded(px(5.0))
-                            .bg(glass.warning_tint)
                             .flex_shrink_0()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(5.0))
-                            .whitespace_nowrap()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.warning)
+                            .gap(px(4.0))
                             .child(
-                                StatusDot::from_tone(Tone::Warning, ct)
-                                    .size(6.0)
-                                    .pulsing("ssh-statusbar-reconnecting-dot", true)
-                                    .motion(motion),
+                                div()
+                                    .h(px(22.0))
+                                    .px(px(7.0))
+                                    .rounded(px(ct.radius_sm))
+                                    .bg(glass.warning_tint)
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .whitespace_nowrap()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.warning)
+                                    .child(
+                                        StatusDot::from_tone(Tone::Warning, ct)
+                                            .size(6.0)
+                                            .pulsing("ssh-statusbar-reconnecting-dot", true)
+                                            .motion(motion),
+                                    )
+                                    .child(label),
                             )
-                            .child(label)
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -2308,5 +2353,50 @@ mod tests {
         }
         assert!(!ui.sidebar_presence.is_animating());
         assert!(!ui.sidebar_presence.is_visible());
+    }
+
+    #[test]
+    fn sidebar_filter_focus_clears_on_terminal_pane_focus_and_session_open() {
+        let (_, mut ui) = crate::create_plugin_pair();
+        ui.ui_state.focused_input = Some(SshInputFocus::SidebarFilter);
+
+        let pane_actions =
+            ui.process_host_event(&HostEvent::ActivePaneChanged(pawsh_core::PaneId::new()));
+        assert_eq!(ui.ui_state.focused_input, None);
+        assert!(
+            pane_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+
+        ui.ui_state.focused_input = Some(SshInputFocus::SidebarFilter);
+        let tab_actions =
+            ui.process_host_event(&HostEvent::ActiveTabChanged(pawsh_core::TabId::new()));
+        assert_eq!(ui.ui_state.focused_input, None);
+        assert!(
+            tab_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+
+        ui.ui_state.focused_input = Some(SshInputFocus::SidebarFilter);
+        let open_actions = ui.process_host_event(&HostEvent::SessionOpened {
+            session_id: SessionId::new(),
+            target: pawsh_core::SessionTarget::local(&pawsh_core::LocalShellConfig::default()),
+        });
+        assert_eq!(ui.ui_state.focused_input, None);
+        assert!(
+            open_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+
+        // Modal inputs (e.g. AuthSecret) MUST NOT be blurred when SessionOpened fires.
+        ui.ui_state.focused_input = Some(SshInputFocus::AuthSecret);
+        let _ = ui.process_host_event(&HostEvent::SessionOpened {
+            session_id: SessionId::new(),
+            target: pawsh_core::SessionTarget::local(&pawsh_core::LocalShellConfig::default()),
+        });
+        assert_eq!(ui.ui_state.focused_input, Some(SshInputFocus::AuthSecret));
     }
 }

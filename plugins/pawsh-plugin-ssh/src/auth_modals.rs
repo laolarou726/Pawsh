@@ -11,16 +11,18 @@ use crate::PLUGIN_ID;
 use crate::state::{HardwareKeyTouchPrompt, SshInputFocus, SshUiMessage, SshUiState};
 use gpui::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, rgba,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{AuthPrompt, AuthPromptKind, HostKeyDecision, HostKeyPrompt, HostKeyStatus};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, ControlSize, Modal, SecretInput,
-    StatusDot, TextInput, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, ControlSize, IconButton, Modal,
+    SecretInput, StatusDot, TextInput, Tone,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
-use pawsh_ui::{GlassTokens, HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView};
+use pawsh_ui::{
+    GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
+};
 use std::rc::Rc;
 
 /// Cross-platform monospace font family for fingerprint blocks and server challenge prompts.
@@ -37,15 +39,6 @@ const fn platform_mono_font() -> &'static str {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         "Monospace"
-    }
-}
-
-#[inline]
-fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
     }
 }
 
@@ -74,7 +67,7 @@ pub fn render_host_key_modal(
     let theme = view.theme;
     let glass = GlassTokens::from_theme(theme);
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let seq = prompt_seq as usize;
     let is_mismatch = matches!(prompt.status, HostKeyStatus::Mismatch { .. });
     let session_id = prompt.session_id;
@@ -93,6 +86,11 @@ pub fn render_host_key_modal(
     } else {
         max_card_w
     };
+    let modal_max_h = if vh.is_finite() && vh > 0.0 {
+        (vh - 40.0).max(240.0)
+    } else {
+        640.0
+    };
     let body_max_h = if vh.is_finite() && vh > 0.0 {
         px((vh - 180.0).clamp(140.0, 460.0))
     } else {
@@ -105,6 +103,7 @@ pub fn render_host_key_modal(
         modal_theme.border_overlay = glass.danger_border;
     } else {
         modal_theme.accent = theme.warning;
+        modal_theme.border_overlay = theme.warning.alpha(0.55);
     }
 
     let title = if is_mismatch {
@@ -120,6 +119,7 @@ pub fn render_host_key_modal(
 
     let mut body = div()
         .id(("ssh-hostkey-body", seq))
+        .min_h_0()
         .max_h(body_max_h)
         .overflow_y_scroll()
         .flex()
@@ -206,7 +206,11 @@ pub fn render_host_key_modal(
         view.t("ssh.hostkey.accept_once").into_owned(),
         ct,
     )
-    .variant(ButtonVariant::Secondary)
+    .variant(if is_mismatch {
+        ButtonVariant::Ghost
+    } else {
+        ButtonVariant::Secondary
+    })
     .size(ControlSize::Md)
     .motion(motion)
     .on_click(move |window, cx| {
@@ -274,6 +278,7 @@ pub fn render_host_key_modal(
     let modal = Modal::new(("ssh-hostkey-card-enter", seq), &modal_theme)
         .width(card_width)
         .max_width(max_card_w)
+        .max_height(modal_max_h)
         .icon(IconName::ShieldAlert)
         .title(title)
         .subtitle(subtitle)
@@ -362,6 +367,8 @@ fn render_fingerprint_card(
                         .overflow_x_scroll()
                         .whitespace_nowrap()
                         .bg(glass.pill_bg)
+                        .border_1()
+                        .border_color(glass.subtle_border)
                         .font_family(platform_mono_font())
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
@@ -428,7 +435,7 @@ fn render_fingerprint_card(
                     .border_color(if expected_fp.is_some() {
                         glass.danger_border
                     } else {
-                        rgba(0x00000000).into()
+                        glass.subtle_border
                     })
                     .font_family(platform_mono_font())
                     .text_size(px(11.0))
@@ -458,7 +465,7 @@ pub fn render_auth_modal(
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let seq = ui_state.prompt_seq as usize;
     let session_id = prompt.session_id;
     let request_id = prompt.request_id;
@@ -511,7 +518,9 @@ pub fn render_auth_modal(
     };
 
     let input_focused = ui_state.focused_input == Some(SshInputFocus::AuthSecret);
+    let (auth_anchor, auth_cursor) = ui_state.input_selection(SshInputFocus::AuthSecret);
     let focus_sink = Rc::clone(sink);
+    let sel_sink = Rc::clone(sink);
     let toggle_sink = Rc::clone(sink);
     let remember_sink = Rc::clone(sink);
     let cancel_sink = Rc::clone(sink);
@@ -524,6 +533,11 @@ pub fn render_auth_modal(
     } else {
         410.0
     };
+    let modal_max_h = if vh.is_finite() && vh > 0.0 {
+        (vh - 40.0).max(240.0)
+    } else {
+        560.0
+    };
     let body_max_h = if vh.is_finite() && vh > 0.0 {
         (vh - 180.0).clamp(160.0, 420.0)
     } else {
@@ -532,6 +546,7 @@ pub fn render_auth_modal(
 
     let mut body = div()
         .id(("ssh-auth-body", seq))
+        .min_h_0()
         .max_h(px(body_max_h))
         .overflow_y_scroll()
         .flex()
@@ -544,6 +559,8 @@ pub fn render_auth_modal(
             Card::new(ct).padding(10.0).motion(motion).child(
                 div()
                     .id(("ssh-auth-server-callout", seq))
+                    .w_full()
+                    .min_w_0()
                     .max_h(px(160.0))
                     .overflow_y_scroll()
                     .font_family(platform_mono_font())
@@ -571,6 +588,7 @@ pub fn render_auth_modal(
             ui_state.auth_input.clone(),
             ct,
         )
+        .selection(auth_anchor, auth_cursor)
         .placeholder(placeholder)
         .focused(input_focused)
         .invalid(ui_state.auth_error.is_some())
@@ -586,6 +604,20 @@ pub fn render_auth_modal(
                 cx,
             );
         })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SshUiMessage::SetInputSelection {
+                        focus: SshInputFocus::AuthSecret,
+                        anchor,
+                        cursor,
+                    },
+                ),
+                window,
+                cx,
+            );
+        })
         .into_any_element()
     } else {
         SecretInput::new(
@@ -596,6 +628,7 @@ pub fn render_auth_modal(
             IconName::EyeOff,
             ct,
         )
+        .selection(auth_anchor, auth_cursor)
         .placeholder(placeholder)
         .focused(input_focused)
         .invalid(ui_state.auth_error.is_some())
@@ -610,6 +643,20 @@ pub fn render_auth_modal(
                 HostAction::plugin_message(
                     PLUGIN_ID,
                     SshUiMessage::FocusInput(Some(SshInputFocus::AuthSecret)),
+                ),
+                window,
+                cx,
+            );
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    SshUiMessage::SetInputSelection {
+                        focus: SshInputFocus::AuthSecret,
+                        anchor,
+                        cursor,
+                    },
                 ),
                 window,
                 cx,
@@ -712,6 +759,7 @@ pub fn render_auth_modal(
     let modal = Modal::new(("ssh-auth-card-enter", seq), ct)
         .width(card_w)
         .max_width(410.0)
+        .max_height(modal_max_h)
         .icon(header_icon)
         .title(title)
         .subtitle(subtitle)
@@ -735,9 +783,11 @@ pub fn render_hardware_key_touch_modal(
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let seq = prompt_seq as usize;
     let dismiss_sink = Rc::clone(sink);
+    let copy_fp_sink = Rc::clone(sink);
+    let fp_copy = prompt.fingerprint.clone();
 
     let vw = f32::from(view.viewport_size.width);
     let vh = f32::from(view.viewport_size.height);
@@ -746,14 +796,67 @@ pub fn render_hardware_key_touch_modal(
     } else {
         420.0
     };
+    let modal_max_h = if vh.is_finite() && vh > 0.0 {
+        (vh - 40.0).max(240.0)
+    } else {
+        520.0
+    };
     let body_max_h = if vh.is_finite() && vh > 0.0 {
         (vh - 180.0).clamp(140.0, 380.0)
     } else {
         380.0
     };
 
+    let fp_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(view.t("ssh.fido2.fingerprint").into_owned()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_right()
+                        .font_family(platform_mono_font())
+                        .text_size(px(11.0))
+                        .text_color(theme.text)
+                        .truncate()
+                        .child(prompt.fingerprint.clone()),
+                )
+                .child(
+                    IconButton::new(("ssh-fido2-copy-fp", seq), IconName::Copy, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(20.0)
+                        .icon_size(ICON_SM)
+                        .tooltip(view.t("ssh.hostkey.copy").into_owned())
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            copy_fp_sink(HostAction::WriteClipboard(fp_copy.clone()), window, cx);
+                        }),
+                ),
+        );
+
     let body = div()
         .id(("ssh-fido2-body", seq))
+        .min_h_0()
         .max_h(px(body_max_h))
         .overflow_y_scroll()
         .flex()
@@ -777,11 +880,7 @@ pub fn render_hardware_key_touch_modal(
                         &prompt.application,
                         theme,
                     ))
-                    .child(render_kv_row(
-                        &view.t("ssh.fido2.fingerprint"),
-                        &prompt.fingerprint,
-                        theme,
-                    )),
+                    .child(fp_row),
             ),
         )
         .child(
@@ -820,7 +919,7 @@ pub fn render_hardware_key_touch_modal(
         ct,
     )
     .variant(ButtonVariant::Secondary)
-    .size(ControlSize::Sm)
+    .size(ControlSize::Md)
     .motion(motion)
     .on_click(move |window, cx| {
         dismiss_sink(
@@ -833,6 +932,7 @@ pub fn render_hardware_key_touch_modal(
     let modal = Modal::new(("ssh-fido2-touch-enter", seq), ct)
         .width(card_w)
         .max_width(420.0)
+        .max_height(modal_max_h)
         .icon(IconName::Key)
         .title(view.t("ssh.fido2.title").into_owned())
         .subtitle(view.t_args("ssh.fido2.subtitle", &[("host", &prompt.host)]))

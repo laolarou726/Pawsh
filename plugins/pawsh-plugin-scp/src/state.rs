@@ -5,6 +5,7 @@ use parking_lot::RwLock;
 use pawsh_core::{PaneId, SessionId};
 use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry};
 use pawsh_ssh::{ScpClient, ScpError, SshSessionRegistry, TransferCancelToken, TransferProgress};
+use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -149,6 +150,10 @@ pub enum ScpUiMsg {
     SetSftpFallback(bool),
     SetShowStatusSegment(bool),
     BeginEditFallbackDir,
+    SetFallbackDirSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
     CommitFallbackDir,
     CancelEditFallbackDir,
     CancelTransfer(ScpTransferId),
@@ -166,7 +171,7 @@ pub struct ScpSharedState {
     hover_by_pane: RwLock<HashMap<PaneId, DropHoverState>>,
     transfers: RwLock<Vec<ScpTransferRecord>>,
     editing_fallback_dir: AtomicBool,
-    fallback_dir_draft: RwLock<String>,
+    fallback_dir_draft: RwLock<TextEditState>,
     session_registry: Arc<SshSessionRegistry>,
     runtime_handle: RwLock<Option<tokio::runtime::Handle>>,
     fallback_runtime: OnceLock<tokio::runtime::Runtime>,
@@ -196,7 +201,7 @@ impl ScpSharedState {
             hover_by_pane: RwLock::new(HashMap::new()),
             transfers: RwLock::new(Vec::new()),
             editing_fallback_dir: AtomicBool::new(false),
-            fallback_dir_draft: RwLock::new(String::new()),
+            fallback_dir_draft: RwLock::new(TextEditState::default()),
             session_registry,
             runtime_handle: RwLock::new(None),
             fallback_runtime: OnceLock::new(),
@@ -581,13 +586,27 @@ impl ScpSharedState {
     }
 
     pub fn fallback_dir_draft(&self) -> String {
+        self.fallback_dir_draft.read().text().to_string()
+    }
+
+    pub fn fallback_dir_edit_state(&self) -> TextEditState {
         self.fallback_dir_draft.read().clone()
     }
 
     pub fn begin_edit_fallback_dir(&self) {
         let cur = self.config.read().fallback_remote_dir.clone();
-        *self.fallback_dir_draft.write() = cur;
+        *self.fallback_dir_draft.write() = TextEditState::new(cur);
         self.editing_fallback_dir.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    pub fn set_fallback_dir_selection(&self, anchor: Option<usize>, cursor: usize) {
+        if !self.is_editing_fallback_dir() {
+            return;
+        }
+        self.fallback_dir_draft
+            .write()
+            .set_selection(anchor, cursor);
         self.bump_revision();
     }
 
@@ -600,17 +619,18 @@ impl ScpSharedState {
         if !self.is_editing_fallback_dir() {
             return;
         }
-        let cleaned = text.replace(['\r', '\n'], "");
-        self.fallback_dir_draft.write().push_str(&cleaned);
-        self.bump_revision();
+        if self.fallback_dir_draft.write().insert_single_line(text) {
+            self.bump_revision();
+        }
     }
 
     pub fn edit_fallback_dir_backspace(&self) {
         if !self.is_editing_fallback_dir() {
             return;
         }
-        self.fallback_dir_draft.write().pop();
-        self.bump_revision();
+        if self.fallback_dir_draft.write().backspace() {
+            self.bump_revision();
+        }
     }
 
     pub fn edit_fallback_dir_clear(&self) {
@@ -621,9 +641,39 @@ impl ScpSharedState {
         self.bump_revision();
     }
 
+    pub fn handle_fallback_dir_keystroke(
+        &self,
+        keystroke: &gpui::Keystroke,
+        cx: &mut gpui::App,
+    ) -> TextEditOutcome {
+        if !self.is_editing_fallback_dir() {
+            return TextEditOutcome::Ignored;
+        }
+        let outcome = self
+            .fallback_dir_draft
+            .write()
+            .handle_keystroke(keystroke, cx, false);
+        if outcome.is_handled() {
+            self.bump_revision();
+        }
+        outcome
+    }
+
+    pub fn copy_fallback_dir_selection(&self) -> Option<String> {
+        if !self.is_editing_fallback_dir() {
+            return None;
+        }
+        Some(
+            self.fallback_dir_draft
+                .read()
+                .copy_text(false)
+                .unwrap_or_default(),
+        )
+    }
+
     pub fn commit_fallback_dir(&self) -> ScpConfig {
         self.editing_fallback_dir.store(false, Ordering::Release);
-        let draft = self.fallback_dir_draft.read().trim().to_string();
+        let draft = self.fallback_dir_draft.read().text().trim().to_string();
         let mut cfg = self.config.write();
         if !draft.is_empty() {
             cfg.fallback_remote_dir = draft;

@@ -32,11 +32,7 @@ use std::sync::Arc;
 /// Effective frame [`MotionPolicy`] respecting `view.reduce_motion`.
 #[inline]
 pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    if view.reduce_motion {
-        MotionPolicy::instant()
-    } else {
-        *view.motion
-    }
+    view.effective_motion()
 }
 
 fn dispatch(sink: &HostActionSink, msg: ScpUiMsg) -> impl Fn(&mut Window, &mut App) + 'static {
@@ -319,6 +315,7 @@ pub fn render_scp_overlay(
 
     if !toasts.is_empty() {
         let pane_w = f32::from(ctx.pane_bounds.size.width);
+        let pane_h = f32::from(ctx.pane_bounds.size.height);
         let items: Vec<AnyElement> = toasts
             .iter()
             .map(|rec| {
@@ -329,6 +326,8 @@ pub fn render_scp_overlay(
         elements.push(render_toast_stack_container(
             ctx.pane_id.as_u64(),
             pane_w,
+            pane_h,
+            true,
             items,
         ));
     }
@@ -459,6 +458,8 @@ pub fn render_scp_overlay_with_motion(
 
     if !toast_items.is_empty() {
         let pane_w = f32::from(ctx.pane_bounds.size.width);
+        let pane_h = f32::from(ctx.pane_bounds.size.height);
+        let any_interactive = toast_items.iter().any(|(_, open)| *open);
         let children: Vec<AnyElement> = toast_items
             .into_iter()
             .map(|(rec, target_open)| {
@@ -489,6 +490,8 @@ pub fn render_scp_overlay_with_motion(
         elements.push(render_toast_stack_container(
             ctx.pane_id.as_u64(),
             pane_w,
+            pane_h,
+            any_interactive,
             children,
         ));
     }
@@ -546,6 +549,7 @@ fn render_drop_zone_view(
                 )
                 .child(
                     div()
+                        .min_w_0()
                         .max_w_full()
                         .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -556,6 +560,7 @@ fn render_drop_zone_view(
                 .child(
                     div()
                         .w_full()
+                        .min_w_0()
                         .flex()
                         .flex_wrap()
                         .items_center()
@@ -565,18 +570,21 @@ fn render_drop_zone_view(
                             Badge::new(host_line, ct)
                                 .tone(Tone::Neutral)
                                 .size(ControlSize::Sm)
-                                .icon(IconName::Server),
+                                .icon(IconName::Server)
+                                .max_width(316.0),
                         )
                         .child(
                             Badge::new(dir_line, ct)
                                 .tone(Tone::Accent)
                                 .size(ControlSize::Sm)
-                                .icon(IconName::Folder),
+                                .icon(IconName::Folder)
+                                .monospace(true)
+                                .max_width(316.0),
                         ),
                 ),
         );
 
-    let card_shell = div().max_w(px(360.0)).child(card);
+    let card_shell = div().w_full().max_w(px(360.0)).min_w_0().child(card);
 
     let (scrim_alpha, card_el): (f32, AnyElement) = if let Some((_phase, progress)) = presence {
         let p = progress.clamp(0.0, 1.0);
@@ -625,6 +633,8 @@ fn render_drop_zone_view(
 fn render_toast_stack_container(
     pane_id_u64: u64,
     pane_width_px: f32,
+    pane_height_px: f32,
+    interactive: bool,
     items: Vec<AnyElement>,
 ) -> AnyElement {
     let stack_width = if pane_width_px.is_finite() && pane_width_px > 40.0 {
@@ -632,21 +642,32 @@ fn render_toast_stack_container(
     } else {
         310.0
     };
-    div()
+    let max_stack_h = if pane_height_px.is_finite() && pane_height_px > 80.0 {
+        (pane_height_px - 48.0).max(96.0)
+    } else {
+        320.0
+    };
+    let mut stack = div()
         .id(("scp-toast-stack", pane_id_u64))
         .absolute()
-        .right(px(18.0))
+        .right(px(16.0))
         .bottom(px(36.0))
         .w(px(stack_width))
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .max_h(px(max_stack_h))
+        .overflow_hidden()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .children(items)
-        .into_any_element()
+        .children(items);
+
+    if interactive {
+        stack = stack
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+    }
+    stack.into_any_element()
 }
 
 struct ToastCopy {
@@ -734,6 +755,7 @@ fn render_single_toast(
         let mut toast = Toast::new(("scp-toast", rec.id.0), copy.subtitle, ct)
             .title(copy.title)
             .tone(copy.tone)
+            .full_width(true)
             .icon(copy.icon)
             .close_icon(IconName::Close)
             .dismiss_tooltip(copy.dismiss_label)
@@ -756,7 +778,7 @@ fn render_single_toast(
     let frac = rec.fraction();
     let cancel_cb = dispatch(sink, ScpUiMsg::CancelTransfer(rec.id));
     let cancel_btn = Button::new(("scp-toast-cancel", rec.id.0), copy.cancel_label, ct)
-        .variant(ButtonVariant::Subtle)
+        .variant(ButtonVariant::Secondary)
         .size(ControlSize::Xs)
         .disabled(exiting)
         .motion(motion)

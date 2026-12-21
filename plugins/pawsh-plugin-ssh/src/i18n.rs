@@ -127,7 +127,10 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("tooltip.close_session", "Close Session"),
         ("tooltip.connect_split", "Connect in Split Pane"),
         ("tooltip.edit_host", "Edit Host"),
+        ("tooltip.clone_host", "Clone to Saved Hosts"),
         ("tooltip.delete_host", "Delete Host"),
+        ("tooltip.favorite_add", "Add to Favorites"),
+        ("tooltip.favorite_remove", "Remove from Favorites"),
         ("tooltip.refresh_vault", "Refresh Vault Status"),
         ("tooltip.refresh_agents", "Refresh SSH Agents"),
         ("tooltip.close", "Close"),
@@ -294,6 +297,43 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("editor.cancel", "Cancel"),
         ("editor.save_host", "Save Host"),
         ("editor.save_changes", "Save Changes"),
+        (
+            "editor.err_hostname_required",
+            "Hostname or IP address is required.",
+        ),
+        (
+            "editor.err_hostname_whitespace",
+            "Hostname must not contain whitespace.",
+        ),
+        ("editor.err_username_required", "Username is required."),
+        (
+            "editor.err_port_range",
+            "Port must be a number between 1 and 65535.",
+        ),
+        (
+            "editor.err_identity_required",
+            "Identity file path is required when using Private Key auth.",
+        ),
+        (
+            "editor.err_custom_agent_required",
+            "Custom SSH agent socket/pipe path is required when Custom agent is selected.",
+        ),
+        (
+            "editor.err_proxy_host_required",
+            "Proxy host is required when proxy routing is enabled.",
+        ),
+        (
+            "editor.err_proxy_host_whitespace",
+            "Proxy host must not contain whitespace.",
+        ),
+        (
+            "editor.err_proxy_port_range",
+            "Proxy port must be a number between 1 and 65535.",
+        ),
+        (
+            "editor.err_env_label_required",
+            "Custom environment label is required when Custom environment is selected.",
+        ),
         // Auth & Host Key & Hardware Key Touch modals
         ("hostkey.title_mismatch", "Host Key Has Changed"),
         ("hostkey.title_unknown", "Verify Unknown SSH Host"),
@@ -460,7 +500,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("tooltip.close_session", "关闭会话"),
         ("tooltip.connect_split", "在分屏中连接"),
         ("tooltip.edit_host", "编辑主机"),
+        ("tooltip.clone_host", "克隆为已保存主机"),
         ("tooltip.delete_host", "删除主机"),
+        ("tooltip.favorite_add", "添加到收藏"),
+        ("tooltip.favorite_remove", "取消收藏"),
         ("tooltip.refresh_vault", "刷新凭据库状态"),
         ("tooltip.refresh_agents", "刷新 SSH 代理"),
         ("tooltip.close", "关闭"),
@@ -615,6 +658,34 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("editor.cancel", "取消"),
         ("editor.save_host", "保存主机"),
         ("editor.save_changes", "保存修改"),
+        ("editor.err_hostname_required", "请输入主机名或 IP 地址。"),
+        ("editor.err_hostname_whitespace", "主机名不能包含空格。"),
+        ("editor.err_username_required", "请输入用户名。"),
+        (
+            "editor.err_port_range",
+            "端口必须是 1 到 65535 之间的数字。",
+        ),
+        (
+            "editor.err_identity_required",
+            "使用私钥认证时必须填写私钥文件路径。",
+        ),
+        (
+            "editor.err_custom_agent_required",
+            "选择自定义代理时必须填写代理套接字或管道路径。",
+        ),
+        (
+            "editor.err_proxy_host_required",
+            "启用代理路由时必须填写代理主机。",
+        ),
+        ("editor.err_proxy_host_whitespace", "代理主机不能包含空格。"),
+        (
+            "editor.err_proxy_port_range",
+            "代理端口必须是 1 到 65535 之间的数字。",
+        ),
+        (
+            "editor.err_env_label_required",
+            "选择自定义环境时必须填写自定义环境标签。",
+        ),
         // Auth & Host Key & Hardware Key Touch modals
         ("hostkey.title_mismatch", "主机密钥已变更"),
         ("hostkey.title_unknown", "验证未知 SSH 主机"),
