@@ -60,6 +60,14 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
     ),
     ("hud.clear_filter", "Clear filter"),
     ("hud.count_badge", "{n} shortcuts"),
+    ("hud.conflict_badge", "{n} conflicts"),
+    ("hud.conflict_row_badge", "Conflict"),
+    ("hud.custom_row_badge", "Custom"),
+    ("hud.edit_keybindings_btn", "Edit Keybindings"),
+    (
+        "hud.edit_keybindings_tooltip",
+        "Customize shortcuts and resolve conflicts in Preferences",
+    ),
     ("hud.unbound_dash", "No key"),
     (
         "hud.footer.hold",
@@ -154,6 +162,14 @@ pub const ZH_CN_ENTRIES: &[(&str, &str)] = &[
     ("hud.search_placeholder", "按名称、分类或按键筛选快捷键…"),
     ("hud.clear_filter", "清空筛选"),
     ("hud.count_badge", "{n} 项快捷键"),
+    ("hud.conflict_badge", "{n} 处冲突"),
+    ("hud.conflict_row_badge", "冲突"),
+    ("hud.custom_row_badge", "自定义"),
+    ("hud.edit_keybindings_btn", "自定义快捷键"),
+    (
+        "hud.edit_keybindings_tooltip",
+        "在偏好设置中自定义快捷键并解决冲突",
+    ),
     ("hud.unbound_dash", "无快捷键"),
     ("hud.footer.hold", "点击「固定」可搜索并执行 · 按 Esc 关闭"),
     (

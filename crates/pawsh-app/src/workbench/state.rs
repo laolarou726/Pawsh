@@ -1,17 +1,19 @@
 //! Lean Core workspace state (`CoreState`) free of any SSH, theme-catalog, acrylic,
 //! or plugin-private UI fields.
 
-use crate::core_settings::{CoreTerminalUiState, TAB_TERMINAL};
+use crate::core_settings::{CoreKeybindingsUiState, CoreTerminalUiState, TAB_TERMINAL};
 use crate::workbench::close_confirm::CloseConfirmSessionItem;
-use pawsh_config::{AppConfig, ConfigStore};
+use crate::workbench::workspace_persistence::apply_cwd_to_local_target;
+use pawsh_config::{AppConfig, ClosedTabEntry, ConfigStore};
 use pawsh_core::{
     ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, PluginId, SessionId, SessionNotice,
     SessionTarget, TabId, TerminalSize, WindowId,
 };
-use pawsh_plugin_api::OverlayId;
+use pawsh_plugin_api::{OverlayId, TerminalProgressUpdate};
 use pawsh_term::{LocalProfileCatalog, discover_local_profiles, discover_local_profiles_fast};
 use pawsh_ui::{ActiveSessionSummary, SessionSummary, TabSummary};
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Instant;
 
 /// Maximum visible character length of a running command snippet composed into tab/window titles.
@@ -127,6 +129,10 @@ pub struct CoreSessionMeta {
     /// `true` once this session has emitted any OSC 133 semantic prompt/command marker,
     /// making OSC 133 authoritative over local PTY foreground process polling.
     pub has_osc133: bool,
+    /// Latest decoded working directory tracked via OSC 7 (persisted on workspace snapshot).
+    pub cwd: Option<String>,
+    /// Latest OSC 9;4 progress bar state reported by this session.
+    pub progress: Option<TerminalProgressUpdate>,
 }
 
 impl CoreSessionMeta {
@@ -137,6 +143,10 @@ impl CoreSessionMeta {
             ConnectionState::Connecting
         };
         let title = target.display_label();
+        let initial_cwd = target
+            .as_local_config()
+            .and_then(|c| c.working_dir)
+            .map(|p| p.to_string_lossy().into_owned());
         Self {
             id,
             target,
@@ -145,6 +155,8 @@ impl CoreSessionMeta {
             size: initial_size,
             running_command: None,
             has_osc133: false,
+            cwd: initial_cwd,
+            progress: None,
         }
     }
 }
@@ -300,8 +312,15 @@ pub struct CoreState {
     pub active_settings_tab: String,
     pub base_font_size: f32,
     pub terminal_ui: CoreTerminalUiState,
+    pub keybindings_ui: CoreKeybindingsUiState,
     pub active_notice: Option<ActiveSessionNotice>,
     pub local_profiles: LocalProfileCatalog,
+    /// LIFO stack of recently closed tabs for `Reopen Closed Tab` (`P0.6`).
+    pub closed_tabs: Vec<ClosedTabEntry>,
+    /// Per-window Always on Top state (`P2.6`).
+    pub always_on_top: bool,
+    /// Per-tab OSC 9;4 progress bar indicator state (`P0.3`).
+    pub tab_progress: HashMap<TabId, TerminalProgressUpdate>,
 }
 
 impl CoreState {
@@ -311,6 +330,17 @@ impl CoreState {
         config: AppConfig,
         open_settings: bool,
         settings_tab: Option<String>,
+    ) -> (Self, PaneId, SessionId) {
+        Self::new_with_cwd(config_store, config, open_settings, settings_tab, None)
+    }
+
+    /// Initializes Core workspace state with one local shell tab optionally rooted at `initial_cwd`.
+    pub fn new_with_cwd(
+        config_store: ConfigStore,
+        config: AppConfig,
+        open_settings: bool,
+        settings_tab: Option<String>,
+        initial_cwd: Option<&Path>,
     ) -> (Self, PaneId, SessionId) {
         let initial_size = TerminalSize::default();
         let mut local_profiles = discover_local_profiles_fast();
@@ -323,10 +353,13 @@ impl CoreState {
         {
             local_profiles = discover_local_profiles();
         }
-        let target = local_profiles.resolve_default(
+        let mut target = local_profiles.resolve_default(
             config.terminal.default_profile.as_deref(),
             config.terminal.default_shell.as_deref(),
         );
+        if let Some(dir) = initial_cwd {
+            target = apply_cwd_to_local_target(&target, dir, true);
+        }
         let session_id = SessionId::new();
         let pane_id = PaneId::new();
         let meta = CoreSessionMeta::new(session_id, target, initial_size);
@@ -334,6 +367,7 @@ impl CoreState {
         let active_tab = tab.id;
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
+        let always_on_top = config.window.always_on_top;
 
         let mut sessions = HashMap::new();
         sessions.insert(session_id, meta);
@@ -355,11 +389,67 @@ impl CoreState {
                 bold_as_bright,
                 ..CoreTerminalUiState::default()
             },
+            keybindings_ui: CoreKeybindingsUiState::default(),
             active_notice: None,
             local_profiles,
+            closed_tabs: Vec::new(),
+            always_on_top,
+            tab_progress: HashMap::new(),
         };
 
         (state, pane_id, session_id)
+    }
+
+    /// Initializes Core workspace state pre-populated with custom tabs/sessions (used for
+    /// workspace restoration and cross-window live tab tear-off).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_tabs(
+        config_store: ConfigStore,
+        config: AppConfig,
+        tabs: Vec<WorkspaceTab>,
+        active_tab: TabId,
+        sessions: HashMap<SessionId, CoreSessionMeta>,
+        closed_tabs: Vec<ClosedTabEntry>,
+        open_settings: bool,
+        settings_tab: Option<String>,
+    ) -> Self {
+        let mut local_profiles = discover_local_profiles_fast();
+        if let Some(ref pref) = config.terminal.default_profile
+            && !pref.trim().is_empty()
+            && !local_profiles
+                .profiles
+                .iter()
+                .any(|p| p.id.eq_ignore_ascii_case(pref) || p.name.eq_ignore_ascii_case(pref))
+        {
+            local_profiles = discover_local_profiles();
+        }
+        let base_font_size = config.terminal.font_size;
+        let bold_as_bright = config.terminal.bold_as_bright;
+        let always_on_top = config.window.always_on_top;
+        Self {
+            window_id: WindowId::new(),
+            config_store,
+            config,
+            tabs,
+            active_tab,
+            sessions,
+            zoomed_pane: None,
+            active_overlay: None,
+            active_popover: None,
+            settings_open: open_settings,
+            active_settings_tab: settings_tab.unwrap_or_else(|| TAB_TERMINAL.to_string()),
+            base_font_size,
+            terminal_ui: CoreTerminalUiState {
+                bold_as_bright,
+                ..CoreTerminalUiState::default()
+            },
+            keybindings_ui: CoreKeybindingsUiState::default(),
+            active_notice: None,
+            local_profiles,
+            closed_tabs,
+            always_on_top,
+            tab_progress: HashMap::new(),
+        }
     }
 
     /// Resolves the default local [`SessionTarget`] honoring `terminal.default_profile`

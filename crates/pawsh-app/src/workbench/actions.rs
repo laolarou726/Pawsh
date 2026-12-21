@@ -2,16 +2,24 @@
 //! registration, and the unified deferred [`HostAction`] / [`CoreTerminalAction`] dispatcher.
 
 use crate::core_settings::{
-    CoreTerminalAction, CoreUpdateAction, TAB_ABOUT, TAB_PLUGINS, TAB_TERMINAL,
+    CoreKeybindingsAction, CoreTerminalAction, CoreUpdateAction, CoreWorkspaceAction, TAB_ABOUT,
+    TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL,
 };
 use crate::updater::{ApplyOutcome, UpdateManager};
 use crate::workbench::PawshWorkbench;
 use crate::workbench::close_confirm::CloseConfirmIntent;
 use crate::workbench::titlebar::CORE_POPOVER_LOCAL_PROFILES;
 use crate::workspace_hub::AppSharedContext;
-use gpui::{App, BorrowAppContext, ClipboardItem, Context, KeyBinding, Window};
-use pawsh_config::TerminalSettings;
-use pawsh_core::{Locale, PluginId, SplitDirection, set_global_locale};
+use gpui::{
+    App, BorrowAppContext, ClipboardItem, Context, KeyBinding, KeyBindingContextPredicate, Window,
+};
+use pawsh_config::{
+    AudioBellMode, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
+    TerminalSettings,
+};
+use pawsh_core::{
+    Locale, PluginId, SpatialDirection, SplitDirection, TabId, WindowId, set_global_locale,
+};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, OverlayId,
     TerminalInputKind, WorkspaceHub,
@@ -44,6 +52,9 @@ mod gpui_actions {
             OpenProfile9,
             NewWindow,
             CloseTab,
+            ReopenClosedTab,
+            ToggleAlwaysOnTop,
+            ToggleQuakeWindow,
             NextTab,
             PrevTab,
             SelectTab1,
@@ -106,7 +117,44 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_description("Close the active terminal tab")
             .with_category("Terminal")
             .with_icon(IconName::Close.asset_path())
-            .with_shortcut_hints("⌘W", "Ctrl+Shift+W"),
+            .with_shortcut_hints("⌘⇧W", "Ctrl+Alt+W"),
+        CommandSpec::new("core.reopen_closed_tab", owner.clone(), "Reopen Closed Tab")
+            .with_description(
+                "Restore the most recently closed tab with its split layout and working directory",
+            )
+            .with_category("Terminal")
+            .with_icon(IconName::RotateCcw.asset_path())
+            .with_shortcut_hints("⌘⇧T", "Alt+Shift+T"),
+        CommandSpec::new(
+            "core.toggle_always_on_top",
+            owner.clone(),
+            "Toggle Always on Top",
+        )
+        .with_description("Pin or unpin the current Pawsh window above other windows")
+        .with_category("Window")
+        .with_icon(IconName::ArrowUp.asset_path())
+        .with_shortcut_hints("⌘⌥P", "Ctrl+Alt+P"),
+        CommandSpec::new(
+            "core.toggle_quake_window",
+            owner.clone(),
+            "Toggle Quake Visor Window",
+        )
+        .with_description("Show or hide the Quake edge-docked drop-down terminal window")
+        .with_category("Window")
+        .with_icon(IconName::Terminal.asset_path())
+        .with_shortcut_hints("^`", "Ctrl+`"),
+        CommandSpec::new(
+            "core.minimize_to_tray",
+            owner.clone(),
+            "Minimize to System Tray",
+        )
+        .with_description("Minimize this window into the OS system tray")
+        .with_category("Window")
+        .with_icon(IconName::Minimize.asset_path()),
+        CommandSpec::new("core.open_keybindings", owner.clone(), "Edit Keybindings…")
+            .with_description("Customize keyboard shortcuts and resolve conflicts")
+            .with_category("Preferences")
+            .with_icon(IconName::Command.asset_path()),
         CommandSpec::new("core.next_tab", owner.clone(), "Next Tab")
             .with_description("Switch to the next open terminal tab")
             .with_category("Navigation")
@@ -251,116 +299,769 @@ pub fn sync_local_profile_commands(
     }
 }
 
-/// Rebuilds the active GPUI keymap cleanly from Core shortcuts + all active plugin keybindings.
+/// Static descriptor for a Core GPUI action's built-in platform keybinding defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoreActionDefault {
+    pub action_id: &'static str,
+    pub fallback_title: &'static str,
+    pub category: &'static str,
+    pub macos: &'static [&'static str],
+    pub other: &'static [&'static str],
+}
+
+impl CoreActionDefault {
+    pub const fn chords_for_platform(
+        self,
+        platform: KeybindingPlatform,
+    ) -> &'static [&'static str] {
+        match platform {
+            KeybindingPlatform::MacOs => self.macos,
+            KeybindingPlatform::Other => self.other,
+        }
+    }
+}
+
+/// Complete built-in Core keybinding defaults (single source of truth shared between
+/// [`sync_keybindings`], conflict detection, and Preferences -> Keybindings).
 ///
-/// Called once on startup and again whenever any plugin is toggled ON or OFF live so
-/// disabled plugins leave zero dangling shortcuts.
-pub fn sync_keybindings(commands: &CommandRegistry, cx: &mut App) {
+/// When `split_close_active` is `true` (`pawsh.split_panes` registered `split.close_pane` on
+/// `cmd-w` / `ctrl-shift-w`), `core.close_tab` yields the primary close chord to
+/// `split.close_pane` (which already closes the tab when 1 pane remains) and retains
+/// `cmd-shift-w` / `ctrl-alt-w`, guaranteeing zero default shortcut conflicts!
+pub fn core_default_keybindings(split_close_active: bool) -> Vec<CoreActionDefault> {
+    let (close_mac, close_other): (&'static [&'static str], &'static [&'static str]) =
+        if split_close_active {
+            (&["cmd-shift-w"], &["ctrl-alt-w"])
+        } else {
+            (&["cmd-w", "cmd-shift-w"], &["ctrl-shift-w", "ctrl-alt-w"])
+        };
+
+    vec![
+        CoreActionDefault {
+            action_id: "core.quit",
+            fallback_title: "Quit Pawsh",
+            category: "Window",
+            macos: &["cmd-q"],
+            other: &["ctrl-shift-q"],
+        },
+        CoreActionDefault {
+            action_id: "core.new_tab",
+            fallback_title: "New Local Terminal Tab",
+            category: "Terminal",
+            macos: &["cmd-t"],
+            other: &["ctrl-shift-t"],
+        },
+        CoreActionDefault {
+            action_id: "core.reopen_closed_tab",
+            fallback_title: "Reopen Closed Tab",
+            category: "Terminal",
+            macos: &["cmd-shift-t"],
+            other: &["alt-shift-t"],
+        },
+        CoreActionDefault {
+            action_id: "core.new_window",
+            fallback_title: "New Window",
+            category: "Window",
+            macos: &["cmd-n"],
+            other: &["ctrl-shift-n"],
+        },
+        CoreActionDefault {
+            action_id: "core.close_tab",
+            fallback_title: "Close Current Tab",
+            category: "Terminal",
+            macos: close_mac,
+            other: close_other,
+        },
+        CoreActionDefault {
+            action_id: "core.next_tab",
+            fallback_title: "Next Tab",
+            category: "Navigation",
+            macos: &["cmd-]", "ctrl-tab"],
+            other: &["ctrl-tab", "ctrl-pagedown"],
+        },
+        CoreActionDefault {
+            action_id: "core.prev_tab",
+            fallback_title: "Previous Tab",
+            category: "Navigation",
+            macos: &["cmd-[", "ctrl-shift-tab"],
+            other: &["ctrl-shift-tab", "ctrl-pageup"],
+        },
+        CoreActionDefault {
+            action_id: "core.toggle_settings",
+            fallback_title: "Open Preferences",
+            category: "Preferences",
+            macos: &["cmd-,"],
+            other: &["ctrl-,"],
+        },
+        CoreActionDefault {
+            action_id: "core.toggle_always_on_top",
+            fallback_title: "Toggle Always on Top",
+            category: "Window",
+            macos: &["cmd-alt-p"],
+            other: &["ctrl-alt-p"],
+        },
+        CoreActionDefault {
+            action_id: "core.toggle_quake_window",
+            fallback_title: "Toggle Quake Visor Window",
+            category: "Window",
+            macos: &["ctrl-`"],
+            other: &["ctrl-`"],
+        },
+        CoreActionDefault {
+            action_id: "core.font_zoom_in",
+            fallback_title: "Zoom In Font",
+            category: "View",
+            macos: &["cmd-=", "cmd-+"],
+            other: &["ctrl-=", "ctrl-shift-="],
+        },
+        CoreActionDefault {
+            action_id: "core.font_zoom_out",
+            fallback_title: "Zoom Out Font",
+            category: "View",
+            macos: &["cmd--"],
+            other: &["ctrl--", "ctrl-shift--"],
+        },
+        CoreActionDefault {
+            action_id: "core.font_zoom_reset",
+            fallback_title: "Reset Font Zoom",
+            category: "View",
+            macos: &["cmd-0"],
+            other: &["ctrl-0"],
+        },
+        CoreActionDefault {
+            action_id: "core.copy_selection",
+            fallback_title: "Copy Selection",
+            category: "Terminal",
+            macos: &["cmd-c"],
+            other: &["ctrl-shift-c"],
+        },
+        CoreActionDefault {
+            action_id: "core.paste_clipboard",
+            fallback_title: "Paste Clipboard",
+            category: "Terminal",
+            macos: &["cmd-v"],
+            other: &["ctrl-shift-v"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_all",
+            fallback_title: "Select All",
+            category: "Terminal",
+            macos: &["cmd-shift-a"],
+            other: &["ctrl-shift-a"],
+        },
+        CoreActionDefault {
+            action_id: "core.clear_scrollback",
+            fallback_title: "Clear Scrollback",
+            category: "Terminal",
+            macos: &["cmd-shift-l"],
+            other: &["ctrl-shift-l"],
+        },
+        CoreActionDefault {
+            action_id: "core.scroll_page_up",
+            fallback_title: "Scroll Page Up",
+            category: "Terminal",
+            macos: &["shift-pageup"],
+            other: &["shift-pageup"],
+        },
+        CoreActionDefault {
+            action_id: "core.scroll_page_down",
+            fallback_title: "Scroll Page Down",
+            category: "Terminal",
+            macos: &["shift-pagedown"],
+            other: &["shift-pagedown"],
+        },
+        CoreActionDefault {
+            action_id: "core.scroll_to_bottom",
+            fallback_title: "Scroll to Bottom",
+            category: "Terminal",
+            macos: &["shift-end"],
+            other: &["shift-end"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.0",
+            fallback_title: "Open Profile 1",
+            category: "Terminal",
+            macos: &["cmd-alt-1"],
+            other: &["ctrl-shift-1"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.1",
+            fallback_title: "Open Profile 2",
+            category: "Terminal",
+            macos: &["cmd-alt-2"],
+            other: &["ctrl-shift-2"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.2",
+            fallback_title: "Open Profile 3",
+            category: "Terminal",
+            macos: &["cmd-alt-3"],
+            other: &["ctrl-shift-3"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.3",
+            fallback_title: "Open Profile 4",
+            category: "Terminal",
+            macos: &["cmd-alt-4"],
+            other: &["ctrl-shift-4"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.4",
+            fallback_title: "Open Profile 5",
+            category: "Terminal",
+            macos: &["cmd-alt-5"],
+            other: &["ctrl-shift-5"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.5",
+            fallback_title: "Open Profile 6",
+            category: "Terminal",
+            macos: &["cmd-alt-6"],
+            other: &["ctrl-shift-6"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.6",
+            fallback_title: "Open Profile 7",
+            category: "Terminal",
+            macos: &["cmd-alt-7"],
+            other: &["ctrl-shift-7"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.7",
+            fallback_title: "Open Profile 8",
+            category: "Terminal",
+            macos: &["cmd-alt-8"],
+            other: &["ctrl-shift-8"],
+        },
+        CoreActionDefault {
+            action_id: "core.profile.8",
+            fallback_title: "Open Profile 9",
+            category: "Terminal",
+            macos: &["cmd-alt-9"],
+            other: &["ctrl-shift-9"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_1",
+            fallback_title: "Switch to Tab 1",
+            category: "Navigation",
+            macos: &["cmd-1"],
+            other: &["alt-1"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_2",
+            fallback_title: "Switch to Tab 2",
+            category: "Navigation",
+            macos: &["cmd-2"],
+            other: &["alt-2"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_3",
+            fallback_title: "Switch to Tab 3",
+            category: "Navigation",
+            macos: &["cmd-3"],
+            other: &["alt-3"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_4",
+            fallback_title: "Switch to Tab 4",
+            category: "Navigation",
+            macos: &["cmd-4"],
+            other: &["alt-4"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_5",
+            fallback_title: "Switch to Tab 5",
+            category: "Navigation",
+            macos: &["cmd-5"],
+            other: &["alt-5"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_6",
+            fallback_title: "Switch to Tab 6",
+            category: "Navigation",
+            macos: &["cmd-6"],
+            other: &["alt-6"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_7",
+            fallback_title: "Switch to Tab 7",
+            category: "Navigation",
+            macos: &["cmd-7"],
+            other: &["alt-7"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_8",
+            fallback_title: "Switch to Tab 8",
+            category: "Navigation",
+            macos: &["cmd-8"],
+            other: &["alt-8"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_tab_9",
+            fallback_title: "Switch to Tab 9",
+            category: "Navigation",
+            macos: &["cmd-9"],
+            other: &["alt-9"],
+        },
+    ]
+}
+
+/// Converts [`core_default_keybindings`] into [`KeybindingEntry`] records for conflict detection.
+pub fn core_default_keybinding_entries(
+    split_close_active: bool,
+    platform: KeybindingPlatform,
+) -> Vec<KeybindingEntry> {
+    let mut entries = Vec::new();
+    for def in core_default_keybindings(split_close_active) {
+        for &chord in def.chords_for_platform(platform) {
+            entries.push(KeybindingEntry::new(def.action_id, chord));
+        }
+    }
+    entries
+}
+
+/// Pure helper resolving effective `(action_id, chord, context)` triples for Core + plugins
+/// under `overrides` on `platform` (testable without GPUI).
+pub fn resolve_effective_bindings_for_platform(
+    commands: &CommandRegistry,
+    overrides: &KeybindingsConfig,
+    quake_hotkey: Option<&str>,
+    platform: KeybindingPlatform,
+) -> Vec<(String, String, Option<String>)> {
+    let split_close_active = commands.get(&CommandId::from("split.close_pane")).is_some();
+    let mut out = Vec::new();
+
+    for def in core_default_keybindings(split_close_active) {
+        let defaults = def.chords_for_platform(platform);
+        let chords = if def.action_id == "core.toggle_quake_window"
+            && overrides.get(def.action_id).is_none()
+            && let Some(custom_quake) = quake_hotkey.map(str::trim).filter(|s| !s.is_empty())
+        {
+            vec![custom_quake.to_string()]
+        } else {
+            overrides.resolve_chords(def.action_id, defaults)
+        };
+        for chord in chords {
+            out.push((def.action_id.to_string(), chord, None));
+        }
+    }
+
+    for eff in commands.effective_keybindings_for_platform(overrides, platform) {
+        if commands
+            .owner_of(&eff.command_id)
+            .is_some_and(|owner| owner.as_str() == CORE_OWNER_ID)
+        {
+            continue;
+        }
+        out.push((eff.command_id.as_str().to_string(), eff.chord, eff.context));
+    }
+
+    out
+}
+
+fn push_dynamic_binding(
+    out: &mut Vec<KeyBinding>,
+    chord: &str,
+    action: Box<dyn gpui::Action>,
+    context: Option<&str>,
+    cx: &App,
+) {
+    let context_predicate = match context {
+        Some(raw) if !raw.trim().is_empty() => match KeyBindingContextPredicate::parse(raw) {
+            Ok(pred) => Some(std::rc::Rc::new(pred)),
+            Err(err) => {
+                tracing::warn!(context = raw, %err, "ignoring invalid keybinding context");
+                None
+            }
+        },
+        _ => None,
+    };
+    match KeyBinding::load(chord, action, context_predicate, false, None, cx) {
+        Ok(binding) => out.push(binding),
+        Err(err) => {
+            tracing::warn!(chord, %err, "ignoring invalid keybinding chord");
+        }
+    }
+}
+
+fn push_core_action_bindings<A: gpui::Action + Clone>(
+    out: &mut Vec<KeyBinding>,
+    action_id: &str,
+    default_chords: &[&str],
+    overrides: &KeybindingsConfig,
+    action: &A,
+    cx: &App,
+) {
+    for chord in overrides.resolve_chords(action_id, default_chords) {
+        push_dynamic_binding(out, &chord, Box::new(action.clone()), None, cx);
+    }
+}
+
+/// Rebuilds the active GPUI keymap cleanly from Core defaults, active plugin keybindings,
+/// and user `[keybindings]` overrides (`P0.2`).
+///
+/// Always clears prior GPUI bindings first so rebinds, unbinds, and disabled plugins leave
+/// zero stale shortcuts. Uses [`KeyBinding::load`] so invalid user chords in `config.toml`
+/// log a warning instead of panicking.
+pub fn sync_keybindings(
+    commands: &CommandRegistry,
+    overrides: &KeybindingsConfig,
+    quake_hotkey: Option<&str>,
+    cx: &mut App,
+) {
     cx.clear_key_bindings();
 
-    #[cfg(target_os = "macos")]
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-t", NewLocalTab, None),
-        KeyBinding::new("cmd-alt-1", OpenProfile1, None),
-        KeyBinding::new("cmd-alt-2", OpenProfile2, None),
-        KeyBinding::new("cmd-alt-3", OpenProfile3, None),
-        KeyBinding::new("cmd-alt-4", OpenProfile4, None),
-        KeyBinding::new("cmd-alt-5", OpenProfile5, None),
-        KeyBinding::new("cmd-alt-6", OpenProfile6, None),
-        KeyBinding::new("cmd-alt-7", OpenProfile7, None),
-        KeyBinding::new("cmd-alt-8", OpenProfile8, None),
-        KeyBinding::new("cmd-alt-9", OpenProfile9, None),
-        KeyBinding::new("cmd-n", NewWindow, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-shift-w", CloseTab, None),
-        KeyBinding::new("cmd-]", NextTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("cmd-[", PrevTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("cmd-1", SelectTab1, None),
-        KeyBinding::new("cmd-2", SelectTab2, None),
-        KeyBinding::new("cmd-3", SelectTab3, None),
-        KeyBinding::new("cmd-4", SelectTab4, None),
-        KeyBinding::new("cmd-5", SelectTab5, None),
-        KeyBinding::new("cmd-6", SelectTab6, None),
-        KeyBinding::new("cmd-7", SelectTab7, None),
-        KeyBinding::new("cmd-8", SelectTab8, None),
-        KeyBinding::new("cmd-9", SelectTab9, None),
-        KeyBinding::new("cmd-,", ToggleSettings, None),
-        KeyBinding::new("cmd-=", FontZoomIn, None),
-        KeyBinding::new("cmd-+", FontZoomIn, None),
-        KeyBinding::new("cmd--", FontZoomOut, None),
-        KeyBinding::new("cmd-0", FontZoomReset, None),
-        KeyBinding::new("cmd-c", CopySelection, None),
-        KeyBinding::new("cmd-v", PasteClipboard, None),
-        KeyBinding::new("cmd-shift-a", SelectAll, None),
-        KeyBinding::new("cmd-shift-l", ClearScrollback, None),
-        KeyBinding::new("shift-pageup", ScrollPageUp, None),
-        KeyBinding::new("shift-pagedown", ScrollPageDown, None),
-        KeyBinding::new("shift-end", ScrollToBottom, None),
-    ]);
+    let platform = KeybindingPlatform::current();
+    let split_close_active = commands.get(&CommandId::from("split.close_pane")).is_some();
+    let mut bindings: Vec<KeyBinding> = Vec::with_capacity(64);
 
-    #[cfg(not(target_os = "macos"))]
-    cx.bind_keys([
-        KeyBinding::new("ctrl-shift-q", Quit, None),
-        KeyBinding::new("ctrl-shift-t", NewLocalTab, None),
-        KeyBinding::new("ctrl-shift-1", OpenProfile1, None),
-        KeyBinding::new("ctrl-shift-2", OpenProfile2, None),
-        KeyBinding::new("ctrl-shift-3", OpenProfile3, None),
-        KeyBinding::new("ctrl-shift-4", OpenProfile4, None),
-        KeyBinding::new("ctrl-shift-5", OpenProfile5, None),
-        KeyBinding::new("ctrl-shift-6", OpenProfile6, None),
-        KeyBinding::new("ctrl-shift-7", OpenProfile7, None),
-        KeyBinding::new("ctrl-shift-8", OpenProfile8, None),
-        KeyBinding::new("ctrl-shift-9", OpenProfile9, None),
-        KeyBinding::new("ctrl-shift-n", NewWindow, None),
-        KeyBinding::new("ctrl-shift-w", CloseTab, None),
-        KeyBinding::new("ctrl-alt-w", CloseTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-pagedown", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("ctrl-pageup", PrevTab, None),
-        KeyBinding::new("alt-1", SelectTab1, None),
-        KeyBinding::new("alt-2", SelectTab2, None),
-        KeyBinding::new("alt-3", SelectTab3, None),
-        KeyBinding::new("alt-4", SelectTab4, None),
-        KeyBinding::new("alt-5", SelectTab5, None),
-        KeyBinding::new("alt-6", SelectTab6, None),
-        KeyBinding::new("alt-7", SelectTab7, None),
-        KeyBinding::new("alt-8", SelectTab8, None),
-        KeyBinding::new("alt-9", SelectTab9, None),
-        KeyBinding::new("ctrl-,", ToggleSettings, None),
-        KeyBinding::new("ctrl-=", FontZoomIn, None),
-        KeyBinding::new("ctrl-shift-=", FontZoomIn, None),
-        KeyBinding::new("ctrl--", FontZoomOut, None),
-        KeyBinding::new("ctrl-shift--", FontZoomOut, None),
-        KeyBinding::new("ctrl-0", FontZoomReset, None),
-        KeyBinding::new("ctrl-shift-c", CopySelection, None),
-        KeyBinding::new("ctrl-shift-v", PasteClipboard, None),
-        KeyBinding::new("ctrl-shift-a", SelectAll, None),
-        KeyBinding::new("ctrl-shift-l", ClearScrollback, None),
-        KeyBinding::new("shift-pageup", ScrollPageUp, None),
-        KeyBinding::new("shift-pagedown", ScrollPageDown, None),
-        KeyBinding::new("shift-end", ScrollToBottom, None),
-    ]);
+    for def in core_default_keybindings(split_close_active) {
+        let defaults = def.chords_for_platform(platform);
+        match def.action_id {
+            "core.quit" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &Quit,
+                cx,
+            ),
+            "core.new_tab" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &NewLocalTab,
+                cx,
+            ),
+            "core.reopen_closed_tab" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &ReopenClosedTab,
+                cx,
+            ),
+            "core.new_window" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &NewWindow,
+                cx,
+            ),
+            "core.close_tab" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &CloseTab,
+                cx,
+            ),
+            "core.next_tab" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &NextTab,
+                cx,
+            ),
+            "core.prev_tab" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &PrevTab,
+                cx,
+            ),
+            "core.toggle_settings" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &ToggleSettings,
+                cx,
+            ),
+            "core.toggle_always_on_top" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &ToggleAlwaysOnTop,
+                cx,
+            ),
+            "core.toggle_quake_window" => {
+                if overrides.get(def.action_id).is_none()
+                    && let Some(custom_quake) =
+                        quake_hotkey.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    push_dynamic_binding(
+                        &mut bindings,
+                        custom_quake,
+                        Box::new(ToggleQuakeWindow),
+                        None,
+                        cx,
+                    );
+                } else {
+                    push_core_action_bindings(
+                        &mut bindings,
+                        def.action_id,
+                        defaults,
+                        overrides,
+                        &ToggleQuakeWindow,
+                        cx,
+                    );
+                }
+            }
+            "core.font_zoom_in" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &FontZoomIn,
+                cx,
+            ),
+            "core.font_zoom_out" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &FontZoomOut,
+                cx,
+            ),
+            "core.font_zoom_reset" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &FontZoomReset,
+                cx,
+            ),
+            "core.copy_selection" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &CopySelection,
+                cx,
+            ),
+            "core.paste_clipboard" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &PasteClipboard,
+                cx,
+            ),
+            "core.select_all" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectAll,
+                cx,
+            ),
+            "core.clear_scrollback" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &ClearScrollback,
+                cx,
+            ),
+            "core.scroll_page_up" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &ScrollPageUp,
+                cx,
+            ),
+            "core.scroll_page_down" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &ScrollPageDown,
+                cx,
+            ),
+            "core.scroll_to_bottom" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &ScrollToBottom,
+                cx,
+            ),
+            "core.profile.0" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile1,
+                cx,
+            ),
+            "core.profile.1" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile2,
+                cx,
+            ),
+            "core.profile.2" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile3,
+                cx,
+            ),
+            "core.profile.3" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile4,
+                cx,
+            ),
+            "core.profile.4" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile5,
+                cx,
+            ),
+            "core.profile.5" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile6,
+                cx,
+            ),
+            "core.profile.6" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile7,
+                cx,
+            ),
+            "core.profile.7" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile8,
+                cx,
+            ),
+            "core.profile.8" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &OpenProfile9,
+                cx,
+            ),
+            "core.select_tab_1" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab1,
+                cx,
+            ),
+            "core.select_tab_2" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab2,
+                cx,
+            ),
+            "core.select_tab_3" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab3,
+                cx,
+            ),
+            "core.select_tab_4" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab4,
+                cx,
+            ),
+            "core.select_tab_5" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab5,
+                cx,
+            ),
+            "core.select_tab_6" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab6,
+                cx,
+            ),
+            "core.select_tab_7" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab7,
+                cx,
+            ),
+            "core.select_tab_8" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab8,
+                cx,
+            ),
+            "core.select_tab_9" => push_core_action_bindings(
+                &mut bindings,
+                def.action_id,
+                defaults,
+                overrides,
+                &SelectTab9,
+                cx,
+            ),
+            _ => {}
+        }
+    }
 
-    let plugin_bindings: Vec<KeyBinding> = commands
-        .active_keybindings()
-        .into_iter()
-        .map(|(cmd_id, chord, context)| {
-            KeyBinding::new(
-                chord,
-                DispatchPluginCommand {
-                    command_id: cmd_id.as_str().to_string(),
-                },
-                context,
-            )
-        })
-        .collect();
+    // Bind active plugin commands with user `[keybindings]` overrides (skipping Core owner).
+    for eff in commands.effective_keybindings_for_platform(overrides, platform) {
+        if commands
+            .owner_of(&eff.command_id)
+            .is_some_and(|owner| owner.as_str() == CORE_OWNER_ID)
+        {
+            continue;
+        }
+        push_dynamic_binding(
+            &mut bindings,
+            &eff.chord,
+            Box::new(DispatchPluginCommand {
+                command_id: eff.command_id.as_str().to_string(),
+            }),
+            eff.context.as_deref(),
+            cx,
+        );
+    }
 
-    if !plugin_bindings.is_empty() {
-        cx.bind_keys(plugin_bindings);
+    if !bindings.is_empty() {
+        cx.bind_keys(bindings);
     }
 }
 
@@ -815,7 +1516,11 @@ impl PawshWorkbench {
                 }
             }
             HostAction::WindowMinimize => {
-                window.minimize_window();
+                if self.state.config.window.minimize_to_tray {
+                    self.system_tray.minimize_to_tray(window);
+                } else {
+                    window.minimize_window();
+                }
             }
             HostAction::WindowMaximize => {
                 pawsh_ui::window_chrome::toggle_window_maximize(window);
@@ -942,7 +1647,7 @@ impl PawshWorkbench {
         }
 
         // Rebuild GPUI keybindings immediately so disabled plugins have zero active shortcuts.
-        sync_keybindings(self.plugin_host.commands(), cx);
+        self.resync_keybindings(cx);
 
         // Recompute appearance, motion policy, highlighter, environment styles, and OS window surface.
         self.ui_extensions.refresh_settings_tabs();
@@ -993,6 +1698,127 @@ impl PawshWorkbench {
             }
             "core.close_tab" => {
                 queue.push_back(HostAction::CloseTab(self.state.active_tab));
+                return;
+            }
+            "core.reopen_closed_tab" => {
+                self.reopen_last_closed_tab(window, cx);
+                return;
+            }
+            "core.open_keybindings" => {
+                queue.push_back(HostAction::OpenSettingsTab(TAB_KEYBINDINGS.to_string()));
+                return;
+            }
+            "core.toggle_always_on_top" => {
+                self.toggle_always_on_top(window, cx);
+                return;
+            }
+            "core.toggle_quake_window" => {
+                self.toggle_quake_window(window, cx);
+                return;
+            }
+            "core.minimize_to_tray" => {
+                self.system_tray.minimize_to_tray(window);
+                return;
+            }
+            other if other.starts_with("core.tabs.detach:") => {
+                let raw_tab = &other["core.tabs.detach:".len()..];
+                if let Ok(tab_id) =
+                    serde_json::from_value::<TabId>(serde_json::Value::String(raw_tab.to_string()))
+                {
+                    self.detach_tab_to_new_window(tab_id, window, cx);
+                }
+                return;
+            }
+            other if other.starts_with("core.tabs.adopt:") => {
+                let parts: Vec<&str> = other["core.tabs.adopt:".len()..].split(':').collect();
+                if parts.len() == 4
+                    && let (Ok(src_win_id), Ok(tab_id), Ok(after_num)) = (
+                        serde_json::from_value::<WindowId>(serde_json::Value::String(
+                            parts[0].to_string(),
+                        )),
+                        serde_json::from_value::<TabId>(serde_json::Value::String(
+                            parts[1].to_string(),
+                        )),
+                        parts[3].parse::<u8>(),
+                    )
+                {
+                    let target_tab_id = if parts[2] == "none" || parts[2] == "0" {
+                        None
+                    } else {
+                        serde_json::from_value::<TabId>(serde_json::Value::String(
+                            parts[2].to_string(),
+                        ))
+                        .ok()
+                    };
+                    self.request_cross_window_tab_adopt(
+                        src_win_id,
+                        tab_id,
+                        target_tab_id,
+                        after_num != 0,
+                        cx,
+                    );
+                }
+                return;
+            }
+            // Wave 1 spatial split-pane operations (`P1.7`): handle both `pawsh.split_panes.*` and `split.*`.
+            "pawsh.split_panes.focus_up" | "split.focus_up" => {
+                self.focus_pane_direction(SpatialDirection::Up, window, cx);
+                return;
+            }
+            "pawsh.split_panes.focus_down" | "split.focus_down" => {
+                self.focus_pane_direction(SpatialDirection::Down, window, cx);
+                return;
+            }
+            "pawsh.split_panes.focus_left" | "split.focus_left" => {
+                self.focus_pane_direction(SpatialDirection::Left, window, cx);
+                return;
+            }
+            "pawsh.split_panes.focus_right" | "split.focus_right" => {
+                self.focus_pane_direction(SpatialDirection::Right, window, cx);
+                return;
+            }
+            "pawsh.split_panes.resize_up" | "split.resize_up" => {
+                self.resize_pane_direction(SpatialDirection::Up, 0.05, cx);
+                return;
+            }
+            "pawsh.split_panes.resize_down" | "split.resize_down" => {
+                self.resize_pane_direction(SpatialDirection::Down, 0.05, cx);
+                return;
+            }
+            "pawsh.split_panes.resize_left" | "split.resize_left" => {
+                self.resize_pane_direction(SpatialDirection::Left, 0.05, cx);
+                return;
+            }
+            "pawsh.split_panes.resize_right" | "split.resize_right" => {
+                self.resize_pane_direction(SpatialDirection::Right, 0.05, cx);
+                return;
+            }
+            "pawsh.split_panes.equalize" | "split.equalize" => {
+                self.equalize_active_panes(cx);
+                return;
+            }
+            "pawsh.split_panes.swap_next" | "split.swap_next" => {
+                self.swap_focused_pane_next(cx);
+                return;
+            }
+            "pawsh.split_panes.swap_up" | "split.swap_up" => {
+                self.swap_focused_pane_direction(SpatialDirection::Up, cx);
+                return;
+            }
+            "pawsh.split_panes.swap_down" | "split.swap_down" => {
+                self.swap_focused_pane_direction(SpatialDirection::Down, cx);
+                return;
+            }
+            "pawsh.split_panes.swap_left" | "split.swap_left" => {
+                self.swap_focused_pane_direction(SpatialDirection::Left, cx);
+                return;
+            }
+            "pawsh.split_panes.swap_right" | "split.swap_right" => {
+                self.swap_focused_pane_direction(SpatialDirection::Right, cx);
+                return;
+            }
+            "pawsh.split_panes.break_to_tab" | "split.break_to_tab" => {
+                self.break_focused_pane_to_tab(window, cx);
                 return;
             }
             "core.next_tab" => {
@@ -1272,6 +2098,165 @@ impl PawshWorkbench {
         cx.notify();
     }
 
+    /// Handles actions emitted by Core's built-in `Keybindings` preferences tab (`P0.2`).
+    pub fn handle_core_keybindings_action(
+        &mut self,
+        action: CoreKeybindingsAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut persist_and_resync = false;
+
+        match action {
+            CoreKeybindingsAction::FocusSearch => {
+                self.state.keybindings_ui.search_focused = true;
+                self.state.keybindings_ui.recording_action_id = None;
+                self.state.terminal_ui.font_input_focused = false;
+            }
+            CoreKeybindingsAction::SetSearchSelection { anchor, cursor } => {
+                self.state
+                    .keybindings_ui
+                    .search_input
+                    .set_selection(anchor, cursor);
+            }
+            CoreKeybindingsAction::ClearSearch => {
+                self.state.keybindings_ui.search_input.clear();
+            }
+            CoreKeybindingsAction::SetFilterMode(mode) => {
+                self.state.keybindings_ui.filter_mode = mode;
+            }
+            CoreKeybindingsAction::StartRecording(action_id) => {
+                self.state.keybindings_ui.search_focused = false;
+                self.state.keybindings_ui.recording_action_id = Some(action_id);
+            }
+            CoreKeybindingsAction::CancelRecording => {
+                self.state.keybindings_ui.recording_action_id = None;
+            }
+            CoreKeybindingsAction::CommitChord { action_id, chord } => {
+                self.state.keybindings_ui.recording_action_id = None;
+                self.state
+                    .config
+                    .keybindings
+                    .set(action_id, KeybindingOverride::single(chord));
+                persist_and_resync = true;
+            }
+            CoreKeybindingsAction::UnbindAction(action_id) => {
+                if self.state.keybindings_ui.recording_action_id.as_deref()
+                    == Some(action_id.as_str())
+                {
+                    self.state.keybindings_ui.recording_action_id = None;
+                }
+                self.state.config.keybindings.unbind(action_id);
+                persist_and_resync = true;
+            }
+            CoreKeybindingsAction::ResetAction(action_id) => {
+                if self.state.keybindings_ui.recording_action_id.as_deref()
+                    == Some(action_id.as_str())
+                {
+                    self.state.keybindings_ui.recording_action_id = None;
+                }
+                if self.state.config.keybindings.reset(&action_id) {
+                    persist_and_resync = true;
+                }
+            }
+            CoreKeybindingsAction::ResetAll => {
+                self.state.keybindings_ui.recording_action_id = None;
+                if !self.state.config.keybindings.is_empty() {
+                    self.state.config.keybindings.bindings.clear();
+                    persist_and_resync = true;
+                }
+            }
+        }
+
+        if persist_and_resync {
+            self.resync_keybindings(cx);
+            if let Err(err) = self.state.config_store.save_config(&self.state.config) {
+                tracing::warn!(%err, "failed to persist keybindings immediately");
+                self.schedule_debounced_save(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles actions emitted by Core's built-in `Workspace & Window` preferences tab (`P0.6`/`P2.6`).
+    pub fn handle_core_workspace_action(
+        &mut self,
+        action: CoreWorkspaceAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CoreWorkspaceAction::SetRestoreWorkspace(enabled) => {
+                self.state.config.workspace.restore_workspace = enabled;
+                if enabled {
+                    self.schedule_workspace_state_save(window, cx);
+                } else {
+                    let _ = self.state.config_store.clear_workspace_state();
+                }
+            }
+            CoreWorkspaceAction::SetRestoreWindowBounds(enabled) => {
+                self.state.config.workspace.restore_window_bounds = enabled;
+            }
+            CoreWorkspaceAction::SetMaxClosedTabHistory(cap) => {
+                self.state.config.workspace.max_closed_tab_history =
+                    cap.min(pawsh_config::WorkspaceSettings::MAX_CLOSED_TAB_HISTORY_LIMIT);
+                if self.state.closed_tabs.len() > self.state.config.workspace.max_closed_tab_history
+                {
+                    let excess = self.state.closed_tabs.len()
+                        - self.state.config.workspace.max_closed_tab_history;
+                    self.state.closed_tabs.drain(..excess);
+                }
+            }
+            CoreWorkspaceAction::SetAlwaysOnTop(enabled) => {
+                self.state.config.window.always_on_top = enabled;
+                self.state.always_on_top = enabled;
+                crate::workbench::window_modes::apply_always_on_top(window, enabled);
+            }
+            CoreWorkspaceAction::SetMinimizeToTray(enabled) => {
+                self.state.config.window.minimize_to_tray = enabled;
+                if !enabled {
+                    self.system_tray.remove_tray_icon();
+                }
+            }
+            CoreWorkspaceAction::SetQuakeEnabled(enabled) => {
+                self.state.config.window.quake.enabled = enabled;
+                self.quake_controller.visor_active = enabled;
+                if enabled {
+                    self.apply_quake_layout(window, true, cx);
+                }
+                self.resync_keybindings(cx);
+            }
+            CoreWorkspaceAction::SetQuakeEdge(edge) => {
+                self.state.config.window.quake.edge = edge;
+                if self.state.config.window.quake.enabled {
+                    self.apply_quake_layout(window, self.quake_controller.visible, cx);
+                }
+            }
+            CoreWorkspaceAction::SetQuakeHeightPercent(pct) => {
+                self.state.config.window.quake.height_percent = pct.clamp(
+                    pawsh_config::QuakeSettings::MIN_HEIGHT_PERCENT,
+                    pawsh_config::QuakeSettings::MAX_HEIGHT_PERCENT,
+                );
+                if self.state.config.window.quake.enabled {
+                    self.apply_quake_layout(window, self.quake_controller.visible, cx);
+                }
+            }
+            CoreWorkspaceAction::SetQuakeHideOnBlur(enabled) => {
+                self.state.config.window.quake.hide_on_blur = enabled;
+            }
+            CoreWorkspaceAction::SetAudioBellSystem(enabled) => {
+                self.state.config.terminal.audio_bell = if enabled {
+                    AudioBellMode::System
+                } else {
+                    AudioBellMode::Off
+                };
+            }
+        }
+
+        self.schedule_debounced_save(cx);
+        cx.notify();
+    }
+
     /// Handles actions emitted by Core's built-in `Updates` preferences tab.
     pub fn handle_core_update_action(
         &mut self,
@@ -1422,11 +2407,47 @@ impl PawshWorkbench {
     }
 
     pub fn act_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open {
+        if self.close_confirm_open || self.command_guard_pending.is_some() {
             return;
         }
         let active = self.state.active_tab;
         self.dispatch_host_action(HostAction::CloseTab(active), window, cx);
+    }
+
+    pub fn act_reopen_closed_tab(
+        &mut self,
+        _: &ReopenClosedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_confirm_open || self.command_guard_pending.is_some() {
+            return;
+        }
+        self.reopen_last_closed_tab(window, cx);
+    }
+
+    pub fn act_toggle_always_on_top(
+        &mut self,
+        _: &ToggleAlwaysOnTop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_confirm_open || self.command_guard_pending.is_some() {
+            return;
+        }
+        self.toggle_always_on_top(window, cx);
+    }
+
+    pub fn act_toggle_quake_window(
+        &mut self,
+        _: &ToggleQuakeWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_confirm_open || self.command_guard_pending.is_some() {
+            return;
+        }
+        self.toggle_quake_window(window, cx);
     }
 
     pub fn act_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1510,12 +2531,23 @@ impl PawshWorkbench {
         if self.close_confirm_open {
             return;
         }
-        // 1. Core Settings custom font input
+        // 1. Core Settings custom font input & Keybindings search input
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
         {
             if let Some(selected) = self.state.terminal_ui.font_input.copy_text(false)
+                && !selected.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_KEYBINDINGS
+            && self.state.keybindings_ui.search_focused
+        {
+            if let Some(selected) = self.state.keybindings_ui.search_input.copy_text(false)
                 && !selected.is_empty()
             {
                 cx.write_to_clipboard(ClipboardItem::new_string(selected));
@@ -1563,12 +2595,26 @@ impl PawshWorkbench {
             return;
         }
 
-        // 1. Core Settings custom font input
+        // 1. Core Settings custom font input & Keybindings search input
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
         {
             if self.state.terminal_ui.font_input.insert_single_line(&text) {
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_KEYBINDINGS
+            && self.state.keybindings_ui.search_focused
+        {
+            if self
+                .state
+                .keybindings_ui
+                .search_input
+                .insert_single_line(&text)
+            {
                 cx.notify();
             }
             return;
@@ -1593,8 +2639,9 @@ impl PawshWorkbench {
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
             pane.update(cx, |pane, cx| {
-                pane.paste_text(text, cx);
+                pane.paste_text(text.clone(), cx);
             });
+            self.command_line_tracker.push_paste(session_id, &text);
             if self
                 .plugin_host
                 .hook_mask()
@@ -1794,5 +2841,327 @@ mod tests {
                 assert!(!spec.show_in_palette);
             }
         }
+    }
+
+    #[test]
+    fn keybinding_overrides_support_rebind_multi_chord_and_explicit_unbind() {
+        let mut reg = CommandRegistry::new();
+        register_core_commands(&mut reg);
+        reg.register(
+            CommandSpec::new("broadcast.toggle", "pawsh.broadcast", "Broadcast").with_keybinding(
+                pawsh_plugin_api::KeybindingSpec::new("cmd-shift-b", "ctrl-alt-b"),
+            ),
+        );
+
+        let mut overrides = KeybindingsConfig::new();
+        overrides.bind_many("core.new_tab", ["ctrl-t", "alt-t"]);
+        overrides.unbind("core.quit");
+        overrides.bind("broadcast.toggle", "ctrl-alt-m");
+
+        let resolved = resolve_effective_bindings_for_platform(
+            &reg,
+            &overrides,
+            None,
+            KeybindingPlatform::Other,
+        );
+        let new_tab_chords: Vec<&str> = resolved
+            .iter()
+            .filter(|(id, _, _)| id == "core.new_tab")
+            .map(|(_, c, _)| c.as_str())
+            .collect();
+        assert_eq!(new_tab_chords, vec!["ctrl-t", "alt-t"]);
+
+        assert!(
+            !resolved.iter().any(|(id, _, _)| id == "core.quit"),
+            "explicitly unbound action must produce zero active bindings"
+        );
+
+        let bcast_chords: Vec<&str> = resolved
+            .iter()
+            .filter(|(id, _, _)| id == "broadcast.toggle")
+            .map(|(_, c, _)| c.as_str())
+            .collect();
+        assert_eq!(bcast_chords, vec!["ctrl-alt-m"]);
+    }
+
+    #[test]
+    fn default_keybindings_across_core_and_builtin_plugins_have_zero_conflicts() {
+        use pawsh_plugin_api::KeybindingSpec;
+
+        let mut reg = CommandRegistry::new();
+        register_core_commands(&mut reg);
+
+        // Complete set of built-in plugin default shortcuts across all 22 built-in plugins
+        // (post Wave 2 conflict resolution: broadcast -> ctrl-alt-b, tabs.toggle_sidebar ->
+        // alt-shift-b, sftp -> ctrl-alt-e, core.reopen_closed_tab -> alt-shift-t on Win/Linux).
+        let plugin_bindings: &[(&str, &str, &[(&str, &str)])] = &[
+            (
+                "ssh.toggle_sidebar",
+                "pawsh.ssh",
+                &[("cmd-b", "ctrl-shift-b")],
+            ),
+            (
+                "ssh.quick_connect",
+                "pawsh.ssh",
+                &[("cmd-shift-h", "ctrl-shift-h")],
+            ),
+            (
+                "ssh.reconnect",
+                "pawsh.ssh",
+                &[("cmd-shift-r", "ctrl-shift-r")],
+            ),
+            (
+                "broadcast.toggle",
+                "pawsh.broadcast",
+                &[("cmd-shift-b", "ctrl-alt-b")],
+            ),
+            (
+                "tabs.toggle_sidebar",
+                "pawsh.tabs",
+                &[("cmd-alt-b", "alt-shift-b")],
+            ),
+            (
+                "tabs.pin_active",
+                "pawsh.tabs",
+                &[("alt-shift-p", "alt-shift-p")],
+            ),
+            (
+                "sftp.toggle_drawer",
+                "pawsh.sftp",
+                &[("cmd-shift-e", "ctrl-alt-e")],
+            ),
+            (
+                "split.right",
+                "pawsh.split_panes",
+                &[("cmd-d", "ctrl-shift-d")],
+            ),
+            (
+                "split.down",
+                "pawsh.split_panes",
+                &[("cmd-shift-d", "ctrl-shift-e")],
+            ),
+            (
+                "split.toggle_zoom",
+                "pawsh.split_panes",
+                &[("cmd-shift-enter", "ctrl-shift-enter")],
+            ),
+            (
+                "split.close_pane",
+                "pawsh.split_panes",
+                &[("cmd-w", "ctrl-shift-w")],
+            ),
+            (
+                "split.focus_next",
+                "pawsh.split_panes",
+                &[("cmd-alt-right", "ctrl-alt-right")],
+            ),
+            (
+                "split.focus_prev",
+                "pawsh.split_panes",
+                &[("cmd-alt-left", "ctrl-alt-left")],
+            ),
+            (
+                "pawsh.split_panes.focus_up",
+                "pawsh.split_panes",
+                &[("ctrl-shift-up", "ctrl-shift-up")],
+            ),
+            (
+                "pawsh.split_panes.focus_down",
+                "pawsh.split_panes",
+                &[("ctrl-shift-down", "ctrl-shift-down")],
+            ),
+            (
+                "pawsh.split_panes.focus_left",
+                "pawsh.split_panes",
+                &[("ctrl-shift-left", "ctrl-shift-left")],
+            ),
+            (
+                "pawsh.split_panes.focus_right",
+                "pawsh.split_panes",
+                &[("ctrl-shift-right", "ctrl-shift-right")],
+            ),
+            (
+                "pawsh.split_panes.resize_up",
+                "pawsh.split_panes",
+                &[("alt-shift-up", "alt-shift-up")],
+            ),
+            (
+                "pawsh.split_panes.resize_down",
+                "pawsh.split_panes",
+                &[("alt-shift-down", "alt-shift-down")],
+            ),
+            (
+                "pawsh.split_panes.resize_left",
+                "pawsh.split_panes",
+                &[("alt-shift-left", "alt-shift-left")],
+            ),
+            (
+                "pawsh.split_panes.resize_right",
+                "pawsh.split_panes",
+                &[("alt-shift-right", "alt-shift-right")],
+            ),
+            (
+                "pawsh.split_panes.equalize",
+                "pawsh.split_panes",
+                &[("cmd-alt-=", "ctrl-alt-=")],
+            ),
+            (
+                "pawsh.split_panes.swap_next",
+                "pawsh.split_panes",
+                &[("cmd-alt-s", "ctrl-alt-s")],
+            ),
+            (
+                "pawsh.split_panes.swap_up",
+                "pawsh.split_panes",
+                &[("cmd-alt-shift-up", "ctrl-alt-shift-up")],
+            ),
+            (
+                "pawsh.split_panes.swap_down",
+                "pawsh.split_panes",
+                &[("cmd-alt-shift-down", "ctrl-alt-shift-down")],
+            ),
+            (
+                "pawsh.split_panes.swap_left",
+                "pawsh.split_panes",
+                &[("cmd-alt-shift-left", "ctrl-alt-shift-left")],
+            ),
+            (
+                "pawsh.split_panes.swap_right",
+                "pawsh.split_panes",
+                &[("cmd-alt-shift-right", "ctrl-alt-shift-right")],
+            ),
+            (
+                "pawsh.split_panes.break_to_tab",
+                "pawsh.split_panes",
+                &[("cmd-alt-shift-t", "ctrl-alt-shift-t")],
+            ),
+            (
+                "command_palette.open",
+                "pawsh.command_palette",
+                &[("cmd-k", "ctrl-shift-k"), ("cmd-shift-p", "ctrl-shift-p")],
+            ),
+            (
+                "intellisense.trigger",
+                "pawsh.intellisense",
+                &[("ctrl-space", "ctrl-space")],
+            ),
+            ("search.open", "pawsh.search", &[("cmd-f", "ctrl-shift-f")]),
+            ("search.next", "pawsh.search", &[("cmd-g", "f3")]),
+            (
+                "search.prev",
+                "pawsh.search",
+                &[("cmd-shift-g", "shift-f3")],
+            ),
+            (
+                "themes.quick_switch",
+                "pawsh.themes",
+                &[("cmd-alt-t", "ctrl-alt-t")],
+            ),
+            (
+                "window_effects.toggle",
+                "pawsh.window_effects",
+                &[("cmd-alt-u", "ctrl-alt-u")],
+            ),
+            (
+                "shortcuts_hud.toggle",
+                "pawsh.shortcuts_hud",
+                &[("cmd-/", "ctrl-alt-/")],
+            ),
+        ];
+        for (id, owner, chords) in plugin_bindings {
+            let mut spec = CommandSpec::new(*id, *owner, *id);
+            for (mac, other) in *chords {
+                spec = spec.with_keybinding(KeybindingSpec::new(mac, other));
+            }
+            reg.register(spec);
+        }
+
+        let overrides = KeybindingsConfig::new();
+        for platform in [KeybindingPlatform::Other, KeybindingPlatform::MacOs] {
+            let core_entries = core_default_keybinding_entries(true, platform);
+            let conflicts = reg.detect_keybinding_conflicts(&overrides, &core_entries, platform);
+            assert!(
+                conflicts.is_empty(),
+                "expected zero default keybinding conflicts on {platform:?}, got: {conflicts:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cross_window_tab_command_ids_roundtrip_full_uuids() {
+        let win_id = WindowId::new();
+        let tab_id = TabId::new();
+        let target_tab_id = TabId::new();
+
+        let detach_cmd = format!("core.tabs.detach:{tab_id}");
+        let parsed_detach: TabId = serde_json::from_value(serde_json::Value::String(
+            detach_cmd["core.tabs.detach:".len()..].to_string(),
+        ))
+        .expect("detach tab uuid parses losslessly");
+        assert_eq!(parsed_detach, tab_id);
+
+        let adopt_cmd = format!("core.tabs.adopt:{win_id}:{tab_id}:{target_tab_id}:1");
+        let parts: Vec<&str> = adopt_cmd["core.tabs.adopt:".len()..].split(':').collect();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(
+            serde_json::from_value::<WindowId>(serde_json::Value::String(parts[0].to_string()))
+                .unwrap(),
+            win_id
+        );
+        assert_eq!(
+            serde_json::from_value::<TabId>(serde_json::Value::String(parts[1].to_string()))
+                .unwrap(),
+            tab_id
+        );
+        assert_eq!(
+            serde_json::from_value::<TabId>(serde_json::Value::String(parts[2].to_string()))
+                .unwrap(),
+            target_tab_id
+        );
+        assert_eq!(parts[3], "1");
+    }
+
+    #[test]
+    fn spatial_split_pane_layout_operations_and_break_to_tab_work() {
+        use pawsh_core::{PaneId, SessionId};
+
+        let p1 = PaneId::new();
+        let s1 = SessionId::new();
+        let p2 = PaneId::new();
+        let s2 = SessionId::new();
+        let p3 = PaneId::new();
+        let s3 = SessionId::new();
+
+        let mut tree = pawsh_core::LayoutNode::leaf(p1, s1);
+        assert!(tree.split_pane(p1, SplitDirection::Horizontal, p2, s2));
+        assert!(tree.split_pane(p2, SplitDirection::Vertical, p3, s3));
+
+        // Spatial focus navigation
+        assert_eq!(
+            tree.neighbor_in_direction(p1, SpatialDirection::Right),
+            Some(p2)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p2, SpatialDirection::Down),
+            Some(p3)
+        );
+        assert_eq!(
+            tree.neighbor_in_direction(p3, SpatialDirection::Left),
+            Some(p1)
+        );
+
+        // Resize + equalize
+        assert!(tree.resize_pane(p1, SpatialDirection::Right, 0.1));
+        tree.equalize();
+
+        // Swap panes preserves pane set
+        assert!(tree.swap_panes(p1, p3));
+        assert_eq!(tree.pane_count(), 3);
+
+        // Break pane to tab extracts the pane and leaves a valid sibling tree
+        let (extracted, remaining) = tree.extract_pane(p2).expect("p2 extracts cleanly");
+        assert_eq!(extracted.pane_id, p2);
+        assert_eq!(extracted.session_id, s2);
+        assert_eq!(remaining.expect("remaining sibling tree").pane_count(), 2);
     }
 }

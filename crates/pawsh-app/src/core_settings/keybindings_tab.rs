@@ -1,0 +1,814 @@
+//! Interactive Core **Preferences -> Keybindings** tab (`P0.2`).
+//!
+//! Features:
+//! - Unified catalog of Core built-in actions and all active plugin commands
+//! - Live search filter (by command title, command ID, category, or chord)
+//! - Filter chips (`All` / `Customized` / `Conflicts`)
+//! - Live chord recording (click **Record**, press any key combination, `Esc` cancels)
+//! - Explicit **Unbind**, per-action **Reset**, and global **Reset All**
+//! - Real-time conflict warning banner & per-row conflict badges backed by
+//!   `CommandRegistry::detect_keybinding_conflicts`
+//! - Immediate persistence to `config.toml` and live `sync_keybindings()`
+
+use crate::workbench::actions::{CoreActionDefault, core_default_keybindings};
+use gpui::{
+    AnyElement, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled, div, px,
+};
+use pawsh_components::{
+    Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, IconButton, SearchInput,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, TextEditState, Tone,
+};
+use pawsh_config::{KeybindingConflict, KeybindingOverride, KeybindingPlatform, KeybindingsConfig};
+use pawsh_core::I18nSnapshot;
+use pawsh_motion::MotionPolicy;
+use pawsh_plugin_api::{CommandRegistry, CommandSpec};
+use pawsh_ui::ResolvedTheme;
+use pawsh_ui::icons::{ICON_SM, IconName};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Canonical slug for Core's built-in `Keybindings` preferences tab.
+pub const TAB_KEYBINDINGS: &str = "keybindings";
+
+/// Filter mode for the Preferences -> Keybindings table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeybindingsFilterMode {
+    #[default]
+    All,
+    Customized,
+    Conflicts,
+}
+
+impl KeybindingsFilterMode {
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Customized => 1,
+            Self::Conflicts => 2,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Customized,
+            2 => Self::Conflicts,
+            _ => Self::All,
+        }
+    }
+}
+
+/// Interactive UI state for Preferences -> Keybindings owned by `CoreState`.
+#[derive(Clone, Debug, Default)]
+pub struct CoreKeybindingsUiState {
+    pub search_input: TextEditState,
+    pub search_focused: bool,
+    pub filter_mode: KeybindingsFilterMode,
+    /// Action/command ID currently capturing a live keystroke chord (`None` when idle).
+    pub recording_action_id: Option<String>,
+}
+
+/// Actions emitted by Core's `Keybindings` preferences tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoreKeybindingsAction {
+    FocusSearch,
+    SetSearchSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearSearch,
+    SetFilterMode(KeybindingsFilterMode),
+    StartRecording(String),
+    CancelRecording,
+    CommitChord {
+        action_id: String,
+        chord: String,
+    },
+    UnbindAction(String),
+    ResetAction(String),
+    ResetAll,
+}
+
+pub type CoreKeybindingsCallback =
+    Rc<dyn Fn(CoreKeybindingsAction, &mut gpui::Window, &mut gpui::App)>;
+
+/// Converts a GPUI [`Keystroke`] into canonical GPUI chord syntax (e.g. `"ctrl-shift-k"`,
+/// `"cmd-alt-p"`, `"f3"`). Returns `None` for bare modifier keys or empty keys.
+pub fn format_gpui_keystroke_as_chord(ks: &Keystroke) -> Option<String> {
+    let key = ks.key.trim().to_ascii_lowercase();
+    if key.is_empty()
+        || matches!(
+            key.as_str(),
+            "control"
+                | "ctrl"
+                | "alt"
+                | "option"
+                | "shift"
+                | "platform"
+                | "cmd"
+                | "super"
+                | "meta"
+                | "function"
+                | "capslock"
+        )
+    {
+        return None;
+    }
+
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if ks.modifiers.control {
+        parts.push("ctrl");
+    }
+    if ks.modifiers.alt {
+        parts.push("alt");
+    }
+    if ks.modifiers.shift {
+        parts.push("shift");
+    }
+    if ks.modifiers.platform {
+        parts.push("cmd");
+    }
+
+    let normalized_key = match key.as_str() {
+        " " => "space",
+        other => other,
+    };
+    parts.push(normalized_key);
+    Some(parts.join("-"))
+}
+
+/// Formats a GPUI chord string into clean, readable platform keycaps (e.g. `"ctrl-alt-b"` -> `["Ctrl", "Alt", "B"]`).
+pub fn format_chord_display(chord: &str, is_macos: bool) -> String {
+    let trimmed = chord.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (prefix_str, trailing_minus) = if trimmed == "-" {
+        ("", true)
+    } else if let Some(p) = trimmed.strip_suffix("--") {
+        (p, true)
+    } else {
+        (trimmed, false)
+    };
+
+    let mut tokens: Vec<String> = prefix_str
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "cmd" | "super" | "platform" => if is_macos { "⌘" } else { "Super" }.to_string(),
+            "ctrl" | "control" => if is_macos { "⌃" } else { "Ctrl" }.to_string(),
+            "alt" | "option" => if is_macos { "⌥" } else { "Alt" }.to_string(),
+            "shift" => if is_macos { "⇧" } else { "Shift" }.to_string(),
+            "enter" | "return" => "Enter".to_string(),
+            "escape" | "esc" => "Esc".to_string(),
+            "tab" => "Tab".to_string(),
+            "space" => "Space".to_string(),
+            "backspace" => "Backspace".to_string(),
+            "delete" => "Del".to_string(),
+            "pageup" => "PgUp".to_string(),
+            "pagedown" => "PgDn".to_string(),
+            "up" => "↑".to_string(),
+            "down" => "↓".to_string(),
+            "left" => "←".to_string(),
+            "right" => "→".to_string(),
+            other if other.len() == 1 => other.to_ascii_uppercase(),
+            other if other.starts_with('f') && other[1..].chars().all(|c| c.is_ascii_digit()) => {
+                other.to_ascii_uppercase()
+            }
+            other => other.to_string(),
+        })
+        .collect();
+
+    if trailing_minus {
+        tokens.push("-".to_string());
+    }
+    if is_macos {
+        tokens.join("")
+    } else {
+        tokens.join("+")
+    }
+}
+
+/// View row describing one editable command/action in Preferences -> Keybindings.
+#[derive(Clone, Debug)]
+struct EditableKeybindingRow {
+    action_id: String,
+    title: String,
+    category: String,
+    effective_chords: Vec<String>,
+    is_customized: bool,
+    is_unbound: bool,
+    has_conflict: bool,
+}
+
+fn build_editable_rows(
+    commands: &CommandRegistry,
+    overrides: &KeybindingsConfig,
+    conflicts: &[KeybindingConflict],
+    i18n: &I18nSnapshot,
+) -> Vec<EditableKeybindingRow> {
+    let platform = KeybindingPlatform::current();
+    let split_close_active = commands
+        .get(&pawsh_plugin_api::CommandId::from("split.close_pane"))
+        .is_some();
+    let core_defaults: Vec<CoreActionDefault> = core_default_keybindings(split_close_active);
+    let mut core_map: HashMap<&str, Vec<String>> = HashMap::new();
+    for entry in &core_defaults {
+        let chords: Vec<String> = entry
+            .chords_for_platform(platform)
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        core_map.insert(entry.action_id, chords);
+    }
+
+    let mut conflict_ids: HashSet<&str> = HashSet::new();
+    for c in conflicts {
+        conflict_ids.insert(c.first_action_id.as_str());
+        conflict_ids.insert(c.second_action_id.as_str());
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut rows = Vec::new();
+
+    for spec in commands.all() {
+        let id_str = spec.id.as_str();
+        // Skip dynamic profile 10+ entries and synthetic SelectTab1-9 placeholder
+        if id_str == "core.select_tab_1_9" {
+            continue;
+        }
+        if let Some(rest) = id_str.strip_prefix("core.profile.")
+            && rest.parse::<usize>().is_ok_and(|idx| idx >= 9)
+        {
+            continue;
+        }
+        seen.insert(id_str.to_string());
+
+        let default_chords = core_map.get(id_str).cloned().unwrap_or_else(|| {
+            spec.default_chords_for_platform(platform)
+                .into_iter()
+                .map(ToString::to_string)
+                .collect()
+        });
+
+        let (effective_chords, is_customized, is_unbound) =
+            resolve_override_state(overrides.get(id_str), &default_chords);
+
+        rows.push(EditableKeybindingRow {
+            action_id: id_str.to_string(),
+            title: localized_spec_title(spec, i18n),
+            category: spec.category.clone(),
+            effective_chords,
+            is_customized,
+            is_unbound,
+            has_conflict: conflict_ids.contains(id_str),
+        });
+    }
+
+    // Also include any remaining Core defaults not directly registered in CommandRegistry (e.g. select_tab_1..9)
+    for entry in &core_defaults {
+        if seen.contains(entry.action_id) {
+            continue;
+        }
+        let default_chords: Vec<String> = entry
+            .chords_for_platform(platform)
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let (effective_chords, is_customized, is_unbound) =
+            resolve_override_state(overrides.get(entry.action_id), &default_chords);
+        rows.push(EditableKeybindingRow {
+            action_id: entry.action_id.to_string(),
+            title: entry.fallback_title.to_string(),
+            category: entry.category.to_string(),
+            effective_chords,
+            is_customized,
+            is_unbound,
+            has_conflict: conflict_ids.contains(entry.action_id),
+        });
+    }
+
+    rows
+}
+
+fn resolve_override_state(
+    ov: Option<&KeybindingOverride>,
+    default_chords: &[String],
+) -> (Vec<String>, bool, bool) {
+    match ov {
+        Some(KeybindingOverride::Unbound) => (Vec::new(), true, true),
+        Some(other) => {
+            let eff: Vec<String> = other
+                .chords()
+                .into_iter()
+                .map(ToString::to_string)
+                .collect();
+            let customized = eff != default_chords;
+            (eff, customized, false)
+        }
+        None => (default_chords.to_vec(), false, false),
+    }
+}
+
+fn localized_spec_title(spec: &CommandSpec, i18n: &I18nSnapshot) -> String {
+    let key = format!("cmd.{}.title", spec.id.as_str());
+    i18n.get_cow(&key)
+        .map_or_else(|| spec.title.clone(), std::borrow::Cow::into_owned)
+}
+
+/// Renders Core's interactive **Preferences -> Keybindings** tab.
+#[allow(clippy::too_many_arguments)]
+pub fn render_keybindings_tab(
+    ui_state: &CoreKeybindingsUiState,
+    commands: &CommandRegistry,
+    overrides: &KeybindingsConfig,
+    conflicts: &[KeybindingConflict],
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreKeybindingsCallback,
+) -> AnyElement {
+    let ct = &theme.components;
+    let is_macos = cfg!(target_os = "macos");
+
+    let all_rows = build_editable_rows(commands, overrides, conflicts, i18n);
+    let total_customized = all_rows.iter().filter(|r| r.is_customized).count();
+    let total_conflicts = conflicts.len();
+
+    let query_tokens: Vec<String> = ui_state
+        .search_input
+        .text()
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let filtered: Vec<&EditableKeybindingRow> = all_rows
+        .iter()
+        .filter(|row| match ui_state.filter_mode {
+            KeybindingsFilterMode::All => true,
+            KeybindingsFilterMode::Customized => row.is_customized,
+            KeybindingsFilterMode::Conflicts => row.has_conflict,
+        })
+        .filter(|row| {
+            if query_tokens.is_empty() {
+                return true;
+            }
+            let title_l = row.title.to_lowercase();
+            let id_l = row.action_id.to_lowercase();
+            let cat_l = row.category.to_lowercase();
+            let chords_l = row
+                .effective_chords
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{} {}",
+                        c.to_lowercase(),
+                        format_chord_display(c, is_macos).to_lowercase()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            query_tokens.iter().all(|tok| {
+                title_l.contains(tok)
+                    || id_l.contains(tok)
+                    || cat_l.contains(tok)
+                    || chords_l.contains(tok)
+            })
+        })
+        .collect();
+
+    let mut root = div().w_full().flex().flex_col().gap(px(10.0)).child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                SectionHeader::new(i18n.t("core.keybindings.section").into_owned(), ct)
+                    .icon(IconName::Command),
+            )
+            .child(
+                Button::new(
+                    "core-kb-reset-all",
+                    i18n.t("core.keybindings.reset_all").into_owned(),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .icon(IconName::RotateCcw)
+                .disabled(overrides.is_empty())
+                .motion(*motion)
+                .on_click({
+                    let cb = Rc::clone(on_action);
+                    move |window, cx| cb(CoreKeybindingsAction::ResetAll, window, cx)
+                }),
+            ),
+    );
+
+    // Conflict warning banner if any conflicts exist
+    if total_conflicts > 0 {
+        let preview_chords: Vec<String> = conflicts
+            .iter()
+            .take(3)
+            .map(|c| {
+                format!(
+                    "{} ({} / {})",
+                    format_chord_display(&c.normalized_chord, is_macos),
+                    c.first_action_id,
+                    c.second_action_id,
+                )
+            })
+            .collect();
+        let detail = preview_chords.join(" · ");
+        root = root.child(
+            Banner::new("core-kb-conflict-banner", detail, ct)
+                .title(i18n.t_args(
+                    "core.keybindings.conflict_banner",
+                    &[("count", &total_conflicts.to_string())],
+                ))
+                .tone(Tone::Warning)
+                .icon(IconName::ShieldAlert)
+                .motion(*motion),
+        );
+    }
+
+    // Search bar & filter mode chips
+    let search_focus_cb = Rc::clone(on_action);
+    let search_sel_cb = Rc::clone(on_action);
+    let search_clear_cb = Rc::clone(on_action);
+    let search = SearchInput::new(
+        "core-kb-search",
+        ui_state.search_input.text().to_string(),
+        IconName::Search,
+        ct,
+    )
+    .state(&ui_state.search_input)
+    .placeholder(i18n.t("core.keybindings.search_placeholder").into_owned())
+    .focused(ui_state.search_focused)
+    .size(ControlSize::Md)
+    .clear_icon(IconName::Close)
+    .clear_tooltip(i18n.t("core.keybindings.clear_search").into_owned())
+    .result_count(filtered.len().to_string())
+    .motion(*motion)
+    .on_focus(move |window, cx| search_focus_cb(CoreKeybindingsAction::FocusSearch, window, cx))
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        search_sel_cb(
+            CoreKeybindingsAction::SetSearchSelection { anchor, cursor },
+            window,
+            cx,
+        );
+    })
+    .on_clear(move |window, cx| search_clear_cb(CoreKeybindingsAction::ClearSearch, window, cx));
+
+    let filter_cb = Rc::clone(on_action);
+    let filter_seg = SegmentedControl::new(
+        "core-kb-filter-seg",
+        vec![
+            SegmentedItem::new(format!(
+                "{} ({})",
+                i18n.t("core.keybindings.filter.all"),
+                all_rows.len()
+            )),
+            SegmentedItem::new(format!(
+                "{} ({})",
+                i18n.t("core.keybindings.filter.customized"),
+                total_customized
+            )),
+            SegmentedItem::new(format!(
+                "{} ({})",
+                i18n.t("core.keybindings.filter.conflicts"),
+                total_conflicts
+            )),
+        ],
+        ui_state.filter_mode.to_index(),
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        filter_cb(
+            CoreKeybindingsAction::SetFilterMode(KeybindingsFilterMode::from_index(idx)),
+            window,
+            cx,
+        );
+    });
+
+    root = root.child(search).child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(filter_seg),
+    );
+
+    // Recording prompt banner when actively capturing a chord
+    if let Some(ref rec_id) = ui_state.recording_action_id {
+        let cancel_cb = Rc::clone(on_action);
+        root = root.child(
+            Banner::new(
+                "core-kb-recording-banner",
+                i18n.t_args("core.keybindings.recording_hint", &[("action", rec_id)]),
+                ct,
+            )
+            .title(i18n.t("core.keybindings.recording_title").into_owned())
+            .tone(Tone::Accent)
+            .icon(IconName::Command)
+            .action(
+                i18n.t("core.keybindings.cancel_record").into_owned(),
+                move |window, cx| cancel_cb(CoreKeybindingsAction::CancelRecording, window, cx),
+            )
+            .motion(*motion),
+        );
+    }
+
+    // List of editable keybinding rows
+    if filtered.is_empty() {
+        root = root.child(
+            Card::new(ct).padding(8.0).motion(*motion).child(
+                EmptyState::new(i18n.t("core.keybindings.empty").into_owned(), ct)
+                    .icon(IconName::Search)
+                    .motion(*motion),
+            ),
+        );
+    } else {
+        let mut list = div().w_full().flex().flex_col().gap(px(5.0));
+        for row in filtered {
+            let is_recording = ui_state
+                .recording_action_id
+                .as_deref()
+                .is_some_and(|id| id == row.action_id);
+            list = list.child(render_keybinding_row(
+                row,
+                is_recording,
+                is_macos,
+                i18n,
+                theme,
+                motion,
+                on_action,
+            ));
+        }
+        root = root.child(list);
+    }
+
+    root.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_keybinding_row(
+    row: &EditableKeybindingRow,
+    is_recording: bool,
+    is_macos: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreKeybindingsCallback,
+) -> AnyElement {
+    let ct = &theme.components;
+
+    let mut title_line = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .min_w(px(0.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ct.text)
+                .truncate()
+                .child(row.title.clone()),
+        );
+
+    if row.has_conflict {
+        title_line = title_line.child(
+            Badge::new(i18n.t("core.keybindings.badge.conflict").into_owned(), ct)
+                .tone(Tone::Warning)
+                .size(ControlSize::Xs),
+        );
+    }
+    if row.is_unbound {
+        title_line = title_line.child(
+            Badge::new(i18n.t("core.keybindings.badge.unbound").into_owned(), ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        );
+    } else if row.is_customized {
+        title_line = title_line.child(
+            Badge::new(i18n.t("core.keybindings.badge.custom").into_owned(), ct)
+                .tone(Tone::Accent)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    let left = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(1.5))
+        .child(title_line)
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(ct.text_muted)
+                .truncate()
+                .child(format!("{} · {}", row.category, row.action_id)),
+        );
+
+    let mut chords_box = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap(px(4.0))
+        .flex_shrink_0();
+
+    if is_recording {
+        chords_box = chords_box.child(
+            Badge::new(i18n.t("core.keybindings.press_keys").into_owned(), ct)
+                .tone(Tone::Accent)
+                .bordered(true)
+                .size(ControlSize::Sm),
+        );
+    } else if row.effective_chords.is_empty() {
+        chords_box = chords_box.child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_size(px(10.5))
+                .text_color(ct.text_muted)
+                .child(i18n.t("core.keybindings.unbound_label").into_owned()),
+        );
+    } else {
+        for chord in &row.effective_chords {
+            chords_box = chords_box.child(
+                Badge::new(format_chord_display(chord, is_macos), ct)
+                    .tone(if row.has_conflict {
+                        Tone::Warning
+                    } else {
+                        Tone::Neutral
+                    })
+                    .bordered(true)
+                    .monospace(true)
+                    .size(ControlSize::Sm),
+            );
+        }
+    }
+
+    let action_id_rec = row.action_id.clone();
+    let action_id_unbind = row.action_id.clone();
+    let action_id_reset = row.action_id.clone();
+
+    let rec_cb = Rc::clone(on_action);
+    let record_btn = Button::new(
+        SharedString::from(format!("kb-rec-{}", row.action_id)),
+        if is_recording {
+            i18n.t("core.keybindings.cancel_record").into_owned()
+        } else {
+            i18n.t("core.keybindings.record").into_owned()
+        },
+        ct,
+    )
+    .variant(if is_recording {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    })
+    .size(ControlSize::Xs)
+    .motion(*motion)
+    .on_click(move |window, cx| {
+        if is_recording {
+            rec_cb(CoreKeybindingsAction::CancelRecording, window, cx);
+        } else {
+            rec_cb(
+                CoreKeybindingsAction::StartRecording(action_id_rec.clone()),
+                window,
+                cx,
+            );
+        }
+    });
+
+    let mut controls = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(chords_box)
+        .child(record_btn);
+
+    if !row.effective_chords.is_empty() {
+        let unbind_cb = Rc::clone(on_action);
+        controls = controls.child(
+            IconButton::new(
+                SharedString::from(format!("kb-unbind-{}", row.action_id)),
+                IconName::Close,
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .danger_hover(true)
+            .box_size(22.0)
+            .icon_size(ICON_SM - 2.0)
+            .tooltip(i18n.t("core.keybindings.unbind").into_owned())
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                unbind_cb(
+                    CoreKeybindingsAction::UnbindAction(action_id_unbind.clone()),
+                    window,
+                    cx,
+                );
+            }),
+        );
+    }
+
+    if row.is_customized {
+        let reset_cb = Rc::clone(on_action);
+        controls = controls.child(
+            IconButton::new(
+                SharedString::from(format!("kb-reset-{}", row.action_id)),
+                IconName::RotateCcw,
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .box_size(22.0)
+            .icon_size(ICON_SM - 2.0)
+            .tooltip(i18n.t("core.keybindings.reset").into_owned())
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                reset_cb(
+                    CoreKeybindingsAction::ResetAction(action_id_reset.clone()),
+                    window,
+                    cx,
+                );
+            }),
+        );
+    }
+
+    div()
+        .w_full()
+        .px(px(10.0))
+        .py(px(7.0))
+        .rounded(px(ct.radius_md))
+        .bg(if is_recording {
+            ct.accent_subtle
+        } else {
+            ct.control_bg
+        })
+        .border_1()
+        .border_color(if is_recording {
+            ct.accent
+        } else if row.has_conflict {
+            ct.warning.alpha(0.60)
+        } else {
+            ct.border_subtle
+        })
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(left)
+        .child(controls)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Modifiers;
+
+    #[test]
+    fn keystroke_formats_as_canonical_gpui_chord_and_ignores_bare_modifiers() {
+        let ks = Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                alt: true,
+                shift: false,
+                platform: false,
+                function: false,
+            },
+            key: "b".to_string(),
+            key_char: None,
+        };
+        assert_eq!(
+            format_gpui_keystroke_as_chord(&ks).as_deref(),
+            Some("ctrl-alt-b")
+        );
+
+        let bare_mod = Keystroke {
+            modifiers: Modifiers::control(),
+            key: "control".to_string(),
+            key_char: None,
+        };
+        assert_eq!(format_gpui_keystroke_as_chord(&bare_mod), None);
+
+        assert_eq!(format_chord_display("ctrl-alt-b", false), "Ctrl+Alt+B");
+        assert_eq!(format_chord_display("cmd-shift-t", true), "⌘⇧T");
+        assert_eq!(format_chord_display("ctrl--", false), "Ctrl+-");
+    }
+}

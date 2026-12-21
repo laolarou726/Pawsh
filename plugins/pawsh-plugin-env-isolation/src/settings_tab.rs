@@ -4,13 +4,13 @@
 
 use crate::PLUGIN_ID;
 use crate::rules::{
-    COLOR_SWATCHES, EditField, EnvIsolationConfig, EnvIsolationMessage, EnvIsolationState,
-    EnvironmentRule, RuleEditorState,
+    COLOR_SWATCHES, DangerousCommandRule, EditField, EnvIsolationConfig, EnvIsolationMessage,
+    EnvIsolationState, EnvironmentRule, RuleEditorState,
 };
 use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::{GuardSeverity, HostAction};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, Elevation, EmptyState,
     IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, Slider,
     StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
 };
@@ -352,9 +352,341 @@ pub fn render_settings_tab(
         )),
     )
     .child(Divider::horizontal(ct))
+    .child(render_command_guard_section(state, view, sink))
+    .child(Divider::horizontal(ct))
     .child(rules_header)
     .child(rules_list)
     .into_any_element()
+}
+
+fn render_command_guard_section(
+    state: &EnvIsolationState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let guard_cfg = &state.config.command_guard;
+    let guard_disabled = !state.config.enabled || !guard_cfg.enabled;
+
+    let header = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .gap(px(8.0))
+        .child(
+            div().flex_1().min_w(px(120.0)).child(
+                SectionHeader::new(
+                    view.t("env_isolation.settings.section.guard").into_owned(),
+                    ct,
+                )
+                .icon(IconName::ShieldAlert),
+            ),
+        )
+        .child(
+            Button::new(
+                "env-guard-reset-rules",
+                view.t("env_isolation.settings.guard.reset_btn")
+                    .into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .icon(IconName::RotateCcw)
+            .disabled(!state.config.enabled)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, EnvIsolationMessage::ResetGuardRules)),
+        );
+
+    let enable_row = ToggleRow::new(
+        "env-guard-enabled",
+        view.t("env_isolation.settings.guard.enabled.title")
+            .into_owned(),
+        guard_cfg.enabled,
+        ct,
+    )
+    .subtitle(
+        view.t("env_isolation.settings.guard.enabled.subtitle")
+            .into_owned(),
+    )
+    .disabled(!state.config.enabled)
+    .motion(motion)
+    .on_toggle(dispatch_msg(
+        sink,
+        EnvIsolationMessage::SetCommandGuardEnabled(!guard_cfg.enabled),
+    ));
+
+    // Protected environments chips (derived from configured environment rules)
+    let mut env_chips = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
+    for env_rule in &state.config.rules {
+        let env_id = env_rule.id.clone();
+        let active = guard_cfg
+            .protected_envs
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&env_id));
+        let label = if env_rule.style.label.trim().is_empty() {
+            env_rule.name.clone()
+        } else {
+            env_rule.style.label.clone()
+        };
+        env_chips = env_chips.child(
+            Chip::new(
+                SharedString::from(format!("env-guard-env-{env_id}")),
+                label,
+                ct,
+            )
+            .active(active)
+            .disabled(guard_disabled)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                EnvIsolationMessage::ToggleProtectedEnv(env_id),
+            )),
+        );
+    }
+
+    let sel_sink = Rc::clone(sink);
+    let add_row = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div().flex_1().min_w(px(0.0)).child(
+                TextInput::from_state("env-guard-new-pattern", &state.guard_pattern_input, ct)
+                    .placeholder(
+                        view.t("env_isolation.settings.guard.add_placeholder")
+                            .into_owned(),
+                    )
+                    .focused(state.guard_pattern_focused)
+                    .monospace(true)
+                    .size(ControlSize::Sm)
+                    .disabled(guard_disabled)
+                    .motion(motion)
+                    .on_focus(dispatch_msg(
+                        sink,
+                        EnvIsolationMessage::FocusGuardPatternInput,
+                    ))
+                    .on_selection_change(move |anchor, cursor, window, cx| {
+                        sel_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                EnvIsolationMessage::SetGuardPatternSelection { anchor, cursor },
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+            ),
+        )
+        .child(
+            Chip::new(
+                "env-guard-new-regex",
+                view.t("env_isolation.settings.guard.regex_toggle")
+                    .into_owned(),
+                ct,
+            )
+            .active(state.guard_new_is_regex)
+            .disabled(guard_disabled)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                EnvIsolationMessage::ToggleGuardNewIsRegex,
+            )),
+        )
+        .child(
+            Button::new(
+                "env-guard-add-rule",
+                view.t("env_isolation.settings.guard.add_btn").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Sm)
+            .icon(IconName::Plus)
+            .disabled(guard_disabled || state.guard_pattern_input.text().trim().is_empty())
+            .motion(motion)
+            .on_click(dispatch_msg(sink, EnvIsolationMessage::AddCustomGuardRule)),
+        );
+
+    let mut rules_col = div().w_full().flex().flex_col().gap(px(5.0));
+    if guard_cfg.rules.is_empty() {
+        rules_col = rules_col.child(
+            div()
+                .px(px(10.0))
+                .py(px(8.0))
+                .text_size(px(11.5))
+                .text_color(ct.text_muted)
+                .child(
+                    view.t("env_isolation.settings.guard.rules_empty")
+                        .into_owned(),
+                ),
+        );
+    } else {
+        for rule in &guard_cfg.rules {
+            rules_col = rules_col.child(render_guard_rule_row(rule, guard_disabled, view, sink));
+        }
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(header)
+        .child(enable_row)
+        .child(
+            Card::new(ct).padding(10.0).motion(motion).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ct.text_muted)
+                            .child(
+                                view.t("env_isolation.settings.guard.envs_label")
+                                    .into_owned(),
+                            ),
+                    )
+                    .child(env_chips)
+                    .child(Divider::horizontal(ct).margin(0.0))
+                    .child(add_row)
+                    .child(rules_col),
+            ),
+        )
+        .into_any_element()
+}
+
+fn render_guard_rule_row(
+    rule: &DangerousCommandRule,
+    parent_disabled: bool,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let motion = view.effective_motion();
+    let (sev_key, sev_tone) = match rule.severity {
+        GuardSeverity::Critical => (
+            "env_isolation.settings.guard.severity.critical",
+            Tone::Danger,
+        ),
+        GuardSeverity::High => ("env_isolation.settings.guard.severity.high", Tone::Warning),
+        GuardSeverity::Warning => (
+            "env_isolation.settings.guard.severity.warning",
+            Tone::Neutral,
+        ),
+    };
+    let mode_key = if rule.is_regex {
+        "env_isolation.settings.guard.mode_regex"
+    } else {
+        "env_isolation.settings.guard.mode_text"
+    };
+
+    let mut right = div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .child(
+            Badge::new(view.t(mode_key).into_owned(), ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        )
+        .child(
+            Badge::new(view.t(sev_key).into_owned(), ct)
+                .tone(sev_tone)
+                .size(ControlSize::Xs),
+        )
+        .child(
+            Switch::new(
+                SharedString::from(format!("env-guard-rule-toggle-{}", rule.id)),
+                rule.enabled,
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .disabled(parent_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::ToggleGuardRuleEnabled(rule.id.clone()),
+            )),
+        );
+
+    if !rule.builtin {
+        right = right.child(
+            IconButton::new(
+                SharedString::from(format!("env-guard-rule-del-{}", rule.id)),
+                IconName::Trash,
+                ct,
+            )
+            .variant(ButtonVariant::DangerOutline)
+            .box_size(20.0)
+            .icon_size(ICON_SM - 2.0)
+            .disabled(parent_disabled)
+            .tooltip(view.t("env_isolation.settings.rule.delete").into_owned())
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                EnvIsolationMessage::DeleteGuardRule(rule.id.clone()),
+            )),
+        );
+    }
+
+    div()
+        .w_full()
+        .px(px(8.0))
+        .py(px(5.5))
+        .rounded(px(ct.radius_sm))
+        .bg(ct.control_bg)
+        .border_1()
+        .border_color(ct.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(1.5))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if rule.enabled && !parent_disabled {
+                            ct.text
+                        } else {
+                            ct.disabled_text()
+                        })
+                        .truncate()
+                        .child(rule.pattern.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(ct.text_muted)
+                        .truncate()
+                        .child(rule.description.clone()),
+                ),
+        )
+        .child(right)
+        .into_any_element()
 }
 
 fn render_rule_card(

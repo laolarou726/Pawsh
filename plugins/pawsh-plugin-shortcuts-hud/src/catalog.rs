@@ -6,11 +6,12 @@
 //! shortcut hints into uniform platform keycaps, collapses `core.profile.0..8`, and supports
 //! localized multi-token search filtering.
 
-use pawsh_config::TerminalSettings;
+use pawsh_config::{KeybindingConflict, KeybindingsConfig, TerminalSettings};
 use pawsh_core::I18nSnapshot;
 use pawsh_plugin_api::{CommandId, CommandRegistry, CommandSpec};
 use pawsh_ui::IconName;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// Ordered logical categories displayed as cards inside the Shortcuts Quick Reference HUD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,6 +80,12 @@ pub struct ShortcutEntry {
     pub keycaps: Vec<String>,
     pub category: ShortcutCategory,
     pub icon_path: Option<String>,
+    /// `true` when the user overrode or unbound this shortcut in `[keybindings]`.
+    pub is_customized: bool,
+    /// `true` when explicitly unbound (`KeybindingOverride::Unbound`).
+    pub is_unbound: bool,
+    /// `true` when this shortcut collides with another active command on this platform.
+    pub has_conflict: bool,
 }
 
 /// Builds grouped, filtered shortcut entries from active workspace commands and terminal settings.
@@ -89,9 +96,33 @@ pub fn build_shortcuts_catalog(
     show_unbound: bool,
     query: &str,
 ) -> Vec<(ShortcutCategory, Vec<ShortcutEntry>)> {
-    build_shortcuts_catalog_for_platform(
+    build_shortcuts_catalog_with_overrides(
         commands,
         terminal_settings,
+        None,
+        &[],
+        i18n,
+        show_unbound,
+        query,
+    )
+}
+
+/// Builds grouped, filtered shortcut entries honoring live user `[keybindings]` overrides and
+/// active conflict warnings.
+pub fn build_shortcuts_catalog_with_overrides(
+    commands: &CommandRegistry,
+    terminal_settings: &TerminalSettings,
+    overrides: Option<&KeybindingsConfig>,
+    conflicts: &[KeybindingConflict],
+    i18n: &I18nSnapshot,
+    show_unbound: bool,
+    query: &str,
+) -> Vec<(ShortcutCategory, Vec<ShortcutEntry>)> {
+    build_shortcuts_catalog_for_platform_with_overrides(
+        commands,
+        terminal_settings,
+        overrides,
+        conflicts,
         i18n,
         show_unbound,
         query,
@@ -108,6 +139,36 @@ pub fn build_shortcuts_catalog_for_platform(
     query: &str,
     is_macos: bool,
 ) -> Vec<(ShortcutCategory, Vec<ShortcutEntry>)> {
+    build_shortcuts_catalog_for_platform_with_overrides(
+        commands,
+        terminal_settings,
+        None,
+        &[],
+        i18n,
+        show_unbound,
+        query,
+        is_macos,
+    )
+}
+
+/// Platform-parameterized catalog builder honoring live `[keybindings]` overrides and conflicts.
+#[allow(clippy::too_many_arguments)]
+pub fn build_shortcuts_catalog_for_platform_with_overrides(
+    commands: &CommandRegistry,
+    terminal_settings: &TerminalSettings,
+    overrides: Option<&KeybindingsConfig>,
+    conflicts: &[KeybindingConflict],
+    i18n: &I18nSnapshot,
+    show_unbound: bool,
+    query: &str,
+    is_macos: bool,
+) -> Vec<(ShortcutCategory, Vec<ShortcutEntry>)> {
+    let mut conflict_actions: HashMap<&str, bool> = HashMap::new();
+    for conflict in conflicts {
+        conflict_actions.insert(conflict.first_action_id.as_str(), true);
+        conflict_actions.insert(conflict.second_action_id.as_str(), true);
+    }
+
     let mut buckets: [Vec<ShortcutEntry>; 6] = std::array::from_fn(|_| Vec::new());
     let mut saw_profile_shortcut = false;
 
@@ -124,8 +185,28 @@ pub fn build_shortcuts_catalog_for_platform(
             continue;
         }
 
-        let keycaps = extract_spec_keycaps(spec, is_macos);
-        if keycaps.is_empty() && !show_unbound {
+        let default_keycaps = extract_spec_keycaps(spec, is_macos);
+        let (keycaps, is_customized, is_unbound) =
+            if let Some(ov) = overrides.and_then(|cfg| cfg.get(id_str)) {
+                if ov.is_unbound() {
+                    (Vec::new(), true, true)
+                } else {
+                    let first_override = ov
+                        .chords()
+                        .into_iter()
+                        .next()
+                        .map_or_default(|c| parse_keybinding_chord(c, is_macos));
+                    let customized = first_override != default_keycaps;
+                    (first_override, customized, false)
+                }
+            } else {
+                (default_keycaps, false, false)
+            };
+
+        if keycaps.is_empty() && !show_unbound && !is_unbound {
+            continue;
+        }
+        if is_unbound && !show_unbound {
             continue;
         }
 
@@ -134,6 +215,7 @@ pub fn build_shortcuts_catalog_for_platform(
         let description = localized_command_description(spec, i18n).into_owned();
 
         let command_id = (id_str != "core.select_tab_1_9").then(|| spec.id.clone());
+        let has_conflict = conflict_actions.contains_key(id_str);
         buckets[category.index()].push(ShortcutEntry {
             command_id,
             title,
@@ -141,6 +223,9 @@ pub fn build_shortcuts_catalog_for_platform(
             keycaps,
             category,
             icon_path: spec.icon_path.clone(),
+            is_customized,
+            is_unbound,
+            has_conflict,
         });
     }
 
@@ -159,6 +244,9 @@ pub fn build_shortcuts_catalog_for_platform(
             keycaps: profile_keys,
             category: ShortcutCategory::Tabs,
             icon_path: Some(IconName::Terminal.asset_path().to_string()),
+            is_customized: false,
+            is_unbound: false,
+            has_conflict: false,
         });
     }
 
@@ -175,6 +263,9 @@ pub fn build_shortcuts_catalog_for_platform(
                 keycaps: vec!["Ctrl".to_string(), "C".to_string()],
                 category: ShortcutCategory::TerminalClipboard,
                 icon_path: Some(IconName::Copy.asset_path().to_string()),
+                is_customized: false,
+                is_unbound: false,
+                has_conflict: false,
             });
         }
         if terminal_settings.ctrl_v_paste {
@@ -187,6 +278,9 @@ pub fn build_shortcuts_catalog_for_platform(
                 keycaps: vec!["Ctrl".to_string(), "V".to_string()],
                 category: ShortcutCategory::TerminalClipboard,
                 icon_path: Some(IconName::Copy.asset_path().to_string()),
+                is_customized: false,
+                is_unbound: false,
+                has_conflict: false,
             });
         }
         term_bucket.push(ShortcutEntry {
@@ -196,6 +290,9 @@ pub fn build_shortcuts_catalog_for_platform(
             keycaps: vec!["Ctrl".to_string(), "Ins".to_string()],
             category: ShortcutCategory::TerminalClipboard,
             icon_path: Some(IconName::Copy.asset_path().to_string()),
+            is_customized: false,
+            is_unbound: false,
+            has_conflict: false,
         });
         term_bucket.push(ShortcutEntry {
             command_id: None,
@@ -206,6 +303,9 @@ pub fn build_shortcuts_catalog_for_platform(
             keycaps: vec!["Shift".to_string(), "Ins".to_string()],
             category: ShortcutCategory::TerminalClipboard,
             icon_path: Some(IconName::Copy.asset_path().to_string()),
+            is_customized: false,
+            is_unbound: false,
+            has_conflict: false,
         });
     }
 
@@ -271,7 +371,10 @@ pub fn classify_command(spec: &CommandSpec) -> ShortcutCategory {
     let owner = spec.owner.as_str();
     let cat_lower = spec.category.to_ascii_lowercase();
 
-    if owner == "pawsh.split_panes" || id.starts_with("split.") {
+    if owner == "pawsh.split_panes"
+        || id.starts_with("split.")
+        || id.starts_with("pawsh.split_panes.")
+    {
         return ShortcutCategory::SplitPanes;
     }
 
@@ -280,11 +383,15 @@ pub fn classify_command(spec: &CommandSpec) -> ShortcutCategory {
         || matches!(
             id,
             "core.new_tab"
+                | "core.reopen_closed_tab"
                 | "core.close_tab"
                 | "core.next_tab"
                 | "core.prev_tab"
                 | "core.select_tab_1_9"
                 | "core.new_window"
+                | "core.toggle_always_on_top"
+                | "core.toggle_quake_window"
+                | "core.minimize_to_tray"
                 | "core.quit"
         )
         || id.starts_with("core.profile.")

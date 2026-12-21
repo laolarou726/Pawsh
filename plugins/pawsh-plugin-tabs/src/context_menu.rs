@@ -194,15 +194,32 @@ pub fn render_context_menu_popover(
             // 5. Chrome-like Tab & Group Operations
             pop = pop.child(Divider::horizontal(ct));
             if !tab.is_plugin_view {
-                pop = pop.child(menu_row(
-                    "tabs-ctx-duplicate",
-                    IconName::Copy.asset_path(),
-                    view.t("tabs.menu.duplicate").into_owned(),
-                    false,
-                    ct,
-                    dispatch_msg(sink, TabsMessage::DuplicateTab(*tab_id)),
-                ));
+                pop = pop
+                    .child(menu_row(
+                        "tabs-ctx-duplicate",
+                        IconName::Copy.asset_path(),
+                        view.t("tabs.menu.duplicate").into_owned(),
+                        false,
+                        ct,
+                        dispatch_msg(sink, TabsMessage::DuplicateTab(*tab_id)),
+                    ))
+                    .child(menu_row(
+                        "tabs-ctx-detach",
+                        IconName::Maximize.asset_path(),
+                        view.t("tabs.menu.detach_window").into_owned(),
+                        false,
+                        ct,
+                        dispatch_msg(sink, TabsMessage::DetachTabToNewWindow(*tab_id)),
+                    ));
             }
+            pop = pop.child(menu_row(
+                "tabs-ctx-reopen-closed",
+                IconName::RotateCcw.asset_path(),
+                view.t("tabs.menu.reopen_closed").into_owned(),
+                false,
+                ct,
+                dispatch_msg(sink, TabsMessage::ReopenClosedTab),
+            ));
 
             pop = pop.child(menu_row(
                 "tabs-ctx-new-group",

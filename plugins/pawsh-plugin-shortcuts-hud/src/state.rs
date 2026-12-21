@@ -37,6 +37,8 @@ pub enum HudMessage {
     InvokeCommand(CommandId),
     /// Close the HUD and jump to the `Shortcuts` Preferences tab.
     OpenSettings,
+    /// Close the HUD and jump to Core's interactive `Keybindings` editor tab.
+    OpenKeybindingsEditor,
     /// Focus the Pinned-mode search filter input.
     FocusFilter,
     /// Update search filter caret / selection offsets from mouse interaction.

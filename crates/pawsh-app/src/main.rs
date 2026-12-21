@@ -7,7 +7,8 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, QuitMode, WindowBackgroundAppearance, px, size,
+    AnyWindowHandle, App, AppContext, BorrowAppContext, Bounds, QuitMode,
+    WindowBackgroundAppearance, px, size,
 };
 use pawsh_app::bootstrap::create_builtin_plugins;
 use pawsh_app::cli::{CliLaunchOptions, format_help, parse_cli_args};
@@ -16,9 +17,10 @@ use pawsh_app::logging_init::LogRuntime;
 use pawsh_app::oobe::{OobeFinishCallback, OobeLaunchConfig, open_oobe_window_async};
 use pawsh_app::session_manager::create_shared_io_runtime;
 use pawsh_app::updater::UpdateManager;
-use pawsh_app::workbench::PawshWorkbench;
+use pawsh_app::workbench::workspace_persistence::gpui_bounds_from_persisted;
+use pawsh_app::workbench::{PawshWorkbench, WorkbenchStartupMode};
 use pawsh_app::workspace_hub::{AppSharedContext, WorkspaceHubState};
-use pawsh_config::{AppConfig, ConfigStore};
+use pawsh_config::{AppConfig, ConfigStore, ConfigWatchOptions, PersistedWindowState};
 use pawsh_core::{BackdropMode, ThemeTone};
 use pawsh_motion::{MotionPolicy, detect_os_reduce_motion};
 use pawsh_plugin_api::{AsyncRuntimeService, HostAction, PluginHost, WorkspaceHub};
@@ -210,7 +212,9 @@ fn resolve_initial_window_background(
     gpui_background_appearance(BackdropMode::Acrylic)
 }
 
-/// Opens the primary [`PawshWorkbench`] window with the resolved OS backdrop appearance.
+/// Opens the primary [`PawshWorkbench`] window(s) with the resolved OS backdrop appearance,
+/// restoring persisted workspace layout and window bounds when `config.workspace.restore_workspace`
+/// is enabled (`P0.6`).
 ///
 /// When `close_after_open` is provided (first-run OOBE handoff), the OOBE window is removed
 /// ONLY after the main workbench window finishes opening so `QuitMode::LastWindowClosed`
@@ -228,17 +232,56 @@ fn spawn_main_workbench_window(
 ) {
     let window_background =
         resolve_initial_window_background(&config, &cli_opts, has_window_effects);
-    let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
-    let options = pawsh_window_options(bounds, window_background);
+
+    // Load persisted workspace state if opt-in restoration is enabled (P0.6).
+    let mut restored_windows: Vec<PersistedWindowState> = if config.workspace.restore_workspace {
+        config_store
+            .load_workspace_state()
+            .ok()
+            .flatten()
+            .map_or_default(|ws| {
+                ws.windows
+                    .into_iter()
+                    .filter(|w| !w.tabs.is_empty())
+                    .collect()
+            })
+    } else {
+        Vec::new()
+    };
+
+    let primary_restored = if restored_windows.is_empty() {
+        None
+    } else {
+        Some(restored_windows.remove(0))
+    };
+
+    let primary_bounds = primary_restored
+        .as_ref()
+        .filter(|_| config.workspace.restore_window_bounds)
+        .and_then(|w| w.bounds.as_ref())
+        .map_or_else(
+            || Bounds::centered(None, size(px(1240.0), px(780.0)), cx),
+            gpui_bounds_from_persisted,
+        );
+    let options = pawsh_window_options(primary_bounds, window_background);
+    let primary_mode = primary_restored.map_or(
+        WorkbenchStartupMode::Default,
+        WorkbenchStartupMode::RestoreWindow,
+    );
+
+    let config_store_extra = config_store.clone();
+    let config_extra = config.clone();
+    let cli_extra = cli_opts.clone();
 
     let opening = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
-            PawshWorkbench::new(
+            PawshWorkbench::new_with_startup(
                 config_store,
                 config,
                 plugin_host,
                 ui_extensions,
                 cli_opts,
+                primary_mode,
                 window,
                 cx,
             )
@@ -262,6 +305,56 @@ fn spawn_main_workbench_window(
         }
     })
     .detach();
+
+    // Open any additional restored workspace windows (multi-window restoration).
+    for extra_win in restored_windows {
+        let extra_bounds = if config_extra.workspace.restore_window_bounds {
+            extra_win.bounds.as_ref().map_or_else(
+                || Bounds::centered(None, size(px(1240.0), px(780.0)), cx),
+                gpui_bounds_from_persisted,
+            )
+        } else {
+            Bounds::centered(None, size(px(1240.0), px(780.0)), cx)
+        };
+        let extra_options = pawsh_window_options(extra_bounds, window_background);
+        let store_clone = config_store_extra.clone();
+        let cfg_clone = config_extra.clone();
+        let mut opts_clone = cli_extra.clone();
+        opts_clone.initial_command = None;
+        opts_clone.initial_cwd = None;
+        opts_clone.open_settings = false;
+
+        let mut extra_host = PluginHost::with_global_i18n();
+        let mut extra_ui = UiExtensionRegistry::new();
+        let (domain_plugins, ui_plugins) = create_builtin_plugins(store_clone.root_dir());
+        for plugin in domain_plugins {
+            let _ = extra_host.register(plugin);
+        }
+        for ui_plugin in ui_plugins {
+            extra_ui.register(ui_plugin);
+        }
+
+        let extra_opening = cx.open_window(extra_options, move |window, cx| {
+            cx.new(|cx| {
+                PawshWorkbench::new_with_startup(
+                    store_clone,
+                    cfg_clone,
+                    extra_host,
+                    extra_ui,
+                    opts_clone,
+                    WorkbenchStartupMode::RestoreWindow(extra_win),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.spawn(async move |_cx| {
+            if let Err(err) = extra_opening.await {
+                tracing::warn!(?err, "failed to open restored secondary Pawsh window");
+            }
+        })
+        .detach();
+    }
 
     cx.activate(true);
 }
@@ -368,6 +461,29 @@ fn main() {
         .iter()
         .any(|d| d.manifest.id.as_str() == "pawsh.window_effects");
 
+    // 4. Launch external configuration & themes hot-reload watcher (`P0.7`).
+    let (config_watcher_handle, config_watch_rx) =
+        match config_store.watch_config(&config, ConfigWatchOptions::default()) {
+            Ok((handle, std_rx)) => {
+                let (tokio_tx, tokio_rx) = tokio::sync::mpsc::unbounded_channel();
+                std::thread::Builder::new()
+                    .name("pawsh-config-watch-bridge".to_string())
+                    .spawn(move || {
+                        while let Ok(ev) = std_rx.recv() {
+                            if tokio_tx.send(ev).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .ok();
+                (Some(Arc::new(handle)), Some(tokio_rx))
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to start external config.toml hot-reload watcher");
+                (None, None)
+            }
+        };
+
     let shared_config_store = config_store.clone();
     let shared_cli_opts = cli_opts.clone();
     let log_runtime_for_exit = Arc::clone(&log_runtime);
@@ -390,6 +506,9 @@ fn main() {
                 revision: 1,
                 locale_revision: 1,
                 appearance_revision: 1,
+                config_watch_revision: 0,
+                last_config_watch_event: None,
+                tab_transfer_revision: 0,
                 shared_motion_policy: None,
                 ui_reduce_motion: config.ui.reduce_motion,
                 shared_system_accent: None,
@@ -400,7 +519,28 @@ fn main() {
                 updater,
                 config_store: shared_config_store,
                 cli_opts: shared_cli_opts,
+                config_watcher: config_watcher_handle,
             });
+
+            // Pump external config hot-reload events onto GPUI's main loop so ALL open windows
+            // update live (`P0.7`).
+            if let Some(mut watch_rx) = config_watch_rx {
+                cx.spawn(async move |cx| {
+                    loop {
+                        let next = std::future::poll_fn(|wcx| watch_rx.poll_recv(wcx)).await;
+                        let Some(ev) = next else {
+                            break;
+                        };
+                        cx.update(|cx| {
+                            cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                                shared.publish_config_watch_event(ev);
+                            });
+                            cx.refresh_windows();
+                        });
+                    }
+                })
+                .detach();
+            }
 
             if cli_opts.should_show_oobe(config.is_first_run()) {
                 let launch = OobeLaunchConfig::from_app_config(&config, ThemeTone::Dark);

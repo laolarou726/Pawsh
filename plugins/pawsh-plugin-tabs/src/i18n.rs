@@ -74,6 +74,8 @@ pub const EN_ENTRIES: &[(&str, &str)] = &[
     ("menu.watermark_disable", "Disable Watermark"),
     ("menu.watermark_configure", "Configure Watermark…"),
     ("menu.duplicate", "Duplicate Tab"),
+    ("menu.detach_window", "Move Tab to New Window"),
+    ("menu.reopen_closed", "Reopen Closed Tab"),
     ("menu.group", "Tab Group"),
     ("menu.new_group", "Add to New Group"),
     ("menu.remove_from_group", "Remove from Group"),
@@ -197,6 +199,8 @@ pub const ZH_CN_ENTRIES: &[(&str, &str)] = &[
     ("menu.watermark_disable", "关闭水印"),
     ("menu.watermark_configure", "配置水印…"),
     ("menu.duplicate", "复制标签页"),
+    ("menu.detach_window", "移至新窗口"),
+    ("menu.reopen_closed", "重新打开已关闭的标签页"),
     ("menu.group", "标签分组"),
     ("menu.new_group", "添加到新分组"),
     ("menu.remove_from_group", "移出分组"),
@@ -284,6 +288,16 @@ pub const CMD_EN_ENTRIES: &[(&str, &str)] = &[
         "tabs.toggle_watermark_active.desc",
         "Enable or disable the subtle background watermark for the focused session",
     ),
+    ("tabs.reopen_closed.title", "Reopen Closed Tab"),
+    (
+        "tabs.reopen_closed.desc",
+        "Restore the most recently closed terminal tab and its split layout",
+    ),
+    ("tabs.detach_to_window.title", "Move Tab to New Window"),
+    (
+        "tabs.detach_to_window.desc",
+        "Tear off the active tab into an independent Pawsh window without terminating sessions",
+    ),
     ("tabs.open_settings.title", "Open Tabs Settings"),
     (
         "tabs.open_settings.desc",
@@ -316,6 +330,16 @@ pub const CMD_ZH_CN_ENTRIES: &[(&str, &str)] = &[
     (
         "tabs.toggle_watermark_active.desc",
         "为当前聚焦终端会话开启或关闭背景水印",
+    ),
+    ("tabs.reopen_closed.title", "重新打开已关闭的标签页"),
+    (
+        "tabs.reopen_closed.desc",
+        "恢复最近关闭的终端标签页及其分屏布局",
+    ),
+    ("tabs.detach_to_window.title", "将标签页移至新窗口"),
+    (
+        "tabs.detach_to_window.desc",
+        "在不中断终端会话的情况下将当前标签页拆分为独立窗口",
     ),
     ("tabs.open_settings.title", "打开标签页设置"),
     (

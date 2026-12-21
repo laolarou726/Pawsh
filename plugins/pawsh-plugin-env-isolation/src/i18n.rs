@@ -91,6 +91,30 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.opacity.default", "Default"),
         ("settings.opacity.clear", "Clear"),
         ("settings.opacity.strong", "Strong"),
+        // Dangerous-command guard settings
+        ("settings.section.guard", "DANGEROUS COMMAND PROTECTION"),
+        ("settings.guard.enabled.title", "Protect High-Risk Commands"),
+        (
+            "settings.guard.enabled.subtitle",
+            "Require explicit confirmation before executing destructive commands in protected environments",
+        ),
+        ("settings.guard.envs_label", "Protected Environments"),
+        (
+            "settings.guard.add_placeholder",
+            "Add dangerous command pattern (e.g. helm uninstall or (?i)flushall)…",
+        ),
+        ("settings.guard.regex_toggle", "Regex"),
+        ("settings.guard.mode_regex", "Regex"),
+        ("settings.guard.mode_text", "Match"),
+        ("settings.guard.add_btn", "Add Rule"),
+        ("settings.guard.reset_btn", "Reset Rules"),
+        ("settings.guard.severity.warning", "Warning"),
+        ("settings.guard.severity.high", "High"),
+        ("settings.guard.severity.critical", "Critical"),
+        (
+            "settings.guard.rules_empty",
+            "No dangerous command rules configured",
+        ),
     ],
 );
 
@@ -174,6 +198,27 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.opacity.default", "默认"),
         ("settings.opacity.clear", "清晰"),
         ("settings.opacity.strong", "醒目"),
+        // Dangerous-command guard settings
+        ("settings.section.guard", "生产高危命令防护"),
+        ("settings.guard.enabled.title", "高危命令执行前拦截确认"),
+        (
+            "settings.guard.enabled.subtitle",
+            "在受保护环境中按下回车执行高危破坏性命令前弹出醒目二次确认弹窗",
+        ),
+        ("settings.guard.envs_label", "受保护环境"),
+        (
+            "settings.guard.add_placeholder",
+            "添加高危命令规则（例如 helm uninstall 或 (?i)flushall）…",
+        ),
+        ("settings.guard.regex_toggle", "正则"),
+        ("settings.guard.mode_regex", "正则"),
+        ("settings.guard.mode_text", "文本"),
+        ("settings.guard.add_btn", "添加规则"),
+        ("settings.guard.reset_btn", "恢复默认规则"),
+        ("settings.guard.severity.warning", "警告"),
+        ("settings.guard.severity.high", "高危"),
+        ("settings.guard.severity.critical", "严重"),
+        ("settings.guard.rules_empty", "尚未配置高危命令拦截规则"),
     ],
 );
 

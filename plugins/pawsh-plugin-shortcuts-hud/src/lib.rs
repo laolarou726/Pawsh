@@ -19,7 +19,10 @@ pub mod overlay;
 pub mod settings;
 pub mod state;
 
-pub use catalog::{ShortcutCategory, ShortcutEntry, build_shortcuts_catalog};
+pub use catalog::{
+    ShortcutCategory, ShortcutEntry, build_shortcuts_catalog,
+    build_shortcuts_catalog_with_overrides,
+};
 pub use config::{
     DEFAULT_HOLD_DELAY_MS, HOLD_DELAY_PRESETS_MS, HoldTriggerKey, MAX_HOLD_DELAY_MS,
     MIN_HOLD_DELAY_MS, ShortcutsHudConfig,
@@ -486,6 +489,14 @@ impl UiPlugin for ShortcutsHudUiPlugin {
                 vec![
                     HostAction::CloseOverlay,
                     HostAction::OpenSettingsTab(TAB_SHORTCUTS_HUD.to_string()),
+                ]
+            }
+            HudMessage::OpenKeybindingsEditor => {
+                self.cancel_pending_timer(true);
+                self.shared.write().close();
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::OpenSettingsTab("keybindings".to_string()),
                 ]
             }
             HudMessage::FocusFilter => {

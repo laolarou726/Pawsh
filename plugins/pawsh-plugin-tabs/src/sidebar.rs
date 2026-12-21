@@ -330,6 +330,7 @@ fn render_sidebar_group_header(
     let text_muted = ct.text_muted;
     let accent = theme.accent;
     let is_collapsed = group.collapsed;
+    let target_window_id = view.window_id;
 
     with_hover_motion(
         ("tabs-sb-grp-hover", group_id as usize),
@@ -408,6 +409,7 @@ fn render_sidebar_group_header(
                             PLUGIN_ID,
                             TabsMessage::DropOnGroup {
                                 payload: payload.clone(),
+                                target_window_id,
                                 target_group_id: group_id,
                                 place_after: false,
                             },

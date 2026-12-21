@@ -6,8 +6,10 @@
 //! with zero text overlap, zero horizontal clipping, and zero PTY resize storms.
 
 pub mod about_tab;
+pub mod keybindings_tab;
 pub mod plugins_tab;
 pub mod terminal_tab;
+pub mod workspace_tab;
 
 use crate::updater::{UpdateSnapshot, UpdateStatus};
 pub use about_tab::{CoreUpdateAction, CoreUpdateCallback};
@@ -15,8 +17,15 @@ use gpui::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, point, px,
 };
+pub use keybindings_tab::{
+    CoreKeybindingsAction, CoreKeybindingsCallback, CoreKeybindingsUiState, KeybindingsFilterMode,
+    TAB_KEYBINDINGS,
+};
 use pawsh_components::{ButtonVariant, IconButton, IconSource, NavGroupHeader, NavRailItem};
-use pawsh_config::{LogConfig, UiSettings, UpdateSettings};
+use pawsh_config::{
+    KeybindingConflict, KeybindingsConfig, LogConfig, UiSettings, UpdateSettings, WindowSettings,
+    WorkspaceSettings,
+};
 use pawsh_motion::{
     MotionTokens, PageTransitionController, PrepaintMotionElement, PresencePhase, SmoothScrollExt,
 };
@@ -31,6 +40,7 @@ use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 pub use terminal_tab::{CoreTerminalAction, CoreTerminalCallback, CoreTerminalUiState};
+pub use workspace_tab::{CoreWorkspaceAction, CoreWorkspaceCallback, TAB_WORKSPACE};
 
 /// Default logical width of Core's floating Preferences modal (for callers referencing it).
 pub const SETTINGS_PANEL_WIDTH: f32 = 800.0;
@@ -125,8 +135,10 @@ pub fn ordered_settings_tabs(ui_extensions: &UiExtensionRegistry) -> Vec<&str> {
         }
     }
     let mut out =
-        Vec::with_capacity(3 + appearance.len() + tools.len() + remote.len() + extensions.len());
+        Vec::with_capacity(5 + appearance.len() + tools.len() + remote.len() + extensions.len());
     out.push(TAB_TERMINAL);
+    out.push(TAB_KEYBINDINGS);
+    out.push(TAB_WORKSPACE);
     out.extend(appearance);
     out.extend(tools);
     out.extend(remote);
@@ -171,7 +183,12 @@ pub fn resolve_active_settings_tab<'a>(
     requested: &'a str,
     ui_extensions: &UiExtensionRegistry,
 ) -> &'a str {
-    if requested == TAB_TERMINAL || requested == TAB_PLUGINS || requested == TAB_ABOUT {
+    if requested == TAB_TERMINAL
+        || requested == TAB_KEYBINDINGS
+        || requested == TAB_WORKSPACE
+        || requested == TAB_PLUGINS
+        || requested == TAB_ABOUT
+    {
         return requested;
     }
     if requested == TAB_UPDATES {
@@ -194,6 +211,11 @@ pub fn render_core_settings_modal(
     active_tab: &str,
     modal_motion: &SettingsModalMotion<'_>,
     terminal_ui: &CoreTerminalUiState,
+    keybindings_ui: &CoreKeybindingsUiState,
+    keybindings_cfg: &KeybindingsConfig,
+    keybinding_conflicts: &[KeybindingConflict],
+    workspace_settings: &WorkspaceSettings,
+    window_settings: &WindowSettings,
     ui_settings: &UiSettings,
     log_config: &LogConfig,
     log_dir: &Path,
@@ -204,6 +226,8 @@ pub fn render_core_settings_modal(
     ui_extensions: &UiExtensionRegistry,
     sink: &HostActionSink,
     on_terminal_action: &CoreTerminalCallback,
+    on_keybindings_action: &CoreKeybindingsCallback,
+    on_workspace_action: &CoreWorkspaceCallback,
     on_update_action: &CoreUpdateCallback,
 ) -> AnyElement {
     if !modal_motion.presence_phase.is_mounted() {
@@ -321,8 +345,12 @@ pub fn render_core_settings_modal(
         .flex_col()
         .gap(px(6.0));
 
-    // General group (Core built-in Terminal tab)
+    // General group (Core built-in Terminal, Keybindings, Workspace & Window tabs)
     let term_label = i18n.t("core.tab.terminal");
+    let keybindings_label = i18n.t("core.tab.keybindings");
+    let workspace_label = i18n.t("core.tab.workspace");
+    let kb_conflict_badge =
+        (!keybinding_conflicts.is_empty()).then(|| keybinding_conflicts.len().to_string());
     nav_scroll = nav_scroll.child(
         div()
             .w_full()
@@ -339,6 +367,28 @@ pub fn render_core_settings_modal(
                 Some(IconSource::from(IconName::Type)),
                 None,
                 effective_tab == TAB_TERMINAL,
+                exiting,
+                comp,
+                motion,
+                sink,
+            ))
+            .child(render_nav_item(
+                TAB_KEYBINDINGS,
+                &keybindings_label,
+                Some(IconSource::from(IconName::Command)),
+                kb_conflict_badge.as_deref(),
+                effective_tab == TAB_KEYBINDINGS,
+                exiting,
+                comp,
+                motion,
+                sink,
+            ))
+            .child(render_nav_item(
+                TAB_WORKSPACE,
+                &workspace_label,
+                Some(IconSource::from(IconName::Layers)),
+                None,
+                effective_tab == TAB_WORKSPACE,
                 exiting,
                 comp,
                 motion,
@@ -444,6 +494,25 @@ pub fn render_core_settings_modal(
                 theme,
                 &motion,
                 on_terminal_action,
+            ),
+            TAB_KEYBINDINGS => keybindings_tab::render_keybindings_tab(
+                keybindings_ui,
+                view.commands,
+                keybindings_cfg,
+                keybinding_conflicts,
+                i18n,
+                theme,
+                &motion,
+                on_keybindings_action,
+            ),
+            TAB_WORKSPACE => workspace_tab::render_workspace_tab(
+                workspace_settings,
+                window_settings,
+                &view.terminal_settings.audio_bell,
+                i18n,
+                theme,
+                &motion,
+                on_workspace_action,
             ),
             TAB_ABOUT | TAB_UPDATES => about_tab::render_about_tab(
                 update_snapshot,
@@ -657,6 +726,11 @@ pub fn render_core_settings_drawer(
     active_tab: &str,
     modal_motion: &SettingsModalMotion<'_>,
     terminal_ui: &CoreTerminalUiState,
+    keybindings_ui: &CoreKeybindingsUiState,
+    keybindings_cfg: &KeybindingsConfig,
+    keybinding_conflicts: &[KeybindingConflict],
+    workspace_settings: &WorkspaceSettings,
+    window_settings: &WindowSettings,
     ui_settings: &UiSettings,
     log_config: &LogConfig,
     log_dir: &Path,
@@ -667,12 +741,19 @@ pub fn render_core_settings_drawer(
     ui_extensions: &UiExtensionRegistry,
     sink: &HostActionSink,
     on_terminal_action: &CoreTerminalCallback,
+    on_keybindings_action: &CoreKeybindingsCallback,
+    on_workspace_action: &CoreWorkspaceCallback,
     on_update_action: &CoreUpdateCallback,
 ) -> AnyElement {
     render_core_settings_modal(
         active_tab,
         modal_motion,
         terminal_ui,
+        keybindings_ui,
+        keybindings_cfg,
+        keybinding_conflicts,
+        workspace_settings,
+        window_settings,
         ui_settings,
         log_config,
         log_dir,
@@ -683,6 +764,8 @@ pub fn render_core_settings_drawer(
         ui_extensions,
         sink,
         on_terminal_action,
+        on_keybindings_action,
+        on_workspace_action,
         on_update_action,
     )
 }

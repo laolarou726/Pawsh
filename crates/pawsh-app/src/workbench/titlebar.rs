@@ -9,12 +9,14 @@ use gpui::{
 use pawsh_components::{
     ButtonVariant, Divider, Icon, IconButton, IconSource, Popover, TabPill, Tone, TooltipView,
 };
-use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SplitDirection};
+use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SplitDirection, TabId};
 use pawsh_motion::{
     MotionChannel, MotionTokens, PopoverEdge, PresencePhase, SmoothScrollExt, SpringPreset,
     lerp_hsla, with_hover_motion, with_motion_value,
 };
-use pawsh_plugin_api::{CommandId, HostAction, OverlayId, TitlebarSlot};
+use pawsh_plugin_api::{
+    CommandId, HostAction, OverlayId, TerminalProgressState, TerminalProgressUpdate, TitlebarSlot,
+};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::icons::{ICON_INLINE, ICON_SM, ICON_TOOLBAR, IconName, render_icon};
 use pawsh_ui::theme_runtime::{
@@ -29,6 +31,7 @@ use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, TabSummary, UiExtensionRegistry,
     WorkspaceRenderView,
 };
+use std::collections::HashMap;
 
 /// Popover ID for Core's local terminal profile switcher dropdown.
 pub const CORE_POPOVER_LOCAL_PROFILES: &str = "pawsh.core.local_profiles";
@@ -45,12 +48,15 @@ pub struct TitlebarUpdateBadge {
 ///
 /// When all plugins are disabled, ONLY platform insets, the Core tab strip, `+` New Local
 /// Tab, drag spacer, Core `⚙` Preferences button, and native platform window controls appear.
-pub fn render_core_titlebar(
+#[allow(clippy::too_many_arguments)]
+pub fn render_core_titlebar<S: std::hash::BuildHasher>(
     view: &WorkspaceRenderView<'_>,
     ui_extensions: &mut UiExtensionRegistry,
     window: &Window,
     local_profiles_open: bool,
     window_maximized: bool,
+    always_on_top: bool,
+    tab_progress: &HashMap<TabId, TerminalProgressUpdate, S>,
     update_badge: Option<&TitlebarUpdateBadge>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -146,7 +152,15 @@ pub fn render_core_titlebar(
             .overflow_x_scroll();
 
         for tab in view.tabs {
-            tab_strip = tab_strip.child(render_tab_pill(tab, view, &glass, ui_extensions, sink));
+            let progress = tab_progress.get(&tab.id).copied();
+            tab_strip = tab_strip.child(render_tab_pill(
+                tab,
+                progress,
+                view,
+                &glass,
+                ui_extensions,
+                sink,
+            ));
         }
 
         bar = bar.child(tab_strip.smooth_scroll());
@@ -294,10 +308,11 @@ pub fn render_core_titlebar(
             .window_control_area(WindowControlArea::Drag),
     );
 
-    // 5. Right utility toolbar: active plugin right controls + optional update pill + Core Preferences button
+    // 5. Right utility toolbar: active plugin right controls + optional update pill + Always on Top + Core Preferences
     let right_items = ui_extensions.render_titlebar_slot(TitlebarSlot::Right, view, sink);
     bar = bar.child(render_right_toolbar(
         right_items,
+        always_on_top,
         update_badge,
         view,
         &glass,
@@ -712,6 +727,7 @@ fn render_left_platform_inset(theme: &ResolvedTheme) -> AnyElement {
 
 fn render_tab_pill(
     tab: &TabSummary,
+    progress: Option<TerminalProgressUpdate>,
     view: &WorkspaceRenderView<'_>,
     glass: &GlassTokens,
     ui_extensions: &UiExtensionRegistry,
@@ -799,8 +815,9 @@ fn render_tab_pill(
         pill = pill.badge(badge_row);
     }
 
-    div()
+    let mut wrap = div()
         .id(ElementId::from(("tab-wrap", tab_num)))
+        .relative()
         .flex_shrink_0()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
@@ -809,12 +826,55 @@ fn render_tab_pill(
             cx.stop_propagation();
             mid_close_sink(HostAction::CloseTab(tab_id), window, cx);
         })
-        .child(pill)
-        .into_any_element()
+        .child(pill);
+
+    // Subtle 2px bottom OSC 9;4 progress bar overlay in Core fallback tab strip (P0.3).
+    if let Some(prog) = progress.map(TerminalProgressUpdate::clamped)
+        && prog.state != TerminalProgressState::Hidden
+    {
+        let (bar_color, frac) = match prog.state {
+            TerminalProgressState::Normal => (
+                theme.components.accent,
+                f32::from(prog.progress.unwrap_or(0)) / 100.0,
+            ),
+            TerminalProgressState::Error => (
+                theme.components.danger,
+                f32::from(prog.progress.unwrap_or(100)) / 100.0,
+            ),
+            TerminalProgressState::Paused => (
+                theme.components.warning,
+                f32::from(prog.progress.unwrap_or(50)) / 100.0,
+            ),
+            TerminalProgressState::Indeterminate => (theme.components.accent, 0.42),
+            TerminalProgressState::Hidden => (theme.components.accent, 0.0),
+        };
+        let fill_pct = (frac.clamp(0.08, 1.0) * 100.0).round() as u8;
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .left(px(4.0))
+                .right(px(4.0))
+                .bottom(px(1.0))
+                .h(px(2.0))
+                .rounded_full()
+                .bg(theme.components.border_subtle.alpha(0.35))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui::relative(f32::from(fill_pct) / 100.0))
+                        .rounded_full()
+                        .bg(bar_color),
+                ),
+        );
+    }
+
+    wrap.into_any_element()
 }
 
 fn render_right_toolbar(
     plugin_items: Vec<AnyElement>,
+    always_on_top: bool,
     update_badge: Option<&TitlebarUpdateBadge>,
     view: &WorkspaceRenderView<'_>,
     glass: &GlassTokens,
@@ -977,11 +1037,47 @@ fn render_right_toolbar(
         ));
     }
 
-    // Core Preferences button — ALWAYS visible even in pure Core-only mode.
+    // Core Always-on-Top pin button & Preferences button — ALWAYS visible even in pure Core-only mode.
     let mut settings_theme = theme.components;
     settings_theme.control_hover = hover_bg;
     settings_theme.text_muted = icon_fg;
+    let pin_sink = sink.clone();
+    let pin_tip = if always_on_top {
+        view.i18n.t("core.tooltip.unpin_always_on_top").into_owned()
+    } else {
+        view.i18n.t("core.tooltip.always_on_top").into_owned()
+    };
     row.child(
+        div()
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                IconButton::new("titlebar-always-on-top", IconName::ArrowUp, &settings_theme)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(26.0)
+                    .icon_size(ICON_SM)
+                    .active(always_on_top)
+                    .tooltip_with_shortcut(
+                        pin_tip,
+                        if cfg!(target_os = "macos") {
+                            "⌘⌥P"
+                        } else {
+                            "Ctrl+Alt+P"
+                        },
+                    )
+                    .motion(*view.motion)
+                    .on_click(move |window, cx| {
+                        pin_sink(
+                            HostAction::InvokeCommand(CommandId::new("core.toggle_always_on_top")),
+                            window,
+                            cx,
+                        );
+                    }),
+            ),
+    )
+    .child(
         div()
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| {

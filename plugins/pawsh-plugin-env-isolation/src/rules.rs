@@ -2,11 +2,778 @@
 //! for `pawsh.env_isolation`.
 
 use pawsh_core::{EnvironmentVisualStyle, RgbColor, SessionTarget};
+use pawsh_plugin_api::{CommandExecutionContext, CommandInterceptDecision, GuardSeverity};
 use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};
 
 const fn default_true() -> bool {
     true
+}
+
+fn default_protected_envs() -> Vec<String> {
+    vec!["prod".to_string(), "staging".to_string()]
+}
+
+/// Single high-risk command interception rule evaluated before submitting a command in
+/// protected environments (`PROD` / `STAGING` by default).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DangerousCommandRule {
+    pub id: String,
+    pub pattern: String,
+    /// When `true`, `pattern` is evaluated with Pawsh's linear-time pure-Rust regex matcher;
+    /// when `false`, `pattern` is matched as a case-insensitive command substring (with smart
+    /// leading word boundaries for single-token commands).
+    #[serde(default)]
+    pub is_regex: bool,
+    pub description: String,
+    #[serde(default)]
+    pub severity: GuardSeverity,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+impl Default for DangerousCommandRule {
+    fn default() -> Self {
+        Self {
+            id: "custom-guard-1".to_string(),
+            pattern: String::new(),
+            is_regex: false,
+            description: "Custom dangerous command rule".to_string(),
+            severity: GuardSeverity::High,
+            enabled: true,
+            builtin: false,
+        }
+    }
+}
+
+impl DangerousCommandRule {
+    /// Returns the curated default list of 13 high-risk production command patterns.
+    pub fn builtin_defaults() -> Vec<Self> {
+        let specs: &[(&str, &str, &str, GuardSeverity)] = &[
+            (
+                "rm_rf",
+                "rm -rf",
+                "Recursive forced deletion (rm -rf)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "mkfs",
+                "mkfs",
+                "Format filesystem / overwrite disk partition (mkfs)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "dd_if",
+                "dd if=",
+                "Raw block device write / disk overwrite (dd if=)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "drop_table",
+                "DROP TABLE",
+                "Irreversible SQL table deletion (DROP TABLE)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "drop_database",
+                "DROP DATABASE",
+                "Irreversible SQL database deletion (DROP DATABASE)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "truncate_table",
+                "TRUNCATE TABLE",
+                "Bulk SQL table truncation (TRUNCATE TABLE)",
+                GuardSeverity::High,
+            ),
+            (
+                "reboot",
+                "reboot",
+                "Host reboot command (reboot)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "shutdown",
+                "shutdown",
+                "Host shutdown command (shutdown)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "poweroff",
+                "poweroff",
+                "Host poweroff command (poweroff)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "kubectl_delete",
+                "kubectl delete",
+                "Kubernetes resource deletion (kubectl delete)",
+                GuardSeverity::High,
+            ),
+            (
+                "terraform_destroy",
+                "terraform destroy",
+                "Infrastructure teardown (terraform destroy)",
+                GuardSeverity::Critical,
+            ),
+            (
+                "chmod_777",
+                "chmod -R 777",
+                "Recursive world-writable permissions (chmod -R 777)",
+                GuardSeverity::High,
+            ),
+            (
+                "fork_bomb",
+                ":(){:|:&};:",
+                "Shell fork bomb pattern (:(){:|:&};:)",
+                GuardSeverity::Critical,
+            ),
+        ];
+
+        specs
+            .iter()
+            .map(|&(id, pattern, description, severity)| Self {
+                id: id.to_string(),
+                pattern: pattern.to_string(),
+                is_regex: false,
+                description: description.to_string(),
+                severity,
+                enabled: true,
+                builtin: true,
+            })
+            .collect()
+    }
+
+    /// Evaluates whether `command` matches this dangerous command rule.
+    pub fn matches_command(&self, command: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let pat = self.pattern.trim();
+        let cmd = command.trim();
+        if pat.is_empty() || cmd.is_empty() {
+            return false;
+        }
+        if self.is_regex {
+            match_command_regex(pat, cmd)
+        } else {
+            match_command_substring(pat, cmd)
+        }
+    }
+}
+
+/// Configurable production/staging dangerous-command interception guard stored inside
+/// `[plugins.settings."pawsh.env_isolation".command_guard]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DangerousCommandGuardConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Canonical environment IDs protected by this guard (default: `["prod", "staging"]`).
+    #[serde(default = "default_protected_envs")]
+    pub protected_envs: Vec<String>,
+    #[serde(default = "DangerousCommandRule::builtin_defaults")]
+    pub rules: Vec<DangerousCommandRule>,
+}
+
+impl Default for DangerousCommandGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            protected_envs: default_protected_envs(),
+            rules: DangerousCommandRule::builtin_defaults(),
+        }
+    }
+}
+
+impl DangerousCommandGuardConfig {
+    /// Returns `true` when `env_tag` resolves to one of `self.protected_envs`.
+    pub fn is_env_protected(&self, env_tag: Option<&str>, env_rules: &[EnvironmentRule]) -> bool {
+        let Some(raw) = env_tag.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let canonical = env_rules
+            .iter()
+            .find(|r| r.matches_explicit_tag(raw))
+            .map_or_else(|| normalize_env_slug(raw), |r| r.id.to_ascii_lowercase());
+
+        self.protected_envs.iter().any(|p| {
+            let norm_p = normalize_env_slug(p);
+            norm_p.eq_ignore_ascii_case(&canonical) || p.trim().eq_ignore_ascii_case(raw)
+        })
+    }
+
+    /// Evaluates `ctx` against all enabled dangerous-command rules when the session belongs to a
+    /// protected environment (`PROD` / `STAGING` by default).
+    pub fn evaluate(
+        &self,
+        ctx: &CommandExecutionContext,
+        env_rules: &[EnvironmentRule],
+    ) -> CommandInterceptDecision {
+        if !self.enabled {
+            return CommandInterceptDecision::Allow;
+        }
+        if !self.is_env_protected(ctx.env_tag.as_deref(), env_rules) {
+            return CommandInterceptDecision::Allow;
+        }
+        let command = ctx.command.trim();
+        if command.is_empty() {
+            return CommandInterceptDecision::Allow;
+        }
+
+        let mut best_match: Option<&DangerousCommandRule> = None;
+        for rule in &self.rules {
+            if rule.matches_command(command)
+                && best_match.is_none_or(|prev| rule.severity > prev.severity)
+            {
+                best_match = Some(rule);
+            }
+        }
+
+        match best_match {
+            Some(rule) => CommandInterceptDecision::Confirm {
+                rule_id: rule.id.clone(),
+                reason: if rule.description.trim().is_empty() {
+                    format!("Matched high-risk pattern '{}'", rule.pattern)
+                } else {
+                    rule.description.clone()
+                },
+                matched_pattern: Some(rule.pattern.clone()),
+                severity: rule.severity,
+                require_typed_confirmation: None,
+            },
+            None => CommandInterceptDecision::Allow,
+        }
+    }
+
+    /// Allocates the next unique custom dangerous-command rule ID.
+    pub fn next_custom_rule_id(&self) -> String {
+        let mut n = 1usize;
+        while self
+            .rules
+            .iter()
+            .any(|r| r.id == format!("custom_guard_{n}"))
+        {
+            n += 1;
+        }
+        format!("custom_guard_{n}")
+    }
+}
+
+fn normalize_env_slug(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "production" | "prod" | "prd" => "prod".to_string(),
+        "staging" | "stage" | "stg" => "staging".to_string(),
+        "development" | "dev" => "dev".to_string(),
+        "testing" | "test" | "qa" => "testing".to_string(),
+        "sandbox" | "sbx" | "lab" => "sandbox".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Case-insensitive command substring matcher with smart leading word-boundary guards for
+/// single-token commands (e.g. `reboot`, `mkfs`) and whitespace normalization for multi-token
+/// patterns (e.g. `rm  -rf` matches `rm -rf` and `rm -fr`).
+pub fn match_command_substring(pattern: &str, command: &str) -> bool {
+    let pat_lower = pattern.trim().to_ascii_lowercase();
+    let cmd_lower = command.trim().to_ascii_lowercase();
+    if pat_lower.is_empty() || cmd_lower.is_empty() {
+        return false;
+    }
+
+    // Special-case `rm -rf` so reversed flags like `rm -fr` or `rm -r -f` also match safely.
+    if pat_lower == "rm -rf" {
+        let collapsed = collapse_ascii_ws(&cmd_lower);
+        if contains_with_boundary(&collapsed, "rm -rf")
+            || contains_with_boundary(&collapsed, "rm -fr")
+            || contains_with_boundary(&collapsed, "rm -r -f")
+            || contains_with_boundary(&collapsed, "rm -f -r")
+        {
+            return true;
+        }
+    }
+
+    let pat_has_ws = pat_lower.chars().any(char::is_whitespace);
+    let pat_norm = if pat_has_ws {
+        collapse_ascii_ws(&pat_lower)
+    } else {
+        pat_lower
+    };
+    let cmd_norm = if pat_has_ws {
+        collapse_ascii_ws(&cmd_lower)
+    } else {
+        cmd_lower
+    };
+
+    contains_with_boundary(&cmd_norm, &pat_norm)
+}
+
+fn collapse_ascii_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+            }
+            prev_ws = true;
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn contains_with_boundary(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return false;
+    }
+    let check_start_boundary = is_word_byte(n[0]);
+    let check_end_boundary =
+        !needle.contains(char::is_whitespace) && n.iter().all(|&b| is_word_byte(b));
+
+    let mut offset = 0usize;
+    while let Some(rel) = haystack[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + n.len();
+        let start_ok = !check_start_boundary || start == 0 || !is_word_byte(h[start - 1]);
+        let end_ok = !check_end_boundary || end == h.len() || !is_word_byte(h[end]);
+        if start_ok && end_ok {
+            return true;
+        }
+        offset = start + 1;
+        while offset < haystack.len() && !haystack.is_char_boundary(offset) {
+            offset += 1;
+        }
+    }
+    false
+}
+
+/// Pure-Rust, linear-time, ReDoS-safe Thompson NFA regex matcher for user-configured
+/// dangerous command interception rules.
+///
+/// Supports `^`, `$`, `.`, `*`, `+`, `?`, `|`, `(...)`, `[a-z]`, `[^...]`, `\d`, `\w`, `\s`,
+/// `\S`, `\b`, `(?i)` inline case-insensitive flag, and backslash escapes.
+pub fn match_command_regex(pattern: &str, text: &str) -> bool {
+    let (case_insensitive, pat_body) = if let Some(rest) = pattern.strip_prefix("(?i)") {
+        (true, rest)
+    } else {
+        (false, pattern)
+    };
+    let Ok(prog) = compile_nfa(pat_body, case_insensitive) else {
+        // Invalid regex falls back cleanly to non-matching (never panics or hangs).
+        return false;
+    };
+    let chars: Vec<char> = text.chars().collect();
+    run_nfa(&prog, &chars, case_insensitive)
+}
+
+#[derive(Clone, Debug)]
+enum CharMatcher {
+    Any,
+    Literal(char),
+    Digit,
+    Word,
+    Space,
+    NotSpace,
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+}
+
+impl CharMatcher {
+    fn matches(&self, ch: char, case_insensitive: bool) -> bool {
+        let c = if case_insensitive {
+            ch.to_ascii_lowercase()
+        } else {
+            ch
+        };
+        match self {
+            Self::Any => ch != '\n',
+            Self::Literal(target) => {
+                let t = if case_insensitive {
+                    target.to_ascii_lowercase()
+                } else {
+                    *target
+                };
+                c == t
+            }
+            Self::Digit => c.is_ascii_digit(),
+            Self::Word => c.is_ascii_alphanumeric() || c == '_',
+            Self::Space => c.is_whitespace(),
+            Self::NotSpace => !c.is_whitespace(),
+            Self::Class { negated, ranges } => {
+                let hit = ranges.iter().any(|&(lo, hi)| {
+                    let lo = if case_insensitive {
+                        lo.to_ascii_lowercase()
+                    } else {
+                        lo
+                    };
+                    let hi = if case_insensitive {
+                        hi.to_ascii_lowercase()
+                    } else {
+                        hi
+                    };
+                    c >= lo && c <= hi
+                });
+                if *negated { !hit } else { hit }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum NfaInst {
+    Char(CharMatcher),
+    StartAnchor,
+    EndAnchor,
+    WordBoundary,
+    Split(usize, usize),
+    Jump(usize),
+    Match,
+}
+
+#[derive(Clone, Debug)]
+enum RegexAst {
+    Empty,
+    Matcher(CharMatcher),
+    StartAnchor,
+    EndAnchor,
+    WordBoundary,
+    Concat(Vec<Self>),
+    Alt(Vec<Self>),
+    Repeat {
+        inner: Box<Self>,
+        min: usize,
+        max: Option<usize>,
+    },
+}
+
+struct RegexParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl RegexParser {
+    fn parse(pattern: &str) -> Result<RegexAst, ()> {
+        let mut parser = Self {
+            chars: pattern.chars().collect(),
+            pos: 0,
+        };
+        let ast = parser.parse_alt()?;
+        if parser.pos != parser.chars.len() {
+            return Err(());
+        }
+        Ok(ast)
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.pos += 1;
+        Some(ch)
+    }
+
+    fn parse_alt(&mut self) -> Result<RegexAst, ()> {
+        let mut branches = vec![self.parse_concat()?];
+        while self.peek() == Some('|') {
+            self.pos += 1;
+            branches.push(self.parse_concat()?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap_or(RegexAst::Empty))
+        } else {
+            Ok(RegexAst::Alt(branches))
+        }
+    }
+
+    fn parse_concat(&mut self) -> Result<RegexAst, ()> {
+        let mut items = Vec::new();
+        while let Some(ch) = self.peek() {
+            if ch == ')' || ch == '|' {
+                break;
+            }
+            items.push(self.parse_quantified()?);
+        }
+        if items.is_empty() {
+            Ok(RegexAst::Empty)
+        } else if items.len() == 1 {
+            Ok(items.pop().unwrap_or(RegexAst::Empty))
+        } else {
+            Ok(RegexAst::Concat(items))
+        }
+    }
+
+    fn parse_quantified(&mut self) -> Result<RegexAst, ()> {
+        let mut atom = self.parse_atom()?;
+        while let Some(q) = self.peek() {
+            let (min, max) = match q {
+                '*' => {
+                    self.pos += 1;
+                    (0, None)
+                }
+                '+' => {
+                    self.pos += 1;
+                    (1, None)
+                }
+                '?' => {
+                    self.pos += 1;
+                    (0, Some(1))
+                }
+                _ => break,
+            };
+            // Optional lazy `?` suffix (semantics identical for boolean existence match)
+            if self.peek() == Some('?') {
+                self.pos += 1;
+            }
+            atom = RegexAst::Repeat {
+                inner: Box::new(atom),
+                min,
+                max,
+            };
+        }
+        Ok(atom)
+    }
+
+    fn parse_atom(&mut self) -> Result<RegexAst, ()> {
+        let ch = self.next().ok_or(())?;
+        match ch {
+            '^' => Ok(RegexAst::StartAnchor),
+            '$' => Ok(RegexAst::EndAnchor),
+            '.' => Ok(RegexAst::Matcher(CharMatcher::Any)),
+            '(' => {
+                // Support non-capturing `(?:...)` cleanly
+                if self.peek() == Some('?') && self.chars.get(self.pos + 1) == Some(&':') {
+                    self.pos += 2;
+                }
+                let inner = self.parse_alt()?;
+                if self.next() != Some(')') {
+                    return Err(());
+                }
+                Ok(inner)
+            }
+            '[' => self.parse_char_class(),
+            '\\' => {
+                let esc = self.next().ok_or(())?;
+                Ok(match esc {
+                    'd' => RegexAst::Matcher(CharMatcher::Digit),
+                    'w' => RegexAst::Matcher(CharMatcher::Word),
+                    's' => RegexAst::Matcher(CharMatcher::Space),
+                    'S' => RegexAst::Matcher(CharMatcher::NotSpace),
+                    'b' => RegexAst::WordBoundary,
+                    other => RegexAst::Matcher(CharMatcher::Literal(other)),
+                })
+            }
+            '*' | '+' | '?' | ')' | '|' => Err(()),
+            lit => Ok(RegexAst::Matcher(CharMatcher::Literal(lit))),
+        }
+    }
+
+    fn parse_char_class(&mut self) -> Result<RegexAst, ()> {
+        let negated = if self.peek() == Some('^') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let mut ranges = Vec::new();
+        while let Some(ch) = self.next() {
+            if ch == ']' && !ranges.is_empty() {
+                return Ok(RegexAst::Matcher(CharMatcher::Class { negated, ranges }));
+            }
+            let start = if ch == '\\' {
+                self.next().ok_or(())?
+            } else {
+                ch
+            };
+            if self.peek() == Some('-') && self.chars.get(self.pos + 1) != Some(&']') {
+                self.pos += 1;
+                let end_raw = self.next().ok_or(())?;
+                let end = if end_raw == '\\' {
+                    self.next().ok_or(())?
+                } else {
+                    end_raw
+                };
+                if start <= end {
+                    ranges.push((start, end));
+                } else {
+                    ranges.push((end, start));
+                }
+            } else {
+                ranges.push((start, start));
+            }
+        }
+        Err(())
+    }
+}
+
+fn compile_nfa(pattern: &str, _case_insensitive: bool) -> Result<Vec<NfaInst>, ()> {
+    let ast = RegexParser::parse(pattern)?;
+    let mut insts = Vec::new();
+    emit_ast(&ast, &mut insts);
+    insts.push(NfaInst::Match);
+    Ok(insts)
+}
+
+fn emit_ast(ast: &RegexAst, out: &mut Vec<NfaInst>) {
+    match ast {
+        RegexAst::Empty => {}
+        RegexAst::Matcher(m) => out.push(NfaInst::Char(m.clone())),
+        RegexAst::StartAnchor => out.push(NfaInst::StartAnchor),
+        RegexAst::EndAnchor => out.push(NfaInst::EndAnchor),
+        RegexAst::WordBoundary => out.push(NfaInst::WordBoundary),
+        RegexAst::Concat(items) => {
+            for item in items {
+                emit_ast(item, out);
+            }
+        }
+        RegexAst::Alt(branches) => {
+            if branches.is_empty() {
+                return;
+            }
+            let mut jump_ends = Vec::new();
+            for (idx, branch) in branches.iter().enumerate() {
+                let is_last = idx + 1 == branches.len();
+                if is_last {
+                    emit_ast(branch, out);
+                } else {
+                    let split_pc = out.len();
+                    out.push(NfaInst::Split(0, 0));
+                    let left_pc = out.len();
+                    emit_ast(branch, out);
+                    let jmp_pc = out.len();
+                    out.push(NfaInst::Jump(0));
+                    let right_pc = out.len();
+                    out[split_pc] = NfaInst::Split(left_pc, right_pc);
+                    jump_ends.push(jmp_pc);
+                }
+            }
+            let end_pc = out.len();
+            for jmp_pc in jump_ends {
+                out[jmp_pc] = NfaInst::Jump(end_pc);
+            }
+        }
+        RegexAst::Repeat { inner, min, max } => match (*min, *max) {
+            (0, Some(1)) => {
+                let split_pc = out.len();
+                out.push(NfaInst::Split(0, 0));
+                let body_pc = out.len();
+                emit_ast(inner, out);
+                let after_pc = out.len();
+                out[split_pc] = NfaInst::Split(body_pc, after_pc);
+            }
+            (0, None) => {
+                let split_pc = out.len();
+                out.push(NfaInst::Split(0, 0));
+                let body_pc = out.len();
+                emit_ast(inner, out);
+                out.push(NfaInst::Jump(split_pc));
+                let after_pc = out.len();
+                out[split_pc] = NfaInst::Split(body_pc, after_pc);
+            }
+            (1, None) => {
+                let body_pc = out.len();
+                emit_ast(inner, out);
+                let split_pc = out.len();
+                out.push(NfaInst::Split(body_pc, split_pc + 1));
+            }
+            _ => emit_ast(inner, out),
+        },
+    }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
+fn add_nfa_state(
+    prog: &[NfaInst],
+    pc: usize,
+    pos: usize,
+    chars: &[char],
+    visited: &mut [bool],
+    list: &mut Vec<usize>,
+) {
+    if pc >= prog.len() || visited[pc] {
+        return;
+    }
+    visited[pc] = true;
+    match &prog[pc] {
+        NfaInst::Split(a, b) => {
+            add_nfa_state(prog, *a, pos, chars, visited, list);
+            add_nfa_state(prog, *b, pos, chars, visited, list);
+        }
+        NfaInst::Jump(target) => {
+            add_nfa_state(prog, *target, pos, chars, visited, list);
+        }
+        NfaInst::StartAnchor => {
+            if pos == 0 {
+                add_nfa_state(prog, pc + 1, pos, chars, visited, list);
+            }
+        }
+        NfaInst::EndAnchor => {
+            if pos == chars.len() {
+                add_nfa_state(prog, pc + 1, pos, chars, visited, list);
+            }
+        }
+        NfaInst::WordBoundary => {
+            let prev_word = pos > 0 && is_word_char(chars[pos - 1]);
+            let next_word = pos < chars.len() && is_word_char(chars[pos]);
+            if prev_word != next_word {
+                add_nfa_state(prog, pc + 1, pos, chars, visited, list);
+            }
+        }
+        NfaInst::Char(_) | NfaInst::Match => list.push(pc),
+    }
+}
+
+fn run_nfa(prog: &[NfaInst], chars: &[char], case_insensitive: bool) -> bool {
+    let n_states = prog.len();
+    let mut cur = Vec::with_capacity(n_states);
+    let mut next = Vec::with_capacity(n_states);
+    let mut visited = vec![false; n_states];
+
+    for start in 0..=chars.len() {
+        cur.clear();
+        visited.fill(false);
+        add_nfa_state(prog, 0, start, chars, &mut visited, &mut cur);
+        if cur.iter().any(|&pc| matches!(prog[pc], NfaInst::Match)) {
+            return true;
+        }
+        for (idx, &ch) in chars.iter().enumerate().skip(start) {
+            next.clear();
+            visited.fill(false);
+            for &pc in &cur {
+                if let NfaInst::Char(matcher) = &prog[pc]
+                    && matcher.matches(ch, case_insensitive)
+                {
+                    add_nfa_state(prog, pc + 1, idx + 1, chars, &mut visited, &mut next);
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            if next.iter().any(|&pc| matches!(prog[pc], NfaInst::Match)) {
+                return true;
+            }
+            std::mem::swap(&mut cur, &mut next);
+        }
+    }
+    false
 }
 
 const fn default_opacity_scale() -> f32 {
@@ -296,6 +1063,8 @@ pub struct EnvIsolationConfig {
     pub enable_pane_badge: bool,
     #[serde(default = "EnvironmentRule::builtin_defaults")]
     pub rules: Vec<EnvironmentRule>,
+    #[serde(default)]
+    pub command_guard: DangerousCommandGuardConfig,
 }
 
 impl Default for EnvIsolationConfig {
@@ -309,6 +1078,7 @@ impl Default for EnvIsolationConfig {
             enable_tab_accent: true,
             enable_pane_badge: true,
             rules: EnvironmentRule::builtin_defaults(),
+            command_guard: DangerousCommandGuardConfig::default(),
         }
     }
 }
@@ -760,6 +1530,19 @@ pub enum EnvIsolationMessage {
     AddCustomRule,
     DeleteRule(String),
     ResetPresets,
+    // Dangerous-command guard settings messages
+    SetCommandGuardEnabled(bool),
+    ToggleProtectedEnv(String),
+    ToggleGuardRuleEnabled(String),
+    DeleteGuardRule(String),
+    FocusGuardPatternInput,
+    SetGuardPatternSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ToggleGuardNewIsRegex,
+    AddCustomGuardRule,
+    ResetGuardRules,
 }
 
 /// Shared state between `EnvIsolationPlugin` and `EnvIsolationUiPlugin`.
@@ -768,6 +1551,9 @@ pub struct EnvIsolationState {
     pub active: bool,
     pub config: EnvIsolationConfig,
     pub editor: Option<RuleEditorState>,
+    pub guard_pattern_input: TextEditState,
+    pub guard_pattern_focused: bool,
+    pub guard_new_is_regex: bool,
 }
 
 impl EnvIsolationState {
@@ -779,6 +1565,7 @@ impl EnvIsolationState {
     pub fn deactivate(&mut self) {
         self.active = false;
         self.editor = None;
+        self.guard_pattern_focused = false;
     }
 
     pub fn next_custom_seq(&self) -> usize {

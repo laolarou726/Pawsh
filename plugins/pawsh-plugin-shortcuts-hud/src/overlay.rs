@@ -6,14 +6,14 @@
 //! - **Pinned** (`HudMode::Pinned`): live `SearchInput` filter and clickable command rows that
 //!   dismiss the overlay and execute the selected action immediately.
 
-use crate::catalog::{ShortcutCategory, ShortcutEntry, build_shortcuts_catalog};
+use crate::catalog::{ShortcutCategory, ShortcutEntry, build_shortcuts_catalog_with_overrides};
 use crate::state::{HudMessage, HudMode, ShortcutsHudShared};
 use crate::{CMD_TOGGLE_HUD, ICON_SHORTCUTS_HUD, OVERLAY_HUD, PLUGIN_ID};
 use gpui::{
     AnimationExt, AnyElement, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement, Styled, div, point, px,
 };
-use pawsh_plugin_api::{CommandId, CommandSpec, HostAction};
+use pawsh_plugin_api::{CommandId, CommandSpec, HostAction, KeybindingsSnapshotProvider};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ComponentTheme, ControlSize, EmptyState, IconButton, SearchInput,
     Tone, TooltipView,
@@ -26,6 +26,7 @@ use pawsh_ui::{
     WorkspaceRenderView, render_icon, render_icon_path,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -56,9 +57,25 @@ pub fn render_shortcuts_hud_overlay(
     let is_pinned = display_mode == HudMode::Pinned;
     let query = if is_pinned { state.filter.text() } else { "" };
 
-    let groups = build_shortcuts_catalog(
+    let (live_overrides, active_conflicts) = view
+        .services
+        .get::<Arc<dyn KeybindingsSnapshotProvider>>()
+        .map_or_else(
+            || (None, Vec::new()),
+            |provider| {
+                (
+                    Some(provider.current_overrides()),
+                    provider.active_conflicts(),
+                )
+            },
+        );
+    let conflict_count = active_conflicts.len();
+
+    let groups = build_shortcuts_catalog_with_overrides(
         view.commands,
         view.terminal_settings,
+        live_overrides.as_ref(),
+        &active_conflicts,
         i18n,
         state.config.show_unbound_commands,
         query,
@@ -152,6 +169,21 @@ pub fn render_shortcuts_hud_overlay(
         );
     }
 
+    if conflict_count > 0 {
+        header_left = header_left.child(
+            Badge::new(
+                view.t_args(
+                    "shortcuts_hud.hud.conflict_badge",
+                    &[("n", &conflict_count.to_string())],
+                ),
+                ct,
+            )
+            .tone(Tone::Warning)
+            .icon(IconName::ShieldAlert)
+            .size(ControlSize::Xs),
+        );
+    }
+
     let mut header_right = div()
         .flex()
         .flex_row()
@@ -160,16 +192,34 @@ pub fn render_shortcuts_hud_overlay(
         .flex_shrink_0();
 
     if is_pinned {
-        header_right = header_right.child(
-            IconButton::new("shortcuts-hud-settings-btn", IconName::Sliders, ct)
-                .variant(ButtonVariant::Ghost)
-                .box_size(26.0)
-                .icon_size(ICON_SM)
-                .radius(6.0)
-                .tooltip(view.t("shortcuts_hud.hud.settings_tooltip").into_owned())
+        header_right = header_right
+            .child(
+                Button::new(
+                    "shortcuts-hud-edit-keybindings-btn",
+                    view.t("shortcuts_hud.hud.edit_keybindings_btn")
+                        .into_owned(),
+                    ct,
+                )
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Xs)
+                .icon(IconName::Edit)
+                .tooltip(
+                    view.t("shortcuts_hud.hud.edit_keybindings_tooltip")
+                        .into_owned(),
+                )
                 .motion(motion)
-                .on_click(dispatch_msg(sink, HudMessage::OpenSettings)),
-        );
+                .on_click(dispatch_msg(sink, HudMessage::OpenKeybindingsEditor)),
+            )
+            .child(
+                IconButton::new("shortcuts-hud-settings-btn", IconName::Sliders, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(26.0)
+                    .icon_size(ICON_SM)
+                    .radius(6.0)
+                    .tooltip(view.t("shortcuts_hud.hud.settings_tooltip").into_owned())
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, HudMessage::OpenSettings)),
+            );
     } else {
         header_right = header_right.child(
             Button::new(
@@ -634,6 +684,26 @@ fn render_shortcut_row(
         .items_center()
         .gap(px(3.0))
         .flex_shrink_0();
+
+    if entry.has_conflict {
+        keys_group = keys_group.child(
+            Badge::new(
+                view.t("shortcuts_hud.hud.conflict_row_badge").into_owned(),
+                ct,
+            )
+            .tone(Tone::Warning)
+            .size(ControlSize::Xs),
+        );
+    } else if entry.is_customized {
+        keys_group = keys_group.child(
+            Badge::new(
+                view.t("shortcuts_hud.hud.custom_row_badge").into_owned(),
+                ct,
+            )
+            .tone(Tone::Accent)
+            .size(ControlSize::Xs),
+        );
+    }
 
     if entry.keycaps.is_empty() {
         keys_group = keys_group.child(

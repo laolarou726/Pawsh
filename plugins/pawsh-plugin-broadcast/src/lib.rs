@@ -101,8 +101,8 @@ impl PawshPlugin for BroadcastPlugin {
                 .with_description("Open or close the multi-window command broadcast bar")
                 .with_category("Terminal")
                 .with_icon(IconName::Zap.asset_path())
-                .with_keybinding(KeybindingSpec::new("cmd-shift-b", "ctrl-shift-b"))
-                .with_shortcut_hints("⌘⇧B", "Ctrl+Shift+B"),
+                .with_keybinding(KeybindingSpec::new("cmd-shift-b", "ctrl-alt-b"))
+                .with_shortcut_hints("⌘⇧B", "Ctrl+Alt+B"),
         )?;
         ctx.register_command(
             CommandSpec::new(CMD_SELECT_ALL, PLUGIN_ID, "Broadcast: Select All Terminals")
@@ -905,11 +905,14 @@ mod tests {
             &PathBuf::from("/tmp"),
         );
         assert!(host.is_active(&id));
-        assert!(
-            host.commands()
-                .get(&CommandId::from(CMD_TOGGLE_BROADCAST))
-                .is_some()
-        );
+        let cmd = host
+            .commands()
+            .get(&CommandId::from(CMD_TOGGLE_BROADCAST))
+            .expect("broadcast.toggle registered");
+        assert_eq!(cmd.keybindings.len(), 1);
+        assert_eq!(cmd.keybindings[0].macos, Some("cmd-shift-b"));
+        assert_eq!(cmd.keybindings[0].other, Some("ctrl-alt-b"));
+        assert_eq!(cmd.shortcut_hint_other.as_deref(), Some("Ctrl+Alt+B"));
         assert!(host.hook_mask().is_active(HookFlags::ON_SESSION_CLOSED));
         assert!(host.hook_mask().is_active(HookFlags::ON_LOCALE_CHANGED));
         assert!(

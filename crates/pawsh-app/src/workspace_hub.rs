@@ -1,20 +1,29 @@
 //! Shared multi-window workspace hub (`WorkspaceHubState`) and GPUI global bus
 //! (`AppSharedContext`) coordinating live sessions, cross-window command broadcast,
+//! live cross-window tab transfer without killing PTY/SSH sessions (`P0.6`),
+//! multi-window workspace snapshots, external config hot-reload (`P0.7`),
 //! shared Tokio I/O runtime, rotating logger handle, and live i18n/theme synchronization.
 
 use crate::cli::CliLaunchOptions;
 use crate::logging_init::LogRuntime;
 use crate::updater::UpdateManager;
+use crate::workbench::state::{CoreSessionMeta, WorkspaceTab};
 use gpui::Global;
 use parking_lot::RwLock;
-use pawsh_config::ConfigStore;
-use pawsh_core::{PaneId, RgbColor, SessionId, TabId, WindowId};
+use pawsh_config::{
+    AppConfig, ConfigStore, ConfigWatchEvent, ConfigWatcherHandle, PersistedWindowState,
+    WORKSPACE_STATE_VERSION, WorkspaceState,
+};
+use pawsh_core::{PaneId, RgbColor, SessionControlEvent, SessionId, TabId, WindowId};
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{BroadcastTargetInfo, WorkspaceHub};
 use pawsh_term::worker::SessionWorkerHandle;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::runtime::Runtime;
+use tokio::sync::{Notify, mpsc};
 
 /// Live session record published by each open `PawshWorkbench` window into [`WorkspaceHubState`].
 #[derive(Clone)]
@@ -23,18 +32,90 @@ pub struct WindowSessionEntry {
     pub worker: SessionWorkerHandle,
 }
 
+/// Live detached session handle and switchable dirty-notifier transferred across windows
+/// without terminating the underlying PTY/SSH transport (`P0.6`).
+pub struct DetachedSessionBundle {
+    pub meta: CoreSessionMeta,
+    pub worker: SessionWorkerHandle,
+    pub dirty_slot: Arc<RwLock<Arc<Notify>>>,
+}
+
+/// Live workspace tab and all of its owned terminal sessions staged for cross-window tear-off
+/// or drop-merge onto another open Pawsh window (`P0.6`).
+pub struct DetachedTabTransfer {
+    pub source_window_id: WindowId,
+    pub tab: WorkspaceTab,
+    pub sessions: HashMap<SessionId, DetachedSessionBundle>,
+    pub target_tab_id: Option<TabId>,
+    pub place_after: bool,
+}
+
+/// Cross-window adoption request sent by a target window when a tab dragged from `source_window_id`
+/// is dropped onto the target window's tab strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingWindowAdoptRequest {
+    pub source_window_id: WindowId,
+    pub tab_id: TabId,
+    pub target_window_id: WindowId,
+    pub target_tab_id: Option<TabId>,
+    pub place_after: bool,
+}
+
+/// Process-wide external config hot-reload event broadcast across all open Pawsh windows (`P0.7`).
+#[derive(Clone, Debug)]
+pub enum SharedConfigWatchEvent {
+    ConfigReloaded {
+        revision: u64,
+        config: Box<AppConfig>,
+    },
+    ThemesChanged {
+        paths: Vec<PathBuf>,
+    },
+    ReloadFailed {
+        path: PathBuf,
+        error: String,
+    },
+}
+
+impl SharedConfigWatchEvent {
+    pub fn from_watch_event(event: ConfigWatchEvent, revision: u64) -> Self {
+        match event {
+            ConfigWatchEvent::ConfigReloaded(config) => Self::ConfigReloaded {
+                revision,
+                config: Box::new(config),
+            },
+            ConfigWatchEvent::ThemesChanged(paths) => Self::ThemesChanged { paths },
+            ConfigWatchEvent::ReloadFailed { path, error } => Self::ReloadFailed { path, error },
+        }
+    }
+}
+
+/// Dynamic session control-event router shared across all windows so moving a live session
+/// between windows transparently re-routes future `SessionControlEvent`s to the adopting window.
+struct ControlRouterState {
+    hub_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    routes:
+        Arc<RwLock<HashMap<SessionId, mpsc::UnboundedSender<(SessionId, SessionControlEvent)>>>>,
+}
+
 #[derive(Default)]
 struct HubInner {
     window_order: Vec<WindowId>,
     by_window: HashMap<WindowId, Vec<WindowSessionEntry>>,
     workers: HashMap<SessionId, SessionWorkerHandle>,
+    control_router: Option<ControlRouterState>,
+    staged_tabs: HashMap<u64, DetachedTabTransfer>,
+    adopt_requests: HashMap<WindowId, Vec<PendingWindowAdoptRequest>>,
+    incoming_tabs: HashMap<WindowId, Vec<DetachedTabTransfer>>,
+    window_snapshots: HashMap<WindowId, PersistedWindowState>,
 }
 
 /// Process-wide thread-safe [`WorkspaceHub`] tracking every live terminal pane across all
-/// open Pawsh application windows.
+/// open Pawsh application windows, plus live cross-window tab transfers and workspace snapshots.
 #[derive(Default)]
 pub struct WorkspaceHubState {
     inner: RwLock<HubInner>,
+    next_transfer_token: AtomicU64,
 }
 
 impl std::fmt::Debug for WorkspaceHubState {
@@ -43,13 +124,70 @@ impl std::fmt::Debug for WorkspaceHubState {
         f.debug_struct("WorkspaceHubState")
             .field("windows", &guard.window_order.len())
             .field("sessions", &guard.workers.len())
-            .finish()
+            .field("staged_tabs", &guard.staged_tabs.len())
+            .finish_non_exhaustive()
     }
 }
 
 impl WorkspaceHubState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Lazily initializes and returns the process-wide session control-event sender routed
+    /// dynamically by `SessionId` to whichever window currently owns each live session.
+    pub fn ensure_control_router(
+        &self,
+        runtime: &Arc<Runtime>,
+    ) -> mpsc::UnboundedSender<(SessionId, SessionControlEvent)> {
+        {
+            let guard = self.inner.read();
+            if let Some(router) = &guard.control_router {
+                return router.hub_tx.clone();
+            }
+        }
+        let mut guard = self.inner.write();
+        if let Some(router) = &guard.control_router {
+            return router.hub_tx.clone();
+        }
+        let (hub_tx, mut hub_rx) = mpsc::unbounded_channel::<(SessionId, SessionControlEvent)>();
+        let routes: Arc<
+            RwLock<HashMap<SessionId, mpsc::UnboundedSender<(SessionId, SessionControlEvent)>>>,
+        > = Arc::new(RwLock::new(HashMap::new()));
+        let routes_bg = Arc::clone(&routes);
+        runtime.handle().spawn(async move {
+            while let Some((sid, ev)) = hub_rx.recv().await {
+                let target = routes_bg.read().get(&sid).cloned();
+                if let Some(tx) = target {
+                    let _ = tx.send((sid, ev));
+                }
+            }
+        });
+        guard.control_router = Some(ControlRouterState {
+            hub_tx: hub_tx.clone(),
+            routes,
+        });
+        hub_tx
+    }
+
+    /// Registers or re-points the control event route for `session_id` to `window_control_tx`.
+    pub fn set_session_control_route(
+        &self,
+        session_id: SessionId,
+        window_control_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    ) {
+        let guard = self.inner.read();
+        if let Some(router) = &guard.control_router {
+            router.routes.write().insert(session_id, window_control_tx);
+        }
+    }
+
+    /// Removes the control event route for a closed session.
+    pub fn remove_session_control_route(&self, session_id: SessionId) {
+        let guard = self.inner.read();
+        if let Some(router) = &guard.control_router {
+            router.routes.write().remove(&session_id);
+        }
     }
 
     /// Replaces the published live pane list for `window_id` atomically.
@@ -67,6 +205,8 @@ impl WorkspaceHubState {
         let mut guard = self.inner.write();
         guard.by_window.remove(&window_id);
         guard.window_order.retain(|id| *id != window_id);
+        guard.adopt_requests.remove(&window_id);
+        guard.incoming_tabs.remove(&window_id);
         rebuild_worker_index(&mut guard);
     }
 
@@ -88,6 +228,105 @@ impl WorkspaceHubState {
     /// Returns the number of currently registered open windows.
     pub fn window_count(&self) -> usize {
         self.inner.read().window_order.len()
+    }
+
+    // --- Cross-Window Live Tab Tear-Off & Merge (`P0.6`) ---
+
+    /// Stages a detached tab transfer for pickup by a freshly spawned `PawshWorkbench` window.
+    pub fn stage_detached_tab(&self, transfer: DetachedTabTransfer) -> u64 {
+        let token = self.next_transfer_token.fetch_add(1, Ordering::Relaxed) + 1;
+        self.inner.write().staged_tabs.insert(token, transfer);
+        token
+    }
+
+    /// Takes a staged detached tab transfer by token (single-use).
+    pub fn take_staged_tab(&self, token: u64) -> Option<DetachedTabTransfer> {
+        self.inner.write().staged_tabs.remove(&token)
+    }
+
+    /// Queues a cross-window adopt request addressed to `req.source_window_id`.
+    pub fn queue_adopt_request(&self, req: PendingWindowAdoptRequest) {
+        self.inner
+            .write()
+            .adopt_requests
+            .entry(req.source_window_id)
+            .or_default()
+            .push(req);
+    }
+
+    /// Drains all pending adopt requests addressed to `source_window_id`.
+    pub fn take_adopt_requests(
+        &self,
+        source_window_id: WindowId,
+    ) -> Vec<PendingWindowAdoptRequest> {
+        self.inner
+            .write()
+            .adopt_requests
+            .remove(&source_window_id)
+            .unwrap_or_default()
+    }
+
+    /// Queues a detached live tab bundle for delivery into `target_window_id`.
+    pub fn queue_incoming_tab(&self, target_window_id: WindowId, transfer: DetachedTabTransfer) {
+        self.inner
+            .write()
+            .incoming_tabs
+            .entry(target_window_id)
+            .or_default()
+            .push(transfer);
+    }
+
+    /// Drains all incoming live tab transfers waiting for `target_window_id`.
+    pub fn take_incoming_tabs(&self, target_window_id: WindowId) -> Vec<DetachedTabTransfer> {
+        self.inner
+            .write()
+            .incoming_tabs
+            .remove(&target_window_id)
+            .unwrap_or_default()
+    }
+
+    // --- Multi-Window Workspace Snapshot Registry (`P0.6`) ---
+
+    /// Updates the persisted snapshot for `window_id`.
+    pub fn update_window_snapshot(&self, window_id: WindowId, snapshot: PersistedWindowState) {
+        self.inner
+            .write()
+            .window_snapshots
+            .insert(window_id, snapshot);
+    }
+
+    /// Removes the persisted snapshot for `window_id` (when explicitly closed while other windows remain).
+    pub fn remove_window_snapshot(&self, window_id: WindowId) {
+        self.inner.write().window_snapshots.remove(&window_id);
+    }
+
+    /// Collects a complete multi-window [`WorkspaceState`] ordered by `window_order`.
+    pub fn collect_workspace_state(
+        &self,
+        active_window_id: WindowId,
+        saved_at_epoch_ms: u64,
+    ) -> WorkspaceState {
+        let guard = self.inner.read();
+        let mut windows = Vec::new();
+        for win_id in &guard.window_order {
+            if let Some(snap) = guard.window_snapshots.get(win_id)
+                && !snap.tabs.is_empty()
+            {
+                windows.push(snap.clone());
+            }
+        }
+        // Include any snapshot whose window wasn't yet in window_order (e.g. during closing flush)
+        for (win_id, snap) in &guard.window_snapshots {
+            if !guard.window_order.contains(win_id) && !snap.tabs.is_empty() {
+                windows.push(snap.clone());
+            }
+        }
+        WorkspaceState {
+            schema_version: WORKSPACE_STATE_VERSION,
+            saved_at_epoch_ms,
+            active_window_id: Some(format!("win-{}", active_window_id.as_u64())),
+            windows,
+        }
     }
 
     /// Helper for building a [`BroadcastTargetInfo`] record.
@@ -171,11 +410,14 @@ impl WorkspaceHub for WorkspaceHubState {
 ///
 /// Updating `revision` via `cx.update_global::<AppSharedContext, _>(...)` automatically
 /// wakes all observing sibling windows and standalone plugin windows (e.g. on live locale
-/// switching or cross-window UI updates).
+/// switching, external config hot-reload, cross-window tab transfers, or UI updates).
 pub struct AppSharedContext {
     pub revision: u64,
     pub locale_revision: u64,
     pub appearance_revision: u64,
+    pub config_watch_revision: u64,
+    pub last_config_watch_event: Option<Arc<SharedConfigWatchEvent>>,
+    pub tab_transfer_revision: u64,
     pub shared_motion_policy: Option<MotionPolicy>,
     pub ui_reduce_motion: Option<bool>,
     pub shared_system_accent: Option<RgbColor>,
@@ -186,6 +428,7 @@ pub struct AppSharedContext {
     pub updater: Arc<UpdateManager>,
     pub config_store: ConfigStore,
     pub cli_opts: CliLaunchOptions,
+    pub config_watcher: Option<Arc<ConfigWatcherHandle>>,
 }
 
 impl Global for AppSharedContext {}
@@ -203,6 +446,18 @@ impl AppSharedContext {
     pub fn publish_plugin_config(&mut self, plugin_id: &str, config: toml::Value) {
         self.shared_plugin_configs
             .insert(plugin_id.to_string(), config);
+    }
+
+    pub fn publish_config_watch_event(&mut self, event: ConfigWatchEvent) {
+        self.config_watch_revision = self.config_watch_revision.saturating_add(1);
+        let shared_ev = SharedConfigWatchEvent::from_watch_event(event, self.config_watch_revision);
+        self.last_config_watch_event = Some(Arc::new(shared_ev));
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub fn bump_tab_transfer_revision(&mut self) {
+        self.tab_transfer_revision = self.tab_transfer_revision.saturating_add(1);
+        self.revision = self.revision.saturating_add(1);
     }
 
     pub fn bump_appearance_revision(
@@ -230,7 +485,6 @@ mod tests {
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::atomic::AtomicU64;
-    use tokio::sync::mpsc;
 
     struct DummyTransport {
         session_id: SessionId,
@@ -432,6 +686,134 @@ mod tests {
     }
 
     #[test]
+    fn cross_window_tab_transfer_repoints_control_router_and_preserves_live_worker() {
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let hub = WorkspaceHubState::new();
+        let hub_tx = hub.ensure_control_router(&rt);
+
+        let (win1_tx, mut win1_rx) = mpsc::unbounded_channel();
+        let (win2_tx, mut win2_rx) = mpsc::unbounded_channel();
+        let (written_tx, mut written_rx) = mpsc::unbounded_channel();
+
+        let sid = SessionId::new();
+        let pid = PaneId::new();
+        let win1 = WindowId::new();
+        let win2 = WindowId::new();
+
+        hub.set_session_control_route(sid, win1_tx);
+
+        let dirty_slot = Arc::new(RwLock::new(Arc::new(Notify::new())));
+        let dirty_slot_cb = Arc::clone(&dirty_slot);
+        let on_dirty: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            dirty_slot_cb.read().notify_one();
+        });
+        let worker = SessionWorkerHandle::spawn(
+            rt.handle(),
+            sid,
+            Box::new(DummyTransport {
+                session_id: sid,
+                target: SessionTarget::local_default(),
+                tx_written: written_tx,
+            }),
+            WorkerConfig::default(),
+            Arc::new(AtomicU64::new(0)),
+            on_dirty,
+            hub_tx.clone(),
+        );
+
+        // Route initially delivers to window 1.
+        hub_tx
+            .send((sid, SessionControlEvent::TitleChanged("win1".into())))
+            .unwrap();
+        let (_, ev1) = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), win1_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert!(matches!(ev1, SessionControlEvent::TitleChanged(t) if t == "win1"));
+
+        // Stage tab transfer & adopt into window 2 without closing worker.
+        let tab = WorkspaceTab::single_pane("Live Tab", pid, sid);
+        let tab_id = tab.id;
+        let mut sessions = HashMap::new();
+        sessions.insert(
+            sid,
+            DetachedSessionBundle {
+                meta: CoreSessionMeta::new(
+                    sid,
+                    SessionTarget::local_default(),
+                    TerminalSize::default(),
+                ),
+                worker: worker.clone(),
+                dirty_slot,
+            },
+        );
+        let token = hub.stage_detached_tab(DetachedTabTransfer {
+            source_window_id: win1,
+            tab,
+            sessions,
+            target_tab_id: None,
+            place_after: true,
+        });
+        let taken = hub.take_staged_tab(token).expect("staged tab");
+        assert_eq!(taken.tab.id, tab_id);
+        assert!(hub.take_staged_tab(token).is_none());
+
+        // Re-point route to window 2; future control events arrive at window 2 and worker stays live!
+        hub.set_session_control_route(sid, win2_tx);
+        hub_tx
+            .send((sid, SessionControlEvent::TitleChanged("win2".into())))
+            .unwrap();
+        let (_, ev2) = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), win2_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert!(matches!(ev2, SessionControlEvent::TitleChanged(t) if t == "win2"));
+
+        rt.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        });
+        let adopted_worker = &taken.sessions[&sid].worker;
+        assert!(!adopted_worker.is_closed());
+        adopted_worker.write_bytes(b"echo alive\r".to_vec());
+        let written = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), written_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(written, b"echo alive\r");
+
+        // Verify adopt request & incoming tab queues round-trip cleanly.
+        hub.queue_adopt_request(PendingWindowAdoptRequest {
+            source_window_id: win1,
+            tab_id,
+            target_window_id: win2,
+            target_tab_id: None,
+            place_after: false,
+        });
+        let reqs = hub.take_adopt_requests(win1);
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].target_window_id, win2);
+
+        hub.queue_incoming_tab(win2, taken);
+        let incoming = hub.take_incoming_tabs(win2);
+        assert_eq!(incoming.len(), 1);
+
+        hub.remove_session_control_route(sid);
+        worker.close();
+    }
+
+    #[test]
     fn shared_context_bump_appearance_revision_updates_system_accent() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -453,6 +835,9 @@ mod tests {
             revision: 1,
             locale_revision: 1,
             appearance_revision: 1,
+            config_watch_revision: 0,
+            last_config_watch_event: None,
+            tab_transfer_revision: 0,
             shared_motion_policy: None,
             ui_reduce_motion: None,
             shared_system_accent: None,
@@ -463,6 +848,7 @@ mod tests {
             updater,
             config_store: store,
             cli_opts: CliLaunchOptions::default(),
+            config_watcher: None,
         };
 
         let accent = RgbColor::from_u32(0xA3671E);

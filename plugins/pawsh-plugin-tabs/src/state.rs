@@ -6,8 +6,10 @@
 //! - Right-click context menu & Rename/Color/Watermark modal editor state
 
 use crate::config::{TAB_COLOR_PRESETS, TabsConfig, UpdateHintStyle};
-use pawsh_core::{SessionId, SessionWatermark, TabId, parse_hex_color};
-use pawsh_plugin_api::{TabGroupSnapshot, TabOrgSnapshot};
+use pawsh_core::{SessionId, SessionWatermark, TabId, WindowId, parse_hex_color};
+use pawsh_plugin_api::{
+    TabGroupSnapshot, TabOrgSnapshot, TerminalProgressState, TerminalProgressUpdate,
+};
 use pawsh_ui::components::TextEditState;
 use pawsh_ui::{ActiveSessionSummary, TabSummary};
 use std::collections::{HashMap, HashSet};
@@ -133,16 +135,18 @@ impl WatermarkDialogState {
     }
 }
 
-/// Drag-and-drop payload shared across tab strip and sidebar drag handlers.
+/// Drag-and-drop payload shared across tab strip, sidebar, and cross-window drag handlers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabDragPayload {
     Tab {
+        source_window_id: WindowId,
         tab_id: TabId,
         title: String,
         color: Option<String>,
         pinned: bool,
     },
     Group {
+        source_window_id: WindowId,
         group_id: u64,
         name: String,
         color: String,
@@ -197,6 +201,8 @@ pub enum TabsMessage {
     },
     ResetTabTitle(TabId),
     DuplicateTab(TabId),
+    DetachTabToNewWindow(TabId),
+    ReopenClosedTab,
     CloseOtherTabs(TabId),
     CloseTabsToRight(TabId),
 
@@ -260,17 +266,27 @@ pub enum TabsMessage {
     ClearWatermarkOverride,
     CancelWatermarkModal,
 
-    // Drag and drop
+    // Drag and drop (within-window reorder, cross-window merge, and tear-off)
     SetDragIndicator(Option<DragDropIndicator>),
+    StartTabDrag {
+        source_window_id: WindowId,
+        tab_id: TabId,
+    },
     DropOnTab {
         payload: TabDragPayload,
+        target_window_id: WindowId,
         target_tab_id: TabId,
         place_after: bool,
     },
     DropOnGroup {
         payload: TabDragPayload,
+        target_window_id: WindowId,
         target_group_id: u64,
         place_after: bool,
+    },
+    DropOnStrip {
+        payload: TabDragPayload,
+        target_window_id: WindowId,
     },
 
     // Settings tab
@@ -314,6 +330,11 @@ pub struct TabsState {
     pub rename_dialog: Option<RenameDialogState>,
     pub watermark_dialog: Option<WatermarkDialogState>,
     pub drag_indicator: Option<DragDropIndicator>,
+    /// Active tab currently being dragged from this window (for drag-out tear-off).
+    pub active_drag_tab: Option<(WindowId, TabId)>,
+    /// Live OSC 9;4 progress indicators per tab and per session.
+    pub tab_progress: HashMap<TabId, TerminalProgressUpdate>,
+    pub session_progress: HashMap<SessionId, TerminalProgressUpdate>,
 }
 
 impl Default for TabsState {
@@ -336,6 +357,9 @@ impl Default for TabsState {
             rename_dialog: None,
             watermark_dialog: None,
             drag_indicator: None,
+            active_drag_tab: None,
+            tab_progress: HashMap::new(),
+            session_progress: HashMap::new(),
         }
     }
 }
@@ -352,8 +376,58 @@ impl TabsState {
         self.rename_dialog = None;
         self.watermark_dialog = None;
         self.drag_indicator = None;
+        self.active_drag_tab = None;
         self.unread_sessions.clear();
         self.unread_tabs.clear();
+        self.tab_progress.clear();
+        self.session_progress.clear();
+    }
+
+    /// Updates the live OSC 9;4 progress bar state for a session & its owning tab.
+    pub fn set_progress(
+        &mut self,
+        tab_id: Option<TabId>,
+        session_id: SessionId,
+        progress: TerminalProgressUpdate,
+    ) -> bool {
+        let clamped = progress.clamped();
+        let resolved_tab = tab_id.or_else(|| self.session_to_tab.get(&session_id).copied());
+        let mut changed = false;
+        if clamped.state == TerminalProgressState::Hidden {
+            changed |= self.session_progress.remove(&session_id).is_some();
+            if let Some(tid) = resolved_tab {
+                // Recompute tab progress from any remaining active sessions in the same tab.
+                let next_tab_prog = self
+                    .session_to_tab
+                    .iter()
+                    .filter(|(_, t)| **t == tid)
+                    .filter_map(|(sid, _)| self.session_progress.get(sid).copied())
+                    .find(|p| p.state != TerminalProgressState::Hidden);
+                match next_tab_prog {
+                    Some(p) => {
+                        changed |= self.tab_progress.insert(tid, p) != Some(p);
+                    }
+                    None => {
+                        changed |= self.tab_progress.remove(&tid).is_some();
+                    }
+                }
+            }
+        } else {
+            changed |= self.session_progress.insert(session_id, clamped) != Some(clamped);
+            if let Some(tid) = resolved_tab {
+                changed |= self.tab_progress.insert(tid, clamped) != Some(clamped);
+            }
+        }
+        changed
+    }
+
+    /// Returns the active OSC 9;4 progress indicator for `tab_id`, if any.
+    #[inline]
+    pub fn progress_for_tab(&self, tab_id: TabId) -> Option<TerminalProgressUpdate> {
+        self.tab_progress
+            .get(&tab_id)
+            .copied()
+            .filter(|p| p.state != TerminalProgressState::Hidden)
     }
 
     /// Synchronizes canonical tab order and `session_id -> tab_id` mappings from the current frame.
@@ -500,6 +574,7 @@ impl TabsState {
         self.tab_group.remove(&tab_id);
         self.unread_tabs.remove(&tab_id);
         self.tab_watermarks.remove(&tab_id);
+        self.tab_progress.remove(&tab_id);
         let closed_sids: Vec<SessionId> = self
             .session_to_tab
             .iter()
@@ -509,6 +584,7 @@ impl TabsState {
             self.session_to_tab.remove(&sid);
             self.unread_sessions.remove(&sid);
             self.session_watermarks.remove(&sid);
+            self.session_progress.remove(&sid);
         }
         if matches!(
             self.context_menu,
@@ -534,9 +610,18 @@ impl TabsState {
 
     /// Cleans up state tied to a closed session.
     pub fn on_session_closed(&mut self, session_id: SessionId) {
-        self.session_to_tab.remove(&session_id);
+        let owner_tab = self.session_to_tab.remove(&session_id);
         self.unread_sessions.remove(&session_id);
         self.session_watermarks.remove(&session_id);
+        self.session_progress.remove(&session_id);
+        if let Some(tid) = owner_tab
+            && !self
+                .session_to_tab
+                .iter()
+                .any(|(sid, t)| *t == tid && self.session_progress.contains_key(sid))
+        {
+            self.tab_progress.remove(&tid);
+        }
     }
 
     /// Resolves a per-session watermark override (session override takes precedence over tab fallback).

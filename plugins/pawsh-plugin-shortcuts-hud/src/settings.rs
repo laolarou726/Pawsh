@@ -156,19 +156,40 @@ pub fn render_settings_tab(
         .flex_row()
         .items_center()
         .justify_between()
+        .flex_wrap()
         .gap(px(8.0))
         .pt(px(4.0))
         .child(
-            Button::new(
-                "shortcuts-hud-preview-btn",
-                view.t("shortcuts_hud.settings.preview_btn").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Command)
-            .motion(motion)
-            .on_click(dispatch_msg(sink, HudMessage::PreviewHud)),
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    Button::new(
+                        "shortcuts-hud-preview-btn",
+                        view.t("shortcuts_hud.settings.preview_btn").into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Command)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, HudMessage::PreviewHud)),
+                )
+                .child(
+                    Button::new(
+                        "shortcuts-hud-open-keybindings-btn",
+                        view.t("shortcuts_hud.hud.edit_keybindings_btn")
+                            .into_owned(),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Edit)
+                    .motion(motion)
+                    .on_click(dispatch_msg(sink, HudMessage::OpenKeybindingsEditor)),
+                ),
         )
         .child(
             Button::new(

@@ -4,9 +4,13 @@
 //! 3. `Escape` dismissal of open popover / overlay / settings drawer
 //! 4. Direct passthrough to the focused `Entity<TerminalPaneView>` (zero workbench re-render!)
 
-use crate::core_settings::{CoreTerminalAction, TAB_TERMINAL};
+use crate::core_settings::{
+    CoreKeybindingsAction, CoreTerminalAction, TAB_KEYBINDINGS, TAB_TERMINAL,
+    keybindings_tab::format_gpui_keystroke_as_chord,
+};
 use crate::terminal_pane::input::keystroke_to_terminal_input;
 use crate::workbench::PawshWorkbench;
+use crate::workbench::command_guard::CommandGuardAction;
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, EntityInputHandler, IntoElement, KeyDownEvent,
     Keystroke, ParentElement, Pixels, Point, Size, Styled, UTF16Selection, Window, div, point, px,
@@ -14,7 +18,9 @@ use gpui::{
 };
 use pawsh_components::TextEditOutcome;
 use pawsh_core::{KeyCode, Modifiers as TermModifiers, TerminalInputEvent};
-use pawsh_plugin_api::{HookFlags, HostEvent, TerminalInputKind};
+use pawsh_plugin_api::{
+    CommandExecutionContext, CommandInterceptDecision, HookFlags, HostEvent, TerminalInputKind,
+};
 use pawsh_ui::ResolvedTheme;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -215,6 +221,57 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // -1. Blocking dangerous-command confirmation modal (`P0.5`) intercepts ALL keystrokes
+        //     before IME/terminal routing so nothing leaks into protected PROD/STAGING sessions.
+        if self.command_guard_pending.is_some() {
+            let ks = &event.keystroke;
+            if ks.key == "escape"
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.platform
+            {
+                self.handle_command_guard_action(CommandGuardAction::Cancel, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if ks.key == "enter"
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.platform
+            {
+                if self
+                    .command_guard_pending
+                    .as_ref()
+                    .is_some_and(super::command_guard::PendingCommandGuard::can_execute)
+                {
+                    self.handle_command_guard_action(CommandGuardAction::Execute, window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            let wants_typed = self.command_guard_pending.as_ref().is_some_and(|p| {
+                !p.blocked
+                    && p.require_typed_confirmation
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+            });
+            if wants_typed {
+                if should_delegate_key_down_to_input_handler(event) {
+                    return;
+                }
+                if let Some(pending) = self.command_guard_pending.as_mut() {
+                    match pending.typed_input.handle_keystroke(ks, cx, false) {
+                        TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                            cx.notify();
+                        }
+                        TextEditOutcome::Ignored => {}
+                    }
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         // 0. Blocking close-window confirmation modal intercepts ALL keystrokes (including
         //    printable characters before EntityInputHandler delegation) so nothing leaks into
         //    running terminal shells.
@@ -237,6 +294,38 @@ impl PawshWorkbench {
             return;
         }
 
+        // 0.5 Interactive Keybinding Recorder (`P0.2`) intercepts ANY keystroke BEFORE printable
+        //     IME delegation so both modified chords (`Ctrl+Alt+K`) and single keys (`F3`) record.
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_KEYBINDINGS
+            && let Some(action_id) = self.state.keybindings_ui.recording_action_id.clone()
+        {
+            let ks = &event.keystroke;
+            if ks.key == "escape"
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.shift
+                && !ks.modifiers.platform
+            {
+                self.handle_core_keybindings_action(
+                    CoreKeybindingsAction::CancelRecording,
+                    window,
+                    cx,
+                );
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(chord) = format_gpui_keystroke_as_chord(ks) {
+                self.handle_core_keybindings_action(
+                    CoreKeybindingsAction::CommitChord { action_id, chord },
+                    window,
+                    cx,
+                );
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         // Delegate printable character typing and IME/dead-key compositions to GPUI's
         // EntityInputHandler WITHOUT stopping propagation so each character commits once.
         if should_delegate_key_down_to_input_handler(event) {
@@ -254,11 +343,19 @@ impl PawshWorkbench {
             return;
         }
 
-        // 1. Core Preferences -> Terminal custom font input
+        // 1. Core Preferences -> Terminal custom font input & Keybindings search input
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
             && self.handle_core_font_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_KEYBINDINGS
+            && self.state.keybindings_ui.search_focused
+            && self.handle_core_keybindings_search_key(ks, cx)
         {
             cx.stop_propagation();
             return;
@@ -354,8 +451,9 @@ impl PawshWorkbench {
                     && let Some(text) = item.text()
                     && !text.is_empty()
                 {
-                    let paste_ev = TerminalInputEvent::Paste(text);
+                    let paste_ev = TerminalInputEvent::Paste(text.clone());
                     pane.update(cx, |p, cx| p.send_input(&paste_ev, cx));
+                    self.command_line_tracker.push_paste(session_id, &text);
                     self.notify_intellisense_input(
                         session_id,
                         pane_id,
@@ -383,8 +481,9 @@ impl PawshWorkbench {
                     && let Some(text) = item.text()
                     && !text.is_empty()
                 {
-                    let paste_ev = TerminalInputEvent::Paste(text);
+                    let paste_ev = TerminalInputEvent::Paste(text.clone());
                     pane.update(cx, |p, cx| p.send_input(&paste_ev, cx));
+                    self.command_line_tracker.push_paste(session_id, &text);
                     self.notify_intellisense_input(
                         session_id,
                         pane_id,
@@ -398,11 +497,97 @@ impl PawshWorkbench {
         }
 
         // 4. Direct passthrough to focused terminal pane (does NOT call workbench `cx.notify()`
-        //    unless an IntelliSense plugin is actively subscribed!).
+        //    unless an IntelliSense plugin is actively subscribed or a command guard triggers!).
         if let Some(input_ev) = keystroke_to_terminal_input(ks)
             && let Some((pane_id, session_id)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
+            // P0.5 Production Dangerous-Command Protection: intercept Enter on primary screen
+            // whenever an active plugin subscribes to `HookFlags::ON_COMMAND_INTERCEPT`.
+            let is_plain_enter = matches!(
+                input_ev,
+                TerminalInputEvent::Key {
+                    code: KeyCode::Enter,
+                    modifiers,
+                } if modifiers.is_empty()
+            );
+            if is_plain_enter
+                && !pane.read(cx).in_alt_screen()
+                && self
+                    .plugin_host
+                    .hook_mask()
+                    .is_active(HookFlags::ON_COMMAND_INTERCEPT)
+            {
+                let prompt_line = pane
+                    .read(cx)
+                    .active_prompt_snapshot()
+                    .map(|snap| snap.input.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        self.command_line_tracker
+                            .current_line(session_id)
+                            .map(ToString::to_string)
+                    });
+                if let Some(command) = prompt_line
+                    && let Some(meta) = self.state.sessions.get(&session_id).cloned()
+                {
+                    let env_style = self.resolve_env_style_for_target(&meta.target);
+                    let env_tag = env_style
+                        .as_ref()
+                        .map(|s| s.id.clone())
+                        .or_else(|| meta.target.env_tag.clone());
+                    let ctx = CommandExecutionContext {
+                        session_id,
+                        pane_id: Some(pane_id),
+                        command: command.clone(),
+                        cwd: meta.cwd.clone(),
+                        transport_id: meta.target.transport_id.clone(),
+                        session_label: meta.title.clone(),
+                        env_tag,
+                        from_paste: false,
+                    };
+                    let decision = self.plugin_host.evaluate_command_intercept(&ctx);
+                    if !matches!(decision, CommandInterceptDecision::Allow) {
+                        cx.stop_propagation();
+                        self.open_command_guard_modal(
+                            session_id,
+                            pane_id,
+                            command,
+                            env_style.as_ref(),
+                            meta.target.env_tag,
+                            decision,
+                            input_ev,
+                            window,
+                            cx,
+                        );
+                        return;
+                    }
+                }
+            }
+
+            // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
+            match &input_ev {
+                TerminalInputEvent::Key {
+                    code: KeyCode::Backspace,
+                    modifiers,
+                } if modifiers.is_empty() => {
+                    self.command_line_tracker.backspace(session_id);
+                }
+                TerminalInputEvent::Key {
+                    code: KeyCode::Enter,
+                    ..
+                } => {
+                    self.command_line_tracker.clear(session_id);
+                }
+                TerminalInputEvent::Key {
+                    code: KeyCode::Char('c' | 'u' | 'd' | 'l'),
+                    modifiers,
+                } if modifiers.contains(TermModifiers::CTRL) => {
+                    self.command_line_tracker.clear(session_id);
+                }
+                _ => {}
+            }
+
             cx.stop_propagation();
             pane.update(cx, |pane, cx| {
                 pane.send_input(&input_ev, cx);
@@ -460,12 +645,40 @@ impl PawshWorkbench {
             return;
         }
 
-        // 1. Core Preferences -> Terminal custom font input
+        // -1. Dangerous-command confirmation typed input
+        if let Some(pending) = self.command_guard_pending.as_mut() {
+            if !pending.blocked
+                && pending
+                    .require_typed_confirmation
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                && pending.typed_input.insert_single_line(text)
+            {
+                cx.notify();
+            }
+            return;
+        }
+
+        // 1. Core Preferences -> Terminal custom font input & Keybindings search input
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
         {
             if self.state.terminal_ui.font_input.insert_single_line(text) {
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_KEYBINDINGS
+            && self.state.keybindings_ui.search_focused
+        {
+            if self
+                .state
+                .keybindings_ui
+                .search_input
+                .insert_single_line(text)
+            {
                 cx.notify();
             }
             return;
@@ -490,6 +703,7 @@ impl PawshWorkbench {
         if let Some((pane_id, session_id)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
+            self.command_line_tracker.push_text(session_id, text);
             let input_ev = TerminalInputEvent::Text(text.to_string());
             pane.update(cx, |pane, cx| {
                 pane.send_input(&input_ev, cx);
@@ -565,6 +779,39 @@ impl PawshWorkbench {
             }
             _ => false,
         }
+    }
+
+    fn handle_core_keybindings_search_key(
+        &mut self,
+        ks: &Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .keybindings_ui
+            .search_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        if ks.key == "escape" {
+            if self.state.keybindings_ui.search_input.text().is_empty() {
+                self.state.keybindings_ui.search_focused = false;
+                self.state.keybindings_ui.search_input.collapse_selection();
+            } else {
+                self.state.keybindings_ui.search_input.clear();
+            }
+            cx.notify();
+            return true;
+        }
+        false
     }
 }
 

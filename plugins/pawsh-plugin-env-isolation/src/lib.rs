@@ -12,8 +12,9 @@ pub mod rules;
 mod settings_tab;
 
 pub use rules::{
-    COLOR_SWATCHES, EditField, EnvColorSwatch, EnvIsolationConfig, EnvIsolationMessage,
-    EnvIsolationState, EnvironmentRule, RuleEditorState, extract_target_candidates, match_pattern,
+    COLOR_SWATCHES, DangerousCommandGuardConfig, DangerousCommandRule, EditField, EnvColorSwatch,
+    EnvIsolationConfig, EnvIsolationMessage, EnvIsolationState, EnvironmentRule, RuleEditorState,
+    extract_target_candidates, match_command_regex, match_command_substring, match_pattern,
     parse_csv_list,
 };
 
@@ -21,9 +22,10 @@ use gpui::{AnyElement, App, Keystroke, Window};
 use parking_lot::RwLock;
 use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionTarget};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
-    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsTabDescriptor,
+    CommandExecutionContext, CommandId, CommandInterceptDecision, CommandSpec, GuardSeverity,
+    HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext, PluginCapabilities,
+    PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    SettingsTabDescriptor,
 };
 use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, UiPlugin, WorkspaceRenderView};
@@ -83,7 +85,7 @@ impl PawshPlugin for EnvIsolationPlugin {
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         self.shared.write().activate_with(ctx.raw_config());
-        ctx.subscribe_hooks(HookFlags::ON_LOCALE_CHANGED)?;
+        ctx.subscribe_hooks(HookFlags::ON_LOCALE_CHANGED | HookFlags::ON_COMMAND_INTERCEPT)?;
         ctx.register_command(
             CommandSpec::new(
                 CMD_TOGGLE_ISOLATION,
@@ -135,6 +137,17 @@ impl PawshPlugin for EnvIsolationPlugin {
             return vec![HostAction::NotifyPluginUi];
         }
         Vec::new()
+    }
+
+    fn before_command_execute(&self, ctx: &CommandExecutionContext) -> CommandInterceptDecision {
+        let guard = self.shared.read();
+        if !guard.active || !guard.config.enabled {
+            return CommandInterceptDecision::Allow;
+        }
+        guard
+            .config
+            .command_guard
+            .evaluate(ctx, &guard.config.rules)
     }
 }
 
@@ -191,6 +204,7 @@ impl EnvIsolationUiPlugin {
                 }
             }
             EnvIsolationMessage::StartEditRule(rule_id) => {
+                guard.guard_pattern_focused = false;
                 if let Some(rule) = guard.config.rules.iter().find(|r| r.id == rule_id) {
                     guard.editor = Some(RuleEditorState::from_rule(rule));
                 }
@@ -240,6 +254,81 @@ impl EnvIsolationUiPlugin {
             EnvIsolationMessage::ResetPresets => {
                 guard.config = EnvIsolationConfig::default();
                 guard.editor = None;
+                guard.guard_pattern_focused = false;
+            }
+            EnvIsolationMessage::SetCommandGuardEnabled(enabled) => {
+                guard.config.command_guard.enabled = enabled;
+                if !enabled {
+                    guard.guard_pattern_focused = false;
+                }
+            }
+            EnvIsolationMessage::ToggleProtectedEnv(env_id) => {
+                let envs = &mut guard.config.command_guard.protected_envs;
+                if let Some(pos) = envs.iter().position(|e| e.eq_ignore_ascii_case(&env_id)) {
+                    envs.remove(pos);
+                } else {
+                    envs.push(env_id);
+                }
+            }
+            EnvIsolationMessage::ToggleGuardRuleEnabled(rule_id) => {
+                if let Some(rule) = guard
+                    .config
+                    .command_guard
+                    .rules
+                    .iter_mut()
+                    .find(|r| r.id == rule_id)
+                {
+                    rule.enabled = !rule.enabled;
+                }
+            }
+            EnvIsolationMessage::DeleteGuardRule(rule_id) => {
+                guard
+                    .config
+                    .command_guard
+                    .rules
+                    .retain(|r| r.builtin || r.id != rule_id);
+            }
+            EnvIsolationMessage::FocusGuardPatternInput => {
+                guard.editor = None;
+                guard.guard_pattern_focused = true;
+                return vec![HostAction::NotifyPluginUi];
+            }
+            EnvIsolationMessage::SetGuardPatternSelection { anchor, cursor } => {
+                guard.editor = None;
+                guard.guard_pattern_focused = true;
+                guard.guard_pattern_input.set_selection(anchor, cursor);
+                return vec![HostAction::NotifyPluginUi];
+            }
+            EnvIsolationMessage::ToggleGuardNewIsRegex => {
+                guard.guard_new_is_regex = !guard.guard_new_is_regex;
+                return vec![HostAction::NotifyPluginUi];
+            }
+            EnvIsolationMessage::AddCustomGuardRule => {
+                let pattern = guard.guard_pattern_input.text().trim().to_string();
+                if pattern.is_empty() {
+                    return Vec::new();
+                }
+                let id = guard.config.command_guard.next_custom_rule_id();
+                let is_regex = guard.guard_new_is_regex;
+                let desc = if is_regex {
+                    format!("Custom regex pattern: {pattern}")
+                } else {
+                    format!("Custom command pattern: {pattern}")
+                };
+                guard.config.command_guard.rules.push(DangerousCommandRule {
+                    id,
+                    pattern,
+                    is_regex,
+                    description: desc,
+                    severity: GuardSeverity::High,
+                    enabled: true,
+                    builtin: false,
+                });
+                guard.guard_pattern_input.clear();
+            }
+            EnvIsolationMessage::ResetGuardRules => {
+                guard.config.command_guard = DangerousCommandGuardConfig::default();
+                guard.guard_pattern_input.clear();
             }
         }
         guard.config = guard.config.clamped();
@@ -262,7 +351,8 @@ impl EnvIsolationUiPlugin {
         }
     }
 
-    /// Pure keyboard handler for inline rule editing in the Environment Isolation settings tab.
+    /// Pure keyboard handler for inline rule editing and dangerous-command pattern input
+    /// in the Environment Isolation settings tab.
     pub fn process_key_down(
         &self,
         keystroke: &Keystroke,
@@ -273,6 +363,73 @@ impl EnvIsolationUiPlugin {
             return None;
         }
         let mut guard = self.shared.write();
+        if guard.guard_pattern_focused && guard.editor.is_none() {
+            let key = keystroke.key.as_str();
+            let mods = &keystroke.modifiers;
+            if key == "escape" {
+                guard.guard_pattern_focused = false;
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            if key == "enter" {
+                let pattern = guard.guard_pattern_input.text().trim().to_string();
+                if pattern.is_empty() {
+                    guard.guard_pattern_focused = false;
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                let id = guard.config.command_guard.next_custom_rule_id();
+                let is_regex = guard.guard_new_is_regex;
+                let desc = if is_regex {
+                    format!("Custom regex pattern: {pattern}")
+                } else {
+                    format!("Custom command pattern: {pattern}")
+                };
+                guard.config.command_guard.rules.push(DangerousCommandRule {
+                    id,
+                    pattern,
+                    is_regex,
+                    description: desc,
+                    severity: GuardSeverity::High,
+                    enabled: true,
+                    builtin: false,
+                });
+                guard.guard_pattern_input.clear();
+                guard.config = guard.config.clamped();
+                return Some(Self::save_and_refresh(&guard.config));
+            }
+            if key == "backspace" {
+                if mods.platform || mods.control {
+                    guard.guard_pattern_input.clear();
+                } else {
+                    guard.guard_pattern_input.backspace();
+                }
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            if key == "delete" {
+                guard.guard_pattern_input.delete();
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            if mods.platform || mods.control {
+                return None;
+            }
+            let text_to_insert: Option<&str> = if let Some(ch) = keystroke.key_char.as_deref() {
+                if !ch.is_empty() && !ch.chars().all(char::is_control) {
+                    Some(ch)
+                } else {
+                    None
+                }
+            } else if key == "space" {
+                Some(" ")
+            } else if key.chars().count() == 1 && !mods.alt {
+                Some(key)
+            } else {
+                None
+            };
+            if let Some(text) = text_to_insert {
+                guard.guard_pattern_input.insert_str(text);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return None;
+        }
         guard.editor.as_ref()?;
 
         let key = keystroke.key.as_str();
@@ -429,6 +586,10 @@ impl EnvIsolationUiPlugin {
         }
         let mut guard = self.shared.write();
         let cleaned = text.replace(['\r', '\n'], " ");
+        if guard.guard_pattern_focused && guard.editor.is_none() {
+            guard.guard_pattern_input.insert_str(&cleaned);
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
         let ed = guard.editor.as_mut()?;
         ed.active_edit_mut().insert_str(&cleaned);
         let snapshot = ed.clone();
@@ -454,6 +615,12 @@ impl EnvIsolationUiPlugin {
             return None;
         }
         let mut guard = self.shared.write();
+        if guard.guard_pattern_focused && guard.editor.is_none() {
+            if guard.guard_pattern_input.insert_single_line(text) {
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return Some(Vec::new());
+        }
         let ed = guard.editor.as_mut()?;
         if !ed.active_edit_mut().insert_single_line(text) {
             return Some(Vec::new());
@@ -552,7 +719,17 @@ impl UiPlugin for EnvIsolationUiPlugin {
         }
         {
             let mut guard = self.shared.write();
-            if let Some(ed) = guard.editor.as_mut() {
+            if guard.guard_pattern_focused && guard.editor.is_none() {
+                match guard
+                    .guard_pattern_input
+                    .handle_keystroke(keystroke, cx, false)
+                {
+                    TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    TextEditOutcome::Ignored => {}
+                }
+            } else if let Some(ed) = guard.editor.as_mut() {
                 match ed.active_edit_mut().handle_keystroke(keystroke, cx, false) {
                     TextEditOutcome::TextChanged => {
                         let snapshot = ed.clone();
@@ -585,6 +762,14 @@ impl UiPlugin for EnvIsolationUiPlugin {
             return None;
         }
         let guard = self.shared.read();
+        if guard.guard_pattern_focused && guard.editor.is_none() {
+            return Some(
+                guard
+                    .guard_pattern_input
+                    .copy_text(false)
+                    .unwrap_or_default(),
+            );
+        }
         let ed = guard.editor.as_ref()?;
         Some(ed.active_edit().copy_text(false).unwrap_or_default())
     }
@@ -925,6 +1110,148 @@ mod tests {
                 .copy_text(false)
                 .as_deref(),
             Some("CAN")
+        );
+    }
+
+    #[test]
+    fn dangerous_command_guard_intercepts_prod_and_staging_but_allows_dev() {
+        let (domain, _ui) = create_plugin();
+        let mut host = PluginHost::new();
+        let id = host.register(domain).unwrap();
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
+        assert!(host.hook_mask().is_active(HookFlags::ON_COMMAND_INTERCEPT));
+
+        let make_ctx = |cmd: &str, env_tag: Option<&str>| CommandExecutionContext {
+            session_id: pawsh_core::SessionId::new(),
+            pane_id: None,
+            command: cmd.to_string(),
+            cwd: Some("/srv/app".to_string()),
+            transport_id: "ssh".to_string(),
+            session_label: "app-01".to_string(),
+            env_tag: env_tag.map(str::to_string),
+            from_paste: false,
+        };
+
+        // Every one of the 13 curated dangerous patterns triggers Confirm in PROD & STAGING
+        let dangerous_samples = [
+            "sudo rm -rf /var/data",
+            "rm -fr ./build",
+            "mkfs.ext4 /dev/sdb1",
+            "dd if=/dev/zero of=/dev/sda",
+            "psql -c 'drop table users;'",
+            "DROP DATABASE analytics;",
+            "truncate table audit_logs;",
+            "sudo reboot",
+            "shutdown -h now",
+            "poweroff",
+            "kubectl delete pod api-0 -n prod",
+            "terraform destroy -auto-approve",
+            "chmod -R 777 /etc",
+            ":(){:|:&};:",
+        ];
+        for sample in dangerous_samples {
+            let prod_dec = host.evaluate_command_intercept(&make_ctx(sample, Some("prod")));
+            assert!(
+                prod_dec.requires_confirmation(),
+                "expected Confirm in prod for `{sample}`, got {prod_dec:?}"
+            );
+            let stg_dec = host.evaluate_command_intercept(&make_ctx(sample, Some("staging")));
+            assert!(
+                stg_dec.requires_confirmation(),
+                "expected Confirm in staging for `{sample}`, got {stg_dec:?}"
+            );
+            // Must allow in DEV and untagged local sessions by default
+            assert!(
+                host.evaluate_command_intercept(&make_ctx(sample, Some("dev")))
+                    .is_allowed(),
+                "dev should allow `{sample}`"
+            );
+            assert!(
+                host.evaluate_command_intercept(&make_ctx(sample, None))
+                    .is_allowed(),
+                "untagged session should allow `{sample}`"
+            );
+        }
+
+        // Benign commands in PROD must pass through cleanly without false positives
+        for safe in [
+            "ls -la /var/log",
+            "cat reboot_notes.txt",
+            "kubectl get pods",
+            "terraform plan",
+            "echo shutdown_complete",
+        ] {
+            assert!(
+                host.evaluate_command_intercept(&make_ctx(safe, Some("prod")))
+                    .is_allowed(),
+                "safe command `{safe}` should not trigger guard"
+            );
+        }
+
+        // Tag alias resolution: "production" -> prod, "stg" -> staging
+        assert!(
+            host.evaluate_command_intercept(&make_ctx("rm -rf /tmp/x", Some("production")))
+                .requires_confirmation()
+        );
+        assert!(
+            host.evaluate_command_intercept(&make_ctx("kubectl delete deploy web", Some("stg")))
+                .requires_confirmation()
+        );
+
+        // Deactivating plugin clears ON_COMMAND_INTERCEPT hook cleanly
+        host.deactivate_plugin(&id).unwrap();
+        assert!(!host.hook_mask().is_active(HookFlags::ON_COMMAND_INTERCEPT));
+        assert!(
+            host.evaluate_command_intercept(&make_ctx("rm -rf /", Some("prod")))
+                .is_allowed()
+        );
+    }
+
+    #[test]
+    fn custom_regex_guard_rule_matches_and_roundtrips_toml() {
+        let shared = Arc::new(RwLock::new(EnvIsolationState::default()));
+        let ui = EnvIsolationUiPlugin {
+            shared: Arc::clone(&shared),
+        };
+        shared.write().activate_with(None);
+
+        ui.process_message(EnvIsolationMessage::FocusGuardPatternInput);
+        ui.process_message(EnvIsolationMessage::ToggleGuardNewIsRegex);
+        ui.process_text_input(
+            r"(?i)\bredis-cli\s+.*(flushall|flushdb)\b",
+            true,
+            Some(TAB_ENV_ISOLATION),
+        );
+        ui.process_message(EnvIsolationMessage::AddCustomGuardRule);
+
+        let saved = shared.read().config.to_toml();
+        let reloaded = EnvIsolationConfig::from_toml(Some(&saved));
+        let ctx = CommandExecutionContext {
+            session_id: pawsh_core::SessionId::new(),
+            pane_id: None,
+            command: "redis-cli -h 10.0.0.2 FLUSHALL".to_string(),
+            cwd: None,
+            transport_id: "ssh".to_string(),
+            session_label: "prod-redis".to_string(),
+            env_tag: Some("prod".to_string()),
+            from_paste: false,
+        };
+        let decision = reloaded.command_guard.evaluate(&ctx, &reloaded.rules);
+        assert!(decision.requires_confirmation());
+
+        // Safe redis read command does not trigger
+        let safe_ctx = CommandExecutionContext {
+            command: "redis-cli GET health".to_string(),
+            ..ctx
+        };
+        assert!(
+            reloaded
+                .command_guard
+                .evaluate(&safe_ctx, &reloaded.rules)
+                .is_allowed()
         );
     }
 }

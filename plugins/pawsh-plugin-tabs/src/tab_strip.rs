@@ -17,7 +17,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, TabId};
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::{HostAction, TerminalProgressState, TerminalProgressUpdate};
 use pawsh_ui::components::{IconSource, TabPill, TooltipView};
 use pawsh_ui::motion::{
     MotionPolicy, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
@@ -143,6 +143,8 @@ pub fn render_enhanced_tab_strip(
         group_expand_progress.insert(group.id, p);
     }
 
+    let strip_drop_sink = Rc::clone(sink);
+    let target_window_id = view.window_id;
     let mut strip = div()
         .id("pawsh-tabs-strip")
         .min_w(px(0.0))
@@ -153,7 +155,21 @@ pub fn render_enhanced_tab_strip(
         .gap(px(3.0))
         .h_full()
         .py(px(5.0))
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .can_drop(|value, _, _| value.is::<TabDragPayload>())
+        .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+            strip_drop_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    TabsMessage::DropOnStrip {
+                        payload: payload.clone(),
+                        target_window_id,
+                    },
+                ),
+                window,
+                cx,
+            );
+        });
 
     // Promptly clear any stale drop insertion bar if a drag is cancelled outside a drop target.
     if state.drag_indicator.is_some() {
@@ -305,7 +321,9 @@ fn render_group_chip(
     let drag_move_sink = Rc::clone(sink);
     let drop_sink = Rc::clone(sink);
 
+    let source_window_id = view.window_id;
     let drag_payload = TabDragPayload::Group {
+        source_window_id,
         group_id,
         name: label.clone(),
         color: group.color.clone(),
@@ -448,6 +466,7 @@ fn render_group_chip(
                             PLUGIN_ID,
                             TabsMessage::DropOnGroup {
                                 payload: payload.clone(),
+                                target_window_id: source_window_id,
                                 target_group_id: group_id,
                                 place_after,
                             },
@@ -574,15 +593,19 @@ fn render_tab_item(
     let mid_close_sink = Rc::clone(sink);
     let close_sink = Rc::clone(sink);
     let ctx_sink = Rc::clone(sink);
+    let drag_start_sink = Rc::clone(sink);
     let drag_move_sink = Rc::clone(sink);
     let drop_sink = Rc::clone(sink);
 
+    let source_window_id = view.window_id;
     let drag_payload = TabDragPayload::Tab {
+        source_window_id,
         tab_id,
         title: tab.title.clone(),
         color: tab.color_tag.clone(),
         pinned: is_pinned,
     };
+    let tab_progress = state.progress_for_tab(tab_id);
     let preview_bg = ct.popover_bg;
     let preview_fg = ct.text;
     let preview_border = effective_accent.alpha(0.65);
@@ -678,6 +701,11 @@ fn render_tab_item(
             );
         }
 
+        // Subtle 2px per-tab OSC 9;4 progress indicator bar along bottom edge
+        if let Some(prog) = tab_progress {
+            pill_wrap = pill_wrap.child(render_tab_progress_bar(prog, ct, effective_accent));
+        }
+
         // Continuous Chrome-like bottom group color accent bar
         if let Some((_, gcolor)) = group_accent {
             pill_wrap = pill_wrap.child(
@@ -724,7 +752,25 @@ fn render_tab_item(
                 cx,
             );
         })
-        .on_drag(drag_payload, move |payload, _, _, cx| {
+        .on_drag(drag_payload, move |payload, _, window, cx| {
+            if let TabDragPayload::Tab {
+                source_window_id,
+                tab_id,
+                ..
+            } = payload
+            {
+                drag_start_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        TabsMessage::StartTabDrag {
+                            source_window_id: *source_window_id,
+                            tab_id: *tab_id,
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+            }
             let label = match payload {
                 TabDragPayload::Tab { title, .. } => title.clone(),
                 TabDragPayload::Group { name, .. } => name.clone(),
@@ -772,6 +818,7 @@ fn render_tab_item(
                     PLUGIN_ID,
                     TabsMessage::DropOnTab {
                         payload: payload.clone(),
+                        target_window_id: source_window_id,
                         target_tab_id: tab_id,
                         place_after,
                     },
@@ -982,4 +1029,51 @@ fn wrap_with_drop_bars(child: AnyElement, before: bool, after: bool, accent: Hsl
         );
     }
     wrap.into_any_element()
+}
+
+/// Renders a subtle 2px OSC 9;4 progress bar overlay anchored to the bottom of a tab pill.
+fn render_tab_progress_bar(
+    progress: TerminalProgressUpdate,
+    ct: &pawsh_ui::ComponentTheme,
+    accent: Hsla,
+) -> AnyElement {
+    let color = match progress.state {
+        TerminalProgressState::Error => ct.danger,
+        TerminalProgressState::Paused => ct.warning,
+        TerminalProgressState::Normal
+        | TerminalProgressState::Indeterminate
+        | TerminalProgressState::Hidden => accent,
+    };
+    let pct = match progress.state {
+        TerminalProgressState::Indeterminate => 0.45_f32,
+        TerminalProgressState::Hidden => 0.0_f32,
+        _ => f32::from(progress.progress.unwrap_or(0).min(100)) / 100.0,
+    };
+    let is_indeterminate = progress.state == TerminalProgressState::Indeterminate;
+    let fill = if is_indeterminate {
+        div()
+            .h_full()
+            .w(gpui::relative(0.45))
+            .ml(gpui::relative(0.28))
+            .rounded_full()
+            .bg(color.alpha(0.90))
+    } else {
+        div()
+            .h_full()
+            .w(gpui::relative(pct.clamp(0.05, 1.0)))
+            .rounded_full()
+            .bg(color.alpha(0.92))
+    };
+
+    div()
+        .absolute()
+        .left(px(4.0))
+        .right(px(4.0))
+        .bottom(px(1.0))
+        .h(px(2.0))
+        .rounded_full()
+        .bg(color.alpha(0.18))
+        .overflow_hidden()
+        .child(fill)
+        .into_any_element()
 }

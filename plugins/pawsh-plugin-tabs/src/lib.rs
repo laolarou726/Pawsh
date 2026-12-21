@@ -68,6 +68,8 @@ pub const CMD_PIN_ACTIVE: &str = "tabs.pin_active";
 pub const CMD_RENAME_ACTIVE: &str = "tabs.rename_active";
 pub const CMD_NEW_GROUP_ACTIVE: &str = "tabs.new_group_active";
 pub const CMD_TOGGLE_WATERMARK_ACTIVE: &str = "tabs.toggle_watermark_active";
+pub const CMD_REOPEN_CLOSED: &str = "tabs.reopen_closed";
+pub const CMD_DETACH_TAB: &str = "tabs.detach_to_window";
 pub const CMD_OPEN_SETTINGS: &str = "tabs.open_settings";
 
 pub const ICON_TAB_PIN: &str = "icons/pawsh-tabs-pin.svg";
@@ -100,6 +102,7 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
             motion_state: TabMotionState::new(),
             drag_clear_task: None,
             drag_watcher_active: Arc::new(AtomicBool::new(false)),
+            last_sink: None,
         }),
     )
 }
@@ -140,6 +143,7 @@ impl PawshPlugin for TabsPlugin {
                 | HookFlags::ON_ACTIVE_TAB_CHANGED
                 | HookFlags::ON_TAB_LIFECYCLE
                 | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_TERMINAL_PROGRESS
                 | HookFlags::ON_LOCALE_CHANGED,
         )?;
 
@@ -152,8 +156,8 @@ impl PawshPlugin for TabsPlugin {
                 .with_description("Show or hide the collapsible Tabs & Groups tree sidebar")
                 .with_category("Navigation")
                 .with_icon(ICON_TAB_TREE)
-                .with_keybinding(KeybindingSpec::new("cmd-alt-b", "ctrl-alt-b"))
-                .with_shortcut_hints("⌘⌥B", "Ctrl+Alt+B"),
+                .with_keybinding(KeybindingSpec::new("cmd-alt-b", "alt-shift-b"))
+                .with_shortcut_hints("⌘⌥B", "Alt+Shift+B"),
         )?;
 
         ctx.register_command(
@@ -197,6 +201,22 @@ impl PawshPlugin for TabsPlugin {
         )?;
 
         ctx.register_command(
+            CommandSpec::new(CMD_REOPEN_CLOSED, PLUGIN_ID, "Reopen Closed Tab")
+                .with_description(
+                    "Restore the most recently closed terminal tab and its split layout",
+                )
+                .with_category("Navigation")
+                .with_icon(IconName::RotateCcw.asset_path()),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_DETACH_TAB, PLUGIN_ID, "Move Tab to New Window")
+                .with_description("Tear off the active tab into an independent Pawsh window without terminating sessions")
+                .with_category("Navigation")
+                .with_icon(IconName::Maximize.asset_path()),
+        )?;
+
+        ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Tabs Settings")
                 .with_description("Configure tab update hints, animations, and default watermarks")
                 .with_category("Navigation")
@@ -237,6 +257,7 @@ pub struct TabsUiPlugin {
     motion_state: TabMotionState,
     drag_clear_task: Option<Task<()>>,
     drag_watcher_active: Arc<AtomicBool>,
+    last_sink: Option<HostActionSink>,
 }
 
 impl TabsUiPlugin {
@@ -250,22 +271,63 @@ impl TabsUiPlugin {
         }
         let shared = Arc::clone(&self.shared);
         let guard = DragWatcherGuard(Arc::clone(&self.drag_watcher_active));
+        let sink = self.last_sink.clone();
         self.drag_clear_task = Some(window.spawn(cx, async move |cx| {
             let _guard = guard;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(150))
+                    .timer(Duration::from_millis(120))
                     .await;
-                if shared.read().drag_indicator.is_none() {
-                    break;
+                {
+                    let st = shared.read();
+                    if st.drag_indicator.is_none() && st.active_drag_tab.is_none() {
+                        break;
+                    }
                 }
                 let stop = cx
                     .update(|window, cx| {
                         if cx.has_active_drag() {
                             false
                         } else {
-                            let mut st = shared.write();
-                            if st.drag_indicator.take().is_some() {
+                            let (had_ind, tear_off_tab) = {
+                                let mut st = shared.write();
+                                let had_ind = st.drag_indicator.take().is_some();
+                                let dragged = st.active_drag_tab.take();
+                                let tear_off = dragged.and_then(|(_, tab_id)| {
+                                    // Only tear off when cursor was dragged outside the window or
+                                    // well below the titlebar, and more than 1 tab remains open.
+                                    let pos = window.mouse_position();
+                                    let vp = window.viewport_size();
+                                    let mx = f32::from(pos.x);
+                                    let my = f32::from(pos.y);
+                                    let vw = f32::from(vp.width);
+                                    let vh = f32::from(vp.height);
+                                    let outside_window =
+                                        mx < -8.0 || mx > vw + 8.0 || my < -8.0 || my > vh + 8.0;
+                                    let torn_away_from_bar = my > 110.0;
+                                    let still_present = st.known_tab_order.contains(&tab_id);
+                                    let multiple_tabs = st.known_tab_order.len() > 1;
+                                    if still_present
+                                        && multiple_tabs
+                                        && (outside_window || torn_away_from_bar)
+                                    {
+                                        Some(tab_id)
+                                    } else {
+                                        None
+                                    }
+                                });
+                                (had_ind, tear_off)
+                            };
+                            if let (Some(tab_id), Some(sink)) = (tear_off_tab, sink.as_ref()) {
+                                sink(
+                                    HostAction::InvokeCommand(CommandId::new(format!(
+                                        "core.tabs.detach:{tab_id}"
+                                    ))),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            if had_ind {
                                 window.refresh();
                             }
                             true
@@ -379,6 +441,22 @@ impl TabsUiPlugin {
             TabsMessage::DuplicateTab(tab_id) => {
                 st.context_menu = None;
                 vec![HostAction::ClosePopover, HostAction::DuplicateTab(tab_id)]
+            }
+            TabsMessage::DetachTabToNewWindow(tab_id) => {
+                st.context_menu = None;
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::InvokeCommand(CommandId::new(format!("core.tabs.detach:{tab_id}"))),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TabsMessage::ReopenClosedTab => {
+                st.context_menu = None;
+                vec![
+                    HostAction::ClosePopover,
+                    HostAction::InvokeCommand(CommandId::new("core.reopen_closed_tab")),
+                    HostAction::NotifyPluginUi,
+                ]
             }
             TabsMessage::CloseOtherTabs(tab_id) => {
                 st.context_menu = None;
@@ -676,8 +754,16 @@ impl TabsUiPlugin {
                 st.drag_indicator = indicator;
                 vec![HostAction::NotifyPluginUi]
             }
+            TabsMessage::StartTabDrag {
+                source_window_id,
+                tab_id,
+            } => {
+                st.active_drag_tab = Some((source_window_id, tab_id));
+                Vec::new()
+            }
             TabsMessage::DropOnTab {
                 payload,
+                target_window_id,
                 target_tab_id,
                 place_after,
             } => {
@@ -687,6 +773,22 @@ impl TabsUiPlugin {
                     _ => place_after,
                 };
                 st.drag_indicator = None;
+                st.active_drag_tab = None;
+                if let TabDragPayload::Tab {
+                    source_window_id,
+                    tab_id,
+                    ..
+                } = &payload
+                    && *source_window_id != target_window_id
+                {
+                    return vec![
+                        HostAction::InvokeCommand(CommandId::new(format!(
+                            "core.tabs.adopt:{source_window_id}:{tab_id}:{target_tab_id}:{}",
+                            usize::from(effective_after),
+                        ))),
+                        HostAction::NotifyPluginUi,
+                    ];
+                }
                 let order = st.known_tab_order.clone();
                 let next_order = match payload {
                     TabDragPayload::Tab { tab_id, .. } => {
@@ -706,6 +808,7 @@ impl TabsUiPlugin {
             }
             TabsMessage::DropOnGroup {
                 payload,
+                target_window_id,
                 target_group_id,
                 place_after,
             } => {
@@ -715,6 +818,21 @@ impl TabsUiPlugin {
                     _ => place_after,
                 };
                 st.drag_indicator = None;
+                st.active_drag_tab = None;
+                if let TabDragPayload::Tab {
+                    source_window_id,
+                    tab_id,
+                    ..
+                } = &payload
+                    && *source_window_id != target_window_id
+                {
+                    return vec![
+                        HostAction::InvokeCommand(CommandId::new(format!(
+                            "core.tabs.adopt:{source_window_id}:{tab_id}:none:1",
+                        ))),
+                        HostAction::NotifyPluginUi,
+                    ];
+                }
                 let order = st.known_tab_order.clone();
                 let next_order = match payload {
                     TabDragPayload::Tab { tab_id, .. } => {
@@ -731,6 +849,28 @@ impl TabsUiPlugin {
                     HostAction::ReorderTabs(next_order),
                     HostAction::NotifyPluginUi,
                 ]
+            }
+            TabsMessage::DropOnStrip {
+                payload,
+                target_window_id,
+            } => {
+                st.drag_indicator = None;
+                st.active_drag_tab = None;
+                if let TabDragPayload::Tab {
+                    source_window_id,
+                    tab_id,
+                    ..
+                } = payload
+                    && source_window_id != target_window_id
+                {
+                    return vec![
+                        HostAction::InvokeCommand(CommandId::new(format!(
+                            "core.tabs.adopt:{source_window_id}:{tab_id}:none:1",
+                        ))),
+                        HostAction::NotifyPluginUi,
+                    ];
+                }
+                vec![HostAction::NotifyPluginUi]
             }
             TabsMessage::SetUpdateHintStyle(style) => {
                 st.config.update_hint_style = style;
@@ -926,12 +1066,16 @@ impl UiPlugin for TabsUiPlugin {
         let Ok(tab_msg) = msg.downcast::<TabsMessage>() else {
             return Vec::new();
         };
-        let arm_watcher = matches!(&*tab_msg, TabsMessage::SetDragIndicator(Some(_)));
+        let arm_watcher = matches!(
+            &*tab_msg,
+            TabsMessage::SetDragIndicator(Some(_)) | TabsMessage::StartTabDrag { .. }
+        );
         let clear_watcher = matches!(
             &*tab_msg,
             TabsMessage::SetDragIndicator(None)
                 | TabsMessage::DropOnTab { .. }
                 | TabsMessage::DropOnGroup { .. }
+                | TabsMessage::DropOnStrip { .. }
         );
         let actions = self.process_message(*tab_msg);
         if clear_watcher {
@@ -980,6 +1124,22 @@ impl UiPlugin for TabsUiPlugin {
                 self.shared.write().on_session_closed(*session_id);
                 Vec::new()
             }
+            HostEvent::TerminalProgressChanged {
+                session_id,
+                tab_id,
+                progress,
+                ..
+            } => {
+                if self
+                    .shared
+                    .write()
+                    .set_progress(*tab_id, *session_id, *progress)
+                {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
             HostEvent::LocaleChanged(_) => vec![HostAction::NotifyPluginUi],
             _ => Vec::new(),
         }
@@ -1027,6 +1187,10 @@ impl UiPlugin for TabsUiPlugin {
                 } else {
                     Vec::new()
                 }
+            }
+            CMD_REOPEN_CLOSED => self.process_message(TabsMessage::ReopenClosedTab),
+            CMD_DETACH_TAB => {
+                self.process_message(TabsMessage::DetachTabToNewWindow(view.active_tab))
             }
             CMD_OPEN_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_SETTINGS_SLUG.to_string())],
             _ => Vec::new(),
@@ -1154,7 +1318,7 @@ impl UiPlugin for TabsUiPlugin {
                     if cfg!(target_os = "macos") {
                         "⌘⌥B"
                     } else {
-                        "Ctrl+Alt+B"
+                        "Alt+Shift+B"
                     },
                 )
                 .motion(motion)
@@ -1182,6 +1346,7 @@ impl UiPlugin for TabsUiPlugin {
         window: &Window,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
+        self.last_sink = Some(Rc::clone(sink));
         self.shared
             .write()
             .sync_from_workspace(view.tabs, view.active_tab, view.all_sessions);
@@ -1331,7 +1496,8 @@ mod tests {
             .expect("toggle_sidebar command registered");
         assert_eq!(cmd.keybindings.len(), 1);
         assert_eq!(cmd.keybindings[0].macos, Some("cmd-alt-b"));
-        assert_eq!(cmd.keybindings[0].other, Some("ctrl-alt-b"));
+        assert_eq!(cmd.keybindings[0].other, Some("alt-shift-b"));
+        assert!(host.hook_mask().is_active(HookFlags::ON_TERMINAL_PROGRESS));
 
         host.deactivate_plugin(&PluginId::from(PLUGIN_ID))
             .expect("deactivate succeeds");
@@ -1364,6 +1530,7 @@ mod tests {
             motion_state: TabMotionState::new(),
             drag_clear_task: None,
             drag_watcher_active: Arc::new(AtomicBool::new(false)),
+            last_sink: None,
         };
 
         let win = cx.open_window(gpui::size(gpui::px(400.0), gpui::px(240.0)), |_, _| {
