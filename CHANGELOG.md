@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
 ### Highlights
 
 Expands Pawsh from 22 to **31 built-in toggleable plugins** plus a **pure-Rust sandboxed WASM / Lua external plugin runtime** (`crates/pawsh-plugin-runtime`), while adding Kitty/Sixel/iTerm2 inline terminal graphics, modern terminal protocols, authenticated single-instance `pawsh cli` IPC remote control, multi-protocol transports (Serial, Docker/Podman/Kubernetes, Mosh, Telnet/Raw TCP, `tmux -CC` & headless Mux), zero-knowledge Argon2id+HKDF+AEAD Credential & Team Vault sync, native platform accessibility trees, and OS/package-manager distribution.
@@ -31,7 +33,7 @@ Expands Pawsh from 22 to **31 built-in toggleable plugins** plus a **pure-Rust s
 - **Ergonomics, Customization & Visual Effects**: `[keybindings]` user chord overrides & interactive **Preferences → Keybindings** editor, opt-in `workspace.json` session restoration & Reopen Closed Tab, cross-window live tab tear-off & merge, external `config.toml` & `themes/*.toml` live hot-reload, spatial split-pane navigation/resize/equalize/swap/break-to-tab, Quake drop-down visor / Always-on-Top / System Tray / Audio Bell, custom background wallpapers & GPU shader presets (`Subtle CRT`, `Soft Bloom`, `Cursor Trail`), and 5 pure-Rust community theme importers (`.itermcolors`, Alacritty TOML, Kitty `.conf`, Base16 YAML, Windows Terminal JSON).
 - **Enterprise SSH, SFTP & Remote IntelliSense Upgrades**: `ProxyCommand`, conditional `Match`, OpenSSH certificates + `@cert-authority`/`@revoked`, X11 forwarding, `SetEnv`/`SendEnv`, built-in SSH Key Manager + `ssh-copy-id`, 6 competitor host importers (Termius, Tabby, MobaXterm, Xshell, PuTTY, FinalShell), SFTP Follow Terminal CWD / remote preview & edit auto-upload / resumable transfers / conflict resolution modal / drag-out download / recursive remote search / host bookmarks, and remote SSH directory & history IntelliSense.
 - **Zero-Knowledge Encrypted Credential & Team Vault Sync (`pawsh.cloud_sync`)**: Argon2id + HKDF-SHA256 + AES-256-GCM / ChaCha20-Poly1305 Vault v2 envelopes for SSH credentials, key pairs, snippets & triggers, field-level conflict diff & merge UI, bounded encrypted revision history & rollback, and Shared Team Vaults (`ReadOnly` / `ReadWrite`).
-- **Platform Accessibility Tree (`pawsh-ui`, `pawsh-components`)**: Semantic `A11yTree`, deterministic `FocusTrapManager` & roving keyboard traversal, `TerminalA11yAdapter` with throttled live announcements, additive accessible component builders, and pure-Rust native Windows UIA, macOS NSAccessibility, and Linux AT-SPI bridges.
+- **Platform Accessibility Tree (`pawsh-ui`, `pawsh-components`, `pawsh-app`)**: Semantic `A11yTree`, deterministic `FocusTrapManager` & roving keyboard traversal, `TerminalA11yAdapter` with throttled live announcements, `A11yController` workbench & modal focus-trap wiring, additive accessible component builders, and pure-Rust native Windows UIA, macOS NSAccessibility, and Linux AT-SPI bridges.
 - **OS Context Menus & Package Manager Distribution**: Bilingual Windows Explorer context menu (`pawsh.iss`), macOS Finder Quick Action (`install-finder-service.sh`), Linux Nautilus/Dolphin/Thunar installer (`install-context-menu.sh`), and automated release manifests for Homebrew Cask, Winget, Scoop, AUR, and Flatpak.
 
 ### Changed

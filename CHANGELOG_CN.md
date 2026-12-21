@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
 ### 亮点
 
 将 Pawsh 内置可切换插件由 22 个扩展至 **31 个**，并引入**纯 Rust 沙箱化 WASM / Lua 外部插件运行时**（`crates/pawsh-plugin-runtime`）；同时全面落地 Kitty/Sixel/iTerm2 内联终端图形、现代终端协议、带鉴权的单实例 `pawsh cli` IPC 远程控制、多协议原生传输（串口、Docker/Podman/Kubernetes、Mosh、Telnet/原始 TCP、`tmux -CC` 与无头复用器）、零知识 Argon2id+HKDF+AEAD 加密凭据与团队保险库同步、原生平台无障碍树以及全平台右键菜单与包管理器分发。
@@ -31,7 +33,7 @@
 - **工作区效率、个性化定制与视觉特效**：新增 `[keybindings]` 用户自定义快捷键覆盖与交互式**偏好设置 → 快捷键**编辑器、可选 `workspace.json` 工作区恢复与重新打开已关闭标签页、跨窗口实时标签拖出与合并、外部 `config.toml` 与 `themes/*.toml` 文件热重载、空间分屏方向导航/缩放/均分/交换/拆分标签、Quake 下拉速显窗 / 窗口置顶 / 系统托盘 / 提示音铃声、自定义壁纸与 GPU 着色器预设（`Subtle CRT`、`Soft Bloom`、`Cursor Trail`），以及 5 款纯 Rust 社区主题导入器（`.itermcolors`、Alacritty TOML、Kitty `.conf`、Base16 YAML、Windows Terminal JSON）。
 - **企业级 SSH、SFTP 与远程智能补全升级**：新增 `ProxyCommand`、条件 `Match`、OpenSSH 证书与 `@cert-authority`/`@revoked`、X11 转发、`SetEnv`/`SendEnv`、内置 SSH 密钥管理器与 `ssh-copy-id`、6 款竞品主机导入器（Termius、Tabby、MobaXterm、Xshell、PuTTY、FinalShell）、SFTP 跟随终端目录 / 远程预览与编辑自动回传 / 断点续传 / 冲突解决弹窗 / 拖出下载 / 递归远程搜索 / 主机书签，以及远程 SSH 目录与历史智能补全。
 - **零知识加密凭据与团队保险库同步（`pawsh.cloud_sync`）**：基于 Argon2id + HKDF-SHA256 + AES-256-GCM / ChaCha20-Poly1305 Vault v2 加密同步 SSH 凭据、密钥对、命令片段与触发器，新增字段级冲突对比合并界面、有界加密历史版本回滚以及共享团队保险库（`ReadOnly` / `ReadWrite`）。
-- **原生平台无障碍树（`pawsh-ui`、`pawsh-components`）**：新增语义化 `A11yTree`、确定性 `FocusTrapManager` 与键盘焦点遍历/陷阱、`TerminalA11yAdapter` 节流实时播报、组件库无障碍扩展构建器，以及 Windows UIA、macOS NSAccessibility 与 Linux AT-SPI 纯 Rust 原生桥接。
+- **原生平台无障碍树（`pawsh-ui`、`pawsh-components`、`pawsh-app`）**：新增语义化 `A11yTree`、确定性 `FocusTrapManager` 与键盘焦点遍历/陷阱、`TerminalA11yAdapter` 节流实时播报、工作台 `A11yController` 与弹窗焦点陷阱集成、组件库无障碍扩展构建器，以及 Windows UIA、macOS NSAccessibility 与 Linux AT-SPI 纯 Rust 原生桥接。
 - **系统右键菜单与包管理器分发**：新增 Windows Inno Setup 双语资源管理器右键菜单（`pawsh.iss`）、macOS 访达快速操作（`install-finder-service.sh`）、Linux Nautilus/Dolphin/Thunar 统一安装脚本（`install-context-menu.sh`），以及 Homebrew Cask、Winget、Scoop、AUR 与 Flatpak 自动化发布清单。
 
 ### 改进
