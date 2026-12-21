@@ -2,18 +2,44 @@
 //! math, and unified IntelliSense completion engine.
 
 use crate::history::{HistoryEntry, HistoryStore};
-use crate::paths::PathProvider;
+use crate::paths::{PathProvider, escape_path_if_needed};
 use crate::specs::{
     COMMAND_SPECS, FlagSpec, SubcommandSpec, lookup_command, resolve_subcommand_chain,
 };
+use memchr::memmem;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// Precomputed `((f as f32).ln_1p() * 14.0) as i32` for `f = 0..=64` (eliminates `ln_1p` in hot loops).
+const FREQ_BONUS_TABLE: [i32; 65] = [
+    0, 9, 15, 19, 22, 25, 27, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 41, 42, 43, 43, 44,
+    45, 45, 46, 46, 47, 47, 48, 48, 48, 49, 49, 50, 50, 50, 51, 51, 51, 52, 52, 52, 53, 53, 53, 54,
+    54, 54, 55, 55, 55, 55, 56, 56, 56, 56, 57, 57, 57, 57, 58, 58, 58,
+];
+
+#[inline]
+fn history_meta_bonus(frequency: u32, last_used_seq: u64, latest_seq: u64) -> i32 {
+    let freq_bonus = FREQ_BONUS_TABLE[frequency.min(64) as usize];
+    let age = latest_seq.saturating_sub(last_used_seq);
+    let recency_bonus = if age == 0 {
+        32
+    } else if age < 32 {
+        24
+    } else if age < 256 {
+        14
+    } else if age < 1024 {
+        6
+    } else {
+        0
+    };
+    freq_bonus + recency_bonus
+}
+
 /// Persisted configuration stored under `[plugins.settings."pawsh.intellisense"]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IntelliSenseConfig {
     pub enabled: bool,
@@ -60,8 +86,8 @@ impl IntelliSenseConfig {
             .clamped()
     }
 
-    pub fn to_toml_value(&self) -> toml::Value {
-        toml::Value::try_from(self.clone().clamped())
+    pub fn to_toml_value(self) -> toml::Value {
+        toml::Value::try_from(self.clamped())
             .unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
     }
 }
@@ -524,28 +550,20 @@ impl FuzzyMatcher {
         limit: usize,
         strict_auto: bool,
     ) -> Vec<(usize, i32)> {
-        let query_trimmed = query.trim();
-        if limit == 0 || entries.is_empty() || query_trimmed.is_empty() {
+        let Some(parsed) = PreParsedHistoryQuery::parse(query) else {
+            return Vec::new();
+        };
+        if limit == 0 || entries.is_empty() {
             return Vec::new();
         }
         let mut scored: Vec<(i32, usize)> = Vec::with_capacity(entries.len().min(512));
 
         for (idx, entry) in entries.iter().enumerate() {
-            if let Some(base) = score_history_entry(query_trimmed, &entry.command, strict_auto) {
-                let freq_bonus = ((entry.frequency.min(64) as f32).ln_1p() * 14.0) as i32;
-                let age = latest_seq.saturating_sub(entry.last_used_seq);
-                let recency_bonus = if age == 0 {
-                    32
-                } else if age < 32 {
-                    24
-                } else if age < 256 {
-                    14
-                } else if age < 1024 {
-                    6
-                } else {
-                    0
-                };
-                scored.push((base + freq_bonus + recency_bonus, idx));
+            if let Some(base) = score_history_entry_parsed(&parsed, &entry.command, strict_auto) {
+                scored.push((
+                    base + history_meta_bonus(entry.frequency, entry.last_used_seq, latest_seq),
+                    idx,
+                ));
             }
         }
 
@@ -699,12 +717,23 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
 }
 
 fn find_ascii_ci_substring(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
+    let nlen = needle.len();
+    if nlen == 0 || nlen > haystack.len() {
         return None;
     }
-    haystack
-        .windows(needle.len())
-        .position(|w| w.eq_ignore_ascii_case(needle))
+    let first_lo = needle[0].to_ascii_lowercase();
+    let first_hi = needle[0].to_ascii_uppercase();
+    let limit = haystack.len() - nlen + 1;
+    let mut pos = 0usize;
+    while pos < limit {
+        let rel = memchr::memchr2(first_lo, first_hi, &haystack[pos..limit])?;
+        let idx = pos + rel;
+        if haystack[idx..idx + nlen].eq_ignore_ascii_case(needle) {
+            return Some(idx);
+        }
+        pos = idx + 1;
+    }
+    None
 }
 
 fn find_ascii_ci_boundary_substring(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -926,6 +955,316 @@ fn starts_with_ci(candidate: &str, prefix: &str) -> bool {
     }
 }
 
+/// Query parsed and lowercased once per completion request to avoid repeating parsing &
+/// allocations across thousands of history entries.
+struct PreParsedHistoryQuery {
+    raw_trimmed: String,
+    lower_trimmed: String,
+    lower_q_cmd: String,
+    lower_extra_tokens: Vec<String>,
+    trailing_space: bool,
+    has_ws: bool,
+    is_ascii: bool,
+    char_count: usize,
+    first_char_lower: String,
+}
+
+impl PreParsedHistoryQuery {
+    fn parse(query: &str) -> Option<Self> {
+        let raw_trimmed = query.trim();
+        if raw_trimmed.is_empty() {
+            return None;
+        }
+        let trailing_space = query.chars().last().is_some_and(char::is_whitespace);
+        let is_ascii = raw_trimmed.is_ascii();
+        let lower_trimmed = if is_ascii {
+            raw_trimmed.to_ascii_lowercase()
+        } else {
+            raw_trimmed.to_lowercase()
+        };
+        let has_ws = lower_trimmed.contains(char::is_whitespace);
+        let mut toks = lower_trimmed.split_whitespace();
+        let lower_q_cmd = toks.next()?.to_string();
+        let lower_extra_tokens: Vec<String> = toks.map(ToString::to_string).collect();
+        let char_count = if is_ascii {
+            raw_trimmed.len()
+        } else {
+            raw_trimmed.chars().count()
+        };
+        let first_char_lower = lower_trimmed
+            .chars()
+            .next()
+            .map_or_else(String::new, |c| c.to_string());
+        Some(Self {
+            raw_trimmed: raw_trimmed.to_string(),
+            lower_trimmed,
+            lower_q_cmd,
+            lower_extra_tokens,
+            trailing_space,
+            has_ws,
+            is_ascii,
+            char_count,
+            first_char_lower,
+        })
+    }
+}
+
+/// Fast zero-allocation scorer operating directly on a pre-lowercased candidate string from
+/// `HistoryStore::entries_lower`.
+fn score_history_indexed(
+    parsed: &PreParsedHistoryQuery,
+    cand_lower: &str,
+    cand_cmd_end: usize,
+    strict_auto: bool,
+    single_finder: Option<&memmem::Finder<'_>>,
+) -> Option<i32> {
+    if cand_lower.is_empty() {
+        return None;
+    }
+    let c_cmd_lower = &cand_lower[..cand_cmd_end.min(cand_lower.len())];
+
+    // Trailing space (e.g. `"git "`): require exact command-token match so `"git-lfs ..."` never matches.
+    if parsed.trailing_space && !parsed.has_ws {
+        if c_cmd_lower != parsed.lower_q_cmd || cand_lower.len() <= parsed.lower_q_cmd.len() {
+            return None;
+        }
+        let qlen = parsed.lower_trimmed.len().min(48) as i32;
+        let extra = cand_lower
+            .len()
+            .saturating_sub(parsed.lower_trimmed.len())
+            .min(80) as i32;
+        return Some(320 + qlen * 16 - extra);
+    }
+
+    // Tier 1: Prefix match.
+    if cand_lower.starts_with(&parsed.lower_trimmed) {
+        let qlen = parsed.lower_trimmed.len().min(48) as i32;
+        let extra = cand_lower
+            .len()
+            .saturating_sub(parsed.lower_trimmed.len())
+            .min(80) as i32;
+        return Some(320 + qlen * 16 - extra);
+    }
+
+    // Tier 2: Multi-token ordered command match.
+    if parsed.has_ws {
+        let mut score = if c_cmd_lower.starts_with(&parsed.lower_q_cmd) {
+            let exact_bonus = if c_cmd_lower.len() == parsed.lower_q_cmd.len() {
+                40
+            } else {
+                0
+            };
+            180 + exact_bonus + (parsed.lower_q_cmd.len().min(16) as i32) * 8
+        } else if !strict_auto
+            && parsed.lower_q_cmd.chars().count() >= 2
+            && cand_lower.starts_with(&parsed.first_char_lower)
+        {
+            let prefix_slice_end = if cand_lower.is_ascii() {
+                cand_lower.len().min(32)
+            } else {
+                cand_lower
+                    .char_indices()
+                    .nth(32)
+                    .map_or(cand_lower.len(), |(i, _)| i)
+            };
+            let fuzzy_score = FuzzyMatcher.score_fast(
+                parsed.lower_q_cmd.as_bytes(),
+                &parsed.lower_q_cmd,
+                &cand_lower[..prefix_slice_end],
+            )?;
+            90 + fuzzy_score.min(100)
+        } else {
+            return None;
+        };
+
+        let mut search_from = if c_cmd_lower.starts_with(&parsed.lower_q_cmd) {
+            cand_cmd_end.min(cand_lower.len())
+        } else {
+            0
+        };
+
+        if parsed.lower_extra_tokens.is_empty() {
+            return None;
+        }
+        for tok in &parsed.lower_extra_tokens {
+            let (_, end_b) = find_lower_boundary_substring_from(cand_lower, tok, search_from)?;
+            score += 58 + (tok.len().min(16) as i32) * 6;
+            search_from = end_b;
+        }
+        let extra = cand_lower
+            .len()
+            .saturating_sub(parsed.lower_trimmed.len())
+            .min(80) as i32;
+        return Some(score - extra / 2);
+    }
+
+    // Tier 3: Single-token query without whitespace -> manual trigger only, contiguous word-boundary.
+    if strict_auto || parsed.char_count < 3 {
+        return None;
+    }
+
+    let needle_bytes = parsed.lower_trimmed.as_bytes();
+    let cand_bytes = cand_lower.as_bytes();
+    let mut search_from = 0usize;
+    while search_from < cand_bytes.len() {
+        let rel = if let Some(finder) = single_finder {
+            finder.find(&cand_bytes[search_from..])?
+        } else {
+            cand_lower[search_from..].find(&parsed.lower_trimmed)?
+        };
+        let start_b = search_from + rel;
+        let end_b = start_b + needle_bytes.len();
+        let at_boundary = start_b == 0 || is_boundary_byte(cand_bytes[start_b - 1]);
+        if at_boundary {
+            let qlen = parsed.lower_trimmed.len().min(32) as i32;
+            let lead_penalty = (start_b.min(48) as i32) * 2;
+            return Some((140 + qlen * 8 - lead_penalty).max(20));
+        }
+        search_from = end_b;
+    }
+
+    None
+}
+
+#[inline]
+fn find_lower_boundary_substring_from(
+    haystack_lower: &str,
+    needle_lower: &str,
+    mut from_byte: usize,
+) -> Option<(usize, usize)> {
+    let h_bytes = haystack_lower.as_bytes();
+    let n_bytes = needle_lower.as_bytes();
+    if n_bytes.is_empty() {
+        return None;
+    }
+    while from_byte < h_bytes.len() {
+        let rel = if n_bytes.len() <= 32 {
+            memmem::find(&h_bytes[from_byte..], n_bytes)?
+        } else {
+            haystack_lower[from_byte..].find(needle_lower)?
+        };
+        let start_b = from_byte + rel;
+        let end_b = start_b + n_bytes.len();
+        let at_boundary = start_b == 0 || is_boundary_byte(h_bytes[start_b - 1]);
+        if at_boundary {
+            return Some((start_b, end_b));
+        }
+        let step = haystack_lower[start_b..]
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        from_byte = start_b + step;
+    }
+    None
+}
+
+fn score_history_entry_parsed(
+    parsed: &PreParsedHistoryQuery,
+    candidate: &str,
+    strict_auto: bool,
+) -> Option<i32> {
+    if candidate.is_empty() {
+        return None;
+    }
+    if parsed.is_ascii && candidate.is_ascii() {
+        let query_trimmed = parsed.raw_trimmed.as_str();
+        let c_cmd_end = candidate
+            .find(char::is_whitespace)
+            .unwrap_or(candidate.len());
+        let c_cmd = &candidate[..c_cmd_end];
+
+        if parsed.trailing_space && !parsed.has_ws {
+            if !c_cmd.eq_ignore_ascii_case(&parsed.lower_q_cmd)
+                || candidate.len() <= parsed.lower_q_cmd.len()
+            {
+                return None;
+            }
+            let qlen = query_trimmed.len().min(48) as i32;
+            let extra = candidate.len().saturating_sub(query_trimmed.len()).min(80) as i32;
+            return Some(320 + qlen * 16 - extra);
+        }
+
+        if candidate.len() >= query_trimmed.len()
+            && candidate.as_bytes()[..query_trimmed.len()]
+                .eq_ignore_ascii_case(query_trimmed.as_bytes())
+        {
+            let qlen = query_trimmed.len().min(48) as i32;
+            let extra = candidate.len().saturating_sub(query_trimmed.len()).min(80) as i32;
+            return Some(320 + qlen * 16 - extra);
+        }
+
+        if parsed.has_ws {
+            let mut score = if c_cmd.len() >= parsed.lower_q_cmd.len()
+                && c_cmd.as_bytes()[..parsed.lower_q_cmd.len()]
+                    .eq_ignore_ascii_case(parsed.lower_q_cmd.as_bytes())
+            {
+                let exact_bonus = if c_cmd.len() == parsed.lower_q_cmd.len() {
+                    40
+                } else {
+                    0
+                };
+                180 + exact_bonus + (parsed.lower_q_cmd.len().min(16) as i32) * 8
+            } else if !strict_auto
+                && parsed.lower_q_cmd.len() >= 2
+                && candidate.as_bytes()[0].eq_ignore_ascii_case(&parsed.lower_q_cmd.as_bytes()[0])
+            {
+                let slice_end = candidate.len().min(32);
+                let fuzzy_score = FuzzyMatcher.score_fast(
+                    parsed.lower_q_cmd.as_bytes(),
+                    &parsed.lower_q_cmd,
+                    &candidate[..slice_end],
+                )?;
+                90 + fuzzy_score.min(100)
+            } else {
+                return None;
+            };
+
+            let mut search_from = if c_cmd.len() >= parsed.lower_q_cmd.len()
+                && c_cmd.as_bytes()[..parsed.lower_q_cmd.len()]
+                    .eq_ignore_ascii_case(parsed.lower_q_cmd.as_bytes())
+            {
+                c_cmd_end
+            } else {
+                0
+            };
+
+            if parsed.lower_extra_tokens.is_empty() {
+                return None;
+            }
+            for tok in &parsed.lower_extra_tokens {
+                let (_, end_b) = find_ci_boundary_substring_from(candidate, tok, search_from)?;
+                score += 58 + (tok.len().min(16) as i32) * 6;
+                search_from = end_b;
+            }
+            let extra = candidate.len().saturating_sub(query_trimmed.len()).min(80) as i32;
+            return Some(score - extra / 2);
+        }
+
+        if strict_auto || parsed.char_count < 3 {
+            return None;
+        }
+        let mut search_from = 0usize;
+        while let Some((start_b, end_b)) =
+            find_ci_substring_from(candidate, query_trimmed, search_from)
+        {
+            let at_boundary = start_b == 0 || is_boundary_byte(candidate.as_bytes()[start_b - 1]);
+            if at_boundary {
+                let qlen = query_trimmed.len().min(32) as i32;
+                let lead_penalty = (start_b.min(48) as i32) * 2;
+                return Some((140 + qlen * 8 - lead_penalty).max(20));
+            }
+            search_from = end_b;
+        }
+        return None;
+    }
+
+    let cand_lower = candidate.to_lowercase();
+    let c_cmd_end = cand_lower
+        .find(char::is_whitespace)
+        .unwrap_or(cand_lower.len());
+    score_history_indexed(parsed, &cand_lower, c_cmd_end, strict_auto, None)
+}
+
 /// Dedicated history command scorer preventing scattered subsequence noise (like `whoami`
 /// matching `ls /nix/store/...w...ho...m...i`).
 ///
@@ -935,95 +1274,8 @@ fn starts_with_ci(candidate: &str, prefix: &str) -> bool {
 ///   as a contiguous case-insensitive substring).
 /// - Tier 3 (manual trigger only, single token >= 3 chars): contiguous word-boundary substring.
 pub fn score_history_entry(query_trimmed: &str, candidate: &str, strict_auto: bool) -> Option<i32> {
-    if query_trimmed.is_empty() || candidate.is_empty() {
-        return None;
-    }
-
-    // Tier 1: Prefix match.
-    if starts_with_ci(candidate, query_trimmed) {
-        let qlen = query_trimmed.len().min(48) as i32;
-        let extra = candidate.len().saturating_sub(query_trimmed.len()).min(80) as i32;
-        return Some(320 + qlen * 16 - extra);
-    }
-
-    // Tier 2: Multi-token ordered command match.
-    if query_trimmed.contains(char::is_whitespace) {
-        let mut q_tokens = query_trimmed.split_whitespace();
-        let q_cmd = q_tokens.next()?;
-        let c_cmd = candidate.split_whitespace().next()?;
-
-        let mut score = if starts_with_ci(c_cmd, q_cmd) {
-            let exact_bonus = if c_cmd.len() == q_cmd.len() { 40 } else { 0 };
-            180 + exact_bonus + (q_cmd.len().min(16) as i32) * 8
-        } else if !strict_auto && q_cmd.chars().count() >= 2 && {
-            let first_len = q_cmd.chars().next().map_or(0, char::len_utf8);
-            starts_with_ci(candidate, &q_cmd[..first_len])
-        } {
-            let prefix_slice_end = if candidate.is_ascii() {
-                candidate.len().min(32)
-            } else {
-                candidate
-                    .char_indices()
-                    .nth(32)
-                    .map_or(candidate.len(), |(i, _)| i)
-            };
-            let q_cmd_lower = q_cmd.to_ascii_lowercase();
-            let fuzzy_score = FuzzyMatcher.score_fast(
-                q_cmd_lower.as_bytes(),
-                q_cmd,
-                &candidate[..prefix_slice_end],
-            )?;
-            90 + fuzzy_score.min(100)
-        } else {
-            return None;
-        };
-
-        let mut search_from = c_cmd.len().min(candidate.len());
-        if !candidate.is_char_boundary(search_from) {
-            search_from = 0;
-        }
-        // When compact fuzzy matched beyond `c_cmd`, start scanning subsequent tokens at `0`
-        // only after checking `c_cmd` prefix match above.
-        if !starts_with_ci(c_cmd, q_cmd) {
-            search_from = 0;
-        }
-
-        let mut token_count = 0usize;
-        for tok in q_tokens {
-            let (_, end_b) = find_ci_boundary_substring_from(candidate, tok, search_from)?;
-            score += 58 + (tok.len().min(16) as i32) * 6;
-            search_from = end_b;
-            token_count += 1;
-        }
-        if token_count == 0 {
-            return None;
-        }
-        let extra = candidate.len().saturating_sub(query_trimmed.len()).min(80) as i32;
-        return Some(score - extra / 2);
-    }
-
-    // Tier 3: Single-token query without whitespace -> manual trigger only, contiguous word-boundary.
-    if strict_auto || query_trimmed.chars().count() < 3 {
-        return None;
-    }
-
-    let mut search_from = 0usize;
-    while let Some((start_b, end_b)) = find_ci_substring_from(candidate, query_trimmed, search_from)
-    {
-        let at_boundary = start_b == 0
-            || candidate[..start_b]
-                .bytes()
-                .next_back()
-                .is_some_and(is_boundary_byte);
-        if at_boundary {
-            let qlen = query_trimmed.len().min(32) as i32;
-            let lead_penalty = (start_b.min(48) as i32) * 2;
-            return Some((140 + qlen * 8 - lead_penalty).max(20));
-        }
-        search_from = end_b;
-    }
-
-    None
+    let parsed = PreParsedHistoryQuery::parse(query_trimmed)?;
+    score_history_entry_parsed(&parsed, candidate, strict_auto)
 }
 
 /// Collects highlight character indices inside a history command string, highlighting either
@@ -1102,6 +1354,14 @@ impl IntelliSenseEngine {
         self.paths.lock().clear_cache();
     }
 
+    pub fn mark_paths_stale(&self) {
+        self.paths.lock().mark_all_stale();
+    }
+
+    pub fn path_cache_revision(&self) -> u64 {
+        self.paths.lock().revision()
+    }
+
     /// Generates up to `config.max_visible_items` ranked completions for `line_before_cursor`.
     pub fn complete(
         &self,
@@ -1122,6 +1382,50 @@ impl IntelliSenseEngine {
         is_local: bool,
         config: &IntelliSenseConfig,
         manual_trigger: bool,
+    ) -> Vec<CompletionItem> {
+        self.complete_impl(
+            line_before_cursor,
+            cwd,
+            is_local,
+            config,
+            manual_trigger,
+            true,
+            None,
+        )
+    }
+
+    /// Non-blocking interactive completion variant used by live GPUI overlays.
+    /// Dispatches directory reads on a lazy background thread and signals `path_ready_notify`.
+    pub fn complete_interactive(
+        &self,
+        line_before_cursor: &str,
+        cwd: Option<&str>,
+        is_local: bool,
+        config: &IntelliSenseConfig,
+        manual_trigger: bool,
+        path_ready_notify: Option<&Arc<tokio::sync::Notify>>,
+    ) -> Vec<CompletionItem> {
+        self.complete_impl(
+            line_before_cursor,
+            cwd,
+            is_local,
+            config,
+            manual_trigger,
+            false,
+            path_ready_notify,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn complete_impl(
+        &self,
+        line_before_cursor: &str,
+        cwd: Option<&str>,
+        is_local: bool,
+        config: &IntelliSenseConfig,
+        manual_trigger: bool,
+        allow_sync_fs: bool,
+        path_ready_notify: Option<&Arc<tokio::sync::Notify>>,
     ) -> Vec<CompletionItem> {
         if !config.enabled {
             return Vec::new();
@@ -1178,6 +1482,8 @@ impl IntelliSenseEngine {
                             false,
                             limit,
                             manual_trigger,
+                            allow_sync_fs,
+                            path_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
@@ -1200,6 +1506,8 @@ impl IntelliSenseEngine {
                             false,
                             limit,
                             manual_trigger,
+                            allow_sync_fs,
+                            path_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
@@ -1228,11 +1536,22 @@ impl IntelliSenseEngine {
                 } else {
                     None
                 };
-                let dirs_only = matches!(cmd_name, "cd" | "pushd" | "rmdir");
+                let dirs_only = cmd_name.eq_ignore_ascii_case("cd")
+                    || cmd_name.eq_ignore_ascii_case("pushd")
+                    || cmd_name.eq_ignore_ascii_case("rmdir")
+                    || cmd_name.eq_ignore_ascii_case("chdir")
+                    || cmd_name.eq_ignore_ascii_case("sl")
+                    || cmd_name.eq_ignore_ascii_case("set-location");
                 let prev_expects_path = prev_token_expects_path(&ctx.prev_args);
 
                 if !manual_trigger && ctx.in_open_quote {
-                    let expect_path = prev_expects_path || spec.is_some_and(|s| s.expects_path);
+                    let expect_path = prev_expects_path
+                        || spec.is_some_and(|s| s.expects_path)
+                        || spec.is_some_and(|s| {
+                            resolve_subcommand_chain(s, &ctx.prev_args)
+                                .0
+                                .is_some_and(|sub| sub.expects_path)
+                        });
                     if is_local
                         && config.enable_paths
                         && PathProvider::should_suggest_paths(token_query, expect_path)
@@ -1243,6 +1562,8 @@ impl IntelliSenseEngine {
                             dirs_only,
                             limit,
                             manual_trigger,
+                            allow_sync_fs,
+                            path_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
@@ -1291,8 +1612,10 @@ impl IntelliSenseEngine {
                                 }
                             }
 
-                            // 3. Path completions when token looks like a path OR command expects paths
-                            let expect_path = cmd_spec.expects_path || prev_expects_path;
+                            // 3. Path completions when token looks like a path OR command/subcommand expects paths
+                            let expect_path = cmd_spec.expects_path
+                                || matched_sub.is_some_and(|s| s.expects_path)
+                                || prev_expects_path;
                             if is_local
                                 && config.enable_paths
                                 && PathProvider::should_suggest_paths(token_query, expect_path)
@@ -1303,6 +1626,8 @@ impl IntelliSenseEngine {
                                     dirs_only,
                                     limit,
                                     manual_trigger,
+                                    allow_sync_fs,
+                                    path_ready_notify,
                                     &mut seen_labels,
                                     &mut items,
                                 );
@@ -1322,14 +1647,19 @@ impl IntelliSenseEngine {
                             dirs_only,
                             limit,
                             manual_trigger,
+                            allow_sync_fs,
+                            path_ready_notify,
                             &mut seen_labels,
                             &mut items,
                         );
                     }
 
-                    // 4. Contextual full-line history matches starting with / matching active segment
+                    // 4. Contextual full-line history matches (also allows fallback in flag
+                    //    position when no spec matched or zero spec flags matched).
+                    let allow_hist_for_flags =
+                        !ctx.in_flag_position || spec.is_none() || items.is_empty();
                     if config.enable_history
-                        && !ctx.in_flag_position
+                        && allow_hist_for_flags
                         && (!freeform_value_pos || manual_trigger)
                     {
                         let non_hist_count = items.len();
@@ -1595,18 +1925,81 @@ impl IntelliSenseEngine {
         if segment_query.is_empty() || limit == 0 {
             return;
         }
+        let Some(parsed) = PreParsedHistoryQuery::parse(segment_query) else {
+            return;
+        };
         let guard = self.history.read();
         if guard.is_empty() {
             return;
         }
-        let ranked = self.matcher.rank_history_entries_with_mode(
-            segment_query,
-            guard.entries(),
-            guard.latest_seq(),
-            limit.saturating_mul(4),
-            strict_auto,
-        );
-        let query_trimmed = segment_query.trim();
+
+        let entries = guard.entries();
+        let latest_seq = guard.latest_seq();
+        let target_k = limit.saturating_mul(4);
+        let mut scored: Vec<(i32, usize)> = Vec::with_capacity(target_k.min(256));
+
+        let score_idx =
+            |idx: usize, finder: Option<&memmem::Finder<'_>>, out_v: &mut Vec<(i32, usize)>| {
+                let cand_lower = guard.entry_lower(idx);
+                let cmd_end = guard.first_cmd_end(idx);
+                if let Some(base) =
+                    score_history_indexed(&parsed, cand_lower, cmd_end, strict_auto, finder)
+                {
+                    let entry = &entries[idx];
+                    out_v.push((
+                        base + history_meta_bonus(entry.frequency, entry.last_used_seq, latest_seq),
+                        idx,
+                    ));
+                }
+            };
+
+        if strict_auto {
+            if parsed.has_ws || parsed.trailing_space {
+                if let Some(bucket) = guard.bucket_for_command(&parsed.lower_q_cmd) {
+                    for &idx in bucket {
+                        score_idx(idx as usize, None, &mut scored);
+                    }
+                }
+            } else if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
+                let bucket = if first_b < 128 {
+                    guard.bucket_for_first_byte(first_b)
+                } else {
+                    guard.non_ascii_indices()
+                };
+                for &idx in bucket {
+                    score_idx(idx as usize, None, &mut scored);
+                }
+            }
+        } else if parsed.has_ws {
+            if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
+                let bucket = if first_b < 128 {
+                    guard.bucket_for_first_byte(first_b)
+                } else {
+                    guard.non_ascii_indices()
+                };
+                for &idx in bucket {
+                    score_idx(idx as usize, None, &mut scored);
+                }
+            }
+        } else if parsed.char_count >= 3 {
+            let finder = memmem::Finder::new(parsed.lower_trimmed.as_bytes());
+            for idx in 0..entries.len() {
+                score_idx(idx, Some(&finder), &mut scored);
+            }
+        } else if let Some(first_b) = parsed.lower_trimmed.bytes().next() {
+            let bucket = if first_b < 128 {
+                guard.bucket_for_first_byte(first_b)
+            } else {
+                guard.non_ascii_indices()
+            };
+            for &idx in bucket {
+                score_idx(idx as usize, None, &mut scored);
+            }
+        }
+
+        partial_top_k(&mut scored, target_k);
+        let ranked = scored.into_iter().map(|(score, idx)| (idx, score));
+        let query_trimmed = parsed.raw_trimmed.as_str();
         let mut seen_normalized: HashSet<String> = HashSet::with_capacity(limit * 2);
         let mut prefix_bucket_counts: HashMap<String, usize> = HashMap::with_capacity(limit * 2);
         let mut added = 0usize;
@@ -1615,7 +2008,7 @@ impl IntelliSenseEngine {
             if added >= limit {
                 break;
             }
-            let entry = &guard.entries()[idx];
+            let entry = &entries[idx];
             // Don't suggest the exact command already typed completely.
             if entry.command.trim() == query_trimmed {
                 continue;
@@ -1667,42 +2060,81 @@ impl IntelliSenseEngine {
         dirs_only: bool,
         limit: usize,
         manual_trigger: bool,
+        allow_sync_fs: bool,
+        path_ready_notify: Option<&Arc<tokio::sync::Notify>>,
         seen: &mut HashSet<String>,
         out: &mut Vec<CompletionItem>,
     ) {
-        let (query_seg, candidates) = self.paths.lock().candidates_filtered(token, cwd, dirs_only);
-        if candidates.is_empty() {
+        // Guide bare `.` / `..` directly into `./` or `../` so descending feels effortless.
+        if (token == "." || token == "..") && seen.insert(format!("{token}/")) {
+            let label = format!("{token}/");
+            out.push(CompletionItem {
+                label: label.clone(),
+                insert_text: label,
+                kind: CompletionKind::Path,
+                detail: None,
+                description: "Directory".to_string(),
+                score: 360,
+                match_indices: Vec::new(),
+                append_space: false,
+                replace_segment: false,
+            });
+        }
+
+        let Some(lookup) =
+            self.paths
+                .lock()
+                .lookup_dir_entries(token, cwd, allow_sync_fs, path_ready_notify)
+        else {
+            return;
+        };
+        if lookup.entries.is_empty() {
             return;
         }
-        let query_lower = query_seg.to_ascii_lowercase();
+        let show_hidden = lookup.query_segment.starts_with('.');
+        let query_lower = lookup.query_segment.to_ascii_lowercase();
         let q_bytes = query_lower.as_bytes();
-        let mut scored: Vec<(i32, usize)> = Vec::with_capacity(candidates.len());
+        let mut scored: Vec<(i32, usize)> = Vec::with_capacity(lookup.entries.len());
 
-        for (idx, cand) in candidates.iter().enumerate() {
-            if !manual_trigger && !cand.is_dir && cand.insert_text == token {
+        for (idx, entry) in lookup.entries.iter().enumerate() {
+            if dirs_only && !entry.is_dir {
+                continue;
+            }
+            if !show_hidden && entry.name.starts_with('.') {
                 continue;
             }
             if let Some(base) = self
                 .matcher
-                .score_fast(q_bytes, &query_seg, &cand.match_text)
+                .score_fast(q_bytes, &lookup.query_segment, &entry.name)
             {
-                let dir_bonus = if cand.is_dir { 12 } else { 0 };
+                let dir_bonus = if entry.is_dir { 12 } else { 0 };
                 scored.push((base + 55 + dir_bonus, idx));
             }
         }
         partial_top_k(&mut scored, limit.saturating_mul(2));
 
+        // Format display_name / insert_text ONLY for top-K winning entries (zero wasted allocations).
         for (score, idx) in scored {
-            let cand = &candidates[idx];
-            if !seen.insert(cand.insert_text.clone()) {
+            let entry = &lookup.entries[idx];
+            let display_name = if entry.is_dir {
+                format!("{}{}", entry.name, lookup.sep)
+            } else {
+                entry.name.clone()
+            };
+            let raw_joined = format!("{}{}", lookup.display_prefix, display_name);
+            let insert_text = escape_path_if_needed(&raw_joined);
+            if !manual_trigger && !entry.is_dir && insert_text == token {
+                continue;
+            }
+            if !seen.insert(insert_text.clone()) {
                 continue;
             }
             out.push(CompletionItem {
-                label: cand.display_name.clone(),
-                insert_text: cand.insert_text.clone(),
+                label: display_name,
+                insert_text,
                 kind: CompletionKind::Path,
                 detail: None,
-                description: if cand.is_dir {
+                description: if entry.is_dir {
                     "Directory".to_string()
                 } else {
                     "File".to_string()
@@ -1710,10 +2142,34 @@ impl IntelliSenseEngine {
                 score,
                 match_indices: Vec::new(),
                 // Directories do NOT append a trailing space so the user can keep descending.
-                append_space: !cand.is_dir,
+                append_space: !entry.is_dir,
                 replace_segment: false,
             });
         }
+    }
+}
+
+/// Returns `true` when accepting `item` on `line_before_cursor` should keep auto-trigger armed
+/// so the next completion level (directory contents, subcommands, path arguments) opens smoothly.
+pub fn should_chain_after_accept(line_before_cursor: &str, item: &CompletionItem) -> bool {
+    match item.kind {
+        CompletionKind::Path => !item.append_space,
+        CompletionKind::Command => lookup_command(&item.insert_text)
+            .is_some_and(|spec| !spec.subcommands.is_empty() || spec.expects_path),
+        CompletionKind::Subcommand => {
+            let ctx = tokenize_command_line(line_before_cursor);
+            let Some(cmd_name) = ctx.command_name.as_deref() else {
+                return false;
+            };
+            let Some(spec) = lookup_command(cmd_name) else {
+                return false;
+            };
+            let mut next_args = ctx.prev_args;
+            next_args.push(item.insert_text.clone());
+            let (_, next_subs, _) = resolve_subcommand_chain(spec, &next_args);
+            !next_subs.is_empty()
+        }
+        CompletionKind::Flag | CompletionKind::History => false,
     }
 }
 
@@ -2090,5 +2546,110 @@ mod tests {
                 "expected no auto-triggered completions for {line:?}"
             );
         }
+    }
+
+    #[test]
+    fn trailing_space_history_value_flags_subcommand_paths_and_flag_history_fallback() {
+        let store = Arc::new(RwLock::new(HistoryStore::default()));
+        {
+            let mut g = store.write();
+            g.record("git status");
+            g.record("git-lfs pull");
+            g.record("mytool --verbose --output out.json");
+            g.record("echo 你好世界");
+        }
+        let engine = IntelliSenseEngine::new(store);
+        let cfg = IntelliSenseConfig::default();
+
+        // Trailing space `"git "` matches `"git status"`, NOT `"git-lfs pull"`.
+        let git_space = engine.complete("git ", None, &cfg, false);
+        assert!(git_space.iter().any(|i| i.label == "git status"));
+        assert!(!git_space.iter().any(|i| i.label == "git-lfs pull"));
+
+        // Value-taking flag `-f compose.yml` must NOT break nested subcommand completion.
+        let compose = engine.complete("docker compose -f compose.yml u", None, &cfg, false);
+        assert!(
+            compose
+                .iter()
+                .any(|i| i.label == "up" && i.kind == CompletionKind::Subcommand)
+        );
+
+        // Case-insensitive command lookup works for Windows (`Git st`, `CD `).
+        let cap_git = engine.complete("Git st", None, &cfg, false);
+        assert!(cap_git.iter().any(|i| i.label == "status"));
+
+        // Unknown command in flag position falls back to history (`mytool --ve`).
+        let flag_hist = engine.complete("mytool --ve", None, &cfg, false);
+        assert!(
+            flag_hist
+                .iter()
+                .any(|i| i.kind == CompletionKind::History && i.label.contains("--verbose"))
+        );
+
+        // Unicode (Chinese) history matching works via indexed lowercased store.
+        let unicode_hist = engine.complete("echo 你好", None, &cfg, false);
+        assert!(
+            unicode_hist
+                .iter()
+                .any(|i| i.kind == CompletionKind::History && i.label == "echo 你好世界")
+        );
+
+        // `git add ` suggests local files via `SubcommandSpec::expects_path`.
+        let uniq = format!(
+            "pawsh_sub_path_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        std::fs::create_dir_all(root.join("subdir")).unwrap();
+        std::fs::write(root.join("main.rs"), b"fn main() {}").unwrap();
+        let git_add = engine.complete_with_options("git add ", root.to_str(), true, &cfg, false);
+        assert!(git_add.iter().any(|i| i.label == "main.rs"));
+        assert!(git_add.iter().any(|i| i.label == "subdir/"));
+
+        // Bare `..` guides directly to `../`.
+        let cd_dots = engine.complete_with_options("cd ..", root.to_str(), true, &cfg, false);
+        assert!(cd_dots.iter().any(|i| i.label == "../" && !i.append_space));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Chain-trigger helper returns true for dirs, parent commands, and parent subcommands only.
+        let cmd_git = CompletionItem {
+            label: "git".into(),
+            insert_text: "git".into(),
+            kind: CompletionKind::Command,
+            detail: None,
+            description: String::new(),
+            score: 100,
+            match_indices: vec![],
+            append_space: true,
+            replace_segment: false,
+        };
+        assert!(should_chain_after_accept("gi", &cmd_git));
+        let sub_compose = CompletionItem {
+            label: "compose".into(),
+            insert_text: "compose".into(),
+            kind: CompletionKind::Subcommand,
+            detail: None,
+            description: String::new(),
+            score: 100,
+            match_indices: vec![],
+            append_space: true,
+            replace_segment: false,
+        };
+        assert!(should_chain_after_accept("docker co", &sub_compose));
+        let sub_checkout = CompletionItem {
+            label: "checkout".into(),
+            insert_text: "checkout".into(),
+            kind: CompletionKind::Subcommand,
+            detail: None,
+            description: String::new(),
+            score: 100,
+            match_indices: vec![],
+            append_space: true,
+            replace_segment: false,
+        };
+        assert!(!should_chain_after_accept("git ch", &sub_checkout));
     }
 }

@@ -23,13 +23,34 @@ pub struct HistoryEntry {
     pub last_used_seq: u64,
 }
 
-/// Bounded in-memory command history store supporting frequency + recency ranking.
+/// Bounded in-memory command history store supporting frequency + recency ranking and O(bucket)
+/// prefix/command lookups with zero per-candidate lowercasing allocations.
 #[derive(Clone, Debug)]
 pub struct HistoryStore {
     max_entries: usize,
     next_seq: u64,
+    revision: u64,
     index: HashMap<String, usize>,
     entries: Vec<HistoryEntry>,
+    /// Parallel pre-lowercased copy of `entries[i].command`.
+    entries_lower: Vec<String>,
+    /// Byte length of the first whitespace-delimited command token inside `entries_lower[i]`.
+    first_cmd_end: Vec<usize>,
+    /// Lowercase first command token -> entry indices.
+    cmd_buckets: HashMap<String, Vec<u32>>,
+    /// First ASCII byte of `entries_lower[i]` -> entry indices (covers ~99% of shell commands).
+    first_byte_buckets: Box<[Vec<u32>; 128]>,
+    /// Entry indices whose first character is non-ASCII.
+    non_ascii_bucket: Vec<u32>,
+}
+
+fn empty_first_byte_buckets() -> Box<[Vec<u32>; 128]> {
+    Box::new(std::array::from_fn(|_| Vec::new()))
+}
+
+#[inline]
+fn first_whitespace_end(s: &str) -> usize {
+    s.find(char::is_whitespace).unwrap_or(s.len())
 }
 
 impl Default for HistoryStore {
@@ -44,9 +65,20 @@ impl HistoryStore {
         Self {
             max_entries: cap,
             next_seq: 1,
+            revision: 0,
             index: HashMap::with_capacity(cap.min(1024)),
             entries: Vec::with_capacity(cap.min(1024)),
+            entries_lower: Vec::with_capacity(cap.min(1024)),
+            first_cmd_end: Vec::with_capacity(cap.min(1024)),
+            cmd_buckets: HashMap::with_capacity(cap.min(256)),
+            first_byte_buckets: empty_first_byte_buckets(),
+            non_ascii_bucket: Vec::new(),
         }
+    }
+
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     #[inline]
@@ -65,6 +97,35 @@ impl HistoryStore {
     }
 
     #[inline]
+    pub(crate) fn entry_lower(&self, idx: usize) -> &str {
+        self.entries_lower.get(idx).map_or("", String::as_str)
+    }
+
+    #[inline]
+    pub(crate) fn first_cmd_end(&self, idx: usize) -> usize {
+        self.first_cmd_end.get(idx).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub(crate) fn bucket_for_command(&self, cmd_lower: &str) -> Option<&[u32]> {
+        self.cmd_buckets.get(cmd_lower).map(Vec::as_slice)
+    }
+
+    #[inline]
+    pub(crate) fn bucket_for_first_byte(&self, b: u8) -> &[u32] {
+        if (b as usize) < 128 {
+            &self.first_byte_buckets[b as usize]
+        } else {
+            &self.non_ascii_bucket
+        }
+    }
+
+    #[inline]
+    pub(crate) fn non_ascii_indices(&self) -> &[u32] {
+        &self.non_ascii_bucket
+    }
+
+    #[inline]
     pub fn latest_seq(&self) -> u64 {
         self.next_seq.saturating_sub(1)
     }
@@ -72,7 +133,15 @@ impl HistoryStore {
     pub fn clear(&mut self) {
         self.index.clear();
         self.entries.clear();
+        self.entries_lower.clear();
+        self.first_cmd_end.clear();
+        self.cmd_buckets.clear();
+        for bucket in &mut *self.first_byte_buckets {
+            bucket.clear();
+        }
+        self.non_ascii_bucket.clear();
         self.next_seq = 1;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Records a single command into the store (deduplicating, bumping frequency & recency).
@@ -93,10 +162,17 @@ impl HistoryStore {
             let entry = &mut self.entries[idx];
             entry.frequency = entry.frequency.saturating_add(1);
             entry.last_used_seq = seq;
+            self.revision = self.revision.wrapping_add(1);
             return;
         }
 
         let owned = trimmed.to_string();
+        let lower = if trimmed.is_ascii() {
+            trimmed.to_ascii_lowercase()
+        } else {
+            trimmed.to_lowercase()
+        };
+        let cmd_end = first_whitespace_end(&lower);
         let idx = self.entries.len();
         self.index.insert(owned.clone(), idx);
         self.entries.push(HistoryEntry {
@@ -104,6 +180,23 @@ impl HistoryStore {
             frequency: 1,
             last_used_seq: seq,
         });
+        let idx_u32 = idx as u32;
+        if let Some(first_b) = lower.bytes().next() {
+            if first_b < 128 {
+                self.first_byte_buckets[first_b as usize].push(idx_u32);
+            } else {
+                self.non_ascii_bucket.push(idx_u32);
+            }
+        }
+        let cmd_key = &lower[..cmd_end];
+        if let Some(bucket) = self.cmd_buckets.get_mut(cmd_key) {
+            bucket.push(idx_u32);
+        } else {
+            self.cmd_buckets.insert(cmd_key.to_string(), vec![idx_u32]);
+        }
+        self.entries_lower.push(lower);
+        self.first_cmd_end.push(cmd_end);
+        self.revision = self.revision.wrapping_add(1);
 
         if self.entries.len() > self.max_entries {
             self.evict_stale();
@@ -151,22 +244,82 @@ impl HistoryStore {
 
     /// Spawns a low-priority background thread that reads shell history files without blocking UI.
     pub fn spawn_background_load(shared: Arc<RwLock<HistoryStore>>) {
+        Self::spawn_background_load_with_notify(shared, None);
+    }
+
+    /// Variant of [`Self::spawn_background_load`] that notifies `notify` once indexing completes.
+    pub fn spawn_background_load_with_notify(
+        shared: Arc<RwLock<HistoryStore>>,
+        notify: Option<Arc<tokio::sync::Notify>>,
+    ) {
         let _ = std::thread::Builder::new()
             .name("pawsh-intellisense-hist".to_string())
             .spawn(move || {
                 let mut loaded = HistoryStore::default();
                 loaded.load_default_shell_histories();
                 let count = loaded.len();
-                let mut guard = shared.write();
-                // Preserve any commands learned interactively during startup by replaying them last.
-                let learned: Vec<String> =
-                    guard.entries.iter().map(|e| e.command.clone()).collect();
-                *guard = loaded;
-                for cmd in learned {
-                    guard.record(&cmd);
+                let prev_rev = {
+                    let mut guard = shared.write();
+                    let prev_rev = guard.revision;
+                    // Preserve any commands learned interactively during startup by replaying them last.
+                    let learned: Vec<String> =
+                        guard.entries.iter().map(|e| e.command.clone()).collect();
+                    *guard = loaded;
+                    for cmd in learned {
+                        guard.record(&cmd);
+                    }
+                    guard.revision = prev_rev.max(guard.revision).wrapping_add(1);
+                    guard.revision
+                };
+                if let Some(n) = notify {
+                    n.notify_one();
                 }
-                tracing::debug!(entries = count, "loaded shell history for intellisense");
+                tracing::debug!(
+                    entries = count,
+                    revision = prev_rev,
+                    "loaded shell history for intellisense"
+                );
             });
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.index.clear();
+        self.entries_lower.clear();
+        self.first_cmd_end.clear();
+        self.cmd_buckets.clear();
+        for bucket in &mut *self.first_byte_buckets {
+            bucket.clear();
+        }
+        self.non_ascii_bucket.clear();
+
+        self.entries_lower.reserve(self.entries.len());
+        self.first_cmd_end.reserve(self.entries.len());
+
+        for (idx, entry) in self.entries.iter().enumerate() {
+            self.index.insert(entry.command.clone(), idx);
+            let lower = if entry.command.is_ascii() {
+                entry.command.to_ascii_lowercase()
+            } else {
+                entry.command.to_lowercase()
+            };
+            let cmd_end = first_whitespace_end(&lower);
+            let idx_u32 = idx as u32;
+            if let Some(first_b) = lower.bytes().next() {
+                if first_b < 128 {
+                    self.first_byte_buckets[first_b as usize].push(idx_u32);
+                } else {
+                    self.non_ascii_bucket.push(idx_u32);
+                }
+            }
+            let cmd_key = &lower[..cmd_end];
+            if let Some(bucket) = self.cmd_buckets.get_mut(cmd_key) {
+                bucket.push(idx_u32);
+            } else {
+                self.cmd_buckets.insert(cmd_key.to_string(), vec![idx_u32]);
+            }
+            self.entries_lower.push(lower);
+            self.first_cmd_end.push(cmd_end);
+        }
     }
 
     fn evict_stale(&mut self) {
@@ -178,10 +331,7 @@ impl HistoryStore {
             score_b.cmp(&score_a)
         });
         self.entries.truncate(target);
-        self.index.clear();
-        for (idx, entry) in self.entries.iter().enumerate() {
-            self.index.insert(entry.command.clone(), idx);
-        }
+        self.rebuild_indexes();
     }
 }
 
@@ -564,5 +714,29 @@ mod tests {
         store.record("cargo test");
         store.record("API_KEY=$MY_KEY curl https://example.com");
         assert_eq!(store.len(), 3);
+    }
+
+    #[test]
+    fn history_store_index_tracks_revision_and_survives_eviction() {
+        let mut store = HistoryStore::new(64);
+        assert_eq!(store.revision(), 0);
+        store.record("git status");
+        let rev1 = store.revision();
+        assert!(rev1 > 0);
+        store.record("git status");
+        assert!(store.revision() > rev1);
+        assert_eq!(store.bucket_for_command("git"), Some(&[0u32][..]));
+        assert_eq!(store.entry_lower(0), "git status");
+        assert_eq!(store.first_cmd_end(0), 3);
+
+        for i in 0..90 {
+            store.record(&format!("tool-{i} run"));
+        }
+        assert!(store.len() <= 64);
+        assert_eq!(store.entries().len(), store.entries_lower.len());
+        assert_eq!(store.entries().len(), store.first_cmd_end.len());
+        store.clear();
+        assert!(store.is_empty());
+        assert!(store.bucket_for_command("git").is_none());
     }
 }

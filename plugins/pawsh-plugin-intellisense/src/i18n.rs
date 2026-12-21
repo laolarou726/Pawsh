@@ -28,6 +28,11 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         ("settings.trigger_mode.auto", "Auto"),
         ("settings.trigger_mode.manual", "Manual (Ctrl+Space)"),
+        ("settings.min_prefix.label", "Min Trigger Characters"),
+        (
+            "settings.min_prefix.desc",
+            "Minimum characters typed on the command word before auto-popup opens",
+        ),
         ("settings.max_items.label", "Max Visible Suggestions"),
         (
             "settings.max_items.desc",
@@ -112,6 +117,11 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         ("settings.trigger_mode.auto", "自动触发"),
         ("settings.trigger_mode.manual", "手动触发 (Ctrl+Space)"),
+        ("settings.min_prefix.label", "最小触发字符数"),
+        (
+            "settings.min_prefix.desc",
+            "输入命令词时自动弹出补全所需的最小字符数",
+        ),
         ("settings.max_items.label", "最大显示条数"),
         (
             "settings.max_items.desc",

@@ -26,10 +26,7 @@ pub fn render_intellisense_settings_tab(
         let s = Rc::clone(sink);
         move |window: &mut gpui::Window, cx: &mut gpui::App| {
             s(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    IntelliSenseMsg::UpdateConfig(updated.clone()),
-                ),
+                HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::UpdateConfig(updated)),
                 window,
                 cx,
             );
@@ -37,14 +34,14 @@ pub fn render_intellisense_settings_tab(
     };
 
     // Enable toggle
-    let mut cfg_toggle = config.clone();
+    let mut cfg_toggle = *config;
     cfg_toggle.enabled = !config.enabled;
     let on_toggle_enabled = save_cfg(cfg_toggle, sink);
 
     // Trigger mode segmented control
-    let mut cfg_auto = config.clone();
+    let mut cfg_auto = *config;
     cfg_auto.auto_trigger = true;
-    let mut cfg_manual = config.clone();
+    let mut cfg_manual = *config;
     cfg_manual.auto_trigger = false;
     let trigger_seg = SegmentedControl::new(
         "intellisense-trigger-mode-seg",
@@ -69,21 +66,45 @@ pub fn render_intellisense_settings_tab(
     .disabled(child_disabled)
     .motion(motion);
 
+    // Min prefix characters segmented control (1 / 2 / 3)
+    let prefix_counts = [1usize, 2, 3];
+    let prefix_items: Vec<SegmentedItem> = prefix_counts
+        .iter()
+        .map(|&count| {
+            let mut next = *config;
+            next.min_prefix_chars = count;
+            SegmentedItem::new(count.to_string()).on_select(save_cfg(next, sink))
+        })
+        .collect();
+    let active_prefix_idx = prefix_counts
+        .iter()
+        .position(|&c| c == config.min_prefix_chars)
+        .unwrap_or(1);
+    let min_prefix_seg = SegmentedControl::new(
+        "intellisense-min-prefix-seg",
+        prefix_items,
+        active_prefix_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .disabled(child_disabled || !config.auto_trigger)
+    .motion(motion);
+
     // Show descriptions toggle
-    let mut cfg_desc = config.clone();
+    let mut cfg_desc = *config;
     cfg_desc.show_descriptions = !config.show_descriptions;
     let on_desc = save_cfg(cfg_desc, sink);
 
     // Source toggles
-    let mut cfg_specs = config.clone();
+    let mut cfg_specs = *config;
     cfg_specs.enable_specs = !config.enable_specs;
     let on_specs = save_cfg(cfg_specs, sink);
 
-    let mut cfg_hist = config.clone();
+    let mut cfg_hist = *config;
     cfg_hist.enable_history = !config.enable_history;
     let on_hist = save_cfg(cfg_hist, sink);
 
-    let mut cfg_paths = config.clone();
+    let mut cfg_paths = *config;
     cfg_paths.enable_paths = !config.enable_paths;
     let on_paths = save_cfg(cfg_paths, sink);
 
@@ -92,7 +113,7 @@ pub fn render_intellisense_settings_tab(
     let max_items_items: Vec<SegmentedItem> = counts
         .iter()
         .map(|&count| {
-            let mut next = config.clone();
+            let mut next = *config;
             next.max_visible_items = count;
             SegmentedItem::new(count.to_string()).on_select(save_cfg(next, sink))
         })
@@ -176,6 +197,35 @@ pub fn render_intellisense_settings_tab(
                         ),
                 )
                 .child(trigger_seg),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if child_disabled || !config.auto_trigger {
+                            ct.text_muted
+                        } else {
+                            theme.text
+                        })
+                        .child(
+                            view.t("intellisense.settings.min_prefix.label")
+                                .into_owned(),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(view.t("intellisense.settings.min_prefix.desc").into_owned()),
+                )
+                .child(min_prefix_seg),
         )
         .child(
             div()

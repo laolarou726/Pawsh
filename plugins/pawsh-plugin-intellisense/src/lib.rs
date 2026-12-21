@@ -13,8 +13,11 @@ pub mod popup;
 pub mod settings_tab;
 pub mod specs;
 
-use engine::{CompletionItem, IntelliSenseConfig, IntelliSenseEngine, compute_replacement_bytes};
-use gpui::{AnyElement, App, Keystroke, ScrollHandle, Window, point, px};
+use engine::{
+    CompletionItem, IntelliSenseConfig, IntelliSenseEngine, compute_replacement_bytes,
+    should_chain_after_accept,
+};
+use gpui::{AnyElement, App, AsyncWindowContext, Keystroke, ScrollHandle, Task, Window, point, px};
 use history::HistoryStore;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{Osc133Marker, PaneId, PluginId, SessionId};
@@ -28,12 +31,19 @@ use pawsh_ui::{
     WorkspaceRenderView,
 };
 use std::any::Any;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Maximum delay between a typing keystroke and PTY echo before auto-trigger disarms.
-const AUTO_TRIGGER_ARM_TTL: Duration = Duration::from_millis(2000);
+const AUTO_TRIGGER_ARM_TTL: Duration = Duration::from_millis(5000);
+/// Grace period during which a transient cursor-hide/re-show won't re-trigger the enter animation.
+const TRANSIENT_REOPEN_GRACE: Duration = Duration::from_millis(180);
+/// Grace window after typing during which an async OSC 133 `PromptStart` won't disarm typeahead.
+const PROMPT_START_TYPEAHEAD_GRACE: Duration = Duration::from_millis(500);
 
 pub const PLUGIN_ID: &str = "pawsh.intellisense";
 pub const TAB_INTELLISENSE: &str = "intellisense";
@@ -61,8 +71,10 @@ pub(crate) enum IntelliSenseMsg {
 /// Shared state coordinated between the zero-UI [`IntelliSensePlugin`] and GPUI [`IntelliSenseUiPlugin`].
 struct SharedState {
     config: RwLock<IntelliSenseConfig>,
+    config_rev: AtomicU64,
     engine: IntelliSenseEngine,
     history_loaded: Mutex<bool>,
+    bg_ready_notify: Arc<tokio::sync::Notify>,
 }
 
 impl SharedState {
@@ -70,8 +82,10 @@ impl SharedState {
         let history = Arc::new(RwLock::new(HistoryStore::default()));
         Self {
             config: RwLock::new(IntelliSenseConfig::default()),
+            config_rev: AtomicU64::new(0),
             engine: IntelliSenseEngine::new(history),
             history_loaded: Mutex::new(false),
+            bg_ready_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -79,7 +93,10 @@ impl SharedState {
         let mut loaded = self.history_loaded.lock();
         if !*loaded {
             *loaded = true;
-            HistoryStore::spawn_background_load(Arc::clone(self.engine.history()));
+            HistoryStore::spawn_background_load_with_notify(
+                Arc::clone(self.engine.history()),
+                Some(Arc::clone(&self.bg_ready_notify)),
+            );
         }
     }
 }
@@ -131,7 +148,7 @@ impl PawshPlugin for IntelliSensePlugin {
 
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         let cfg = IntelliSenseConfig::from_toml(ctx.raw_config());
-        *self.shared.config.write() = cfg.clone();
+        *self.shared.config.write() = cfg;
 
         if cfg.enable_history {
             self.shared.ensure_history_loaded_async();
@@ -185,11 +202,12 @@ impl PawshPlugin for IntelliSensePlugin {
     fn on_config_changed(&mut self, config: &toml::Value) {
         let parsed = IntelliSenseConfig::from_toml(Some(config));
         *self.shared.config.write() = parsed;
+        self.shared.config_rev.fetch_add(1, Ordering::Release);
     }
 
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
         if let HostEvent::CwdChanged { .. } = event {
-            self.shared.engine.clear_path_cache();
+            self.shared.engine.mark_paths_stale();
         }
         Vec::new()
     }
@@ -209,11 +227,25 @@ fn apply_replacement_bytes(line: &str, bytes: &[u8]) -> String {
     out
 }
 
+/// Memoization key preventing redundant completion re-evaluation (including empty results).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EvalKey {
+    pane_id: PaneId,
+    line: String,
+    cwd: Option<Arc<str>>,
+    is_local: bool,
+    manual: bool,
+    history_rev: u64,
+    path_rev: u64,
+    config_rev: u64,
+}
+
 /// Interactive popup runtime state synchronized between keyboard input and pane overlay rendering.
 #[derive(Clone, Debug, Default)]
 struct PopupState {
     visible: bool,
     open_epoch: u64,
+    hidden_at: Option<Instant>,
     manual_triggered: bool,
     user_navigated: bool,
     typing_armed: bool,
@@ -223,6 +255,7 @@ struct PopupState {
     last_recorded_line: Option<(SessionId, String)>,
     dismissed_line: Option<String>,
     pending_accept_source: Option<String>,
+    last_eval_key: Option<EvalKey>,
     last_pane: Option<PaneId>,
     last_session: Option<SessionId>,
     last_line: String,
@@ -234,11 +267,30 @@ struct PopupState {
 
 impl PopupState {
     fn hide(&mut self) {
+        if self.visible {
+            self.hidden_at = Some(Instant::now());
+        }
         self.visible = false;
         self.manual_triggered = false;
         self.user_navigated = false;
         self.selected = 0;
         self.scroll_pending = false;
+        self.last_eval_key = None;
+        self.items.clear();
+    }
+
+    /// Hides the popup on transient non-prompt states (e.g. ConPTY `\x1b[?25l` cursor redraws)
+    /// while preserving `typing_armed` so suggestions recover seamlessly once `?25h` restores it.
+    fn hide_transient(&mut self) {
+        if self.visible {
+            self.hidden_at = Some(Instant::now());
+        }
+        self.visible = false;
+        self.manual_triggered = false;
+        self.user_navigated = false;
+        self.selected = 0;
+        self.scroll_pending = false;
+        self.last_eval_key = None;
         self.items.clear();
     }
 
@@ -255,6 +307,9 @@ impl PopupState {
 pub struct IntelliSenseUiPlugin {
     shared: Arc<SharedState>,
     popup: Mutex<PopupState>,
+    sink_slot: Rc<RefCell<Option<HostActionSink>>>,
+    wakeup_task: Option<Task<()>>,
+    wakeup_active: Arc<AtomicBool>,
 }
 
 impl Default for IntelliSenseUiPlugin {
@@ -268,7 +323,41 @@ impl IntelliSenseUiPlugin {
         Self {
             shared,
             popup: Mutex::new(PopupState::default()),
+            sink_slot: Rc::new(RefCell::new(None)),
+            wakeup_task: None,
+            wakeup_active: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn ensure_wakeup_task(&mut self, window: &mut Window, cx: &mut App) {
+        if self.wakeup_task.is_some() {
+            return;
+        }
+        let notify = Arc::clone(&self.shared.bg_ready_notify);
+        let active = Arc::clone(&self.wakeup_active);
+        active.store(true, Ordering::Release);
+        let sink_slot = Rc::clone(&self.sink_slot);
+
+        // Zero-polling event-driven wakeup for async history loading and background path reads.
+        self.wakeup_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+            loop {
+                notify.notified().await;
+                if !active.load(Ordering::Acquire) {
+                    break;
+                }
+                let sink = sink_slot.borrow().clone();
+                let res = cx.update(|window, app| {
+                    if let Some(s) = sink {
+                        s(HostAction::NotifyPluginUi, window, app);
+                    } else {
+                        app.refresh_windows();
+                    }
+                });
+                if res.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Updates typing-intent state machine from terminal input activity and returns any UI
@@ -288,21 +377,15 @@ impl IntelliSenseUiPlugin {
         }
 
         match kind {
-            TerminalInputKind::Text => {
+            TerminalInputKind::Text | TerminalInputKind::Delete => {
                 popup.typing_armed = true;
                 popup.armed_pane = Some(pane_id);
                 popup.armed_at = Some(Instant::now());
+                popup.manual_triggered = false;
                 popup.dismissed_line = None;
                 popup.pending_accept_source = None;
                 popup.user_navigated = false;
-            }
-            TerminalInputKind::Delete => {
-                if popup.typing_armed && popup.armed_pane == Some(pane_id) {
-                    popup.armed_at = Some(Instant::now());
-                    popup.dismissed_line = None;
-                    popup.pending_accept_source = None;
-                    popup.user_navigated = false;
-                }
+                popup.last_eval_key = None;
             }
             TerminalInputKind::Submit => {
                 popup.disarm_and_hide();
@@ -347,10 +430,11 @@ impl IntelliSenseUiPlugin {
     /// Synchronizes popup suggestions against the current [`ActiveCursorContext`].
     ///
     /// Automatically hides when `in_alt_screen == true`, when the terminal is not waiting at a
-    /// verified prompt, when the prompt line is empty, when the user has not recently typed, or
-    /// when the plugin is disabled.
+    /// verified prompt (preserving `typing_armed` across transient cursor-hide redraws), when the
+    /// prompt line is empty, when the user has not recently typed, or when the plugin is disabled.
     fn sync_popup_for_cursor(&self, cursor: Option<&ActiveCursorContext>, force_manual: bool) {
-        let config = self.shared.config.read().clone();
+        let config = *self.shared.config.read();
+        let config_rev = self.shared.config_rev.load(Ordering::Acquire);
         let mut popup = self.popup.lock();
 
         let Some(cur) = cursor else {
@@ -358,13 +442,21 @@ impl IntelliSenseUiPlugin {
             return;
         };
 
-        // Never appear inside alternate-screen TUIs, non-prompt states (running commands, [Y/n],
-        // password prompts, REPLs, hidden cursor, scrollback), or when disabled.
-        if !config.enabled || cur.in_alt_screen || !cur.is_prompt_ready {
+        // Never appear inside alternate-screen TUIs or when disabled.
+        if !config.enabled || cur.in_alt_screen {
             popup.disarm_and_hide();
             popup.dismissed_line = None;
             popup.pending_accept_source = None;
             popup.last_line.clear();
+            popup.last_pane = Some(cur.pane_id);
+            popup.last_session = Some(cur.session_id);
+            return;
+        }
+
+        // Transient non-prompt states (ConPTY/PSReadLine `\x1b[?25l` cursor redraws, brief frame
+        // splits): hide visually WITHOUT clearing `typing_armed` so popup recovers once ready.
+        if !cur.is_prompt_ready {
+            popup.hide_transient();
             popup.last_pane = Some(cur.pane_id);
             popup.last_session = Some(cur.session_id);
             return;
@@ -388,6 +480,7 @@ impl IntelliSenseUiPlugin {
             popup.pending_accept_source = None;
             popup.manual_triggered = true;
             popup.user_navigated = false;
+            popup.last_eval_key = None;
         } else if popup.dismissed_line.as_deref() == Some(cur.line_before_cursor.as_str()) {
             // Reached the post-acceptance (or Esc-dismissed) line: keep popup hidden until further edits.
             popup.pending_accept_source = None;
@@ -408,10 +501,6 @@ impl IntelliSenseUiPlugin {
             if pane_changed {
                 popup.disarm_and_hide();
             }
-        }
-
-        if !force_manual && !line_changed && popup.visible {
-            return;
         }
 
         if !force_manual && !popup.manual_triggered {
@@ -436,15 +525,46 @@ impl IntelliSenseUiPlugin {
             }
         }
 
-        let items = self.shared.engine.complete_with_options(
-            &cur.line_before_cursor,
-            cur.cwd.as_deref(),
-            cur.is_local,
-            &config,
-            popup.manual_triggered || force_manual,
-        );
+        let effective_manual = popup.manual_triggered || force_manual;
+        let eval_key = EvalKey {
+            pane_id: cur.pane_id,
+            line: cur.line_before_cursor.clone(),
+            cwd: cur.cwd.clone(),
+            is_local: cur.is_local,
+            manual: effective_manual,
+            history_rev: self.shared.engine.history().read().revision(),
+            path_rev: self.shared.engine.path_cache_revision(),
+            config_rev,
+        };
+        // Memoize both non-empty AND empty results so repeated renders do zero redundant work.
+        if !force_manual && popup.last_eval_key.as_ref() == Some(&eval_key) {
+            return;
+        }
+
+        let items = if self.wakeup_active.load(Ordering::Acquire) {
+            self.shared.engine.complete_interactive(
+                &cur.line_before_cursor,
+                cur.cwd.as_deref(),
+                cur.is_local,
+                &config,
+                effective_manual,
+                Some(&self.shared.bg_ready_notify),
+            )
+        } else {
+            self.shared.engine.complete_with_options(
+                &cur.line_before_cursor,
+                cur.cwd.as_deref(),
+                cur.is_local,
+                &config,
+                effective_manual,
+            )
+        };
 
         let was_visible = popup.visible;
+        let reopen_is_transient = !pane_changed
+            && popup
+                .hidden_at
+                .is_some_and(|t| t.elapsed() < TRANSIENT_REOPEN_GRACE);
         popup.last_line.clone_from(&cur.line_before_cursor);
         popup.last_pane = Some(cur.pane_id);
         popup.last_session = Some(cur.session_id);
@@ -452,9 +572,13 @@ impl IntelliSenseUiPlugin {
         popup.scroll_pending = true;
         popup.user_navigated = false;
         popup.visible = !items.is_empty();
-        if !was_visible && popup.visible {
+        if !was_visible && popup.visible && !reopen_is_transient {
             popup.open_epoch = popup.open_epoch.wrapping_add(1);
         }
+        if popup.visible {
+            popup.hidden_at = None;
+        }
+        popup.last_eval_key = Some(eval_key);
         popup.items = items;
     }
 
@@ -477,13 +601,26 @@ impl IntelliSenseUiPlugin {
         };
 
         let bytes = compute_replacement_bytes(&line, &item);
-        // Prevent immediately re-opening either before PTY echo (`pending_accept_source`) or once
-        // the exact completed line arrives (`dismissed_line`, with DEL erasures applied).
-        let completed_line_hint = apply_replacement_bytes(&line, &bytes);
+        let chain = should_chain_after_accept(&line, &item);
+        // Prevent immediately re-opening before PTY echo arrives (`pending_accept_source`).
         popup.pending_accept_source = Some(line.clone());
-        popup.dismissed_line = Some(completed_line_hint);
+        popup.last_eval_key = None;
         popup.last_line = line;
-        popup.disarm_and_hide();
+
+        if chain {
+            // Directory or parent command/subcommand: keep auto-trigger armed so the next level
+            // opens seamlessly once the PTY echoes the accepted prefix.
+            let pane_id = cursor.map(|c| c.pane_id).or(popup.last_pane);
+            popup.dismissed_line = None;
+            popup.hide();
+            popup.typing_armed = true;
+            popup.armed_pane = pane_id;
+            popup.armed_at = Some(Instant::now());
+        } else {
+            let completed_line_hint = apply_replacement_bytes(&popup.last_line, &bytes);
+            popup.dismissed_line = Some(completed_line_hint);
+            popup.disarm_and_hide();
+        }
 
         if bytes.is_empty() {
             vec![HostAction::NotifyPluginUi]
@@ -516,21 +653,27 @@ impl IntelliSenseUiPlugin {
             return Some(vec![HostAction::NotifyPluginUi]);
         }
 
-        // Sync before checking visibility so fast typing right before Tab/Up/Down is always fresh.
-        self.sync_popup_for_cursor(cursor, false);
+        let no_primary_mods = !mods.alt && !mods.platform && !mods.control;
 
-        let is_visible = {
-            let popup = self.popup.lock();
-            popup.visible && !popup.items.is_empty()
-        };
-
-        if !is_visible {
-            // Learn executed commands when the user presses Enter cleanly on a verified prompt.
-            if key == "enter"
-                && !mods.control
-                && !mods.alt
-                && !mods.platform
-                && let Some(cur) = cursor
+        // Enter: NEVER run completion synchronously. Accept only if already visible AND user
+        // explicitly navigated or manually triggered; otherwise dismiss and record history.
+        if key == "enter" && no_primary_mods && !mods.shift {
+            let (is_visible, can_enter_accept) = {
+                let popup = self.popup.lock();
+                (
+                    popup.visible && !popup.items.is_empty(),
+                    popup.user_navigated || popup.manual_triggered,
+                )
+            };
+            if is_visible && can_enter_accept {
+                return Some(self.accept_item_at(None, cursor));
+            }
+            if is_visible {
+                let mut popup = self.popup.lock();
+                popup.disarm_and_hide();
+                popup.needs_hide_notify = true;
+            }
+            if let Some(cur) = cursor
                 && !cur.in_alt_screen
                 && cur.is_prompt_ready
                 && !cur.line_before_cursor.starts_with(' ')
@@ -541,108 +684,111 @@ impl IntelliSenseUiPlugin {
             return None;
         }
 
-        // Navigation & acceptance while popup is visible:
-        let no_primary_mods = !mods.alt && !mods.platform && !mods.control;
+        // Tab: sync on demand only when fast-typing armed or cursor line moved ahead of popup.
+        if key == "tab" && no_primary_mods && !mods.shift {
+            let needs_sync = {
+                let popup = self.popup.lock();
+                (!popup.visible && popup.typing_armed)
+                    || (popup.visible
+                        && cursor.is_some_and(|c| c.line_before_cursor != popup.last_line))
+            };
+            if needs_sync {
+                self.sync_popup_for_cursor(cursor, false);
+            }
+            let is_visible = {
+                let popup = self.popup.lock();
+                popup.visible && !popup.items.is_empty()
+            };
+            if is_visible {
+                return Some(self.accept_item_at(None, cursor));
+            }
+            return None;
+        }
+
+        // Navigation & dismissal operate ONLY on an already-visible popup (zero wasted syncs).
         match key {
             "up" if no_primary_mods => {
                 let mut popup = self.popup.lock();
-                let len = popup.items.len();
-                if len > 0 {
-                    popup.selected = if popup.selected == 0 {
-                        len - 1
-                    } else {
-                        popup.selected - 1
-                    };
-                    popup.scroll_pending = true;
-                    popup.user_navigated = true;
+                if !popup.visible || popup.items.is_empty() {
+                    return None;
                 }
+                let len = popup.items.len();
+                popup.selected = if popup.selected == 0 {
+                    len - 1
+                } else {
+                    popup.selected - 1
+                };
+                popup.scroll_pending = true;
+                popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "down" if no_primary_mods => {
                 let mut popup = self.popup.lock();
-                let len = popup.items.len();
-                if len > 0 {
-                    popup.selected = (popup.selected + 1) % len;
-                    popup.scroll_pending = true;
-                    popup.user_navigated = true;
+                if !popup.visible || popup.items.is_empty() {
+                    return None;
                 }
+                let len = popup.items.len();
+                popup.selected = (popup.selected + 1) % len;
+                popup.scroll_pending = true;
+                popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "p" if mods.control && !mods.alt && !mods.platform => {
                 let mut popup = self.popup.lock();
-                let len = popup.items.len();
-                if len > 0 {
-                    popup.selected = if popup.selected == 0 {
-                        len - 1
-                    } else {
-                        popup.selected - 1
-                    };
-                    popup.scroll_pending = true;
-                    popup.user_navigated = true;
+                if !popup.visible || popup.items.is_empty() {
+                    return None;
                 }
+                let len = popup.items.len();
+                popup.selected = if popup.selected == 0 {
+                    len - 1
+                } else {
+                    popup.selected - 1
+                };
+                popup.scroll_pending = true;
+                popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "n" if mods.control && !mods.alt && !mods.platform => {
                 let mut popup = self.popup.lock();
-                let len = popup.items.len();
-                if len > 0 {
-                    popup.selected = (popup.selected + 1) % len;
-                    popup.scroll_pending = true;
-                    popup.user_navigated = true;
+                if !popup.visible || popup.items.is_empty() {
+                    return None;
                 }
+                let len = popup.items.len();
+                popup.selected = (popup.selected + 1) % len;
+                popup.scroll_pending = true;
+                popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "pageup" if no_primary_mods => {
                 let mut popup = self.popup.lock();
-                if !popup.items.is_empty() {
-                    popup.selected = 0;
-                    popup.scroll_pending = true;
-                    popup.user_navigated = true;
+                if !popup.visible || popup.items.is_empty() {
+                    return None;
                 }
+                popup.selected = 0;
+                popup.scroll_pending = true;
+                popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "pagedown" if no_primary_mods => {
                 let mut popup = self.popup.lock();
-                if !popup.items.is_empty() {
-                    popup.selected = popup.items.len() - 1;
-                    popup.scroll_pending = true;
-                    popup.user_navigated = true;
+                if !popup.visible || popup.items.is_empty() {
+                    return None;
                 }
+                popup.selected = popup.items.len() - 1;
+                popup.scroll_pending = true;
+                popup.user_navigated = true;
                 Some(vec![HostAction::NotifyPluginUi])
             }
             "escape" if no_primary_mods => {
                 let mut popup = self.popup.lock();
+                if !popup.visible || popup.items.is_empty() {
+                    return None;
+                }
                 let dismissed = cursor
                     .map_or_else(|| popup.last_line.clone(), |c| c.line_before_cursor.clone());
                 popup.dismissed_line = Some(dismissed);
                 popup.disarm_and_hide();
                 Some(vec![HostAction::NotifyPluginUi])
-            }
-            "tab" if no_primary_mods && !mods.shift => Some(self.accept_item_at(None, cursor)),
-            "enter" if no_primary_mods && !mods.shift => {
-                let can_enter_accept = {
-                    let popup = self.popup.lock();
-                    popup.user_navigated || popup.manual_triggered
-                };
-                if can_enter_accept {
-                    return Some(self.accept_item_at(None, cursor));
-                }
-                // Never hijack Enter on an auto-opened popup that the user didn't navigate:
-                // dismiss the popup, record the executed command, and let Enter run normally.
-                {
-                    let mut popup = self.popup.lock();
-                    popup.disarm_and_hide();
-                    popup.needs_hide_notify = true;
-                }
-                if let Some(cur) = cursor
-                    && !cur.in_alt_screen
-                    && cur.is_prompt_ready
-                    && !cur.line_before_cursor.starts_with(' ')
-                    && !cur.line_before_cursor.trim().is_empty()
-                {
-                    self.record_history_dedup(cur.session_id, &cur.line_before_cursor);
-                }
-                None
             }
             _ => None,
         }
@@ -651,6 +797,11 @@ impl IntelliSenseUiPlugin {
     #[cfg(test)]
     fn is_popup_visible(&self) -> bool {
         self.popup.lock().visible
+    }
+
+    #[cfg(test)]
+    fn open_epoch(&self) -> u64 {
+        self.popup.lock().open_epoch
     }
 
     #[cfg(test)]
@@ -681,11 +832,13 @@ impl UiPlugin for IntelliSenseUiPlugin {
         &mut self,
         config: Option<&toml::Value>,
         _config_root: &Path,
-        _window: &mut Window,
-        _cx: &mut App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Vec<HostAction> {
         let cfg = IntelliSenseConfig::from_toml(config);
-        *self.shared.config.write() = cfg.clone();
+        *self.shared.config.write() = cfg;
+        self.shared.config_rev.fetch_add(1, Ordering::Release);
+        self.ensure_wakeup_task(window, cx);
         if cfg.enable_history {
             self.shared.ensure_history_loaded_async();
         }
@@ -693,6 +846,9 @@ impl UiPlugin for IntelliSenseUiPlugin {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.wakeup_active.store(false, Ordering::Release);
+        self.wakeup_task = None;
+        self.sink_slot.borrow_mut().take();
         self.popup.lock().disarm_and_hide();
         self.shared.engine.clear_path_cache();
         Vec::new()
@@ -716,6 +872,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     self.shared.ensure_history_loaded_async();
                 }
                 *self.shared.config.write() = clamped;
+                self.shared.config_rev.fetch_add(1, Ordering::Release);
                 self.popup.lock().disarm_and_hide();
                 vec![
                     HostAction::SavePluginConfig {
@@ -726,7 +883,10 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 ]
             }
             IntelliSenseMsg::ReloadHistory => {
-                HistoryStore::spawn_background_load(Arc::clone(self.shared.engine.history()));
+                HistoryStore::spawn_background_load_with_notify(
+                    Arc::clone(self.shared.engine.history()),
+                    Some(Arc::clone(&self.shared.bg_ready_notify)),
+                );
                 vec![HostAction::NotifyPluginUi]
             }
             IntelliSenseMsg::ClearHistory => {
@@ -748,7 +908,8 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 self.notify_input_activity(*pane_id, *kind)
             }
             HostEvent::CwdChanged { .. } => {
-                self.shared.engine.clear_path_cache();
+                self.shared.engine.mark_paths_stale();
+                self.popup.lock().last_eval_key = None;
                 Vec::new()
             }
             HostEvent::CommandBlockUpdated {
@@ -782,8 +943,19 @@ impl UiPlugin for IntelliSenseUiPlugin {
                             let mut popup = self.popup.lock();
                             if popup.last_session == Some(*session_id) {
                                 let was_visible = popup.visible;
-                                popup.disarm_and_hide();
-                                was_visible
+                                let preserve_typeahead =
+                                    matches!(marker, Osc133Marker::PromptStart)
+                                        && !was_visible
+                                        && popup.typing_armed
+                                        && popup.armed_at.is_some_and(|t| {
+                                            t.elapsed() < PROMPT_START_TYPEAHEAD_GRACE
+                                        });
+                                if preserve_typeahead {
+                                    false
+                                } else {
+                                    popup.disarm_and_hide();
+                                    was_visible
+                                }
                             } else {
                                 false
                             }
@@ -831,7 +1003,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 let next = {
                     let mut cfg = self.shared.config.write();
                     cfg.enabled = !cfg.enabled;
-                    cfg.clone()
+                    *cfg
                 };
                 if !next.enabled {
                     self.popup.lock().disarm_and_hide();
@@ -845,7 +1017,10 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 ]
             }
             CMD_RELOAD_HISTORY => {
-                HistoryStore::spawn_background_load(Arc::clone(self.shared.engine.history()));
+                HistoryStore::spawn_background_load_with_notify(
+                    Arc::clone(self.shared.engine.history()),
+                    Some(Arc::clone(&self.shared.bg_ready_notify)),
+                );
                 vec![HostAction::NotifyPluginUi]
             }
             _ => Vec::new(),
@@ -888,6 +1063,9 @@ impl UiPlugin for IntelliSenseUiPlugin {
             return Vec::new();
         }
 
+        if self.sink_slot.borrow().is_none() {
+            *self.sink_slot.borrow_mut() = Some(Rc::clone(sink));
+        }
         self.sync_popup_for_cursor(Some(active_cursor), false);
 
         let show_descriptions = self.shared.config.read().show_descriptions;
@@ -938,7 +1116,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         if tab_id != TAB_INTELLISENSE {
             return None;
         }
-        let config = self.shared.config.read().clone();
+        let config = *self.shared.config.read();
         let history_count = self.shared.engine.history().read().len();
         Some(settings_tab::render_intellisense_settings_tab(
             &config,
@@ -1341,5 +1519,75 @@ mod tests {
             engine.complete_with_options("whoami", None, true, &cfg, true),
             []
         );
+    }
+
+    #[test]
+    fn transient_cursor_hide_delete_rearm_chain_accept_and_keystroke_fast_paths() {
+        let ui = IntelliSenseUiPlugin::default();
+        let pane = PaneId::new();
+        let sess = SessionId::new();
+
+        // 1. Transient `!is_prompt_ready` (ConPTY `?25l`..`?25h`) preserves `typing_armed`
+        //    and re-opens smoothly without bumping `open_epoch`.
+        let cur = make_cursor(pane, sess, "git ch", false);
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        let epoch_before = ui.open_epoch();
+
+        let mut hidden = cur.clone();
+        hidden.is_prompt_ready = false;
+        ui.sync_popup_for_cursor(Some(&hidden), false);
+        assert!(!ui.is_popup_visible());
+
+        ui.sync_popup_for_cursor(Some(&cur), false);
+        assert!(ui.is_popup_visible());
+        assert_eq!(ui.open_epoch(), epoch_before);
+
+        // 2. Backspace (`Delete`) re-arms popup even after Up-arrow navigation disarmed it.
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Navigation);
+        assert!(!ui.is_popup_visible());
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Delete);
+        let edited = make_cursor(pane, sess, "git st", false);
+        ui.sync_popup_for_cursor(Some(&edited), false);
+        assert!(ui.is_popup_visible());
+
+        // 3. Chain-trigger: accepting command `git` from `gi` opens `git` subcommands on echo.
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        let gi = make_cursor(pane, sess, "gi", false);
+        ui.sync_popup_for_cursor(Some(&gi), false);
+        assert!(ui.is_popup_visible());
+        assert_eq!(ui.visible_items()[0].insert_text, "git");
+        assert!(
+            ui.process_keystroke(&make_keystroke("tab", false), Some(&gi), false)
+                .is_some()
+        );
+        // Before echo -> stays hidden.
+        ui.sync_popup_for_cursor(Some(&gi), false);
+        assert!(!ui.is_popup_visible());
+        // After echo `"git "` -> chains straight into subcommands!
+        let git_space = make_cursor(pane, sess, "git ", false);
+        ui.sync_popup_for_cursor(Some(&git_space), false);
+        assert!(ui.is_popup_visible());
+        assert!(
+            ui.visible_items()
+                .iter()
+                .any(|i| i.kind == CompletionKind::Subcommand)
+        );
+
+        // 4. `process_keystroke` never hijacks Up arrow or unrelated keys when popup is hidden.
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Navigation);
+        assert!(!ui.is_popup_visible());
+        let _ = ui.notify_input_activity(pane, TerminalInputKind::Text);
+        assert!(
+            ui.process_keystroke(&make_keystroke("up", false), Some(&cur), false)
+                .is_none()
+        );
+        assert!(!ui.is_popup_visible());
+        assert!(
+            ui.process_keystroke(&make_keystroke("left", false), Some(&cur), false)
+                .is_none()
+        );
+        assert!(!ui.is_popup_visible());
     }
 }

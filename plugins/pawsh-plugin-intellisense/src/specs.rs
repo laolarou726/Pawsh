@@ -55,6 +55,7 @@ pub struct SubcommandSpec {
     pub name: &'static str,
     pub aliases: &'static [&'static str],
     pub description: &'static str,
+    pub expects_path: bool,
     pub flags: &'static [FlagSpec],
     pub subcommands: &'static [SubcommandSpec],
 }
@@ -69,6 +70,22 @@ impl SubcommandSpec {
             name,
             aliases: &[],
             description,
+            expects_path: false,
+            flags,
+            subcommands: &[],
+        }
+    }
+
+    pub const fn simple_with_path(
+        name: &'static str,
+        description: &'static str,
+        flags: &'static [FlagSpec],
+    ) -> Self {
+        Self {
+            name,
+            aliases: &[],
+            description,
+            expects_path: true,
             flags,
             subcommands: &[],
         }
@@ -84,6 +101,7 @@ impl SubcommandSpec {
             name,
             aliases: &[],
             description,
+            expects_path: false,
             flags,
             subcommands,
         }
@@ -234,7 +252,7 @@ const GIT_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::long_only("--porcelain", "Machine-readable output"),
         ],
     ),
-    SubcommandSpec::simple(
+    SubcommandSpec::simple_with_path(
         "add",
         "Add file contents to the staging index",
         &[
@@ -366,7 +384,7 @@ const GIT_SUBCOMMANDS: &[SubcommandSpec] = &[
             ),
         ],
     ),
-    SubcommandSpec::simple(
+    SubcommandSpec::simple_with_path(
         "checkout",
         "Switch branches or restore working tree files",
         &[
@@ -514,7 +532,7 @@ const GIT_SUBCOMMANDS: &[SubcommandSpec] = &[
             ),
         ],
     ),
-    SubcommandSpec::simple(
+    SubcommandSpec::simple_with_path(
         "diff",
         "Show changes between commits, working tree, and index",
         &[
@@ -546,7 +564,7 @@ const GIT_SUBCOMMANDS: &[SubcommandSpec] = &[
             FlagSpec::long_only("--hard", "Reset index and discard working tree changes"),
         ],
     ),
-    SubcommandSpec::simple(
+    SubcommandSpec::simple_with_path(
         "restore",
         "Restore working tree or staged files",
         &[
@@ -871,7 +889,7 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             ),
         ],
     ),
-    SubcommandSpec::simple(
+    SubcommandSpec::simple_with_path(
         "build",
         "Build an image from a Dockerfile",
         &[
@@ -1029,6 +1047,11 @@ const DOCKER_SUBCOMMANDS: &[SubcommandSpec] = &[
             "Disable streaming and pull first result",
         )],
     ),
+    SubcommandSpec::simple_with_path(
+        "cp",
+        "Copy files/folders between a container and the local filesystem",
+        &[],
+    ),
     SubcommandSpec::simple("network", "Manage Docker networks", &[]),
     SubcommandSpec::simple("volume", "Manage Docker volumes", &[]),
     SubcommandSpec::simple("system", "Manage Docker system & disk usage", &[]),
@@ -1145,7 +1168,7 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             ),
         ],
     ),
-    SubcommandSpec::simple(
+    SubcommandSpec::simple_with_path(
         "apply",
         "Apply configuration to a resource from file or stdin",
         &[
@@ -1175,7 +1198,7 @@ const KUBECTL_SUBCOMMANDS: &[SubcommandSpec] = &[
             ),
         ],
     ),
-    SubcommandSpec::simple(
+    SubcommandSpec::simple_with_path(
         "delete",
         "Delete resources by file, name, or selector",
         &[
@@ -3276,21 +3299,465 @@ pub static COMMAND_SPECS: &[CliCommandSpec] = &[
             SubcommandSpec::simple("pip", "Manage packages with pip-compatible interface", &[]),
         ],
     ),
+    cmd(
+        "winget",
+        "Windows Package Manager CLI",
+        false,
+        &[],
+        &[
+            SubcommandSpec::simple("install", "Install the given package", &[]),
+            SubcommandSpec::simple(
+                "upgrade",
+                "Upgrade installed packages",
+                &[
+                    FlagSpec::long_only("--all", "Upgrade all available packages"),
+                    FlagSpec::long_only("--id", "Filter package by exact ID"),
+                ],
+            ),
+            SubcommandSpec::simple("uninstall", "Uninstall a package", &[]),
+            SubcommandSpec::simple("search", "Search for packages", &[]),
+            SubcommandSpec::simple("list", "Display installed packages", &[]),
+            SubcommandSpec::simple("show", "Show package metadata", &[]),
+            SubcommandSpec::simple("source", "Manage package sources", &[]),
+            SubcommandSpec::simple_with_path("export", "Export installed packages to JSON", &[]),
+            SubcommandSpec::simple_with_path("import", "Install packages from JSON file", &[]),
+        ],
+    ),
+    cmd(
+        "bun",
+        "Fast all-in-one JavaScript runtime & toolkit",
+        true,
+        &[],
+        &[
+            SubcommandSpec::simple("run", "Run a script or file", &[]),
+            SubcommandSpec::simple("install", "Install dependencies", &[]),
+            SubcommandSpec::simple("add", "Add a dependency", &[]),
+            SubcommandSpec::simple("remove", "Remove a dependency", &[]),
+            SubcommandSpec::simple("test", "Run unit tests", &[]),
+            SubcommandSpec::simple("build", "Bundle source files", &[]),
+            SubcommandSpec::simple("dev", "Run development server", &[]),
+            SubcommandSpec::simple("x", "Execute a package binary", &[]),
+            SubcommandSpec::simple("create", "Scaffold a new project", &[]),
+            SubcommandSpec::simple("upgrade", "Upgrade Bun runtime", &[]),
+        ],
+    ),
+    cmd(
+        "yarn",
+        "Yarn JavaScript package manager",
+        false,
+        &[],
+        &[
+            SubcommandSpec::simple("add", "Add a dependency", &[]),
+            SubcommandSpec::simple("remove", "Remove a dependency", &[]),
+            SubcommandSpec::simple("install", "Install project dependencies", &[]),
+            SubcommandSpec::simple("run", "Run a package script", &[]),
+            SubcommandSpec::simple("build", "Build project", &[]),
+            SubcommandSpec::simple("test", "Run tests", &[]),
+            SubcommandSpec::simple("dev", "Start development server", &[]),
+            SubcommandSpec::simple("dlx", "Run a package without installing", &[]),
+        ],
+    ),
+    cmd(
+        "npx",
+        "Execute npm package binaries",
+        false,
+        &[
+            FlagSpec::new(
+                Some("-y"),
+                Some("--yes"),
+                None,
+                "Auto-confirm package install",
+            ),
+            FlagSpec::new(
+                Some("-p"),
+                Some("--package"),
+                Some("<pkg>"),
+                "Specify package to run",
+            ),
+        ],
+        &[],
+    ),
+    CliCommandSpec {
+        name: "pip",
+        aliases: &["pip3"],
+        description: "Python package installer",
+        expects_path: false,
+        flags: &[],
+        subcommands: &[
+            SubcommandSpec::simple(
+                "install",
+                "Install Python packages",
+                &[
+                    FlagSpec::new(
+                        Some("-r"),
+                        Some("--requirement"),
+                        Some("<file>"),
+                        "Requirements file",
+                    ),
+                    FlagSpec::new(
+                        Some("-U"),
+                        Some("--upgrade"),
+                        None,
+                        "Upgrade packages to newest",
+                    ),
+                    FlagSpec::new(
+                        Some("-e"),
+                        Some("--editable"),
+                        Some("<path>"),
+                        "Install project in editable mode",
+                    ),
+                ],
+            ),
+            SubcommandSpec::simple("uninstall", "Uninstall packages", &[]),
+            SubcommandSpec::simple("list", "List installed packages", &[]),
+            SubcommandSpec::simple(
+                "freeze",
+                "Output installed packages in requirements format",
+                &[],
+            ),
+            SubcommandSpec::simple("show", "Show information about installed packages", &[]),
+            SubcommandSpec::simple("search", "Search PyPI packages", &[]),
+            SubcommandSpec::simple("check", "Verify installed package dependencies", &[]),
+            SubcommandSpec::simple("cache", "Inspect or purge pip wheel cache", &[]),
+        ],
+    },
+    cmd(
+        "wsl",
+        "Windows Subsystem for Linux CLI",
+        false,
+        &[
+            FlagSpec::new(
+                Some("-l"),
+                Some("--list"),
+                None,
+                "List installed distributions",
+            ),
+            FlagSpec::new(
+                Some("-d"),
+                Some("--distribution"),
+                Some("<distro>"),
+                "Run specified distribution",
+            ),
+            FlagSpec::new(
+                Some("-u"),
+                Some("--user"),
+                Some("<user>"),
+                "Run as specified user",
+            ),
+            FlagSpec::new(Some("-e"), Some("--exec"), Some("<cmd>"), "Execute command"),
+            FlagSpec::long_only("--install", "Install WSL or distribution"),
+            FlagSpec::long_only("--shutdown", "Terminate all running distributions"),
+            FlagSpec::new(
+                None,
+                Some("--terminate"),
+                Some("<distro>"),
+                "Terminate a distribution",
+            ),
+            FlagSpec::long_only("--status", "Show WSL status"),
+            FlagSpec::long_only("--update", "Update WSL kernel and components"),
+        ],
+        &[],
+    ),
+    cmd(
+        "code",
+        "Visual Studio Code editor CLI",
+        true,
+        &[
+            FlagSpec::new(
+                Some("-r"),
+                Some("--reuse-window"),
+                None,
+                "Reuse last window",
+            ),
+            FlagSpec::new(Some("-n"), Some("--new-window"), None, "Open a new window"),
+            FlagSpec::new(
+                Some("-g"),
+                Some("--goto"),
+                Some("<file:line>"),
+                "Open file at line",
+            ),
+            FlagSpec::new(
+                Some("-d"),
+                Some("--diff"),
+                Some("<a b>"),
+                "Compare two files",
+            ),
+            FlagSpec::new(Some("-w"), Some("--wait"), None, "Wait for files to close"),
+        ],
+        &[],
+    ),
+    CliCommandSpec {
+        name: "vim",
+        aliases: &["nvim", "vi"],
+        description: "Modal terminal text editor",
+        expects_path: true,
+        flags: &[],
+        subcommands: &[],
+    },
+    CliCommandSpec {
+        name: "pwsh",
+        aliases: &["powershell"],
+        description: "PowerShell cross-platform shell",
+        expects_path: true,
+        flags: &[
+            FlagSpec::long_only("-NoProfile", "Do not load PowerShell profile"),
+            FlagSpec::new(
+                Some("-c"),
+                Some("-Command"),
+                Some("<script>"),
+                "Execute command string",
+            ),
+            FlagSpec::new(Some("-f"), Some("-File"), Some("<path>"), "Run script file"),
+            FlagSpec::new(
+                None,
+                Some("-ExecutionPolicy"),
+                Some("<policy>"),
+                "Set script execution policy",
+            ),
+            FlagSpec::long_only("-Version", "Display PowerShell version"),
+        ],
+        subcommands: &[],
+    },
+    cmd(
+        "dotnet",
+        ".NET SDK CLI",
+        false,
+        &[],
+        &[
+            SubcommandSpec::simple_with_path("build", "Build a .NET project", &[]),
+            SubcommandSpec::simple_with_path("run", "Build and run a .NET project", &[]),
+            SubcommandSpec::simple_with_path("test", "Run unit tests", &[]),
+            SubcommandSpec::simple_with_path("publish", "Publish application for deployment", &[]),
+            SubcommandSpec::simple("restore", "Restore NuGet dependencies", &[]),
+            SubcommandSpec::simple("add", "Add package or reference", &[]),
+            SubcommandSpec::simple("clean", "Clean build outputs", &[]),
+            SubcommandSpec::simple("new", "Create a new .NET project from template", &[]),
+            SubcommandSpec::simple("watch", "Run command on file changes", &[]),
+        ],
+    ),
+    cmd(
+        "just",
+        "Command runner for project recipes",
+        false,
+        &[
+            FlagSpec::new(Some("-l"), Some("--list"), None, "List available recipes"),
+            FlagSpec::long_only("--choose", "Select recipe interactively"),
+            FlagSpec::new(
+                Some("-n"),
+                Some("--dry-run"),
+                None,
+                "Print recipe commands without running",
+            ),
+        ],
+        &[],
+    ),
+    cmd(
+        "cmake",
+        "Cross-platform build system generator",
+        true,
+        &[
+            FlagSpec::new(Some("-B"), None, Some("<dir>"), "Build directory"),
+            FlagSpec::new(Some("-S"), None, Some("<dir>"), "Source directory"),
+            FlagSpec::new(
+                None,
+                Some("--build"),
+                Some("<dir>"),
+                "Build generated project",
+            ),
+            FlagSpec::new(
+                None,
+                Some("--install"),
+                Some("<dir>"),
+                "Install built targets",
+            ),
+            FlagSpec::new(Some("-G"), None, Some("<gen>"), "Build system generator"),
+            FlagSpec::long_only("-DCMAKE_BUILD_TYPE=Release", "Configure Release build"),
+        ],
+        &[],
+    ),
+    cmd(
+        "podman",
+        "Daemonless container engine CLI",
+        false,
+        &[],
+        DOCKER_SUBCOMMANDS,
+    ),
+    cmd(
+        "brew",
+        "Homebrew package manager",
+        false,
+        &[],
+        &[
+            SubcommandSpec::simple("install", "Install a formula or cask", &[]),
+            SubcommandSpec::simple("uninstall", "Uninstall a formula or cask", &[]),
+            SubcommandSpec::simple("upgrade", "Upgrade outdated packages", &[]),
+            SubcommandSpec::simple("update", "Fetch newest Homebrew definitions", &[]),
+            SubcommandSpec::simple("search", "Search formulae and casks", &[]),
+            SubcommandSpec::simple("list", "List installed packages", &[]),
+            SubcommandSpec::simple("info", "Display package information", &[]),
+            SubcommandSpec::simple("services", "Manage background services", &[]),
+            SubcommandSpec::simple("cleanup", "Remove stale downloads and versions", &[]),
+        ],
+    ),
+    cmd(
+        "apt",
+        "Debian/Ubuntu package manager",
+        false,
+        &[],
+        &[
+            SubcommandSpec::simple("update", "Update package index", &[]),
+            SubcommandSpec::simple("upgrade", "Upgrade installed packages", &[]),
+            SubcommandSpec::simple("install", "Install packages", &[]),
+            SubcommandSpec::simple("remove", "Remove packages", &[]),
+            SubcommandSpec::simple("purge", "Remove packages and config files", &[]),
+            SubcommandSpec::simple("search", "Search package descriptions", &[]),
+            SubcommandSpec::simple("show", "Show package details", &[]),
+            SubcommandSpec::simple("autoremove", "Remove unused dependencies", &[]),
+            SubcommandSpec::simple("list", "List packages", &[]),
+        ],
+    ),
+    cmd(
+        "pacman",
+        "Arch Linux package manager",
+        false,
+        &[
+            FlagSpec::short_only("-S", "Sync/install packages"),
+            FlagSpec::short_only("-Syu", "Full system upgrade"),
+            FlagSpec::short_only("-Rns", "Remove package and unused deps"),
+            FlagSpec::short_only("-Ss", "Search remote repositories"),
+            FlagSpec::short_only("-Qs", "Search installed packages"),
+            FlagSpec::short_only("-Qi", "Show installed package info"),
+            FlagSpec::short_only("-Ql", "List files owned by package"),
+        ],
+        &[],
+    ),
+    cmd(
+        "nix",
+        "Nix package and reproducible environment CLI",
+        false,
+        &[],
+        &[
+            SubcommandSpec::simple("develop", "Enter flake development shell", &[]),
+            SubcommandSpec::simple("build", "Build a flake output or derivation", &[]),
+            SubcommandSpec::simple("run", "Run a Nix application", &[]),
+            SubcommandSpec::simple("shell", "Start shell with packages", &[]),
+            SubcommandSpec::simple("flake", "Manage Nix flakes", &[]),
+            SubcommandSpec::simple("search", "Search nixpkgs packages", &[]),
+            SubcommandSpec::simple("profile", "Manage user profile packages", &[]),
+            SubcommandSpec::simple("store", "Inspect or optimize Nix store", &[]),
+        ],
+    ),
+    cmd(
+        "touch",
+        "Create empty file or update timestamps",
+        true,
+        &[],
+        &[],
+    ),
+    cmd(
+        "ln",
+        "Create hard or symbolic links",
+        true,
+        &[
+            FlagSpec::new(Some("-s"), Some("--symbolic"), None, "Create symbolic link"),
+            FlagSpec::new(
+                Some("-f"),
+                Some("--force"),
+                None,
+                "Overwrite existing target",
+            ),
+        ],
+        &[],
+    ),
+    cmd(
+        "echo",
+        "Display text or environment values",
+        false,
+        &[],
+        &[],
+    ),
+    cmd("dir", "List directory contents", true, &[], &[]),
+    cmd(
+        "fd",
+        "Fast user-friendly alternative to find",
+        true,
+        &[],
+        &[],
+    ),
+    cmd("bat", "Cat clone with syntax highlighting", true, &[], &[]),
+    cmd("eza", "Modern replacement for ls", true, &[], &[]),
+    cmd(
+        "ffmpeg",
+        "Audio/video converter and processor",
+        true,
+        &[
+            FlagSpec::new(Some("-i"), None, Some("<input>"), "Input media file"),
+            FlagSpec::new(Some("-c"), None, Some("<codec>"), "Stream codec"),
+            FlagSpec::short_only("-y", "Overwrite output without asking"),
+        ],
+        &[],
+    ),
 ];
 
-/// Looks up a command specification by primary name or alias (strips `.exe` suffix on Windows).
+/// Looks up a command specification by primary name or alias (case-insensitive, strips
+/// `.exe`/`.cmd`/`.bat` suffixes).
 pub fn lookup_command(name: &str) -> Option<&'static CliCommandSpec> {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let normalized = base
-        .strip_suffix(".exe")
-        .or_else(|| base.strip_suffix(".EXE"))
-        .unwrap_or(base);
-    COMMAND_SPECS
-        .iter()
-        .find(|spec| spec.name == normalized || spec.aliases.contains(&normalized))
+    let normalized = strip_windows_exec_ext(base);
+    COMMAND_SPECS.iter().find(|spec| {
+        spec.name.eq_ignore_ascii_case(normalized)
+            || spec
+                .aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(normalized))
+    })
 }
 
-/// Resolves the deepest matching nested subcommand chain along non-flag arguments.
+#[inline]
+fn strip_windows_exec_ext(name: &str) -> &str {
+    if name.len() > 4 {
+        let tail = &name[name.len() - 4..];
+        if tail.eq_ignore_ascii_case(".exe")
+            || tail.eq_ignore_ascii_case(".cmd")
+            || tail.eq_ignore_ascii_case(".bat")
+        {
+            return &name[..name.len() - 4];
+        }
+    }
+    name
+}
+
+#[inline]
+fn flag_takes_value(arg: &str, cmd_flags: &[FlagSpec], active_flags: &[FlagSpec]) -> bool {
+    if arg.contains('=') {
+        return false;
+    }
+    if active_flags
+        .iter()
+        .chain(cmd_flags.iter())
+        .any(|f| f.arg_hint.is_some() && (f.short == Some(arg) || f.long == Some(arg)))
+    {
+        return true;
+    }
+    matches!(
+        arg,
+        "-f" | "-n"
+            | "-C"
+            | "-p"
+            | "-u"
+            | "--file"
+            | "--namespace"
+            | "--context"
+            | "--project-name"
+            | "--config"
+            | "--kubeconfig"
+            | "--directory"
+            | "--manifest-path"
+    )
+}
+
+/// Resolves the deepest matching nested subcommand chain along non-flag arguments,
+/// skipping values consumed by option flags (e.g. `docker compose -f compose.yml up`).
 ///
 /// Returns `(matched_subcommand_if_any, active_subcommands_slice, active_flags_slice)`.
 pub fn resolve_subcommand_chain<'a>(
@@ -3304,9 +3771,15 @@ pub fn resolve_subcommand_chain<'a>(
     let mut current_sub: Option<&'a SubcommandSpec> = None;
     let mut subs = spec.subcommands;
     let mut flags = spec.flags;
+    let mut skip_next_arg = false;
 
     for arg in prior_args {
+        if skip_next_arg {
+            skip_next_arg = false;
+            continue;
+        }
         if arg.starts_with('-') {
+            skip_next_arg = flag_takes_value(arg, spec.flags, flags);
             continue;
         }
         if let Some(found) = subs.iter().find(|s| s.matches_token(arg)) {

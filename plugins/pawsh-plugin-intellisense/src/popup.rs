@@ -10,18 +10,19 @@ use gpui::{
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::Badge;
 use pawsh_ui::motion::{
-    MotionChannel, MotionPolicy, MotionTokens, PopoverEdge, PrepaintMotionElement, SmoothScrollExt,
-    SpringPreset, lerp_hsla, with_motion_value,
+    MotionPolicy, PopoverEdge, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
 };
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, ControlSize, GlassTokens, HostActionSink, IconName,
     PaneOverlayContext, ResolvedTheme, Tone, WhenExt, WorkspaceRenderView,
 };
 use std::rc::Rc;
+use std::time::Duration;
 
 const POPUP_MAX_WIDTH: f32 = 396.0;
 const POPUP_MIN_WIDTH: f32 = 180.0;
 const POPUP_ENTER_TRAVEL_PX: f32 = 6.0;
+const POPUP_MAX_ENTER_DURATION: Duration = Duration::from_millis(85);
 const ROW_HEIGHT: f32 = 26.0;
 const ROW_GAP: f32 = 1.0;
 const LIST_PAD_Y: f32 = 8.0;
@@ -388,7 +389,8 @@ pub fn render_completion_popup(
             0.0
         };
         let (dx, dy) = edge.enter_offset(travel);
-        let anim = motion.build_animation(motion.popover_duration, motion.panel_easing);
+        let anim_dur = motion.popover_duration.min(POPUP_MAX_ENTER_DURATION);
+        let anim = motion.build_animation(anim_dur, motion.panel_easing);
         PrepaintMotionElement::new(surface, point(px(0.0), px(0.0)), false)
             .with_animation(
                 ("intellisense-popup-enter", open_epoch),
@@ -485,39 +487,36 @@ fn render_completion_row(
         (show_descriptions && !item.description.is_empty()).then(|| item.description.clone());
     let click_sink = Rc::clone(sink);
     let allow_detent = !motion.effective_reduced_motion();
-    let target = if is_selected { 1.0 } else { 0.0 };
+    let row_bg = if is_selected {
+        ct.accent_subtle
+    } else {
+        transparent_black()
+    };
+    let hover_bg = if is_selected {
+        ct.accent_subtle_hover()
+    } else {
+        ct.control_hover
+    };
+    let active_bg = if is_selected {
+        ct.accent_subtle_pressed()
+    } else {
+        ct.control_active
+    };
 
-    with_motion_value(
-        ("intellisense-item", idx),
-        div(),
-        target,
+    with_hover_motion(
+        ("intellisense-item-hover", idx),
+        true,
         &motion,
-        SpringPreset::Snappy,
-        MotionTokens::DEFAULT.micro,
-        move |root, t| {
-            let clamped = t.clamp(0.0, 1.0);
-            let row_bg = lerp_hsla(transparent_black(), ct.accent_subtle, clamped);
-            let hover_bg = if is_selected {
-                ct.accent_subtle_hover()
-            } else {
-                ct.control_hover
-            };
-            let active_bg = if is_selected {
-                ct.accent_subtle_pressed()
-            } else {
-                ct.control_active
-            };
-
-            let mut row = root
-                .id("intellisense-item-body")
+        move |hover_t| {
+            let mut row = div()
+                .id(("intellisense-item", idx))
                 .h(px(ROW_HEIGHT))
                 .w_full()
                 .flex_shrink_0()
                 .px(px(6.0))
                 .rounded(px(ct.radius_sm))
                 .overflow_hidden()
-                .bg(row_bg)
-                .hover(move |s| s.bg(hover_bg))
+                .bg(lerp_hsla(row_bg, hover_bg, hover_t))
                 .active(move |s| {
                     let styled = s.bg(active_bg);
                     if allow_detent {
@@ -558,10 +557,9 @@ fn render_completion_row(
                 );
             }
 
-            div().w_full().child(row)
+            row
         },
     )
-    .channel(MotionChannel::Control)
     .into_any_element()
 }
 
