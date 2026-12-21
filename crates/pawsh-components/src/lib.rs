@@ -23,8 +23,11 @@ pub use acrylic::{
     acrylic_noise_image, build_blurred_backdrop_image, build_blurred_backdrop_image_padded,
 };
 pub use button::{Button, ButtonVariant, Chip, IconButton, SplitButton};
-pub use icon::{Icon, IconSource, render_svg_icon};
-pub use input::{SearchInput, SecretInput, TextInput};
+pub use icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
+pub use input::{
+    SearchInput, SecretInput, TextEditOutcome, TextEditState, TextInput, TextSelectionHandler,
+    word_range_at,
+};
 pub use navigation::{
     BreadcrumbBar, IndexClickHandler, NavGroupHeader, NavRailItem, StepDots, StepItem, Stepper,
     TabPill,
@@ -41,13 +44,13 @@ pub use slider::{
     normalized_slider_position, slider_hit_bounds,
 };
 pub use surface::{
-    Badge, Banner, Callout, Card, Divider, EmptyState, ProgressBar, SectionHeader, SelectableCard,
-    StatusDot, SwatchPill,
+    Badge, Banner, Callout, Card, CardRow, Divider, EmptyState, ProgressBar, SectionHeader,
+    SelectableCard, StatusDot, SwatchPill,
 };
 pub use toggle::{Checkbox, Switch, ToggleRow};
 pub use tokens::{
-    ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, overlay_shadow,
-    thumb_shadow,
+    ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, contrast_fg_for,
+    hsla_relative_luminance, overlay_shadow, thumb_shadow,
 };
 
 #[cfg(test)]
@@ -743,6 +746,260 @@ mod tests {
             });
             cx.run_until_parked();
             let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        }
+    }
+
+    #[test]
+    fn solid_tone_fg_meets_wcag_aa_on_bright_dark_theme_pastels() {
+        let mut theme = ComponentTheme::dark_default();
+        // Bright pastel semantic tones from Pawsh Obsidian / Catppuccin Mocha / Dracula.
+        theme.success = rgba(0xA6E3A1FF).into();
+        theme.warning = rgba(0xFBBF24FF).into();
+        theme.danger = rgba(0xF87171FF).into();
+
+        let ratio = |a: Hsla, b: Hsla| {
+            let la = hsla_relative_luminance(a);
+            let lb = hsla_relative_luminance(b);
+            let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+            (hi + 0.05) / (lo + 0.05)
+        };
+
+        for (tone, bg) in [
+            (Tone::Success, theme.success),
+            (Tone::Warning, theme.warning),
+            (Tone::Danger, theme.danger),
+        ] {
+            let fg = theme.solid_tone_fg(tone);
+            let r = ratio(fg, bg);
+            assert!(
+                r >= 4.5,
+                "tone {tone:?} solid fg contrast {r:.2} < 4.5 (WCAG AA)"
+            );
+        }
+
+        // Light theme deep semantic tones get crisp white ink with >= 4.5:1 contrast.
+        let light = ComponentTheme::light_default();
+        for (tone, bg) in [
+            (Tone::Success, light.success),
+            (Tone::Warning, light.warning),
+            (Tone::Danger, light.danger),
+        ] {
+            let fg = light.solid_tone_fg(tone);
+            let r = ratio(fg, bg);
+            assert!(
+                r >= 4.5,
+                "light tone {tone:?} solid fg contrast {r:.2} < 4.5"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn control_size_outer_heights_match_across_sibling_controls_and_slider_is_flex_col_safe(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Bounds, Pixels, canvas};
+        use std::cell::RefCell;
+
+        struct SizeParityView {
+            ctrl_size: ControlSize,
+            heights: Rc<RefCell<[f32; 6]>>,
+            slider_col_bounds: Rc<RefCell<Bounds<Pixels>>>,
+            slider_row_bounds: Rc<RefCell<Bounds<Pixels>>>,
+        }
+
+        impl Render for SizeParityView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let t = ComponentTheme::dark_default();
+                let p = MotionPolicy::instant();
+                let sz = self.ctrl_size;
+                let probe_wrap = |idx: usize, el: gpui::AnyElement| {
+                    let h = Rc::clone(&self.heights);
+                    div().relative().child(el).child(
+                        canvas(
+                            move |bounds, _, _| {
+                                h.borrow_mut()[idx] = f32::from(bounds.size.height);
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                };
+
+                let row = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(probe_wrap(
+                        0,
+                        Button::new("sp-btn", "Save", &t)
+                            .size(sz)
+                            .motion(p)
+                            .into_any_element(),
+                    ))
+                    .child(probe_wrap(
+                        1,
+                        IconButton::new("sp-ibtn", "icons/settings.svg", &t)
+                            .size(sz)
+                            .motion(p)
+                            .into_any_element(),
+                    ))
+                    .child(probe_wrap(
+                        2,
+                        Chip::new("sp-chip", "Chip", &t)
+                            .size(sz)
+                            .bordered(true)
+                            .motion(p)
+                            .into_any_element(),
+                    ))
+                    .child(
+                        div().w(px(120.0)).child(probe_wrap(
+                            3,
+                            TextInput::new("sp-in", "hex", &t)
+                                .size(sz)
+                                .motion(p)
+                                .into_any_element(),
+                        )),
+                    )
+                    .child(
+                        div().w(px(140.0)).child(probe_wrap(
+                            4,
+                            SegmentedControl::new(
+                                "sp-seg",
+                                vec![SegmentedItem::new("RGB"), SegmentedItem::new("HSL")],
+                                0,
+                                &t,
+                            )
+                            .size(sz)
+                            .motion(p)
+                            .into_any_element(),
+                        )),
+                    )
+                    .child(probe_wrap(
+                        5,
+                        NumericStepper::new(
+                            "sp-step",
+                            "14px",
+                            "icons/minimize.svg",
+                            "icons/plus.svg",
+                            &t,
+                        )
+                        .size(sz)
+                        .motion(p)
+                        .into_any_element(),
+                    ));
+
+                let pick: SliderPickHandler = Rc::new(|_, _, _| {});
+                let col_probe = Rc::clone(&self.slider_col_bounds);
+                let row_probe = Rc::clone(&self.slider_row_bounds);
+
+                div()
+                    .size_full()
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(row)
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(120.0))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .child(
+                                        Slider::new("sl-col", 0.5, &t, Rc::clone(&pick)).motion(p),
+                                    )
+                                    .child(
+                                        canvas(
+                                            move |b, _, _| *col_probe.borrow_mut() = b,
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().w(px(60.0)).h(px(20.0)))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .items_center()
+                                    .child(Slider::new("sl-row", 0.5, &t, pick).motion(p))
+                                    .child(
+                                        canvas(
+                                            move |b, _, _| *row_probe.borrow_mut() = b,
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            ),
+                    )
+            }
+        }
+
+        for sz in [
+            ControlSize::Xs,
+            ControlSize::Sm,
+            ControlSize::Md,
+            ControlSize::Lg,
+        ] {
+            let heights = Rc::new(RefCell::new([0.0_f32; 6]));
+            let col_b = Rc::new(RefCell::new(Bounds::default()));
+            let row_b = Rc::new(RefCell::new(Bounds::default()));
+            let win = cx.open_window(size(px(900.0), px(400.0)), {
+                let (h, c, r) = (Rc::clone(&heights), Rc::clone(&col_b), Rc::clone(&row_b));
+                move |_, _| SizeParityView {
+                    ctrl_size: sz,
+                    heights: h,
+                    slider_col_bounds: c,
+                    slider_row_bounds: r,
+                }
+            });
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+
+            let expected = sz.height_px();
+            let got = *heights.borrow();
+            for (idx, h) in got.into_iter().enumerate() {
+                assert!(
+                    (h - expected).abs() < 0.5,
+                    "ControlSize::{sz:?} control[{idx}] height {h} != expected {expected} (all={got:?})"
+                );
+            }
+
+            let cb = *col_b.borrow();
+            let rb = *row_b.borrow();
+            assert!(
+                (f32::from(cb.size.height) - 22.0).abs() < 0.5 && f32::from(cb.size.width) > 200.0,
+                "Slider inside flex_col must stay 22px tall and full width, got {:?}",
+                cb.size
+            );
+            assert!(
+                (f32::from(rb.size.height) - 22.0).abs() < 0.5 && f32::from(rb.size.width) > 200.0,
+                "Slider inside flex_row must stay 22px tall and fill remaining width, got {:?}",
+                rb.size
+            );
         }
     }
 }

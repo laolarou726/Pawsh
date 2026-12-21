@@ -6,7 +6,9 @@
 //! and require zero parent animation fields.
 
 use crate::icon::{Icon, IconSource};
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion,
+};
 use gpui::{
     App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px, rgba, transparent_black,
@@ -133,6 +135,11 @@ impl RenderOnce for Switch {
                 let raw_left = inset + t.clamp(-0.06, 1.06) * travel - stretch * 0.5;
                 let knob_left = raw_left.clamp(inset * 0.5, max_left);
 
+                let hover_bg = if target > 0.5 {
+                    theme.accent_hover()
+                } else {
+                    theme.control_hover
+                };
                 let track = root
                     .id("switch-track")
                     .relative()
@@ -144,9 +151,11 @@ impl RenderOnce for Switch {
                     .border_1()
                     .border_color(track_border)
                     .when(interactive, |d| {
-                        d.cursor_pointer().when_some(on_toggle, |el, handler| {
-                            el.on_click(move |_, window, cx| handler(window, cx))
-                        })
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .when_some(on_toggle, |el, handler| {
+                                el.on_click(move |_, window, cx| handler(window, cx))
+                            })
                     })
                     .child(
                         div()
@@ -254,26 +263,32 @@ impl RenderOnce for ToggleRow {
             self.theme.text_muted
         };
 
-        let mut switch = Switch::new("row-switch", self.checked, &self.theme)
+        let switch = Switch::new("row-switch", self.checked, &self.theme)
             .size(self.size)
             .disabled(self.disabled)
             .passive()
             .motion(policy);
-        if let Some(override_policy) = self.motion {
-            switch = switch.motion(override_policy);
-        }
 
-        let mut title_row = div().flex().items_center().gap(px(6.0)).child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(title_color)
-                .child(self.title),
-        );
+        let mut title_row = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(title_color)
+                    .child(self.title),
+            );
 
         if let Some(badge) = self.badge {
             title_row = title_row.child(
                 div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .px(px(5.0))
                     .py(px(1.0))
                     .rounded(px(self.theme.radius_xs))
@@ -305,9 +320,10 @@ impl RenderOnce for ToggleRow {
         let mut row = div()
             .id(self.id)
             .w_full()
+            .min_w(px(0.0))
             .px(px(6.0))
             .py(px(7.0))
-            .rounded(px(7.0))
+            .rounded(px(self.theme.radius_sm))
             .flex()
             .items_center()
             .justify_between()
@@ -412,6 +428,7 @@ impl RenderOnce for Checkbox {
             theme.text
         };
         let target = if self.checked { 1.0 } else { 0.0 };
+        let checkbox_group = (!disabled).then(|| element_group_name("checkbox", &self.id));
 
         with_motion_value(
             self.id,
@@ -426,6 +443,12 @@ impl RenderOnce for Checkbox {
                 let border = lerp_hsla(off_border, on_border, clamped);
                 let check_scale = lerp_f32(0.55, 1.0, t.clamp(0.0, 1.12));
 
+                let hover_box_border = theme.accent;
+                let hover_box_bg = if target > 0.5 {
+                    theme.accent_hover()
+                } else {
+                    theme.control_hover
+                };
                 let mut box_el = div()
                     .w(px(16.0))
                     .h(px(16.0))
@@ -434,6 +457,11 @@ impl RenderOnce for Checkbox {
                     .bg(fill)
                     .border_1()
                     .border_color(border)
+                    .when_some(checkbox_group.clone(), |d, g| {
+                        d.group_hover(g, move |s| {
+                            s.bg(hover_box_bg).border_color(hover_box_border)
+                        })
+                    })
                     .flex()
                     .items_center()
                     .justify_center();
@@ -448,6 +476,8 @@ impl RenderOnce for Checkbox {
 
                 let mut row = root
                     .id("checkbox-root")
+                    .when_some(checkbox_group, InteractiveElement::group)
+                    .min_w(px(0.0))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -455,6 +485,7 @@ impl RenderOnce for Checkbox {
                     .when_some(label, |d, text| {
                         d.child(
                             div()
+                                .min_w(px(0.0))
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(label_fg)
@@ -477,7 +508,7 @@ impl RenderOnce for Checkbox {
                         });
                 }
 
-                div().flex_shrink_0().child(row)
+                div().min_w(px(0.0)).child(row)
             },
         )
         .channel(MotionChannel::Control)

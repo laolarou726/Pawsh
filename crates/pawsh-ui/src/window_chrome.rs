@@ -208,6 +208,46 @@ pub fn handle_titlebar_drag_mouse_down(event: &MouseDownEvent, window: &mut Wind
     }
 }
 
+/// Toggles window maximized/restored state reliably across all platforms.
+///
+/// On Windows, `gpui_platform_windows 0.3.0`'s `Window::zoom_window()` unconditionally
+/// invokes `ShowWindowAsync(hwnd, SW_MAXIMIZE)` and never restores an already-maximized
+/// window. Calling Win32 `ShowWindowAsync` with `SW_SHOWNORMAL` vs `SW_SHOWMAXIMIZED`
+/// based on `window.is_maximized()` matches GPUI's native `HTMAXBUTTON` behavior while
+/// preserving Windows 11 Snap Layouts and avoiding double-toggles.
+pub fn toggle_window_maximize(window: &Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        const SW_SHOWNORMAL: i32 = 1;
+        const SW_SHOWMAXIMIZED: i32 = 3;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn ShowWindowAsync(hwnd: isize, n_cmd_show: i32) -> i32;
+        }
+
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            let cmd = if window.is_maximized() {
+                SW_SHOWNORMAL
+            } else {
+                SW_SHOWMAXIMIZED
+            };
+            // SAFETY: `win32.hwnd` is the live Win32 HWND owned by `window`, and
+            // `ShowWindowAsync` accepts scalar arguments without borrowing Rust memory.
+            unsafe {
+                let _ = ShowWindowAsync(win32.hwnd.get(), cmd);
+            }
+            return;
+        }
+    }
+
+    window.zoom_window();
+}
+
 /// Renders invisible 8-edge / corner resize hit strips on CSD platforms (Linux/Windows).
 pub fn render_client_resize_handles(window: &Window) -> Vec<AnyElement> {
     let Decorations::Client { tiling } = window.window_decorations() else {

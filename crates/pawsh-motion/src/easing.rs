@@ -1,6 +1,6 @@
 //! Pure easing functions, cubic-bezier solver, and scalar/color interpolation helpers.
 
-use gpui::{Hsla, Pixels};
+use gpui::{Hsla, Pixels, Rgba};
 use serde::{Deserialize, Serialize};
 
 /// Identity linear easing clamped to `0.0..=1.0`.
@@ -232,31 +232,42 @@ pub fn lerp_px(from: Pixels, to: Pixels, t: f32) -> Pixels {
     from + (to - from) * t
 }
 
-/// Smoothly interpolates between two GPUI [`Hsla`] colors along the shortest hue arc.
+/// Smoothly interpolates between two GPUI [`Hsla`] colors in premultiplied sRGB space.
 ///
-/// Automatically preserves target/source hue when either endpoint is achromatic (`s < 1e-4`)
-/// or fully transparent (`a < 1e-4`) so gray-to-accent blends never flash unintended hues.
+/// Interpolating in Cartesian premultiplied sRGB (instead of polar HSL hue/saturation) avoids
+/// rainbow hue sweeps when blending slightly tinted neutrals (such as cool slate `text_muted`
+/// or `text`) toward warm accents, and prevents dark-halo fringing when fading from transparent
+/// colors such as `transparent_black()`.
 #[inline]
 pub fn lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
-    let t = t.clamp(0.0, 1.0);
-    let from_achromatic = from.s < 1e-4 || from.a < 1e-4;
-    let to_achromatic = to.s < 1e-4 || to.a < 1e-4;
-
-    let h = if from_achromatic && !to_achromatic {
-        to.h
-    } else if to_achromatic && !from_achromatic {
-        from.h
-    } else {
-        let delta = (to.h - from.h + 0.5).rem_euclid(1.0) - 0.5;
-        (from.h + delta * t).rem_euclid(1.0)
-    };
-
-    Hsla {
-        h,
-        s: lerp_f32(from.s, to.s, t).clamp(0.0, 1.0),
-        l: lerp_f32(from.l, to.l, t).clamp(0.0, 1.0),
-        a: lerp_f32(from.a, to.a, t).clamp(0.0, 1.0),
+    if t.is_nan() || t <= 0.0 {
+        return from;
     }
+    if t >= 1.0 {
+        return to;
+    }
+
+    let a_rgb = from.to_rgb();
+    let b_rgb = to.to_rgb();
+    let a_alpha = a_rgb.a.clamp(0.0, 1.0);
+    let b_alpha = b_rgb.a.clamp(0.0, 1.0);
+
+    let a = lerp_f32(a_alpha, b_alpha, t).clamp(0.0, 1.0);
+    if a <= 1e-6 {
+        return Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: 0.0,
+        };
+    }
+
+    let inv_a = 1.0 / a;
+    let r = (lerp_f32(a_rgb.r * a_alpha, b_rgb.r * b_alpha, t) * inv_a).clamp(0.0, 1.0);
+    let g = (lerp_f32(a_rgb.g * a_alpha, b_rgb.g * b_alpha, t) * inv_a).clamp(0.0, 1.0);
+    let b = (lerp_f32(a_rgb.b * a_alpha, b_rgb.b * b_alpha, t) * inv_a).clamp(0.0, 1.0);
+
+    Rgba { r, g, b, a }.into()
 }
 
 #[cfg(test)]
@@ -321,7 +332,7 @@ mod tests {
         assert!((lerp_f32(10.0, 30.0, 0.25) - 15.0).abs() < 1e-5);
         assert_eq!(lerp_px(px(4.0), px(20.0), 0.5), px(12.0));
 
-        // Shortest hue wrap across 0/1 boundary.
+        // Direct crossfade across the red 0/1 hue seam does not wrap through green/blue.
         let from = Hsla {
             h: 0.95,
             s: 0.8,
@@ -332,11 +343,18 @@ mod tests {
             h: 0.05,
             s: 0.8,
             l: 0.5,
-            a: 0.5,
+            a: 1.0,
         };
         let mid = lerp_hsla(from, to, 0.5);
         assert!(mid.h < 1e-4 || (1.0 - mid.h) < 1e-4);
-        assert!((mid.a - 0.75).abs() < 1e-4);
+        assert!((mid.a - 1.0).abs() < 1e-4);
+
+        // Exact endpoints and NaN clamping.
+        assert_eq!(lerp_hsla(from, to, 0.0), from);
+        assert_eq!(lerp_hsla(from, to, -0.5), from);
+        assert_eq!(lerp_hsla(from, to, f32::NAN), from);
+        assert_eq!(lerp_hsla(from, to, 1.0), to);
+        assert_eq!(lerp_hsla(from, to, 1.5), to);
 
         // Achromatic gray -> blue preserves blue hue without rainbow sweep.
         let gray = Hsla {
@@ -354,5 +372,74 @@ mod tests {
         let blend = lerp_hsla(gray, blue, 0.5);
         assert!((blend.h - 0.6).abs() < 1e-5);
         assert!((blend.s - 0.45).abs() < 1e-5);
+    }
+
+    #[test]
+    fn lerp_hsla_avoids_rainbow_flash_from_tinted_neutrals_to_warm_accent() {
+        // Cool slate `text_muted` (#8492AA) -> warm amber accent (#A2661D).
+        // Polar HSL previously swept through purple/magenta/red (~#AA2B30) mid-transition.
+        let muted: Hsla = gpui::rgba(0x8492_AAFF).into();
+        let accent: Hsla = gpui::rgba(0xA266_1DFF).into();
+        let muted_rgb = muted.to_rgb();
+        let accent_rgb = accent.to_rgb();
+
+        let mut prev_rgb = muted_rgb;
+        for step in 1..=20 {
+            let t = step as f32 / 20.0;
+            let cur = lerp_hsla(muted, accent, t);
+            let rgb = cur.to_rgb();
+
+            // Each sRGB channel must move monotonically from muted to accent (no red spike).
+            assert!(
+                rgb.r + 1e-4 >= prev_rgb.r && rgb.r <= accent_rgb.r + 1e-4,
+                "step {step}: non-monotonic R ({} -> {})",
+                prev_rgb.r,
+                rgb.r
+            );
+            assert!(
+                rgb.g <= prev_rgb.g + 1e-4 && rgb.g + 1e-4 >= accent_rgb.g,
+                "step {step}: non-monotonic G ({} -> {})",
+                prev_rgb.g,
+                rgb.g
+            );
+            assert!(
+                rgb.b <= prev_rgb.b + 1e-4 && rgb.b + 1e-4 >= accent_rgb.b,
+                "step {step}: non-monotonic B ({} -> {})",
+                prev_rgb.b,
+                rgb.b
+            );
+            prev_rgb = rgb;
+        }
+
+        // Cool off-white `text` (#E6EDF7) blended 35% toward warm amber (#A2661D) must stay warm
+        // sand/cream (R >= G >= B), never swinging to purple (B > R > G).
+        let text: Hsla = gpui::rgba(0xE6ED_F7FF).into();
+        let tinted_title = lerp_hsla(text, accent, 0.35).to_rgb();
+        assert!(
+            tinted_title.r >= tinted_title.g && tinted_title.g >= tinted_title.b,
+            "expected warm tinted text, got rgb=({}, {}, {})",
+            tinted_title.r,
+            tinted_title.g,
+            tinted_title.b
+        );
+    }
+
+    #[test]
+    fn lerp_hsla_premultiplied_alpha_preserves_target_color_from_transparent() {
+        let transparent = gpui::transparent_black();
+        let accent_subtle: Hsla = gpui::rgba(0xA266_1D26).into();
+        let mid = lerp_hsla(transparent, accent_subtle, 0.5);
+        let mid_rgb = mid.to_rgb();
+        let target_rgb = accent_subtle.to_rgb();
+
+        assert!((mid.a - accent_subtle.a * 0.5).abs() < 1e-5);
+        assert!((mid_rgb.r - target_rgb.r).abs() < 1e-4);
+        assert!((mid_rgb.g - target_rgb.g).abs() < 1e-4);
+        assert!((mid_rgb.b - target_rgb.b).abs() < 1e-4);
+
+        // Both fully transparent stays finite with zero alpha.
+        let both_clear = lerp_hsla(transparent, gpui::transparent_white(), 0.5);
+        assert!(both_clear.h.is_finite() && both_clear.s.is_finite() && both_clear.l.is_finite());
+        assert_eq!(both_clear.a, 0.0);
     }
 }

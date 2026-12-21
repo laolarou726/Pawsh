@@ -1,6 +1,6 @@
 //! Crisp embedded Lucide-style vector SVG icon catalog for Pawsh.
 //!
-//! Preserves all 39 embedded icons including [`IconName::Pawsh`] (`"icons/pawsh.svg"`).
+//! Preserves all 41 embedded icons including [`IconName::Pawsh`] (`"icons/pawsh.svg"`).
 //! Plugins can also render dynamic SVG paths registered via [`crate::PawshAssets`] using
 //! [`render_icon_path`].
 
@@ -36,6 +36,7 @@ pub enum IconName {
     Palette,
     Sparkles,
     Command,
+    ChevronLeft,
     ChevronRight,
     ChevronDown,
     ChevronUp,
@@ -52,6 +53,7 @@ pub enum IconName {
     Eye,
     EyeOff,
     Maximize,
+    Restore,
     Minimize,
     Type,
     ArrowUp,
@@ -64,8 +66,8 @@ pub enum IconName {
 }
 
 impl IconName {
-    /// Complete ordered list of all 39 embedded icons.
-    pub const ALL: [Self; 39] = [
+    /// Complete ordered list of all 41 embedded icons.
+    pub const ALL: [Self; 41] = [
         Self::Pawsh,
         Self::Terminal,
         Self::Server,
@@ -80,6 +82,7 @@ impl IconName {
         Self::Palette,
         Self::Sparkles,
         Self::Command,
+        Self::ChevronLeft,
         Self::ChevronRight,
         Self::ChevronDown,
         Self::ChevronUp,
@@ -96,6 +99,7 @@ impl IconName {
         Self::Eye,
         Self::EyeOff,
         Self::Maximize,
+        Self::Restore,
         Self::Minimize,
         Self::Type,
         Self::ArrowUp,
@@ -124,6 +128,7 @@ impl IconName {
             Self::Palette => "icons/palette.svg",
             Self::Sparkles => "icons/sparkles.svg",
             Self::Command => "icons/command.svg",
+            Self::ChevronLeft => "icons/chevron-left.svg",
             Self::ChevronRight => "icons/chevron-right.svg",
             Self::ChevronDown => "icons/chevron-down.svg",
             Self::ChevronUp => "icons/chevron-up.svg",
@@ -140,6 +145,7 @@ impl IconName {
             Self::Eye => "icons/eye.svg",
             Self::EyeOff => "icons/eye-off.svg",
             Self::Maximize => "icons/maximize.svg",
+            Self::Restore => "icons/restore.svg",
             Self::Minimize => "icons/minimize.svg",
             Self::Type => "icons/type.svg",
             Self::ArrowUp => "icons/arrow-up.svg",
@@ -170,6 +176,7 @@ impl IconName {
             "icons/palette.svg" => Some(Self::Palette),
             "icons/sparkles.svg" => Some(Self::Sparkles),
             "icons/command.svg" => Some(Self::Command),
+            "icons/chevron-left.svg" => Some(Self::ChevronLeft),
             "icons/chevron-right.svg" => Some(Self::ChevronRight),
             "icons/chevron-down.svg" => Some(Self::ChevronDown),
             "icons/chevron-up.svg" => Some(Self::ChevronUp),
@@ -186,6 +193,7 @@ impl IconName {
             "icons/eye.svg" => Some(Self::Eye),
             "icons/eye-off.svg" => Some(Self::EyeOff),
             "icons/maximize.svg" => Some(Self::Maximize),
+            "icons/restore.svg" => Some(Self::Restore),
             "icons/minimize.svg" => Some(Self::Minimize),
             "icons/type.svg" => Some(Self::Type),
             "icons/arrow-up.svg" => Some(Self::ArrowUp),
@@ -216,6 +224,7 @@ impl IconName {
             Self::Palette => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="#000000"/><circle cx="17.5" cy="10.5" r=".5" fill="#000000"/><circle cx="8.5" cy="7.5" r=".5" fill="#000000"/><circle cx="6.5" cy="12.5" r=".5" fill="#000000"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>"##,
             Self::Sparkles => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/></svg>"##,
             Self::Command => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/></svg>"##,
+            Self::ChevronLeft => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"##,
             Self::ChevronRight => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"##,
             Self::ChevronDown => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"##,
             Self::ChevronUp => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>"##,
@@ -232,6 +241,7 @@ impl IconName {
             Self::Eye => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>"##,
             Self::EyeOff => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>"##,
             Self::Maximize => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>"##,
+            Self::Restore => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="12" height="12" x="4" y="8" rx="1.5"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/></svg>"##,
             Self::Minimize => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"##,
             Self::Type => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/></svg>"##,
             Self::ArrowUp => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>"##,
@@ -282,7 +292,7 @@ mod tests {
             assert!(seen.insert(path), "duplicate icon path: {path}");
             assert_eq!(IconName::from_asset_path(path), Some(icon));
         }
-        assert_eq!(seen.len(), 39);
+        assert_eq!(seen.len(), 41);
         assert_eq!(IconName::Pawsh.asset_path(), "icons/pawsh.svg");
         assert_eq!(
             pawsh_components::IconSource::from(IconName::Check).as_str(),

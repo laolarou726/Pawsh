@@ -190,12 +190,12 @@ impl ResolvedTheme {
         } else {
             RgbColor::WHITE
         };
-        let subtle_border = rgb_to_hsla(neutral_ink, if is_light { 0.09 } else { 0.07 });
-        let divider_hairline = rgb_to_hsla(neutral_ink, if is_light { 0.11 } else { 0.08 });
-        let control_bg = rgb_to_hsla(neutral_ink, if is_light { 0.04 } else { 0.045 });
-        let control_hover_bg = rgb_to_hsla(neutral_ink, if is_light { 0.08 } else { 0.09 });
-        let control_active_bg = rgb_to_hsla(neutral_ink, if is_light { 0.12 } else { 0.14 });
-        let pill_bg = rgb_to_hsla(neutral_ink, if is_light { 0.06 } else { 0.065 });
+        let subtle_border = rgb_to_hsla(neutral_ink, if is_light { 0.11 } else { 0.10 });
+        let divider_hairline = rgb_to_hsla(neutral_ink, if is_light { 0.12 } else { 0.10 });
+        let control_bg = rgb_to_hsla(neutral_ink, if is_light { 0.045 } else { 0.055 });
+        let control_hover_bg = rgb_to_hsla(neutral_ink, if is_light { 0.085 } else { 0.10 });
+        let control_active_bg = rgb_to_hsla(neutral_ink, if is_light { 0.13 } else { 0.15 });
+        let pill_bg = rgb_to_hsla(neutral_ink, if is_light { 0.065 } else { 0.075 });
         let accent_subtle_bg = rgb_to_hsla(c.accent, if is_light { 0.13 } else { 0.15 });
         let accent_fg = rgb_to_hsla(accent_foreground_rgb(c.accent), 1.0);
         let tab_inactive_text = rgb_to_hsla(c.text_muted, if is_light { 0.90 } else { 0.86 });

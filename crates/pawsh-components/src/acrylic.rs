@@ -442,13 +442,13 @@ impl Element for AcrylicBackdrop {
                 let (top_a, bot_a) = if has_blur_image {
                     if is_modal {
                         (
-                            (chrome_a * 0.80).clamp(0.54, 0.88),
-                            (chrome_a * 0.88).clamp(0.62, 0.93),
+                            (chrome_a * 0.84).clamp(0.66, 0.90),
+                            (chrome_a * 0.90).clamp(0.74, 0.94),
                         )
                     } else {
                         (
-                            (chrome_a * 0.70).clamp(0.44, 0.82),
-                            (chrome_a * 0.80).clamp(0.52, 0.88),
+                            (chrome_a * 0.78).clamp(0.60, 0.86),
+                            (chrome_a * 0.86).clamp(0.68, 0.90),
                         )
                     }
                 } else {

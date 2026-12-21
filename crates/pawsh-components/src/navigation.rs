@@ -8,8 +8,8 @@
 //! - [`BreadcrumbBar`]: clickable path segments with icon separators
 
 use crate::button::{ButtonVariant, IconButton};
-use crate::icon::{Icon, IconSource, render_svg_icon};
-use crate::tokens::{ClickHandler, ComponentTheme, WhenExt, resolve_motion};
+use crate::icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
+use crate::tokens::{ClickHandler, ComponentTheme, WhenExt, element_group_name, resolve_motion};
 use gpui::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
@@ -37,7 +37,9 @@ pub struct TabPill {
     close_icon: Option<IconSource>,
     close_tooltip: Option<(SharedString, Option<SharedString>)>,
     animate_enter: bool,
+    min_width: Option<f32>,
     max_width: f32,
+    height: f32,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_select: Option<ClickHandler>,
@@ -61,7 +63,9 @@ impl TabPill {
             close_icon: None,
             close_tooltip: None,
             animate_enter: false,
+            min_width: None,
             max_width: 210.0,
+            height: 28.0,
             theme: *theme,
             motion: None,
             on_select: None,
@@ -108,8 +112,20 @@ impl TabPill {
         self
     }
 
+    /// Sets a minimum width so short tab titles (e.g. `zsh`/`pwsh`) fill their slot evenly.
+    pub fn min_width(mut self, width_px: f32) -> Self {
+        self.min_width = Some(width_px);
+        self
+    }
+
     pub fn max_width(mut self, width_px: f32) -> Self {
         self.max_width = width_px;
+        self
+    }
+
+    /// Overrides the default `28px` tab height (e.g. `26.0` inside compact titlebar strips).
+    pub fn height(mut self, height_px: f32) -> Self {
+        self.height = height_px;
         self
     }
 
@@ -140,12 +156,16 @@ impl RenderOnce for TabPill {
         let badge = self.badge;
         let close_icon = self.close_icon;
         let close_tooltip = self.close_tooltip;
+        let min_width = self.min_width;
         let max_width = self.max_width;
+        let height = self.height;
         let on_select = self.on_select;
         let on_close = self.on_close;
         let allow_detent = !policy.effective_reduced_motion();
         let target = if active { 1.0 } else { 0.0 };
         let enter_id = self.id.clone();
+        let tab_group = element_group_name("tab-pill", &self.id);
+        let close_btn_id = element_group_name("tab-close", &self.id);
 
         let body = with_motion_value(
             self.id,
@@ -163,13 +183,15 @@ impl RenderOnce for TabPill {
 
                 let mut el = root
                     .id("tab-pill-body")
-                    .group("tab-pill")
+                    .group(tab_group.clone())
                     .relative()
-                    .h(px(28.0))
+                    .h(px(height))
+                    .when_some(min_width, |d, w| d.min_w(px(w)))
                     .max_w(px(max_width))
                     .px(px(9.0))
                     .rounded(px(theme.radius_sm))
                     .bg(bg)
+                    .text_color(fg)
                     .border_1()
                     .border_color(border)
                     .flex()
@@ -239,7 +261,17 @@ impl RenderOnce for TabPill {
                 }
 
                 if let Some(ic) = icon {
-                    el = el.child(render_svg_icon(ic, 13.0, icon_fg));
+                    if active {
+                        el = el.child(render_svg_icon(ic, 13.0, icon_fg));
+                    } else {
+                        el = el.child(render_svg_icon_hoverable(
+                            ic,
+                            13.0,
+                            icon_fg,
+                            tab_group.clone(),
+                            theme.text,
+                        ));
+                    }
                 }
 
                 el = el.child(
@@ -254,7 +286,6 @@ impl RenderOnce for TabPill {
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(fg)
                         .child(title),
                 );
 
@@ -263,8 +294,9 @@ impl RenderOnce for TabPill {
                 }
 
                 if let (Some(close_ic), Some(close_cb)) = (close_icon, on_close) {
-                    let mut close_btn = IconButton::new("tab-close-btn", close_ic, &theme)
+                    let mut close_btn = IconButton::new(close_btn_id, close_ic, &theme)
                         .variant(ButtonVariant::Ghost)
+                        .danger_hover(true)
                         .box_size(18.0)
                         .icon_size(11.0)
                         .radius(4.0)
@@ -276,11 +308,12 @@ impl RenderOnce for TabPill {
                             None => close_btn.tooltip(tip),
                         };
                     }
+                    let close_group = tab_group;
                     el = el.child(
                         div()
                             .flex_shrink_0()
                             .when(!active, |d| {
-                                d.opacity(0.0).group_hover("tab-pill", |s| s.opacity(1.0))
+                                d.opacity(0.0).group_hover(close_group, |s| s.opacity(1.0))
                             })
                             .child(close_btn),
                     );
@@ -323,6 +356,7 @@ impl RenderOnce for NavGroupHeader {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
             .w_full()
+            .min_w(px(0.0))
             .px(px(10.0))
             .pt(px(8.0))
             .pb(px(3.0))
@@ -407,6 +441,7 @@ impl RenderOnce for NavRailItem {
         let on_click = self.on_click;
         let allow_detent = !disabled && !policy.effective_reduced_motion();
         let target = if active && !disabled { 1.0 } else { 0.0 };
+        let nav_group = (!active && !disabled).then(|| element_group_name("nav-rail", &self.id));
 
         with_motion_value(
             self.id,
@@ -432,13 +467,16 @@ impl RenderOnce for NavRailItem {
 
                 let mut el = root
                     .id("nav-rail-body")
+                    .when_some(nav_group.clone(), InteractiveElement::group)
                     .relative()
                     .w_full()
+                    .min_w(px(0.0))
                     .h(px(30.0))
                     .pl(px(11.0))
                     .pr(px(8.0))
                     .rounded(px(theme.radius_sm))
                     .bg(bg)
+                    .text_color(fg)
                     .flex()
                     .items_center()
                     .gap(px(8.0));
@@ -458,7 +496,10 @@ impl RenderOnce for NavRailItem {
                 }
 
                 if let Some(ic) = icon {
-                    el = el.child(render_svg_icon(ic, 14.0, icon_fg));
+                    el = el.child(match nav_group {
+                        Some(g) => render_svg_icon_hoverable(ic, 14.0, icon_fg, g, theme.text),
+                        None => render_svg_icon(ic, 14.0, icon_fg),
+                    });
                 }
 
                 el = el.child(
@@ -473,7 +514,6 @@ impl RenderOnce for NavRailItem {
                         } else {
                             FontWeight::MEDIUM
                         })
-                        .text_color(fg)
                         .child(label),
                 );
 
@@ -481,6 +521,7 @@ impl RenderOnce for NavRailItem {
                     el = el.child(
                         div()
                             .flex_shrink_0()
+                            .whitespace_nowrap()
                             .px(px(5.0))
                             .py(px(1.0))
                             .rounded(px(theme.radius_xs))
@@ -514,7 +555,7 @@ impl RenderOnce for NavRailItem {
                         });
                 }
 
-                div().w_full().child(el)
+                div().w_full().min_w(px(0.0)).child(el)
             },
         )
         .channel(MotionChannel::Control)
@@ -814,7 +855,7 @@ impl RenderOnce for StepDots {
         let active_idx = self.active_index.min(self.count - 1);
         let on_select = self.on_select;
 
-        let mut row = div().id(self.id).flex().items_center().gap(px(6.0));
+        let mut row = div().id(self.id).flex().items_center().gap(px(2.0));
         for idx in 0..self.count {
             let target = if idx == active_idx { 1.0 } else { 0.0 };
             let on_click = on_select.clone();
@@ -829,18 +870,21 @@ impl RenderOnce for StepDots {
                     let clamped = t.clamp(0.0, 1.0);
                     let width = lerp_f32(6.0, 20.0, clamped);
                     let bg = lerp_hsla(theme.border_overlay, theme.accent, clamped);
-                    let mut el = wrap
+                    let pill = div().w(px(width)).h(px(6.0)).rounded_full().bg(bg);
+                    let mut hit = wrap
                         .id("dot-pill")
-                        .w(px(width))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(bg);
+                        .h(px(18.0))
+                        .px(px(2.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(pill);
                     if let Some(cb) = on_click {
-                        el = el
+                        hit = hit
                             .cursor_pointer()
                             .on_click(move |_, window, cx| cb(idx, window, cx));
                     }
-                    div().flex_shrink_0().child(el)
+                    div().flex_shrink_0().child(hit)
                 },
             )
             .channel(MotionChannel::Control);
@@ -857,6 +901,8 @@ pub struct BreadcrumbBar {
     id: ElementId,
     items: Vec<SharedString>,
     separator_icon: IconSource,
+    segment_max_width: Option<f32>,
+    clip: bool,
     theme: ComponentTheme,
     on_click: Option<IndexClickHandler>,
 }
@@ -872,9 +918,23 @@ impl BreadcrumbBar {
             id: id.into(),
             items,
             separator_icon: separator_icon.into(),
+            segment_max_width: None,
+            clip: true,
             theme: *theme,
             on_click: None,
         }
+    }
+
+    /// Limits individual breadcrumb segment widths with clean ellipsis truncation.
+    pub fn segment_max_width(mut self, width_px: f32) -> Self {
+        self.segment_max_width = Some(width_px);
+        self
+    }
+
+    /// Disables internal `overflow_hidden()` when placed inside a horizontally scrollable parent.
+    pub fn scroll_safe(mut self) -> Self {
+        self.clip = false;
+        self
     }
 
     pub fn on_click(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -886,21 +946,26 @@ impl BreadcrumbBar {
 impl RenderOnce for BreadcrumbBar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let count = self.items.len();
+        let has_seg_max = self.segment_max_width.is_some();
         let mut row = div()
             .id(self.id)
+            .min_w(px(0.0))
             .flex()
             .items_center()
             .gap(px(3.0))
-            .overflow_hidden();
+            .when(self.clip, Styled::overflow_hidden);
 
         for (idx, item) in self.items.into_iter().enumerate() {
             let is_last = idx + 1 == count;
             let mut seg = div()
                 .id(("crumb", idx))
+                .flex_shrink_0()
+                .when_some(self.segment_max_width, |d, w| {
+                    d.max_w(px(w)).overflow_hidden()
+                })
                 .px(px(5.0))
                 .py(px(2.0))
                 .rounded(px(self.theme.radius_xs))
-                .whitespace_nowrap()
                 .text_size(px(11.5))
                 .font_weight(if is_last {
                     FontWeight::SEMIBOLD
@@ -912,7 +977,13 @@ impl RenderOnce for BreadcrumbBar {
                 } else {
                     self.theme.text_muted
                 })
-                .child(item);
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .when(has_seg_max, Styled::truncate)
+                        .child(item),
+                );
 
             if !is_last && let Some(ref handler) = self.on_click {
                 let cb = Rc::clone(handler);

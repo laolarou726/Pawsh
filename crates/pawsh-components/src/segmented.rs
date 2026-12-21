@@ -5,13 +5,15 @@
 //!   layout thrash** and smooth text/icon color handoff as the pill crosses segments.
 //! - [`SegmentedOption`]: standalone segment pill for custom/legacy segmented tracks.
 
-use crate::icon::{IconSource, render_svg_icon};
+use crate::icon::{IconSource, render_svg_icon, render_svg_icon_hoverable};
 use crate::overlay::TooltipView;
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion,
+};
 use gpui::{
-    App, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
-    transparent_black,
+    AnyElement, App, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    relative, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_motion_value,
@@ -35,6 +37,7 @@ pub enum SegmentedPillStyle {
 pub struct SegmentedItem {
     pub label: SharedString,
     pub icon: Option<IconSource>,
+    pub leading: Option<AnyElement>,
     pub disabled: bool,
     pub tooltip: Option<SharedString>,
     pub on_select: Option<ClickHandler>,
@@ -46,6 +49,7 @@ impl SegmentedItem {
         Self {
             label: label.into(),
             icon: None,
+            leading: None,
             disabled: false,
             tooltip: None,
             on_select: None,
@@ -54,6 +58,12 @@ impl SegmentedItem {
 
     pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Prepends a custom leading element (e.g. a color dot or mini glyph) before the label.
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
         self
     }
 
@@ -83,6 +93,7 @@ pub struct SegmentedControl {
     size: ControlSize,
     pill_style: SegmentedPillStyle,
     full_width: bool,
+    disabled: bool,
     motion: Option<MotionPolicy>,
     on_change: Option<SegmentChangeHandler>,
 }
@@ -103,6 +114,7 @@ impl SegmentedControl {
             size: ControlSize::Sm,
             pill_style: SegmentedPillStyle::Elevated,
             full_width: true,
+            disabled: false,
             motion: None,
             on_change: None,
         }
@@ -120,6 +132,12 @@ impl SegmentedControl {
 
     pub fn full_width(mut self, full_width: bool) -> Self {
         self.full_width = full_width;
+        self
+    }
+
+    /// Disables the entire control and visually mutes the active sliding pill indicator.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -146,30 +164,50 @@ impl RenderOnce for SegmentedControl {
         let clamped_idx = self.active_index.min(count - 1);
         let pill_style = self.pill_style;
         let full_width = self.full_width;
+        let all_disabled = self.disabled || self.items.iter().all(|i| i.disabled);
         let size = self.size;
         let items = self.items;
         let on_change = self.on_change;
         let motion_override = self.motion;
 
-        let item_h = size.height_px();
+        // Exact ControlSize outer height parity with sibling Button / Chip / TextInput.
+        let outer_h = size.height_px();
         let font_px = size.font_size_px();
-        let icon_px = size.icon_size_px();
-        let inner_radius = size.radius_px();
-        let outer_radius = inner_radius + 2.0;
+        let icon_px = (size.icon_size_px() - 1.0).max(11.0);
+        let outer_radius = size.radius_px();
+        let inner_radius = (outer_radius - 2.0).max(3.0);
 
-        let (pill_bg, pill_border, active_text, active_icon) = match pill_style {
-            SegmentedPillStyle::Elevated => {
-                (theme.elevated, theme.specular_rim, theme.text, theme.accent)
+        let (pill_bg, pill_border, active_text, active_icon) = if all_disabled {
+            (
+                theme.control_bg,
+                theme.border_subtle,
+                theme.disabled_text(),
+                theme.disabled_text(),
+            )
+        } else {
+            match pill_style {
+                SegmentedPillStyle::Elevated => {
+                    if theme.is_light {
+                        (theme.surface, theme.border_subtle, theme.text, theme.accent)
+                    } else {
+                        (theme.elevated, theme.specular_rim, theme.text, theme.accent)
+                    }
+                }
+                SegmentedPillStyle::Accent => (
+                    theme.accent_subtle,
+                    theme.accent.alpha(if theme.is_light { 0.42 } else { 0.46 }),
+                    theme.accent,
+                    theme.accent,
+                ),
             }
-            SegmentedPillStyle::Accent => (
-                theme.accent_subtle,
-                theme.accent.alpha(if theme.is_light { 0.42 } else { 0.46 }),
-                theme.accent,
-                theme.accent,
-            ),
         };
-        let pill_shadow = theme.control_shadow();
+        let pill_shadow = if all_disabled {
+            Vec::new()
+        } else {
+            theme.control_shadow()
+        };
         let hover_bg = theme.control_hover.alpha(0.65);
+        let seg_id_prefix = element_group_name("seg", &self.id);
 
         with_motion_value(
             self.id,
@@ -193,38 +231,43 @@ impl RenderOnce for SegmentedControl {
                     .bg(pill_bg)
                     .border_1()
                     .border_color(pill_border)
-                    .shadow(pill_shadow);
+                    .when(!pill_shadow.is_empty(), |d| d.shadow(pill_shadow));
 
                 let mut inner = div()
                     .relative()
-                    .w_full()
+                    .h_full()
+                    .when(full_width, |d| d.w_full().min_w(px(0.0)))
                     .flex()
                     .items_center()
                     .child(sliding_pill);
 
                 for (idx, item) in items.into_iter().enumerate() {
                     let is_active = idx == clamped_idx;
+                    let item_disabled = all_disabled || item.disabled;
                     let focus = (1.0 - (pos - idx as f32).abs()).clamp(0.0, 1.0);
-                    let fg = if item.disabled {
+                    let fg = if item_disabled {
                         theme.disabled_text()
                     } else {
                         lerp_hsla(theme.text_muted, active_text, focus)
                     };
-                    let icon_fg = if item.disabled {
+                    let icon_fg = if item_disabled {
                         theme.disabled_text()
                     } else {
                         lerp_hsla(theme.text_muted, active_icon, focus)
                     };
+                    let seg_group = (!is_active && !item_disabled)
+                        .then(|| SharedString::from(format!("{seg_id_prefix}-{idx}")));
 
                     let mut seg = div()
                         .id(("seg-item", idx))
+                        .when_some(seg_group.clone(), InteractiveElement::group)
                         .relative()
                         .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(item_h))
+                        .h_full()
+                        .when(full_width, |d| d.min_w(px(0.0)).overflow_hidden())
+                        .when(!full_width, Styled::flex_shrink_0)
                         .px(px(8.0))
                         .rounded(px(inner_radius))
-                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -236,14 +279,22 @@ impl RenderOnce for SegmentedControl {
                             FontWeight::MEDIUM
                         })
                         .text_color(fg)
+                        .when_some(item.leading, |d, el| {
+                            d.child(div().flex_shrink_0().child(el))
+                        })
                         .when_some(item.icon, |d, ic| {
-                            d.child(render_svg_icon(ic, icon_px, icon_fg))
+                            d.child(match seg_group {
+                                Some(g) => {
+                                    render_svg_icon_hoverable(ic, icon_px, icon_fg, g, theme.text)
+                                }
+                                None => render_svg_icon(ic, icon_px, icon_fg),
+                            })
                         })
                         .child(
                             div()
                                 .min_w(px(0.0))
                                 .whitespace_nowrap()
-                                .truncate()
+                                .when(full_width, Styled::truncate)
                                 .child(item.label),
                         );
 
@@ -255,12 +306,15 @@ impl RenderOnce for SegmentedControl {
                         });
                     }
 
-                    if !item.disabled {
+                    if !item_disabled {
                         let on_select = item.on_select;
                         let on_change = on_change.clone();
+                        let hover_fg = theme.text;
                         seg = seg
                             .cursor_pointer()
-                            .when(!is_active, |d| d.hover(move |s| s.bg(hover_bg)))
+                            .when(!is_active, |d| {
+                                d.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                            })
                             .on_click(move |_, window, cx| {
                                 if let Some(ref f) = on_select {
                                     f(window, cx);
@@ -275,12 +329,14 @@ impl RenderOnce for SegmentedControl {
                 }
 
                 track_root
+                    .h(px(outer_h))
                     .p(px(2.0))
                     .rounded(px(outer_radius))
                     .bg(theme.control_bg)
                     .border_1()
                     .border_color(theme.border_subtle)
-                    .when(full_width, Styled::w_full)
+                    .when(full_width, |d| d.w_full().min_w(px(0.0)))
+                    .when(!full_width, Styled::flex_shrink_0)
                     .child(inner)
             },
         )
@@ -298,6 +354,7 @@ pub struct SegmentedOption {
     icon: Option<IconSource>,
     active: bool,
     disabled: bool,
+    size: ControlSize,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_select: Option<ClickHandler>,
@@ -316,10 +373,16 @@ impl SegmentedOption {
             icon: None,
             active,
             disabled: false,
+            size: ControlSize::Sm,
             theme: *theme,
             motion: None,
             on_select: None,
         }
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
     }
 
     pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
@@ -354,7 +417,13 @@ impl RenderOnce for SegmentedOption {
         let on_select = self.on_select;
         let hover_bg = theme.control_hover;
         let active_bg = theme.control_active;
+        let size = self.size;
+        let height_px = size.height_px();
+        let font_px = size.font_size_px();
+        let icon_px = size.icon_size_px();
+        let radius_px = size.radius_px();
         let target = if active && !disabled { 1.0 } else { 0.0 };
+        let opt_group = (!active && !disabled).then(|| element_group_name("seg-opt", &self.id));
 
         with_motion_value(
             self.id,
@@ -379,25 +448,33 @@ impl RenderOnce for SegmentedOption {
 
                 let mut el = root
                     .id("seg-opt-body")
+                    .when_some(opt_group.clone(), InteractiveElement::group)
                     .flex_1()
                     .min_w(px(0.0))
-                    .h(px(26.0))
+                    .h(px(height_px))
                     .px(px(6.0))
-                    .rounded(px(6.0))
+                    .rounded(px(radius_px))
                     .overflow_hidden()
                     .bg(bg)
                     .flex()
                     .items_center()
                     .justify_center()
                     .gap(px(5.0))
-                    .text_size(px(11.5))
+                    .text_size(px(font_px))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
                     .text_color(fg)
-                    .when_some(icon, |d, ic| d.child(render_svg_icon(ic, 14.0, icon_fg)))
+                    .when_some(icon, |d, ic| {
+                        d.child(match opt_group {
+                            Some(g) => {
+                                render_svg_icon_hoverable(ic, icon_px, icon_fg, g, theme.text)
+                            }
+                            None => render_svg_icon(ic, icon_px, icon_fg),
+                        })
+                    })
                     .child(
                         div()
                             .min_w(px(0.0))
@@ -407,9 +484,13 @@ impl RenderOnce for SegmentedOption {
                     );
 
                 if !disabled {
+                    let hover_fg = theme.text;
                     el = el
                         .cursor_pointer()
-                        .hover(move |s| s.bg(if active { active_bg } else { hover_bg }))
+                        .hover(move |s| {
+                            s.bg(if active { active_bg } else { hover_bg })
+                                .text_color(hover_fg)
+                        })
                         .when_some(on_select, |d, handler| {
                             d.on_click(move |_, window, cx| handler(window, cx))
                         });

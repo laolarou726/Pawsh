@@ -4,9 +4,11 @@
 //! (with `.motion(policy)` override), tactile hover & press detent feedback (`.active()`),
 //! optional GPUI tooltips, and smooth retargetable selection/rotation transitions.
 
-use crate::icon::{Icon, IconSource, render_svg_icon};
+use crate::icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
 use crate::overlay::TooltipView;
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion};
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, element_group_name, resolve_motion,
+};
 use gpui::{
     App, AppContext, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -41,6 +43,7 @@ struct ButtonPalette {
     hover_bg: Hsla,
     active_bg: Hsla,
     border: Hsla,
+    hover_border: Hsla,
     fg: Hsla,
     hover_fg: Hsla,
     has_border: bool,
@@ -66,6 +69,7 @@ fn resolve_button_palette(
             hover_bg: bg,
             active_bg: bg,
             border: theme.border_subtle,
+            hover_border: theme.border_subtle,
             fg: theme.disabled_text(),
             hover_fg: theme.disabled_text(),
             has_border,
@@ -73,11 +77,13 @@ fn resolve_button_palette(
     }
 
     if selected && matches!(variant, ButtonVariant::Secondary | ButtonVariant::Ghost) {
+        let border = theme.accent.alpha(if theme.is_light { 0.44 } else { 0.48 });
         return ButtonPalette {
             bg: theme.accent_subtle,
             hover_bg: theme.accent_subtle_hover(),
             active_bg: theme.accent_subtle_pressed(),
-            border: theme.accent.alpha(if theme.is_light { 0.44 } else { 0.48 }),
+            border,
+            hover_border: theme.accent.alpha(if theme.is_light { 0.58 } else { 0.62 }),
             fg: theme.accent,
             hover_fg: theme.accent,
             has_border: true,
@@ -90,6 +96,7 @@ fn resolve_button_palette(
             hover_bg: theme.accent_hover(),
             active_bg: theme.accent_pressed(),
             border: transparent_black(),
+            hover_border: transparent_black(),
             fg: theme.accent_fg,
             hover_fg: theme.accent_fg,
             has_border: false,
@@ -99,6 +106,7 @@ fn resolve_button_palette(
             hover_bg: theme.control_hover,
             active_bg: theme.control_active,
             border: theme.border_subtle,
+            hover_border: theme.border_overlay,
             fg: theme.text,
             hover_fg: theme.text,
             has_border: true,
@@ -107,27 +115,38 @@ fn resolve_button_palette(
             bg: theme.accent_subtle,
             hover_bg: theme.accent_subtle_hover(),
             active_bg: theme.accent_subtle_pressed(),
-            border: transparent_black(),
+            border: theme.accent.alpha(if theme.is_light { 0.22 } else { 0.24 }),
+            hover_border: theme.accent.alpha(if theme.is_light { 0.36 } else { 0.40 }),
             fg: theme.accent,
             hover_fg: theme.accent,
-            has_border: false,
+            has_border: true,
         },
         ButtonVariant::Ghost => ButtonPalette {
             bg: transparent_black(),
             hover_bg: theme.control_hover,
             active_bg: theme.control_active,
             border: transparent_black(),
+            hover_border: transparent_black(),
             fg: theme.text_muted,
             hover_fg: theme.text,
             has_border: false,
         },
         ButtonVariant::Danger => {
             let fg = theme.solid_tone_fg(Tone::Danger);
+            let hover_delta = if theme.is_light { -0.05 } else { 0.05 };
+            let press_delta = if theme.is_light { -0.10 } else { -0.06 };
             ButtonPalette {
                 bg: theme.danger,
-                hover_bg: theme.danger.alpha(0.88),
-                active_bg: theme.danger.alpha(0.76),
+                hover_bg: Hsla {
+                    l: (theme.danger.l + hover_delta).clamp(0.05, 0.95),
+                    ..theme.danger
+                },
+                active_bg: Hsla {
+                    l: (theme.danger.l + press_delta).clamp(0.04, 0.92),
+                    ..theme.danger
+                },
                 border: transparent_black(),
+                hover_border: transparent_black(),
                 fg,
                 hover_fg: fg,
                 has_border: false,
@@ -140,6 +159,7 @@ fn resolve_button_palette(
                 hover_bg: theme.danger.alpha(if theme.is_light { 0.18 } else { 0.22 }),
                 active_bg: theme.danger.alpha(if theme.is_light { 0.24 } else { 0.28 }),
                 border,
+                hover_border: theme.danger.alpha(if theme.is_light { 0.65 } else { 0.70 }),
                 fg,
                 hover_fg: fg,
                 has_border: true,
@@ -269,8 +289,12 @@ impl RenderOnce for Button {
             _ => FontWeight::MEDIUM,
         };
 
+        let hover_tint_changes = !self.disabled && palette.hover_fg != palette.fg;
+        let group = hover_tint_changes.then(|| element_group_name("btn", &self.id));
+
         let mut el = div()
             .id(self.id)
+            .when_some(group.clone(), InteractiveElement::group)
             .h(px(self.size.height_px()))
             .px(px(self.size.padding_x_px()))
             .rounded(px(self.size.radius_px()))
@@ -279,24 +303,37 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(px(gap_px))
-            .whitespace_nowrap()
             .text_size(px(self.size.font_size_px()))
             .font_weight(font_weight)
             .text_color(palette.fg)
-            .when(self.full_width, Styled::w_full)
+            .when(self.full_width, |d| {
+                d.w_full().min_w(px(0.0)).overflow_hidden()
+            })
             .when(!self.full_width, Styled::flex_shrink_0)
             .when(palette.has_border, |d| {
                 d.border_1().border_color(palette.border)
             });
 
         if let Some(ic) = self.icon {
-            el = el.child(render_svg_icon(ic, icon_px, palette.fg));
+            el = el.child(match group.clone() {
+                Some(g) => render_svg_icon_hoverable(ic, icon_px, palette.fg, g, palette.hover_fg),
+                None => render_svg_icon(ic, icon_px, palette.fg),
+            });
         }
 
-        el = el.child(self.label);
+        el = el.child(
+            div()
+                .min_w(px(0.0))
+                .whitespace_nowrap()
+                .when(self.full_width, Styled::truncate)
+                .child(self.label),
+        );
 
         if let Some(ic) = self.trailing_icon {
-            el = el.child(render_svg_icon(ic, icon_px, palette.fg));
+            el = el.child(match group {
+                Some(g) => render_svg_icon_hoverable(ic, icon_px, palette.fg, g, palette.hover_fg),
+                None => render_svg_icon(ic, icon_px, palette.fg),
+            });
         }
 
         if let Some((tip_text, tip_shortcut)) = self.tooltip {
@@ -312,10 +349,19 @@ impl RenderOnce for Button {
         if !self.disabled {
             let hover_bg = palette.hover_bg;
             let hover_fg = palette.hover_fg;
+            let hover_border = palette.hover_border;
+            let has_border = palette.has_border;
             let active_bg = palette.active_bg;
             el = el
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .hover(move |s| {
+                    let s = s.bg(hover_bg).text_color(hover_fg);
+                    if has_border {
+                        s.border_color(hover_border)
+                    } else {
+                        s
+                    }
+                })
                 .active(move |s| {
                     let styled = s.bg(active_bg);
                     if allow_detent {
@@ -346,6 +392,7 @@ pub struct IconButton {
     radius: f32,
     active: bool,
     disabled: bool,
+    danger_hover: bool,
     rotate_deg: f32,
     animate_rotation: bool,
     tooltip: Option<(SharedString, Option<SharedString>)>,
@@ -370,6 +417,7 @@ impl IconButton {
             radius: ControlSize::Sm.radius_px(),
             active: false,
             disabled: false,
+            danger_hover: false,
             rotate_deg: 0.0,
             animate_rotation: false,
             tooltip: None,
@@ -412,6 +460,12 @@ impl IconButton {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Tints hover/press feedback with semantic `danger` fill and ink (ideal for close/delete icons).
+    pub fn danger_hover(mut self, danger: bool) -> Self {
+        self.danger_hover = danger;
         self
     }
 
@@ -459,15 +513,39 @@ impl RenderOnce for IconButton {
         let allow_detent = !self.disabled && !policy.effective_reduced_motion();
         let icon = self.icon;
         let icon_size = self.icon_size;
+
+        let hover_bg = if self.danger_hover {
+            self.theme
+                .danger
+                .alpha(if self.theme.is_light { 0.14 } else { 0.18 })
+        } else {
+            palette.hover_bg
+        };
+        let hover_fg = if self.danger_hover {
+            self.theme.danger
+        } else {
+            palette.hover_fg
+        };
+        let active_bg = if self.danger_hover {
+            self.theme
+                .danger
+                .alpha(if self.theme.is_light { 0.22 } else { 0.26 })
+        } else {
+            palette.active_bg
+        };
         let fg = palette.fg;
+        let group =
+            (!self.disabled && hover_fg != fg).then(|| element_group_name("ibtn", &self.id));
 
         let mut el = div()
             .id(self.id)
+            .when_some(group.clone(), InteractiveElement::group)
             .w(px(self.box_size))
             .h(px(self.box_size))
             .flex_shrink_0()
             .rounded(px(self.radius))
             .bg(palette.bg)
+            .text_color(fg)
             .flex()
             .items_center()
             .justify_center()
@@ -484,12 +562,24 @@ impl RenderOnce for IconButton {
                     &policy,
                     SpringPreset::Snappy,
                     MotionTokens::DEFAULT.fast,
-                    move |wrap, deg| wrap.child(Icon::new(icon, icon_size, fg).rotate_deg(deg)),
+                    move |wrap, deg| {
+                        let ic = Icon::new(icon, icon_size, fg).rotate_deg(deg);
+                        let ic = match group {
+                            Some(g) => ic.hover_color(g, hover_fg),
+                            None => ic,
+                        };
+                        wrap.child(ic)
+                    },
                 )
                 .channel(MotionChannel::Control),
             );
         } else {
-            el = el.child(Icon::new(icon, icon_size, fg).rotate_deg(self.rotate_deg));
+            let ic = Icon::new(icon, icon_size, fg).rotate_deg(self.rotate_deg);
+            let ic = match group {
+                Some(g) => ic.hover_color(g, hover_fg),
+                None => ic,
+            };
+            el = el.child(ic);
         }
 
         if let Some((tip_text, tip_shortcut)) = self.tooltip {
@@ -503,12 +593,18 @@ impl RenderOnce for IconButton {
         }
 
         if !self.disabled {
-            let hover_bg = palette.hover_bg;
-            let hover_fg = palette.hover_fg;
-            let active_bg = palette.active_bg;
+            let hover_border = palette.hover_border;
+            let has_border = palette.has_border;
             el = el
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .hover(move |s| {
+                    let s = s.bg(hover_bg).text_color(hover_fg);
+                    if has_border {
+                        s.border_color(hover_border)
+                    } else {
+                        s
+                    }
+                })
                 .active(move |s| {
                     let styled = s.bg(active_bg);
                     if allow_detent {
@@ -620,29 +716,41 @@ impl RenderOnce for SplitButton {
             _ => self.theme.border_divider,
         };
 
+        let hover_tint_changes = !self.disabled && palette.hover_fg != palette.fg;
+        let primary_group = hover_tint_changes.then(|| element_group_name("sbtn-p", &self.id));
+        let menu_group = hover_tint_changes.then(|| element_group_name("sbtn-m", &self.id));
+
         let mut primary = div()
             .id("split-primary")
+            .when_some(primary_group.clone(), InteractiveElement::group)
             .h_full()
             .px(px(self.size.padding_x_px()))
             .flex()
             .items_center()
             .gap(px(5.0))
-            .whitespace_nowrap()
             .text_size(px(self.size.font_size_px()))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.fg)
             .when_some(self.icon, |d, ic| {
-                d.child(render_svg_icon(ic, icon_px, palette.fg))
+                d.child(match primary_group {
+                    Some(g) => {
+                        render_svg_icon_hoverable(ic, icon_px, palette.fg, g, palette.hover_fg)
+                    }
+                    None => render_svg_icon(ic, icon_px, palette.fg),
+                })
             })
-            .child(self.label);
+            .child(div().min_w(px(0.0)).whitespace_nowrap().child(self.label));
 
         let chevron = self.chevron_icon;
         let chevron_fg = palette.fg;
+        let chevron_hover_fg = palette.hover_fg;
         let chevron_target = if self.menu_open { 180.0 } else { 0.0 };
         let mut menu_btn = div()
             .id("split-menu")
+            .when_some(menu_group.clone(), InteractiveElement::group)
             .h_full()
             .px(px(7.0))
+            .text_color(palette.fg)
             .flex()
             .items_center()
             .justify_center()
@@ -656,7 +764,12 @@ impl RenderOnce for SplitButton {
                     SpringPreset::Snappy,
                     MotionTokens::DEFAULT.fast,
                     move |wrap, deg| {
-                        wrap.child(Icon::new(chevron, icon_px - 1.0, chevron_fg).rotate_deg(deg))
+                        let ic = Icon::new(chevron, icon_px - 1.0, chevron_fg).rotate_deg(deg);
+                        let ic = match menu_group {
+                            Some(g) => ic.hover_color(g, chevron_hover_fg),
+                            None => ic,
+                        };
+                        wrap.child(ic)
                     },
                 )
                 .channel(MotionChannel::Control),
@@ -664,10 +777,11 @@ impl RenderOnce for SplitButton {
 
         if !self.disabled {
             let hover_bg = palette.hover_bg;
+            let hover_fg = palette.hover_fg;
             let active_bg = palette.active_bg;
             primary = primary
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .active(move |s| {
                     let styled = s.bg(active_bg);
                     if allow_detent {
@@ -682,7 +796,7 @@ impl RenderOnce for SplitButton {
 
             menu_btn = menu_btn
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .active(move |s| {
                     let styled = s.bg(active_bg);
                     if allow_detent {
@@ -727,6 +841,8 @@ pub struct Chip {
     tone: Tone,
     icon: Option<IconSource>,
     size: ControlSize,
+    max_width: Option<f32>,
+    tooltip: Option<(SharedString, Option<SharedString>)>,
     motion: Option<MotionPolicy>,
     on_click: Option<ClickHandler>,
 }
@@ -748,6 +864,8 @@ impl Chip {
             tone: Tone::Accent,
             icon: None,
             size: ControlSize::Sm,
+            max_width: None,
+            tooltip: None,
             motion: None,
             on_click: None,
         }
@@ -783,6 +901,26 @@ impl Chip {
         self
     }
 
+    /// Constrains chip width and cleanly ellipsizes long labels.
+    pub fn max_width(mut self, width_px: f32) -> Self {
+        self.max_width = Some(width_px);
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some((text.into(), None));
+        self
+    }
+
+    pub fn tooltip_with_shortcut(
+        mut self,
+        text: impl Into<SharedString>,
+        shortcut: impl Into<SharedString>,
+    ) -> Self {
+        self.tooltip = Some((text.into(), Some(shortcut.into())));
+        self
+    }
+
     pub fn motion(mut self, policy: MotionPolicy) -> Self {
         self.motion = Some(policy);
         self
@@ -803,8 +941,12 @@ impl RenderOnce for Chip {
         let bordered = self.bordered;
         let label = self.label;
         let icon = self.icon;
+        let max_width = self.max_width;
+        let tooltip = self.tooltip;
         let on_click = self.on_click;
-        let allow_detent = !disabled && !policy.effective_reduced_motion();
+        let motion_override = self.motion;
+        let interactive = !disabled && on_click.is_some();
+        let allow_detent = interactive && !policy.effective_reduced_motion();
 
         let (active_bg, active_fg, active_border) = theme.tone_colors(self.tone);
         let inactive_bg = theme.control_bg;
@@ -822,14 +964,17 @@ impl RenderOnce for Chip {
         };
         let hover_fg = if active { active_fg } else { theme.text };
 
-        let (px_pad, py_pad, font_px, icon_px, radius_px) = match self.size {
-            ControlSize::Xs => (6.0, 2.5, 10.5, 11.0, 5.0),
-            ControlSize::Sm => (8.0, 4.0, 11.5, 13.0, 6.0),
-            ControlSize::Md => (10.0, 5.0, 12.0, 14.0, 7.0),
-            ControlSize::Lg => (12.0, 6.0, 12.5, 15.0, 8.0),
+        let height_px = self.size.height_px();
+        let (px_pad, font_px, icon_px, radius_px) = match self.size {
+            ControlSize::Xs => (7.0, 10.5, 11.0, 5.0),
+            ControlSize::Sm => (8.0, 11.5, 13.0, 6.0),
+            ControlSize::Md => (10.0, 12.0, 14.0, 7.0),
+            ControlSize::Lg => (12.0, 12.5, 15.0, 8.0),
         };
+        let has_max_w = max_width.is_some();
 
         let target = if active && !disabled { 1.0 } else { 0.0 };
+        let chip_group = interactive.then(|| element_group_name("chip", &self.id));
 
         with_motion_value(
             self.id,
@@ -850,14 +995,15 @@ impl RenderOnce for Chip {
 
                 let mut el = root
                     .id("chip-body")
+                    .when_some(chip_group.clone(), InteractiveElement::group)
+                    .h(px(height_px))
                     .flex_shrink_0()
-                    .whitespace_nowrap()
                     .px(px(px_pad))
-                    .py(px(py_pad))
                     .rounded(px(radius_px))
                     .bg(bg)
                     .flex()
                     .items_center()
+                    .justify_center()
                     .gap(px(5.0))
                     .text_size(px(font_px))
                     .font_weight(if active {
@@ -866,14 +1012,36 @@ impl RenderOnce for Chip {
                         FontWeight::MEDIUM
                     })
                     .text_color(fg)
+                    .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
                     .when(bordered, |d| d.border_1().border_color(border));
 
                 if let Some(ic) = icon {
-                    el = el.child(render_svg_icon(ic, icon_px, fg));
+                    el = el.child(match chip_group {
+                        Some(g) if hover_fg != fg => {
+                            render_svg_icon_hoverable(ic, icon_px, fg, g, hover_fg)
+                        }
+                        _ => render_svg_icon(ic, icon_px, fg),
+                    });
                 }
-                el = el.child(label);
+                el = el.child(
+                    div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .when(has_max_w, Styled::truncate)
+                        .child(label),
+                );
 
-                if !disabled {
+                if let Some((tip_text, tip_shortcut)) = tooltip {
+                    el = el.tooltip(move |_window, cx| {
+                        let p = resolve_motion(motion_override, cx);
+                        cx.new(|_| {
+                            TooltipView::new(tip_text.clone(), tip_shortcut.clone(), &theme, p)
+                        })
+                        .into()
+                    });
+                }
+
+                if interactive {
                     el = el
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))

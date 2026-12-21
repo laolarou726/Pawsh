@@ -7,7 +7,9 @@
 
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::IconSource;
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, resolve_motion};
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion,
+};
 use gpui::{
     AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontWeight,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement,
@@ -358,6 +360,7 @@ impl Element for SliderTrackElement {
                     .relative()
                     .w_full()
                     .h_full()
+                    .when(disabled, |d| d.opacity(0.45))
                     .flex()
                     .items_center()
                     .child(spectrum)
@@ -544,10 +547,13 @@ impl RenderOnce for Slider {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         div()
+            .w_full()
             .flex_1()
             .min_w(px(48.0))
             .h(px(22.0))
-            .px(px(7.0))
+            .min_h(px(22.0))
+            .max_h(px(22.0))
+            .px(px(8.0))
             .flex()
             .items_center()
             .child(SliderTrackElement {
@@ -631,10 +637,13 @@ impl RenderOnce for GradientSlider {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
         div()
+            .w_full()
             .flex_1()
             .min_w(px(48.0))
             .h(px(22.0))
-            .px(px(7.0))
+            .min_h(px(22.0))
+            .max_h(px(22.0))
+            .px(px(8.0))
             .flex()
             .items_center()
             .child(SliderTrackElement {
@@ -749,10 +758,14 @@ impl NumericStepper {
 impl RenderOnce for NumericStepper {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
-        let btn_size = (self.size.height_px() - 4.0).max(20.0);
+        let outer_h = self.size.height_px();
+        let btn_size = (outer_h - 6.0).max(16.0);
         let icon_size = (self.size.icon_size_px() - 2.0).max(11.0);
 
-        let mut dec = IconButton::new("stepper-dec", self.minus_icon, &self.theme)
+        let dec_id = element_group_name("stepper-dec", &self.id);
+        let inc_id = element_group_name("stepper-inc", &self.id);
+
+        let mut dec = IconButton::new(dec_id, self.minus_icon, &self.theme)
             .variant(ButtonVariant::Ghost)
             .box_size(btn_size)
             .icon_size(icon_size)
@@ -766,7 +779,7 @@ impl RenderOnce for NumericStepper {
             dec = dec.on_click(move |w, cx| handler(w, cx));
         }
 
-        let mut inc = IconButton::new("stepper-inc", self.plus_icon, &self.theme)
+        let mut inc = IconButton::new(inc_id, self.plus_icon, &self.theme)
             .variant(ButtonVariant::Ghost)
             .box_size(btn_size)
             .icon_size(icon_size)
@@ -782,6 +795,7 @@ impl RenderOnce for NumericStepper {
 
         div()
             .id(self.id)
+            .h(px(outer_h))
             .flex_shrink_0()
             .p(px(2.0))
             .rounded(px(self.size.radius_px()))

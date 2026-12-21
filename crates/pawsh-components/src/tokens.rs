@@ -4,9 +4,37 @@
 //! Zero coupling to `pawsh-core`, `pawsh-config`, or `pawsh-plugin-api` — depends strictly
 //! on GPUI color/geometry primitives and [`pawsh_motion::MotionPolicy`].
 
-use gpui::{BoxShadow, Global, Hsla, point, px, rgba};
+use gpui::{BoxShadow, Global, Hsla, Rgba, point, px, rgba};
 use pawsh_motion::MotionPolicy;
 use std::rc::Rc;
+
+/// Computes WCAG 2.1 relative luminance (`0.0..=1.0`) for an [`Hsla`] color by converting to sRGB.
+#[inline]
+#[must_use]
+pub fn hsla_relative_luminance(color: Hsla) -> f32 {
+    let rgb = Rgba::from(color);
+    let linearize = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linearize(rgb.r) + 0.7152 * linearize(rgb.g) + 0.0722 * linearize(rgb.b)
+}
+
+/// Returns crisp WCAG AA (`>= 4.5:1`) foreground ink (`#FFFFFF` or `#0B0E14`) over solid `bg`.
+#[inline]
+#[must_use]
+pub fn contrast_fg_for(bg: Hsla) -> Hsla {
+    let lum = hsla_relative_luminance(bg);
+    if (1.05 / (lum + 0.05)) >= 4.5 {
+        rgba(0xFFFFFFFF).into()
+    } else {
+        rgba(0x0B0E14FF).into()
+    }
+}
 
 /// Shared click callback type used by interactive components.
 pub type ClickHandler = Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>;
@@ -216,15 +244,15 @@ impl ComponentTheme {
             success: rgba(0x3FB950FF).into(),
             warning: rgba(0xD29922FF).into(),
             danger: rgba(0xF85149FF).into(),
-            border_subtle: white_ink.alpha(0.07),
-            border_divider: white_ink.alpha(0.08),
+            border_subtle: white_ink.alpha(0.10),
+            border_divider: white_ink.alpha(0.10),
             border_overlay: rgba(0x30363DB8).into(),
             specular_rim: white_ink.alpha(0.055),
             focus_ring: accent.alpha(0.72),
-            control_bg: white_ink.alpha(0.045),
-            control_hover: white_ink.alpha(0.09),
-            control_active: white_ink.alpha(0.14),
-            pill_bg: white_ink.alpha(0.065),
+            control_bg: white_ink.alpha(0.055),
+            control_hover: white_ink.alpha(0.10),
+            control_active: white_ink.alpha(0.15),
+            pill_bg: white_ink.alpha(0.075),
             shadow_alpha: 0.38,
             radius_xs: 4.0,
             radius_sm: 6.0,
@@ -256,15 +284,15 @@ impl ComponentTheme {
             success: rgba(0x1A7F37FF).into(),
             warning: rgba(0x9A6700FF).into(),
             danger: rgba(0xCF222EFF).into(),
-            border_subtle: dark_ink.alpha(0.09),
-            border_divider: dark_ink.alpha(0.11),
+            border_subtle: dark_ink.alpha(0.11),
+            border_divider: dark_ink.alpha(0.12),
             border_overlay: rgba(0xD0D7DEC7).into(),
             specular_rim: rgba(0xFFFFFF80).into(),
             focus_ring: accent.alpha(0.65),
-            control_bg: dark_ink.alpha(0.04),
-            control_hover: dark_ink.alpha(0.08),
-            control_active: dark_ink.alpha(0.12),
-            pill_bg: dark_ink.alpha(0.06),
+            control_bg: dark_ink.alpha(0.045),
+            control_hover: dark_ink.alpha(0.085),
+            control_active: dark_ink.alpha(0.13),
+            pill_bg: dark_ink.alpha(0.065),
             shadow_alpha: 0.12,
             radius_xs: 4.0,
             radius_sm: 6.0,
@@ -275,18 +303,27 @@ impl ComponentTheme {
         }
     }
 
-    /// Returns a subtle hover tint for solid [`Self::accent`] primary buttons.
+    /// Returns a subtle hover tint for solid [`Self::accent`] primary buttons without leaking
+    /// translucent backdrop pixels through alpha reduction.
     #[inline]
     #[must_use]
     pub fn accent_hover(&self) -> Hsla {
-        self.accent.alpha(0.88)
+        let delta = if self.is_light { -0.05 } else { 0.05 };
+        Hsla {
+            l: (self.accent.l + delta).clamp(0.05, 0.95),
+            ..self.accent
+        }
     }
 
     /// Returns a pressed/active tint for solid [`Self::accent`] primary buttons.
     #[inline]
     #[must_use]
     pub fn accent_pressed(&self) -> Hsla {
-        self.accent.alpha(0.76)
+        let delta = if self.is_light { -0.10 } else { -0.06 };
+        Hsla {
+            l: (self.accent.l + delta).clamp(0.04, 0.92),
+            ..self.accent
+        }
     }
 
     /// Returns a subtle hover fill for tinted accent buttons/chips.
@@ -303,11 +340,12 @@ impl ComponentTheme {
         self.accent.alpha(if self.is_light { 0.26 } else { 0.30 })
     }
 
-    /// Disabled foreground text/icon color.
+    /// Disabled foreground text/icon color calibrated for legibility over dark & light acrylic.
     #[inline]
     #[must_use]
     pub fn disabled_text(&self) -> Hsla {
-        self.text_muted.alpha(0.45)
+        self.text_muted
+            .alpha(if self.is_light { 0.52 } else { 0.56 })
     }
 
     /// Off-state track background for switches and sliders with reliable light/dark contrast.
@@ -349,14 +387,29 @@ impl ComponentTheme {
         }
     }
 
-    /// Resolves high-contrast foreground ink (`>= 4.5:1` heuristic) over a solid semantic color.
+    /// Resolves the primary semantic color associated with `tone`.
+    #[inline]
+    #[must_use]
+    pub fn tone_color(&self, tone: Tone) -> Hsla {
+        match tone {
+            Tone::Neutral => self.text_muted,
+            Tone::Accent => self.accent,
+            Tone::Success => self.success,
+            Tone::Warning => self.warning,
+            Tone::Danger => self.danger,
+        }
+    }
+
+    /// Resolves high-contrast foreground ink (`>= 4.5:1` WCAG AA) over a solid semantic color.
     #[inline]
     #[must_use]
     pub fn solid_tone_fg(&self, tone: Tone) -> Hsla {
         match tone {
             Tone::Accent => self.accent_fg,
             Tone::Neutral => self.text,
-            Tone::Success | Tone::Warning | Tone::Danger => rgba(0xFFFFFFFF).into(),
+            Tone::Success => contrast_fg_for(self.success),
+            Tone::Warning => contrast_fg_for(self.warning),
+            Tone::Danger => contrast_fg_for(self.danger),
         }
     }
 
@@ -397,22 +450,32 @@ impl ComponentTheme {
         }]
     }
 
-    /// Subtle focus/hover halo around focused inputs or active slider thumbs.
+    /// Subtle focus/hover halo around focused inputs or active slider thumbs using `color`.
     #[must_use]
-    pub fn focus_halo_shadow(&self, intensity: f32) -> Vec<BoxShadow> {
+    pub fn focus_halo_shadow_color(&self, color: Hsla, intensity: f32) -> Vec<BoxShadow> {
         let t = intensity.clamp(0.0, 1.0);
         if t <= 0.01 {
             return Vec::new();
         }
         vec![BoxShadow {
-            color: self
-                .accent
-                .alpha(if self.is_light { 0.20 } else { 0.24 } * t),
+            color: color.alpha(if self.is_light { 0.18 } else { 0.22 } * t),
             offset: point(px(0.0), px(0.0)),
             blur_radius: px(0.0),
-            spread_radius: px(2.5 * t),
+            spread_radius: px(2.0 * t),
             inset: false,
         }]
+    }
+
+    /// Subtle focus/hover halo around focused inputs or active slider thumbs.
+    #[must_use]
+    pub fn focus_halo_shadow(&self, intensity: f32) -> Vec<BoxShadow> {
+        self.focus_halo_shadow_color(self.accent, intensity)
+    }
+
+    /// Semantic tone-aware focus/selection halo for cards and status controls.
+    #[must_use]
+    pub fn tone_focus_halo_shadow(&self, tone: Tone, intensity: f32) -> Vec<BoxShadow> {
+        self.focus_halo_shadow_color(self.tone_color(tone), intensity)
     }
 
     /// Policy-aware elevation shadow for popovers, tooltips, and floating panels.
@@ -488,6 +551,14 @@ impl ComponentTheme {
             Elevation::Modal => self.modal_shadow(policy),
         }
     }
+}
+
+/// Builds a per-instance GPUI `.group(...)` name scoped to `prefix` and `id` so hovering one
+/// component instance never triggers `.group_hover(...)` styles on sibling instances.
+#[inline]
+#[must_use]
+pub(crate) fn element_group_name(prefix: &str, id: &gpui::ElementId) -> gpui::SharedString {
+    gpui::SharedString::from(format!("{prefix}-{id:?}"))
 }
 
 /// Resolves the effective [`MotionPolicy`] for a component: explicit override if set,

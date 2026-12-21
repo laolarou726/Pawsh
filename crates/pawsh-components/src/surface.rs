@@ -4,13 +4,15 @@
 use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind};
 use crate::button::{Button, ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};
+use crate::overlay::TooltipView;
 use crate::tokens::{
-    ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, resolve_motion,
+    ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, contrast_fg_for,
+    hsla_relative_luminance, resolve_motion,
 };
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, relative, rgba,
+    Animation, AnimationExt, AnyElement, App, AppContext, ElementId, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, relative, rgba,
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
@@ -20,6 +22,70 @@ use std::f32::consts::TAU;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// Equal-column horizontal row that automatically stretches every child to identical height
+/// and width (`flex_row().items_stretch()` + per-slot `flex_1().min_w_0().flex().flex_row().items_stretch()`).
+///
+/// Prevents uneven card heights when sibling cards wrap to different line counts.
+#[derive(IntoElement)]
+pub struct CardRow {
+    gap: f32,
+    children: Vec<AnyElement>,
+}
+
+impl CardRow {
+    /// Creates an equal-height horizontal card row with `8px` default column spacing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            gap: 8.0,
+            children: Vec::new(),
+        }
+    }
+
+    /// Sets the horizontal gap between columns in logical pixels.
+    pub fn gap(mut self, gap_px: f32) -> Self {
+        self.gap = gap_px;
+        self
+    }
+}
+
+impl Default for CardRow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ParentElement for CardRow {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for CardRow {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let mut row = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .gap(px(self.gap));
+
+        for child in self.children {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(child),
+            );
+        }
+        row
+    }
+}
+
 /// Styled surface container with semantic tone tinting, optional specular rim, and elevation shadow.
 #[derive(IntoElement)]
 pub struct Card {
@@ -27,8 +93,10 @@ pub struct Card {
     elevation: Elevation,
     tone: Tone,
     padding: f32,
+    gap: Option<f32>,
     radius: f32,
     bordered: bool,
+    fill_height: bool,
     motion: Option<MotionPolicy>,
     children: Vec<AnyElement>,
 }
@@ -40,8 +108,10 @@ impl Card {
             elevation: Elevation::Flat,
             tone: Tone::Neutral,
             padding: 12.0,
+            gap: None,
             radius: theme.radius_md,
             bordered: true,
+            fill_height: false,
             motion: None,
             children: Vec::new(),
         }
@@ -62,6 +132,12 @@ impl Card {
         self
     }
 
+    /// Sets vertical spacing between direct children inside the card column.
+    pub fn gap(mut self, gap_px: f32) -> Self {
+        self.gap = Some(gap_px);
+        self
+    }
+
     pub fn radius(mut self, radius_px: f32) -> Self {
         self.radius = radius_px;
         self
@@ -69,6 +145,12 @@ impl Card {
 
     pub fn bordered(mut self, bordered: bool) -> Self {
         self.bordered = bordered;
+        self
+    }
+
+    /// Stretches the card to fill `100%` of its parent container height (ideal inside `items_stretch()` rows).
+    pub fn fill_height(mut self, fill: bool) -> Self {
+        self.fill_height = fill;
         self
     }
 
@@ -119,8 +201,11 @@ impl RenderOnce for Card {
 
         div()
             .w_full()
+            .min_w(px(0.0))
+            .when(self.fill_height, Styled::h_full)
             .flex()
             .flex_col()
+            .when_some(self.gap, |d, g| d.gap(px(g)))
             .p(px(self.padding))
             .rounded(px(self.radius))
             .when(self.theme.acrylic_blur, |d| d.relative().overflow_hidden())
@@ -145,6 +230,9 @@ pub struct SelectableCard {
     tone: Tone,
     padding: f32,
     radius: f32,
+    min_height: Option<f32>,
+    fill_height: bool,
+    compact_check: bool,
     check_icon: Option<IconSource>,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
@@ -161,6 +249,9 @@ impl SelectableCard {
             tone: Tone::Accent,
             padding: 12.0,
             radius: theme.radius_md,
+            min_height: None,
+            fill_height: false,
+            compact_check: false,
             check_icon: None,
             theme: *theme,
             motion: None,
@@ -181,6 +272,25 @@ impl SelectableCard {
 
     pub fn radius(mut self, radius_px: f32) -> Self {
         self.radius = radius_px;
+        self
+    }
+
+    /// Sets a minimum logical height for consistent card rhythm across rows.
+    pub fn min_height(mut self, height_px: f32) -> Self {
+        self.min_height = Some(height_px);
+        self
+    }
+
+    /// Stretches the card to fill `100%` of its parent slot height (ideal when wrapped in a plain
+    /// `div().flex_1().min_w_0()` inside an `items_stretch()` row).
+    pub fn fill_height(mut self, fill: bool) -> Self {
+        self.fill_height = fill;
+        self
+    }
+
+    /// Uses a compact `16×16px` top-right selection check badge (instead of `18×18px`).
+    pub fn compact_check(mut self, compact: bool) -> Self {
+        self.compact_check = compact;
         self
     }
 
@@ -218,27 +328,33 @@ impl RenderOnce for SelectableCard {
         let theme = self.theme;
         let disabled = self.disabled;
         let selected = self.selected;
+        let tone = self.tone;
         let padding = self.padding;
         let radius = self.radius;
+        let min_height = self.min_height;
+        let fill_height = self.fill_height;
+        let compact_check = self.compact_check;
         let check_icon = self.check_icon;
         let on_click = self.on_click;
         let children = self.children;
         let allow_detent = !disabled && !policy.effective_reduced_motion();
 
-        let (sel_bg, sel_fg, sel_border) = theme.tone_colors(self.tone);
+        let (sel_bg, sel_fg, sel_border) = theme.tone_colors(tone);
         let rest_bg = theme.control_bg;
         let rest_border = theme.border_subtle;
         let hover_bg = if selected {
-            sel_bg
+            sel_fg.alpha(if theme.is_light { 0.16 } else { 0.21 })
         } else {
             theme.control_hover
         };
         let hover_border = if selected {
-            sel_border
+            sel_fg.alpha(if theme.is_light { 0.60 } else { 0.64 })
         } else {
             theme.border_overlay
         };
-        let check_fg = theme.solid_tone_fg(self.tone);
+        let check_fg = theme.solid_tone_fg(tone);
+        let check_box_px = if compact_check { 16.0 } else { 18.0 };
+        let check_icon_px = if compact_check { 10.0 } else { 11.0 };
         let target = if selected && !disabled { 1.0 } else { 0.0 };
 
         with_motion_value(
@@ -256,7 +372,10 @@ impl RenderOnce for SelectableCard {
                 let mut card = root
                     .id("selectable-card-body")
                     .relative()
-                    .w_full()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .when(fill_height, Styled::h_full)
+                    .when_some(min_height, |d, h| d.min_h(px(h)))
                     .flex()
                     .flex_col()
                     .p(px(padding))
@@ -264,8 +383,9 @@ impl RenderOnce for SelectableCard {
                     .bg(bg)
                     .border_1()
                     .border_color(border)
+                    .when(disabled, |d| d.opacity(0.55))
                     .when(policy.allows_animated_shadows() && clamped > 0.05, |d| {
-                        d.shadow(theme.focus_halo_shadow(clamped * 0.75))
+                        d.shadow(theme.tone_focus_halo_shadow(tone, clamped * 0.55))
                     })
                     .children(children);
 
@@ -278,15 +398,15 @@ impl RenderOnce for SelectableCard {
                             .absolute()
                             .top(px(8.0))
                             .right(px(8.0))
-                            .w(px(18.0))
-                            .h(px(18.0))
+                            .w(px(check_box_px))
+                            .h(px(check_box_px))
                             .rounded_full()
                             .bg(sel_fg.alpha(clamped))
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(
-                                Icon::new(ic, 11.0, check_fg)
+                                Icon::new(ic, check_icon_px, check_fg)
                                     .scale(badge_scale)
                                     .alpha(clamped),
                             ),
@@ -309,18 +429,28 @@ impl RenderOnce for SelectableCard {
                         });
                 }
 
-                div().w_full().flex().flex_row().items_stretch().child(card)
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .when(fill_height, Styled::h_full)
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .child(card)
             },
         )
         .channel(MotionChannel::Control)
     }
 }
 
-/// Understated `11px` muted section header with optional leading icon and right-side caption.
+/// Understated `11px` muted section header with optional leading icon, inline badge next to
+/// the title, and right-side caption or trailing action element.
 #[derive(IntoElement)]
 pub struct SectionHeader {
     title: SharedString,
     trailing: Option<SharedString>,
+    badge: Option<AnyElement>,
+    trailing_element: Option<AnyElement>,
     icon: Option<IconSource>,
     theme: ComponentTheme,
 }
@@ -330,6 +460,8 @@ impl SectionHeader {
         Self {
             title: title.into(),
             trailing: None,
+            badge: None,
+            trailing_element: None,
             icon: None,
             theme: *theme,
         }
@@ -337,6 +469,18 @@ impl SectionHeader {
 
     pub fn trailing(mut self, trailing: impl Into<SharedString>) -> Self {
         self.trailing = Some(trailing.into());
+        self
+    }
+
+    /// Places an inline badge/pill immediately next to the section title on the left side.
+    pub fn badge(mut self, badge: impl IntoElement) -> Self {
+        self.badge = Some(badge.into_any_element());
+        self
+    }
+
+    /// Places an arbitrary right-aligned action control (e.g. Reset button) in the trailing slot.
+    pub fn trailing_element(mut self, element: impl IntoElement) -> Self {
+        self.trailing_element = Some(element.into_any_element());
         self
     }
 
@@ -353,7 +497,7 @@ impl RenderOnce for SectionHeader {
             .min_w(px(0.0))
             .flex()
             .items_center()
-            .gap(px(5.0));
+            .gap(px(6.0));
 
         if let Some(ic) = self.icon {
             left = left.child(render_svg_icon(ic, 12.0, self.theme.text_muted));
@@ -361,7 +505,6 @@ impl RenderOnce for SectionHeader {
 
         left = left.child(
             div()
-                .flex_1()
                 .min_w(px(0.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -371,24 +514,36 @@ impl RenderOnce for SectionHeader {
                 .child(self.title),
         );
 
+        if let Some(badge) = self.badge {
+            left = left.child(div().flex_shrink_0().child(badge));
+        }
+
         let mut row = div()
             .w_full()
+            .min_w(px(0.0))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.0))
             .child(left);
 
-        if let Some(right_text) = self.trailing {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(self.theme.text_muted)
-                    .child(right_text),
-            );
+        if self.trailing.is_some() || self.trailing_element.is_some() {
+            let mut right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
+            if let Some(right_text) = self.trailing {
+                right = right.child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.theme.text_muted)
+                        .child(right_text),
+                );
+            }
+            if let Some(el) = self.trailing_element {
+                right = right.child(div().flex_shrink_0().child(el));
+            }
+            row = row.child(right);
         }
         row
     }
@@ -457,6 +612,8 @@ pub struct Badge {
     tone: Tone,
     solid: bool,
     bordered: bool,
+    monospace: bool,
+    max_width: Option<f32>,
     size: ControlSize,
     icon: Option<IconSource>,
     theme: ComponentTheme,
@@ -469,6 +626,8 @@ impl Badge {
             tone: Tone::Neutral,
             solid: false,
             bordered: false,
+            monospace: false,
+            max_width: None,
             size: ControlSize::Xs,
             icon: None,
             theme: *theme,
@@ -487,6 +646,18 @@ impl Badge {
 
     pub fn bordered(mut self, bordered: bool) -> Self {
         self.bordered = bordered;
+        self
+    }
+
+    /// Renders badge text in a monospace font (ideal for hex colors, ports, paths, and metrics).
+    pub fn monospace(mut self, monospace: bool) -> Self {
+        self.monospace = monospace;
+        self
+    }
+
+    /// Constrains the badge width and cleanly ellipsizes overflowing text instead of hard-clipping.
+    pub fn max_width(mut self, width_px: f32) -> Self {
+        self.max_width = Some(width_px);
         self
     }
 
@@ -516,28 +687,45 @@ impl RenderOnce for Badge {
             self.theme.tone_colors(self.tone)
         };
 
-        let (px_pad, py_pad, font_px, icon_px) = match self.size {
-            ControlSize::Xs => (5.0, 1.5, 10.0, 10.0),
-            ControlSize::Sm => (7.0, 2.5, 11.0, 12.0),
-            ControlSize::Md | ControlSize::Lg => (8.0, 3.0, 11.5, 13.0),
+        let (px_pad, min_h, font_px, icon_px) = match self.size {
+            ControlSize::Xs => (5.0, 17.0, 10.0, 10.0),
+            ControlSize::Sm => (7.0, 20.0, 11.0, 12.0),
+            ControlSize::Md | ControlSize::Lg => (8.0, 22.0, 11.5, 13.0),
+        };
+        let has_max_w = self.max_width.is_some();
+        let mono_family = if cfg!(target_os = "macos") {
+            "Menlo"
+        } else if cfg!(target_os = "windows") {
+            "Consolas"
+        } else {
+            "monospace"
         };
 
         div()
             .flex_shrink_0()
+            .min_h(px(min_h))
             .px(px(px_pad))
-            .py(px(py_pad))
+            .py(px(1.5))
             .rounded(px(self.theme.radius_xs))
             .bg(bg)
             .flex()
             .items_center()
             .gap(px(4.0))
-            .whitespace_nowrap()
             .text_size(px(font_px))
+            .line_height(relative(1.15))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg)
+            .when(self.monospace, |d| d.font_family(mono_family))
+            .when_some(self.max_width, |d, w| d.max_w(px(w)).overflow_hidden())
             .when(self.bordered, |d| d.border_1().border_color(border))
             .when_some(self.icon, |d, ic| d.child(render_svg_icon(ic, icon_px, fg)))
-            .child(self.label)
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .whitespace_nowrap()
+                    .when(has_max_w, Styled::truncate)
+                    .child(self.label),
+            )
     }
 }
 
@@ -854,6 +1042,7 @@ impl RenderOnce for EmptyState {
 
         col = col.child(
             div()
+                .text_center()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(self.theme.text)
@@ -864,6 +1053,7 @@ impl RenderOnce for EmptyState {
             col = col.child(
                 div()
                     .max_w(px(280.0))
+                    .text_center()
                     .text_size(px(11.5))
                     .text_color(self.theme.text_muted)
                     .child(desc),
@@ -895,6 +1085,10 @@ pub struct SwatchPill {
     label: Option<SharedString>,
     selected: bool,
     disabled: bool,
+    size: ControlSize,
+    full_width: bool,
+    max_width: Option<f32>,
+    tooltip: Option<SharedString>,
     check_icon: Option<IconSource>,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
@@ -914,6 +1108,10 @@ impl SwatchPill {
             label: None,
             selected,
             disabled: false,
+            size: ControlSize::Sm,
+            full_width: false,
+            max_width: None,
+            tooltip: None,
             check_icon: None,
             theme: *theme,
             motion: None,
@@ -923,6 +1121,26 @@ impl SwatchPill {
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
+        self
+    }
+
+    pub fn max_width(mut self, width_px: f32) -> Self {
+        self.max_width = Some(width_px);
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -955,19 +1173,30 @@ impl RenderOnce for SwatchPill {
         let label = self.label;
         let selected = self.selected;
         let disabled = self.disabled;
+        let size = self.size;
+        let full_width = self.full_width;
+        let max_width = self.max_width;
+        let tooltip = self.tooltip;
         let check_icon = self.check_icon;
         let on_click = self.on_click;
+        let motion_override = self.motion;
         let allow_detent = !disabled && !policy.effective_reduced_motion();
         let target = if selected && !disabled { 1.0 } else { 0.0 };
-        let ring_color: Hsla = if theme.is_light {
-            rgba(0x181C2A44).into()
+        // Luminance-aware swatch hairline so light swatches on light themes and dark swatches on
+        // dark themes always remain crisp and bounded.
+        let lum = hsla_relative_luminance(color);
+        let ring_color: Hsla = if lum > 0.45 {
+            rgba(0x181C2A48).into()
         } else {
-            rgba(0xFFFFFF38).into()
+            rgba(0xFFFFFF44).into()
         };
-        let check_fg: Hsla = if color.l > 0.62 {
-            rgba(0x0B0E14FF).into()
-        } else {
-            rgba(0xFFFFFFFF).into()
+        let check_fg = contrast_fg_for(color);
+        let height_px = size.height_px();
+        let (dot_px, check_px, px_with_label, px_no_label, font_px, radius_px) = match size {
+            ControlSize::Xs => (13.0, 8.5, 6.0, 4.0, 10.5, theme.radius_xs),
+            ControlSize::Sm => (16.0, 10.0, 7.0, 4.0, 11.5, theme.radius_sm),
+            ControlSize::Md => (18.0, 11.0, 8.0, 5.0, 12.0, theme.radius_sm),
+            ControlSize::Lg => (20.0, 12.0, 10.0, 6.0, 12.5, theme.radius_md),
         };
 
         with_motion_value(
@@ -992,8 +1221,8 @@ impl RenderOnce for SwatchPill {
                 };
 
                 let mut swatch = div()
-                    .w(px(16.0))
-                    .h(px(16.0))
+                    .w(px(dot_px))
+                    .h(px(dot_px))
                     .flex_shrink_0()
                     .rounded_full()
                     .bg(color)
@@ -1007,7 +1236,7 @@ impl RenderOnce for SwatchPill {
                     && clamped > 0.02
                 {
                     swatch = swatch.child(
-                        Icon::new(ic, 10.0, check_fg)
+                        Icon::new(ic, check_px, check_fg)
                             .scale(lerp_f32(0.55, 1.0, t.clamp(0.0, 1.12)))
                             .alpha(clamped),
                     );
@@ -1015,13 +1244,20 @@ impl RenderOnce for SwatchPill {
 
                 let mut el = root
                     .id("swatch-pill-body")
-                    .flex_shrink_0()
-                    .px(px(if label.is_some() { 7.0 } else { 4.0 }))
-                    .py(px(4.0))
-                    .rounded(px(theme.radius_sm))
+                    .h(px(height_px))
+                    .when(full_width, |d| d.w_full().min_w(px(0.0)).justify_center())
+                    .when(!full_width, Styled::flex_shrink_0)
+                    .when_some(max_width, |d, w| d.max_w(px(w)).overflow_hidden())
+                    .px(px(if label.is_some() {
+                        px_with_label
+                    } else {
+                        px_no_label
+                    }))
+                    .rounded(px(radius_px))
                     .bg(pill_bg)
                     .border_1()
                     .border_color(pill_border)
+                    .when(disabled, |d| d.opacity(0.55))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -1029,8 +1265,10 @@ impl RenderOnce for SwatchPill {
                     .when_some(label, |d, text| {
                         d.child(
                             div()
+                                .min_w(px(0.0))
                                 .whitespace_nowrap()
-                                .text_size(px(11.5))
+                                .when(full_width || max_width.is_some(), Styled::truncate)
+                                .text_size(px(font_px))
                                 .font_weight(if selected {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1041,15 +1279,28 @@ impl RenderOnce for SwatchPill {
                         )
                     });
 
+                if let Some(tip) = tooltip {
+                    el = el.tooltip(move |_window, cx| {
+                        let p = resolve_motion(motion_override, cx);
+                        cx.new(|_| TooltipView::new(tip.clone(), None, &theme, p))
+                            .into()
+                    });
+                }
+
                 if !disabled {
                     let hover_bg = if selected {
                         theme.accent_subtle_hover()
                     } else {
                         theme.control_hover
                     };
+                    let hover_border = if selected {
+                        theme.accent.alpha(if theme.is_light { 0.65 } else { 0.70 })
+                    } else {
+                        theme.border_overlay
+                    };
                     el = el
                         .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
+                        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
                         .active(move |s| {
                             if allow_detent {
                                 s.relative().top(px(0.5))
@@ -1062,7 +1313,11 @@ impl RenderOnce for SwatchPill {
                         });
                 }
 
-                div().flex_shrink_0().child(el)
+                if full_width {
+                    div().w_full().min_w(px(0.0)).child(el)
+                } else {
+                    div().flex_shrink_0().child(el)
+                }
             },
         )
         .channel(MotionChannel::Control)
@@ -1152,7 +1407,7 @@ impl RenderOnce for ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, Bounds, Context, Pixels, Render, TestAppContext, canvas, size};
+    use gpui::{Bounds, Context, Pixels, Render, TestAppContext, canvas, size};
     use std::cell::RefCell;
 
     #[derive(Clone, Default)]
@@ -1306,5 +1561,169 @@ mod tests {
                 "bottom pill Y must match across cards"
             );
         }
+    }
+
+    #[gpui::test]
+    fn card_row_and_fill_height_stretch_actual_card_bodies_to_equal_height(
+        cx: &mut TestAppContext,
+    ) {
+        // Probes are placed INSIDE the card bodies themselves (not on outer slot wrappers)
+        // so this directly verifies the Motion screenshot bug stays permanently fixed.
+        struct BodyProbeView {
+            card_row_selectable: Rc<RefCell<[Bounds<Pixels>; 3]>>,
+            block_slot_fill: Rc<RefCell<[Bounds<Pixels>; 3]>>,
+            card_row_plain: Rc<RefCell<[Bounds<Pixels>; 2]>>,
+        }
+
+        impl Render for BodyProbeView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let policy = MotionPolicy::instant();
+                let heights = [48.0_f32, 18.0_f32, 48.0_f32];
+
+                // 1. CardRow + SelectableCard (no fill_height needed — CardRow stretches automatically)
+                let mut row1 = CardRow::new().gap(8.0);
+                for (idx, h) in heights.into_iter().enumerate() {
+                    let probe = Rc::clone(&self.card_row_selectable);
+                    row1 = row1.child(
+                        SelectableCard::new(("cr-sel", idx), idx == 1, &theme)
+                            .padding(10.0)
+                            .motion(policy)
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .flex_1()
+                                    .child(div().h(px(h)).w_full())
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| probe.borrow_mut()[idx] = bounds,
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            ),
+                    );
+                }
+
+                // 2. Plain block div().flex_1().min_w_0() + SelectableCard::fill_height(true)
+                let mut row2 = div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(8.0));
+                for (idx, h) in heights.into_iter().enumerate() {
+                    let probe = Rc::clone(&self.block_slot_fill);
+                    row2 = row2.child(
+                        div().flex_1().min_w(px(0.0)).child(
+                            SelectableCard::new(("blk-sel", idx), idx == 1, &theme)
+                                .padding(10.0)
+                                .fill_height(true)
+                                .motion(policy)
+                                .child(
+                                    div()
+                                        .relative()
+                                        .w_full()
+                                        .flex_1()
+                                        .child(div().h(px(h)).w_full())
+                                        .child(
+                                            canvas(
+                                                move |bounds, _, _| {
+                                                    probe.borrow_mut()[idx] = bounds;
+                                                },
+                                                |_, (), _, _| {},
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        ),
+                                ),
+                        ),
+                    );
+                }
+
+                // 3. CardRow + plain Card (2-line vs 3-line KPI cards)
+                let mut row3 = CardRow::new().gap(8.0);
+                for (idx, h) in [24.0_f32, 54.0_f32].into_iter().enumerate() {
+                    let probe = Rc::clone(&self.card_row_plain);
+                    row3 = row3.child(
+                        Card::new(&theme).padding(10.0).motion(policy).child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .flex_1()
+                                .child(div().h(px(h)).w_full())
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| probe.borrow_mut()[idx] = bounds,
+                                        |_, (), _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
+                        ),
+                    );
+                }
+
+                div()
+                    .w_full()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(row1)
+                    .child(row2)
+                    .child(row3)
+            }
+        }
+
+        let p1 = Rc::new(RefCell::new([Bounds::default(); 3]));
+        let p2 = Rc::new(RefCell::new([Bounds::default(); 3]));
+        let p3 = Rc::new(RefCell::new([Bounds::default(); 2]));
+        let window = cx.open_window(size(px(720.0), px(420.0)), {
+            let (p1, p2, p3) = (Rc::clone(&p1), Rc::clone(&p2), Rc::clone(&p3));
+            move |_, _| BodyProbeView {
+                card_row_selectable: p1,
+                block_slot_fill: p2,
+                card_row_plain: p3,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let b1 = p1.borrow();
+        let b2 = p2.borrow();
+        let b3 = p3.borrow();
+
+        for (label, b) in [
+            ("CardRow+SelectableCard", &b1[..]),
+            ("BlockSlot+fill_height", &b2[..]),
+        ] {
+            let h0 = f32::from(b[0].size.height);
+            let h1 = f32::from(b[1].size.height);
+            let h2 = f32::from(b[2].size.height);
+            assert!(
+                h0 >= 47.5,
+                "{label}: expected >= 48px inner height, got {h0}"
+            );
+            assert!(
+                (h0 - h1).abs() < 0.5 && (h1 - h2).abs() < 0.5,
+                "{label}: middle 1-line card body must stretch to match 2-line siblings: {h0}, {h1}, {h2}"
+            );
+        }
+
+        let kh0 = f32::from(b3[0].size.height);
+        let kh1 = f32::from(b3[1].size.height);
+        assert!(kh1 >= 53.5, "CardRow+Card: expected >= 54px, got {kh1}");
+        assert!(
+            (kh0 - kh1).abs() < 0.5,
+            "CardRow+Card: shorter KPI card body must stretch to match taller sibling: {kh0} vs {kh1}"
+        );
     }
 }

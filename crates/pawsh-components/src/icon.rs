@@ -4,8 +4,8 @@
 //! via [`IconSource`] (e.g., `pawsh_ui::IconName` implements `Into<IconSource>`).
 
 use gpui::{
-    App, Hsla, IntoElement, RenderOnce, SharedString, Styled, Svg, Transformation, Window, px,
-    radians, size, svg,
+    App, Hsla, InteractiveElement, IntoElement, RenderOnce, SharedString, Styled, Svg,
+    Transformation, Window, px, radians, size, svg,
 };
 
 /// Asset path identifying an SVG icon loaded through the host's [`gpui::AssetSource`].
@@ -56,7 +56,10 @@ impl From<SharedString> for IconSource {
     }
 }
 
-/// Renders a crisp square vector SVG icon tinted with `color`.
+/// Renders a crisp square vector SVG icon explicitly tinted with `color`.
+///
+/// GPUI 0.3's `Svg::paint` skips painting unless `text_color` is set directly on the `Svg`
+/// element itself, so every rendered icon MUST specify an explicit color.
 #[inline]
 #[must_use]
 pub fn render_svg_icon(source: impl Into<IconSource>, size_px: f32, color: Hsla) -> Svg {
@@ -69,13 +72,28 @@ pub fn render_svg_icon(source: impl Into<IconSource>, size_px: f32, color: Hsla)
         .text_color(color)
 }
 
-/// Reusable SVG icon component supporting GPU rotation, scaling, and alpha transformations
-/// with zero layout shift.
+/// Renders a crisp square vector SVG icon explicitly tinted with `color` that shifts to
+/// `hover_color` when its parent GPUI `group` is hovered.
+#[inline]
+#[must_use]
+pub fn render_svg_icon_hoverable(
+    source: impl Into<IconSource>,
+    size_px: f32,
+    color: Hsla,
+    group: impl Into<SharedString>,
+    hover_color: Hsla,
+) -> Svg {
+    render_svg_icon(source, size_px, color).group_hover(group, move |s| s.text_color(hover_color))
+}
+
+/// Reusable SVG icon component supporting GPU rotation, scaling, alpha transformations, and
+/// group-hover color shifts with zero layout shift.
 #[derive(IntoElement)]
 pub struct Icon {
     source: IconSource,
     size_px: f32,
     color: Hsla,
+    hover_color: Option<(SharedString, Hsla)>,
     rotation_rad: f32,
     scale: f32,
     alpha: f32,
@@ -89,6 +107,7 @@ impl Icon {
             source: source.into(),
             size_px,
             color,
+            hover_color: None,
             rotation_rad: 0.0,
             scale: 1.0,
             alpha: 1.0,
@@ -106,6 +125,13 @@ impl Icon {
     #[inline]
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = color;
+        self
+    }
+
+    /// Shifts the icon tint to `color` when the named GPUI parent `group` is hovered.
+    #[inline]
+    pub fn hover_color(mut self, group: impl Into<SharedString>, color: Hsla) -> Self {
+        self.hover_color = Some((group.into(), color));
         self
     }
 
@@ -140,7 +166,12 @@ impl Icon {
 
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut el = render_svg_icon(self.source, self.size_px, self.color);
+        let mut el = match self.hover_color {
+            Some((group, hover_fg)) => {
+                render_svg_icon_hoverable(self.source, self.size_px, self.color, group, hover_fg)
+            }
+            None => render_svg_icon(self.source, self.size_px, self.color),
+        };
         let has_rot = self.rotation_rad.abs() > 1e-4;
         let has_scale = (self.scale - 1.0).abs() > 1e-4;
         let has_alpha = (self.alpha - 1.0).abs() > 1e-4;
@@ -159,5 +190,24 @@ impl RenderOnce for Icon {
             el = el.with_transformation(transform);
         }
         el
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::rgba;
+
+    #[test]
+    fn rendered_svgs_always_set_explicit_text_color_for_gpui_paint() {
+        let fg: Hsla = rgba(0xE6EDF3FF).into();
+        let hover_fg: Hsla = rgba(0xFFFFFFFF).into();
+
+        let mut plain = render_svg_icon("icons/check.svg", 14.0, fg);
+        assert_eq!(plain.style().text.color, Some(fg));
+
+        let mut hoverable =
+            render_svg_icon_hoverable("icons/check.svg", 14.0, fg, "btn-1", hover_fg);
+        assert_eq!(hoverable.style().text.color, Some(fg));
     }
 }

@@ -20,8 +20,8 @@ pub use pawsh_components as components;
 pub use assets::PawshAssets;
 pub use extension::{
     ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, HostActionSink,
-    PaneOverlayContext, SessionSummary, SidebarRenderOutput, TabSummary, UiExtensionRegistry,
-    UiPlugin, WorkspaceRenderView, host_action_sink,
+    ModifierCancelReason, PaneOverlayContext, SessionSummary, SidebarRenderOutput, TabSummary,
+    UiExtensionRegistry, UiPlugin, WorkspaceRenderView, host_action_sink,
 };
 pub use icons::{
     ICON_EMPTY, ICON_INLINE, ICON_SECTION, ICON_SM, ICON_TOOLBAR, ICON_TOOLBAR_LG, IconName,
@@ -34,9 +34,10 @@ pub use motion::{
     TransitionPreset,
 };
 pub use pawsh_components::{
-    AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, ComponentTheme, ControlSize, Elevation,
-    IconSource, Tone, WindowBackdropBlurMap, acrylic_noise_image, build_blurred_backdrop_image,
-    build_blurred_backdrop_image_padded,
+    AcrylicBackdrop, AcrylicSurfaceKind, BackdropBlurLayer, CardRow, ComponentTheme, ControlSize,
+    Elevation, IconSource, TextEditOutcome, TextEditState, TextSelectionHandler, Tone,
+    WindowBackdropBlurMap, acrylic_noise_image, build_blurred_backdrop_image,
+    build_blurred_backdrop_image_padded, contrast_fg_for, hsla_relative_luminance,
 };
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, detect_system_accent, parse_gnome_accent_name,

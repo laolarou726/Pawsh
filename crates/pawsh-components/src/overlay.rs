@@ -11,10 +11,12 @@
 //! - [`ListRow`]: interactive row for command palettes, session lists, and menus.
 
 use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind};
-use crate::button::{ButtonVariant, IconButton};
-use crate::icon::{Icon, IconSource, render_svg_icon};
+use crate::button::{Button, ButtonVariant, IconButton};
+use crate::icon::{Icon, IconSource, render_svg_icon, render_svg_icon_hoverable};
 use crate::surface::ProgressBar;
-use crate::tokens::{ClickHandler, ComponentTheme, Tone, WhenExt, resolve_motion};
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, element_group_name, resolve_motion,
+};
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, ElementId, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, RenderOnce, SharedString,
@@ -34,6 +36,7 @@ pub struct Modal {
     width: Option<f32>,
     max_width: f32,
     max_height: Option<f32>,
+    scrollable: bool,
     title: Option<SharedString>,
     subtitle: Option<SharedString>,
     icon: Option<IconSource>,
@@ -54,6 +57,7 @@ impl Modal {
             width: None,
             max_width: 520.0,
             max_height: None,
+            scrollable: false,
             title: None,
             subtitle: None,
             icon: None,
@@ -80,6 +84,12 @@ impl Modal {
 
     pub fn max_height(mut self, height_px: f32) -> Self {
         self.max_height = Some(height_px);
+        self
+    }
+
+    /// Enables vertical scrolling inside the modal body when constrained by `max_height` or short viewports.
+    pub fn scrollable(mut self, scrollable: bool) -> Self {
+        self.scrollable = scrollable;
         self
     }
 
@@ -151,9 +161,9 @@ impl RenderOnce for Modal {
             .id("modal-card")
             .relative()
             .w_full()
-            .max_w(px(self.max_width))
-            .when_some(self.width, |d, w| d.w(px(w)))
+            .max_w(px(self.width.unwrap_or(self.max_width)))
             .when_some(self.max_height, |d, h| d.max_h(px(h)))
+            .max_h_full()
             .rounded(px(self.theme.radius_lg))
             .overflow_hidden()
             .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.modal_bg))
@@ -200,6 +210,8 @@ impl RenderOnce for Modal {
             if let Some(title) = self.title {
                 title_col = title_col.child(
                     div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(self.theme.text)
@@ -210,6 +222,8 @@ impl RenderOnce for Modal {
             if let Some(sub) = self.subtitle {
                 title_col = title_col.child(
                     div()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
                         .text_size(px(11.5))
                         .text_color(self.theme.text_muted)
                         .truncate()
@@ -231,7 +245,8 @@ impl RenderOnce for Modal {
                 .child(header_left);
 
             if let Some(close_ic) = self.close_icon {
-                let mut close_btn = IconButton::new("modal-close-btn", close_ic, &self.theme)
+                let close_btn_id = element_group_name("modal-close", &self.id);
+                let mut close_btn = IconButton::new(close_btn_id, close_ic, &self.theme)
                     .variant(ButtonVariant::Ghost)
                     .box_size(24.0)
                     .icon_size(14.0)
@@ -249,17 +264,21 @@ impl RenderOnce for Modal {
         }
 
         // Body
-        card = card.child(
-            div()
-                .flex_1()
-                .min_h(px(0.0))
-                .px(px(16.0))
-                .py(px(14.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .children(self.children),
-        );
+        let body = div()
+            .id("modal-body")
+            .flex_1()
+            .min_h(px(0.0))
+            .px(px(16.0))
+            .py(px(14.0))
+            .when(
+                self.scrollable,
+                StatefulInteractiveElement::overflow_y_scroll,
+            )
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .children(self.children);
+        card = card.child(body);
 
         // Optional footer
         if let Some(footer) = self.footer {
@@ -394,7 +413,7 @@ impl RenderOnce for Popover {
         let panel = div()
             .id("popover-surface")
             .relative()
-            .when_some(self.width, |d, w| d.w(px(w)))
+            .when_some(self.width, |d, w| d.w(px(w)).max_w_full())
             .when_some(self.max_height, |d, h| d.max_h(px(h)))
             .p(px(self.padding))
             .rounded(px(self.theme.radius_md))
@@ -601,7 +620,9 @@ pub struct Toast {
     title: Option<SharedString>,
     message: SharedString,
     tone: Tone,
+    full_width: bool,
     icon: Option<IconSource>,
+    action: Option<(SharedString, ClickHandler)>,
     close_icon: Option<IconSource>,
     dismiss_tooltip: Option<SharedString>,
     progress: Option<f32>,
@@ -622,7 +643,9 @@ impl Toast {
             title: None,
             message: message.into(),
             tone: Tone::Neutral,
+            full_width: false,
             icon: None,
+            action: None,
             close_icon: None,
             dismiss_tooltip: None,
             progress: None,
@@ -643,8 +666,24 @@ impl Toast {
         self
     }
 
+    /// Expands the toast to `100%` of its parent stack width (matching sibling transfer cards).
+    pub fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
+        self
+    }
+
     pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Adds a compact inline action CTA button inside the toast.
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some((label.into(), Rc::new(handler)));
         self
     }
 
@@ -718,8 +757,20 @@ impl RenderOnce for Toast {
             })
             .child(text_col);
 
+        if let Some((action_label, action_cb)) = self.action {
+            let action_btn_id = element_group_name("toast-action", &self.id);
+            body_row = body_row.child(
+                Button::new(action_btn_id, action_label, &self.theme)
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Xs)
+                    .motion(policy)
+                    .on_click(move |w, cx| action_cb(w, cx)),
+            );
+        }
+
         if let (Some(close_ic), Some(cb)) = (self.close_icon, self.on_dismiss) {
-            let mut dismiss_btn = IconButton::new("toast-dismiss", close_ic, &self.theme)
+            let dismiss_btn_id = element_group_name("toast-dismiss", &self.id);
+            let mut dismiss_btn = IconButton::new(dismiss_btn_id, close_ic, &self.theme)
                 .variant(ButtonVariant::Ghost)
                 .box_size(20.0)
                 .icon_size(12.0)
@@ -734,8 +785,8 @@ impl RenderOnce for Toast {
         let mut card = div()
             .relative()
             .overflow_hidden()
-            .min_w(px(220.0))
-            .max_w(px(360.0))
+            .when(self.full_width, |d| d.w_full().min_w(px(0.0)))
+            .when(!self.full_width, |d| d.min_w(px(220.0)).max_w(px(360.0)))
             .px(px(12.0))
             .py(px(9.0))
             .rounded(px(self.theme.radius_md))
@@ -1015,6 +1066,7 @@ impl RenderOnce for CollapsibleSection {
                         div()
                             .flex_1()
                             .min_w(px(0.0))
+                            .whitespace_nowrap()
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.text)
@@ -1026,6 +1078,7 @@ impl RenderOnce for CollapsibleSection {
                 d.child(
                     div()
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_size(px(11.0))
                         .text_color(self.theme.text_muted)
                         .child(right),
@@ -1158,6 +1211,7 @@ impl RenderOnce for ListRow {
         let on_click = self.on_click;
         let allow_detent = !disabled && !policy.effective_reduced_motion();
         let target = if selected && !disabled { 1.0 } else { 0.0 };
+        let row_group = (!selected && !disabled).then(|| element_group_name("list-row", &self.id));
 
         with_motion_value(
             self.id,
@@ -1211,7 +1265,9 @@ impl RenderOnce for ListRow {
 
                 let mut row = root
                     .id("list-row-body")
+                    .when_some(row_group.clone(), InteractiveElement::group)
                     .w_full()
+                    .min_w(px(0.0))
                     .px(px(if compact { 7.0 } else { 9.0 }))
                     .py(px(if compact { 5.0 } else { 7.0 }))
                     .rounded(px(theme.radius_sm))
@@ -1226,10 +1282,15 @@ impl RenderOnce for ListRow {
                                 .h(px(6.0))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                .bg(color),
+                                .bg(if disabled { color.alpha(0.45) } else { color }),
                         )
                     })
-                    .when_some(icon, |d, ic| d.child(render_svg_icon(ic, 14.0, icon_fg)))
+                    .when_some(icon, |d, ic| {
+                        d.child(match row_group {
+                            Some(g) => render_svg_icon_hoverable(ic, 14.0, icon_fg, g, theme.text),
+                            None => render_svg_icon(ic, 14.0, icon_fg),
+                        })
+                    })
                     .child(text_col)
                     .when_some(trailing, |d, extra| {
                         d.child(div().flex_shrink_0().child(extra))
@@ -1262,7 +1323,7 @@ impl RenderOnce for ListRow {
                         });
                 }
 
-                div().w_full().child(row)
+                div().w_full().min_w(px(0.0)).child(row)
             },
         )
         .channel(MotionChannel::Control)

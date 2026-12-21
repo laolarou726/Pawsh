@@ -4,12 +4,12 @@
 
 use crate::motion::MotionPolicy;
 use crate::theme_runtime::ResolvedTheme;
-use gpui::{Action, AnyElement, App, Bounds, Keystroke, Pixels, Size, Window};
+use gpui::{Action, AnyElement, App, Bounds, Keystroke, Modifiers, Pixels, Size, Window};
 use pawsh_config::TerminalSettings;
 use pawsh_core::{
     CommandBlockVisualSpan, ConnectionState, EnvironmentVisualStyle, I18nSnapshot, LayoutNode,
-    PaneId, PluginId, RgbColor, RowHighlighter, SessionId, SessionTarget, SurfaceStyle, TabId,
-    TerminalSize, ThemePalette, ThemeTone, WindowId,
+    PaneId, PluginId, RgbColor, RowHighlighter, SessionId, SessionTarget, SessionWatermark,
+    SurfaceStyle, TabId, TerminalSize, ThemePalette, ThemeTone, WindowId,
 };
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, HostAction, HostEvent, OverlayId, PluginCapabilities,
@@ -38,6 +38,15 @@ pub struct DispatchPluginCommand {
     pub command_id: String,
 }
 
+/// Reason a pending hold-modifier gesture should be cancelled on the active window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModifierCancelReason {
+    /// Any mouse button was pressed inside the window.
+    MouseDown,
+    /// The window lost OS focus (e.g. Alt+Tab / Cmd+Tab to another application).
+    WindowBlur,
+}
+
 /// Lightweight tab view-model passed to titlebar/tab-badge plugin hooks (zero grid clones).
 #[derive(Clone, Debug)]
 pub struct TabSummary {
@@ -49,6 +58,11 @@ pub struct TabSummary {
     pub connection_state: ConnectionState,
     pub pane_count: usize,
     pub is_active: bool,
+    pub focused_session_id: Option<SessionId>,
+    pub has_custom_title: bool,
+    pub is_plugin_view: bool,
+    /// Active foreground/OSC 133 running command displayed in the session title, if any.
+    pub running_command: Option<String>,
 }
 
 /// Lightweight session metadata for the active pane (status bar, pane headers, plugins).
@@ -94,6 +108,8 @@ pub struct ActiveCursorContext {
     pub line_before_cursor: String,
     pub cwd: Option<Arc<str>>,
     pub in_alt_screen: bool,
+    pub is_local: bool,
+    pub is_prompt_ready: bool,
 }
 
 /// Per-pane geometry & state passed into [`UiPlugin::render_pane_overlay`]
@@ -111,6 +127,19 @@ pub struct PaneOverlayContext<'a> {
     pub padding: f32,
     /// Sub-pixel vertical smooth-scroll offset in logical pixels (`0.0..line_height`).
     pub scroll_offset_y: f32,
+    /// Number of lines currently scrolled up into scrollback (`0` = live bottom).
+    pub display_offset: usize,
+    /// Total scrollback history lines currently retained above the viewport.
+    pub history_size: usize,
+    /// Visible terminal grid rows.
+    pub rows: usize,
+    /// Monotonic absolute line coordinate corresponding to visible row `0`.
+    pub abs_top_line: u64,
+    /// Continuous smooth-scroll position in lines from bottom (`>= 0.0`).
+    pub scroll_pos_lines: f32,
+    /// Visual right-edge width in logical pixels occupied by any active custom scrollbar/minimap
+    /// rail (`0.0` in standard scrollbar mode) so top-right pane overlays avoid overlapping it.
+    pub scrollbar_inset_px: f32,
     pub visible_blocks: &'a [CommandBlockVisualSpan],
     pub is_focused: bool,
     pub is_file_drag_over: bool,
@@ -160,6 +189,17 @@ impl WorkspaceRenderView<'_> {
     #[inline]
     pub fn t_args(&self, key: &str, args: &[(&str, &str)]) -> String {
         self.i18n.t_args(key, args)
+    }
+
+    /// Returns the effective [`MotionPolicy`] respecting OS/app `reduce_motion` overrides.
+    #[inline]
+    #[must_use]
+    pub fn effective_motion(&self) -> MotionPolicy {
+        if self.reduce_motion {
+            MotionPolicy::instant()
+        } else {
+            *self.motion
+        }
     }
 }
 
@@ -237,6 +277,16 @@ pub trait UiPlugin: 'static {
         None
     }
 
+    /// Intercept clipboard copy (`Cmd+C` / `Ctrl+Shift+C`) when a plugin text input is focused.
+    ///
+    /// - Return `Some(text)` with non-empty text to copy it to the clipboard and stop terminal fallback.
+    /// - Return `Some(String::new())` when a plugin input is focused and owns the shortcut but has no
+    ///   copyable selection (e.g. collapsed caret or masked secret field), preventing terminal copy.
+    /// - Return `None` when no plugin text input is focused so terminal copy runs normally.
+    fn handle_copy(&self, _view: &WorkspaceRenderView<'_>) -> Option<String> {
+        None
+    }
+
     /// Intercept clipboard paste when a plugin text input is currently focused.
     fn handle_paste(
         &mut self,
@@ -257,6 +307,35 @@ pub trait UiPlugin: 'static {
         self.handle_paste(text, view)
     }
 
+    /// Override to return `true` when subscribing to raw window modifier changes and gesture
+    /// cancellation signals (requires `PluginCapabilities::OVERLAY_UI`; e.g. `pawsh.shortcuts_hud`).
+    fn observes_modifiers(&self) -> bool {
+        false
+    }
+
+    /// Called when keyboard modifiers (`Ctrl`/`Alt`/`Shift`/`Super`) change on the focused window.
+    fn handle_modifiers_changed(
+        &mut self,
+        _modifiers: Modifiers,
+        _view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _sink: &HostActionSink,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        Vec::new()
+    }
+
+    /// Called when a pending or active hold-modifier gesture should be cancelled (pointer press
+    /// or window focus loss).
+    fn handle_modifier_gesture_cancel(
+        &mut self,
+        _reason: ModifierCancelReason,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        Vec::new()
+    }
+
     // --- 9 Visual Contribution Points ---
 
     /// 1. Titlebar slot controls (`TitlebarSlot::Left`, `TitlebarSlot::Right`).
@@ -274,6 +353,24 @@ pub trait UiPlugin: 'static {
         &self,
         _tab: &TabSummary,
         _view: &WorkspaceRenderView<'_>,
+    ) -> Option<AnyElement> {
+        None
+    }
+
+    /// Override to return `true` when replacing Core's minimal titlebar tab strip
+    /// (requires `PluginCapabilities::TITLEBAR_UI`; e.g. `pawsh.tabs`).
+    fn provides_tab_strip(&self) -> bool {
+        false
+    }
+
+    /// Renders an enhanced titlebar tab strip receiving pre-collected per-tab badges from other
+    /// active titlebar plugins (indexed parallel to `view.tabs`).
+    fn render_tab_strip(
+        &mut self,
+        _view: &WorkspaceRenderView<'_>,
+        _tab_badges: &mut [Vec<AnyElement>],
+        _window: &Window,
+        _sink: &HostActionSink,
     ) -> Option<AnyElement> {
         None
     }
@@ -410,6 +507,37 @@ pub trait UiPlugin: 'static {
         Vec::new()
     }
 
+    /// Override to return `true` when supplying a custom terminal pane scrollbar or minimap
+    /// (requires `PluginCapabilities::PANE_OVERLAY_UI`; e.g. `pawsh.minimap`).
+    fn provides_pane_scrollbar(&self) -> bool {
+        false
+    }
+
+    /// Additional right-edge inset in logical pixels reserved for the custom pane scrollbar or
+    /// minimap (`0.0` when using Core's standard overlay scrollbar or floating overlay mode).
+    fn pane_scrollbar_inset_px(&self) -> f32 {
+        0.0
+    }
+
+    /// Visual right-edge width in logical pixels occupied by the custom pane scrollbar or minimap
+    /// rail so top-right pane overlays (e.g. `pawsh.search`) stay clear of it even in overlay mode.
+    /// Defaults to [`Self::pane_scrollbar_inset_px`].
+    fn pane_scrollbar_visual_width_px(&self) -> f32 {
+        self.pane_scrollbar_inset_px()
+    }
+
+    /// Renders a custom per-pane scrollbar or minimap rail; returning `None` falls back to Core's
+    /// standard scrollbar.
+    fn render_pane_scrollbar(
+        &mut self,
+        _ctx: &PaneOverlayContext<'_>,
+        _view: &WorkspaceRenderView<'_>,
+        _window: &Window,
+        _sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     /// Right-docked collapsible workspace drawer (requires `PluginCapabilities::WORKSPACE_VIEW`;
     /// e.g. session-bound SFTP panel).
     fn render_right_drawer(
@@ -444,6 +572,16 @@ pub trait UiPlugin: 'static {
     fn resolve_environment_style(&self, _target: &SessionTarget) -> Option<EnvironmentVisualStyle> {
         None
     }
+
+    /// Per-session visual watermark override resolver (queried only on pane creation or
+    /// `HostAction::RefreshSessionVisuals`, never per frame).
+    fn resolve_session_watermark(
+        &self,
+        _tab_id: TabId,
+        _session_id: SessionId,
+    ) -> Option<SessionWatermark> {
+        None
+    }
 }
 
 struct UiPluginSlot {
@@ -466,11 +604,13 @@ pub struct UiExtensionRegistry {
     // Active-only pre-sorted index lists (empty when all plugins are disabled -> 1ns branch check)
     active_all: Vec<usize>,
     active_titlebar: Vec<usize>,
+    active_tab_strip: Vec<usize>,
     active_sidebar: Vec<usize>,
     active_layout: Vec<usize>,
     active_bottom_bar: Vec<usize>,
     active_status_segments: Vec<usize>,
     active_overlays: Vec<usize>,
+    active_modifier_observers: Vec<usize>,
     active_settings: Vec<usize>,
     active_theme: Vec<usize>,
     active_surface: Vec<usize>,
@@ -575,6 +715,111 @@ impl UiExtensionRegistry {
         !self.active_pane_overlays.is_empty()
     }
 
+    pub fn has_tab_strip(&self) -> bool {
+        !self.active_tab_strip.is_empty()
+    }
+
+    /// Returns `true` when at least one active overlay plugin observes keyboard modifier changes
+    /// (`false` -> zero GPUI modifier/capture listeners attached on root workbench).
+    pub fn has_modifier_observers(&self) -> bool {
+        !self.active_modifier_observers.is_empty()
+    }
+
+    /// Dispatches a window modifier-state change to active modifier-observing UI plugins.
+    pub fn dispatch_modifiers_changed(
+        &mut self,
+        modifiers: Modifiers,
+        view: &WorkspaceRenderView<'_>,
+        window: &mut Window,
+        sink: &HostActionSink,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        if self.active_modifier_observers.is_empty() {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        for i in 0..self.active_modifier_observers.len() {
+            let idx = self.active_modifier_observers[i];
+            actions.extend(
+                self.slots[idx]
+                    .plugin
+                    .handle_modifiers_changed(modifiers, view, window, sink, cx),
+            );
+        }
+        actions
+    }
+
+    /// Cancels pending or transient hold-modifier gestures across active modifier-observing plugins.
+    pub fn dispatch_modifier_gesture_cancel(
+        &mut self,
+        reason: ModifierCancelReason,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        if self.active_modifier_observers.is_empty() {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        for i in 0..self.active_modifier_observers.len() {
+            let idx = self.active_modifier_observers[i];
+            actions.extend(
+                self.slots[idx]
+                    .plugin
+                    .handle_modifier_gesture_cancel(reason, window, cx),
+            );
+        }
+        actions
+    }
+
+    /// Returns `true` if any active `PANE_OVERLAY_UI` plugin currently supplies a custom pane
+    /// scrollbar or minimap (queried dynamically so live `Standard <-> Minimap` mode toggles take
+    /// effect immediately without reactivating the plugin).
+    pub fn has_pane_scrollbar(&self) -> bool {
+        self.active_pane_overlays
+            .iter()
+            .any(|&idx| self.slots[idx].plugin.provides_pane_scrollbar())
+    }
+
+    /// Returns the reserved right-edge inset (in logical pixels) requested by active custom pane
+    /// scrollbar/minimap providers (`0.0` when disabled, in standard mode, or in overlay mode).
+    pub fn pane_scrollbar_inset_px(&self) -> f32 {
+        if self.active_pane_overlays.is_empty() {
+            return 0.0;
+        }
+        self.active_pane_overlays.iter().fold(0.0_f32, |acc, &idx| {
+            if !self.slots[idx].plugin.provides_pane_scrollbar() {
+                return acc;
+            }
+            let inset = self.slots[idx].plugin.pane_scrollbar_inset_px();
+            if inset.is_finite() && inset > 0.0 {
+                acc.max(inset)
+            } else {
+                acc
+            }
+        })
+    }
+
+    /// Returns the visual right-edge width (in logical pixels) occupied by any active custom pane
+    /// scrollbar/minimap rail, regardless of whether column-wrap space is reserved (`0.0` in
+    /// standard scrollbar mode). Used by top-right pane overlays (e.g. `pawsh.search`) to stay
+    /// clear of the minimap rail.
+    pub fn pane_scrollbar_visual_width_px(&self) -> f32 {
+        if self.active_pane_overlays.is_empty() {
+            return 0.0;
+        }
+        self.active_pane_overlays.iter().fold(0.0_f32, |acc, &idx| {
+            if !self.slots[idx].plugin.provides_pane_scrollbar() {
+                return acc;
+            }
+            let width = self.slots[idx].plugin.pane_scrollbar_visual_width_px();
+            if width.is_finite() && width > 0.0 {
+                acc.max(width)
+            } else {
+                acc
+            }
+        })
+    }
+
     pub fn has_workspace_views(&self) -> bool {
         !self.active_workspace_views.is_empty()
     }
@@ -676,6 +921,30 @@ impl UiExtensionRegistry {
             .handle_key_down(keystroke, view, window, cx)
     }
 
+    pub fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if self.active_all.is_empty() {
+            return None;
+        }
+        for &idx in &self.active_all {
+            if let Some(copied) = self.slots[idx].plugin.handle_copy(view) {
+                return Some(copied);
+            }
+        }
+        None
+    }
+
+    pub fn handle_copy_for_plugin(
+        &self,
+        plugin_id: &PluginId,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<String> {
+        let &idx = self.index_by_id.get(plugin_id)?;
+        if !self.slots[idx].active {
+            return None;
+        }
+        self.slots[idx].plugin.handle_copy(view)
+    }
+
     pub fn handle_paste(
         &mut self,
         text: &str,
@@ -769,6 +1038,35 @@ impl UiExtensionRegistry {
             }
         }
         out
+    }
+
+    /// Renders an enhanced plugin-owned tab strip (pre-collecting tab badges from other active
+    /// titlebar plugins). Returns `None` in ~1ns when no tab-strip plugin is active.
+    pub fn render_tab_strip(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if self.active_tab_strip.is_empty() {
+            return None;
+        }
+        let mut tab_badges: Vec<Vec<AnyElement>> = view
+            .tabs
+            .iter()
+            .map(|tab| self.render_tab_badges(tab, view))
+            .collect();
+        for i in 0..self.active_tab_strip.len() {
+            let idx = self.active_tab_strip[i];
+            if let Some(el) =
+                self.slots[idx]
+                    .plugin
+                    .render_tab_strip(view, &mut tab_badges, window, sink)
+            {
+                return Some(el);
+            }
+        }
+        None
     }
 
     pub fn render_sidebars(
@@ -932,6 +1230,33 @@ impl UiExtensionRegistry {
         out
     }
 
+    /// Renders a custom per-pane scrollbar or minimap rail from active `PANE_OVERLAY_UI`
+    /// scrollbar providers. Returns `None` in ~1ns when disabled or using Core's standard scrollbar.
+    pub fn render_pane_scrollbar(
+        &mut self,
+        ctx: &PaneOverlayContext<'_>,
+        view: &WorkspaceRenderView<'_>,
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if self.active_pane_overlays.is_empty() {
+            return None;
+        }
+        for i in 0..self.active_pane_overlays.len() {
+            let idx = self.active_pane_overlays[i];
+            if !self.slots[idx].plugin.provides_pane_scrollbar() {
+                continue;
+            }
+            if let Some(el) = self.slots[idx]
+                .plugin
+                .render_pane_scrollbar(ctx, view, window, sink)
+            {
+                return Some(el);
+            }
+        }
+        None
+    }
+
     /// Renders the first active right-docked workspace drawer from active `WORKSPACE_VIEW` plugins.
     pub fn render_right_drawer(
         &mut self,
@@ -1040,6 +1365,23 @@ impl UiExtensionRegistry {
             .find_map(|&idx| self.slots[idx].plugin.resolve_environment_style(target))
     }
 
+    /// Resolves a per-session [`SessionWatermark`] override across active UI plugins
+    /// (queried only on pane creation or `HostAction::RefreshSessionVisuals`, never per frame).
+    pub fn resolve_session_watermark(
+        &self,
+        tab_id: TabId,
+        session_id: SessionId,
+    ) -> Option<SessionWatermark> {
+        if self.active_all.is_empty() {
+            return None;
+        }
+        self.active_all.iter().find_map(|&idx| {
+            self.slots[idx]
+                .plugin
+                .resolve_session_watermark(tab_id, session_id)
+        })
+    }
+
     /// Computes the active [`ResolvedTheme`] from active theme/surface plugins (or returns Core's
     /// zero-cost static default when neither plugin is active).
     pub fn resolve_appearance(&self) -> Arc<ResolvedTheme> {
@@ -1123,11 +1465,13 @@ impl UiExtensionRegistry {
     fn rebuild_indices(&mut self) {
         self.active_all.clear();
         self.active_titlebar.clear();
+        self.active_tab_strip.clear();
         self.active_sidebar.clear();
         self.active_layout.clear();
         self.active_bottom_bar.clear();
         self.active_status_segments.clear();
         self.active_overlays.clear();
+        self.active_modifier_observers.clear();
         self.active_settings.clear();
         self.active_theme.clear();
         self.active_surface.clear();
@@ -1153,6 +1497,9 @@ impl UiExtensionRegistry {
             self.active_all.push(idx);
             if caps.contains(PluginCapabilities::TITLEBAR_UI) {
                 self.active_titlebar.push(idx);
+                if self.slots[idx].plugin.provides_tab_strip() {
+                    self.active_tab_strip.push(idx);
+                }
             }
             if caps.contains(PluginCapabilities::SIDEBAR_UI) {
                 self.active_sidebar.push(idx);
@@ -1168,6 +1515,9 @@ impl UiExtensionRegistry {
             }
             if caps.contains(PluginCapabilities::OVERLAY_UI) {
                 self.active_overlays.push(idx);
+                if self.slots[idx].plugin.observes_modifiers() {
+                    self.active_modifier_observers.push(idx);
+                }
             }
             if caps.contains(PluginCapabilities::SETTINGS_UI) {
                 self.active_settings.push(idx);
@@ -1499,5 +1849,259 @@ mod tests {
         let reduced = reg.resolve_motion_policy_for(true);
         assert!(!reduced.enabled);
         assert!(reduced.effective_reduced_motion());
+    }
+
+    #[test]
+    fn registry_handle_copy_and_workspace_effective_motion() {
+        struct CopyPlugin {
+            id: &'static str,
+            copied: Option<&'static str>,
+        }
+
+        impl UiPlugin for CopyPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from(self.id)
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::OVERLAY_UI
+            }
+
+            fn handle_copy(&self, _view: &WorkspaceRenderView<'_>) -> Option<String> {
+                self.copied.map(str::to_string)
+            }
+        }
+
+        let mut reg = UiExtensionRegistry::new();
+        reg.register(Box::new(CopyPlugin {
+            id: "test.copy_none",
+            copied: None,
+        }));
+        reg.register(Box::new(CopyPlugin {
+            id: "test.copy_some",
+            copied: Some("selected-host"),
+        }));
+        activate_slot_for_test(&mut reg, "test.copy_none");
+        activate_slot_for_test(&mut reg, "test.copy_some");
+
+        let theme = ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let motion = MotionPolicy::ultra();
+
+        let make_view = |reduce_motion: bool| WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui::size(gpui::px(1200.0), gpui::px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let normal_view = make_view(false);
+        assert!(normal_view.effective_motion().enabled);
+        assert_eq!(
+            reg.handle_copy(&normal_view).as_deref(),
+            Some("selected-host")
+        );
+        assert_eq!(
+            reg.handle_copy_for_plugin(&PluginId::from("test.copy_some"), &normal_view)
+                .as_deref(),
+            Some("selected-host")
+        );
+        assert_eq!(
+            reg.handle_copy_for_plugin(&PluginId::from("test.copy_none"), &normal_view),
+            None
+        );
+
+        let reduced_view = make_view(true);
+        assert!(!reduced_view.effective_motion().enabled);
+    }
+
+    #[test]
+    fn registry_indexes_tab_strip_watermark_and_pane_scrollbar() {
+        struct TabsAndScrollbarPlugin;
+
+        impl UiPlugin for TabsAndScrollbarPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from("test.tabs_and_minimap")
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::TITLEBAR_UI | PluginCapabilities::PANE_OVERLAY_UI
+            }
+
+            fn provides_tab_strip(&self) -> bool {
+                true
+            }
+
+            fn provides_pane_scrollbar(&self) -> bool {
+                true
+            }
+
+            fn pane_scrollbar_inset_px(&self) -> f32 {
+                84.0
+            }
+
+            fn resolve_session_watermark(
+                &self,
+                _tab_id: TabId,
+                _session_id: SessionId,
+            ) -> Option<SessionWatermark> {
+                Some(SessionWatermark {
+                    enabled: true,
+                    text: "PROD".to_string(),
+                    color: None,
+                    opacity: 0.08,
+                    font_scale: 1.2,
+                })
+            }
+        }
+
+        let mut reg = UiExtensionRegistry::new();
+        let tab_id = TabId::new();
+        let session_id = SessionId::new();
+        assert!(!reg.has_tab_strip());
+        assert!(!reg.has_pane_scrollbar());
+        assert_eq!(reg.pane_scrollbar_inset_px(), 0.0);
+        assert!(reg.resolve_session_watermark(tab_id, session_id).is_none());
+
+        reg.register(Box::new(TabsAndScrollbarPlugin));
+        activate_slot_for_test(&mut reg, "test.tabs_and_minimap");
+
+        assert!(reg.has_tab_strip());
+        assert!(reg.has_pane_scrollbar());
+        assert_eq!(reg.pane_scrollbar_inset_px(), 84.0);
+        let wm = reg
+            .resolve_session_watermark(tab_id, session_id)
+            .expect("session watermark should resolve");
+        assert!(wm.is_visible());
+        assert_eq!(wm.text, "PROD");
+    }
+
+    #[test]
+    fn pane_scrollbar_toggles_live_between_standard_and_minimap() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct LiveToggleScrollbarPlugin {
+            minimap_enabled: Arc<AtomicBool>,
+            reserve_space: Arc<AtomicBool>,
+        }
+
+        impl UiPlugin for LiveToggleScrollbarPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from("test.live_minimap")
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::PANE_OVERLAY_UI
+            }
+
+            fn provides_pane_scrollbar(&self) -> bool {
+                self.minimap_enabled.load(Ordering::Relaxed)
+            }
+
+            fn pane_scrollbar_inset_px(&self) -> f32 {
+                if self.minimap_enabled.load(Ordering::Relaxed)
+                    && self.reserve_space.load(Ordering::Relaxed)
+                {
+                    76.0
+                } else {
+                    0.0
+                }
+            }
+
+            fn pane_scrollbar_visual_width_px(&self) -> f32 {
+                if self.minimap_enabled.load(Ordering::Relaxed) {
+                    76.0
+                } else {
+                    0.0
+                }
+            }
+        }
+
+        let minimap_enabled = Arc::new(AtomicBool::new(false));
+        let reserve_space = Arc::new(AtomicBool::new(true));
+        let mut reg = UiExtensionRegistry::new();
+        reg.register(Box::new(LiveToggleScrollbarPlugin {
+            minimap_enabled: Arc::clone(&minimap_enabled),
+            reserve_space: Arc::clone(&reserve_space),
+        }));
+        activate_slot_for_test(&mut reg, "test.live_minimap");
+
+        // Starts in Standard mode -> no custom scrollbar, 0 inset, 0 visual width.
+        assert!(!reg.has_pane_scrollbar());
+        assert_eq!(reg.pane_scrollbar_inset_px(), 0.0);
+        assert_eq!(reg.pane_scrollbar_visual_width_px(), 0.0);
+
+        // Live toggle to Minimap (reserve_space = true) WITHOUT reactivating plugin.
+        minimap_enabled.store(true, Ordering::Relaxed);
+        assert!(reg.has_pane_scrollbar());
+        assert_eq!(reg.pane_scrollbar_inset_px(), 76.0);
+        assert_eq!(reg.pane_scrollbar_visual_width_px(), 76.0);
+
+        // Live toggle to floating overlay mode (reserve_space = false): column inset is 0,
+        // visual rail width remains 76 so overlays stay clear of the minimap.
+        reserve_space.store(false, Ordering::Relaxed);
+        assert!(reg.has_pane_scrollbar());
+        assert_eq!(reg.pane_scrollbar_inset_px(), 0.0);
+        assert_eq!(reg.pane_scrollbar_visual_width_px(), 76.0);
+
+        // Live toggle back to Standard -> custom scrollbar disabled & Core scrollbar restored.
+        minimap_enabled.store(false, Ordering::Relaxed);
+        assert!(!reg.has_pane_scrollbar());
+        assert_eq!(reg.pane_scrollbar_inset_px(), 0.0);
+        assert_eq!(reg.pane_scrollbar_visual_width_px(), 0.0);
+    }
+
+    #[test]
+    fn registry_indexes_modifier_observers_only_when_active() {
+        struct ModifierObserverPlugin;
+
+        impl UiPlugin for ModifierObserverPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from("test.modifier_observer")
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::OVERLAY_UI
+            }
+
+            fn observes_modifiers(&self) -> bool {
+                true
+            }
+        }
+
+        let mut reg = UiExtensionRegistry::new();
+        assert!(!reg.has_modifier_observers());
+
+        reg.register(Box::new(ModifierObserverPlugin));
+        assert!(!reg.has_modifier_observers());
+
+        activate_slot_for_test(&mut reg, "test.modifier_observer");
+        assert!(reg.has_modifier_observers());
     }
 }
