@@ -8,7 +8,7 @@ use crate::updater::UpdateManager;
 use gpui::Global;
 use parking_lot::RwLock;
 use pawsh_config::ConfigStore;
-use pawsh_core::{PaneId, SessionId, TabId, WindowId};
+use pawsh_core::{PaneId, RgbColor, SessionId, TabId, WindowId};
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{BroadcastTargetInfo, WorkspaceHub};
 use pawsh_term::worker::SessionWorkerHandle;
@@ -178,6 +178,7 @@ pub struct AppSharedContext {
     pub appearance_revision: u64,
     pub shared_motion_policy: Option<MotionPolicy>,
     pub ui_reduce_motion: Option<bool>,
+    pub shared_system_accent: Option<RgbColor>,
     pub shared_plugin_configs: HashMap<String, toml::Value>,
     pub runtime: Arc<Runtime>,
     pub workspace_hub: Arc<WorkspaceHubState>,
@@ -208,9 +209,11 @@ impl AppSharedContext {
         &mut self,
         motion: MotionPolicy,
         ui_reduce_motion: Option<bool>,
+        system_accent: Option<RgbColor>,
     ) {
         self.shared_motion_policy = Some(motion);
         self.ui_reduce_motion = ui_reduce_motion;
+        self.shared_system_accent = system_accent;
         self.appearance_revision = self.appearance_revision.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
     }
@@ -426,5 +429,47 @@ mod tests {
         assert_eq!(hub.list_targets().len(), 1);
         handle1.close();
         handle2.close();
+    }
+
+    #[test]
+    fn shared_context_bump_appearance_revision_updates_system_accent() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let store = ConfigStore::at_dir(std::env::temp_dir().join("pawsh-hub-accent-test"));
+        let log_runtime = LogRuntime::init(&pawsh_config::LogConfig::default(), store.root_dir());
+        let updater = UpdateManager::new(
+            Arc::new(rt),
+            store.root_dir(),
+            &pawsh_config::UpdateSettings::default(),
+            true,
+        );
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap(),
+        );
+        let mut shared = AppSharedContext {
+            revision: 1,
+            locale_revision: 1,
+            appearance_revision: 1,
+            shared_motion_policy: None,
+            ui_reduce_motion: None,
+            shared_system_accent: None,
+            shared_plugin_configs: HashMap::new(),
+            runtime,
+            workspace_hub: Arc::new(WorkspaceHubState::new()),
+            log_runtime,
+            updater,
+            config_store: store,
+            cli_opts: CliLaunchOptions::default(),
+        };
+
+        let accent = RgbColor::from_u32(0xA3671E);
+        shared.bump_appearance_revision(MotionPolicy::instant(), Some(false), Some(accent));
+        assert_eq!(shared.appearance_revision, 2);
+        assert_eq!(shared.revision, 2);
+        assert_eq!(shared.shared_system_accent, Some(accent));
+        assert_eq!(shared.ui_reduce_motion, Some(false));
     }
 }

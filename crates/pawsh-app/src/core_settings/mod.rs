@@ -853,6 +853,7 @@ mod tests {
             release_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases/tag/v{ver}"),
             checksums_url: None,
             notes: None,
+            notes_zh_cn: None,
             assets: Vec::new(),
         };
         let make_snap = |platform, install_kind, status| UpdateSnapshot {

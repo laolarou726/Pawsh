@@ -198,6 +198,12 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "GPU-accelerated cross-platform terminal emulator & pure-Rust SSH client",
         ),
         ("about.info_section", "BUILD & ENVIRONMENT"),
+        ("about.whats_new_section", "WHAT'S NEW"),
+        ("about.full_changelog", "Full Changelog"),
+        (
+            "about.release_notes_empty",
+            "No release notes embedded for this build.",
+        ),
         ("about.copy_info", "Copy Info"),
         ("about.version", "Version"),
         ("about.target", "Target"),
@@ -415,10 +421,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.sftp.desc",
             "Dual-pane SFTP file manager and transfer queue supporting both live SSH session binding and standalone tabs/windows.",
         ),
-        ("plugins.meta.pawsh.scp.name", "Drag-and-Drop SCP Transfer"),
+        ("plugins.meta.pawsh.scp.name", "Drag-and-Drop SFTP Transfer"),
         (
             "plugins.meta.pawsh.scp.desc",
-            "Drop local files and folders directly onto SSH terminal panes to upload via SCP (with automatic SFTP fallback).",
+            "Drop local files and folders directly onto SSH terminal panes to upload via pipelined SFTP.",
         ),
         (
             "plugins.meta.pawsh.env_isolation.name",
@@ -645,6 +651,9 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "跨平台 GPU 加速终端模拟器与纯 Rust SSH 客户端",
         ),
         ("about.info_section", "构建与环境信息"),
+        ("about.whats_new_section", "版本更新日志"),
+        ("about.full_changelog", "完整更新日志"),
+        ("about.release_notes_empty", "当前构建未内置更新日志。"),
         ("about.copy_info", "复制信息"),
         ("about.version", "版本"),
         ("about.target", "目标平台"),
@@ -844,10 +853,10 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.sftp.desc",
             "双栏 SFTP 文件管理器与传输队列，支持绑定 SSH 会话抽屉及独立标签页/窗口。",
         ),
-        ("plugins.meta.pawsh.scp.name", "拖放 SCP 传输"),
+        ("plugins.meta.pawsh.scp.name", "拖放 SFTP 传输"),
         (
             "plugins.meta.pawsh.scp.desc",
-            "直接将本地文件或文件夹拖放到 SSH 终端窗格，通过 SCP 上传（自动回退 SFTP）。",
+            "直接将本地文件或文件夹拖放到 SSH 终端窗格，通过流水线 SFTP 上传。",
         ),
         ("plugins.meta.pawsh.env_isolation.name", "环境视觉隔离"),
         (

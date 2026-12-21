@@ -11,6 +11,7 @@ pub mod i18n;
 pub mod logging_init;
 pub mod oobe;
 pub mod power_monitor;
+pub mod release_notes;
 pub mod session_manager;
 pub mod terminal_pane;
 pub mod updater;

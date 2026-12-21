@@ -15,7 +15,7 @@ use pawsh_config::{
     LogConfig, RightClickAction, TerminalSettings, UiSettings, WindowCloseBehavior,
 };
 use pawsh_core::{CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
-use pawsh_motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
@@ -549,79 +549,79 @@ fn render_default_profile_section(
     let is_auto = terminal.default_profile.is_none();
     let cb_auto = on_action.clone();
     let accent_hover_bg = comp.accent_subtle_hover();
-    list = list.child(
-        div()
-            .id("profile-default-auto")
-            .w_full()
-            .min_h(px(34.0))
-            .px(px(9.0))
-            .py(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .bg(if is_auto {
-                theme.accent_subtle_bg
-            } else {
-                rgb_to_hsla(theme.palette.colors.surface, 0.0)
-            })
-            .cursor_pointer()
-            .hover(move |s| {
-                if is_auto {
-                    s.bg(accent_hover_bg)
+    let auto_base_bg = if is_auto {
+        theme.accent_subtle_bg
+    } else {
+        rgb_to_hsla(theme.palette.colors.surface, 0.0)
+    };
+    let auto_hover_bg = if is_auto {
+        accent_hover_bg
+    } else {
+        theme.control_hover_bg
+    };
+    let auto_label = i18n.t("core.profiles.auto_default").into_owned();
+    let auto_accent = theme.accent;
+    let auto_text = theme.text;
+    let auto_muted = theme.text_muted;
+    list = list.child(with_hover_motion(
+        "profile-default-auto-hover",
+        true,
+        motion,
+        move |hover_t| {
+            div()
+                .id("profile-default-auto")
+                .w_full()
+                .min_h(px(34.0))
+                .px(px(9.0))
+                .py(px(6.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .bg(lerp_hsla(auto_base_bg, auto_hover_bg, hover_t))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    cb_auto(CoreTerminalAction::SetDefaultProfile(None), window, cx);
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .min_w(px(0.0))
+                        .child(render_icon(
+                            IconName::Terminal,
+                            13.0,
+                            if is_auto { auto_accent } else { auto_muted },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(11.5))
+                                .font_weight(if is_auto {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if is_auto { auto_text } else { auto_muted })
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(auto_label),
+                        ),
+                )
+                .child(if is_auto {
+                    render_icon(IconName::Check, ICON_SM, auto_accent).into_any_element()
                 } else {
-                    s.bg(theme.control_hover_bg)
-                }
-            })
-            .on_click(move |_, window, cx| {
-                cb_auto(CoreTerminalAction::SetDefaultProfile(None), window, cx);
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .min_w(px(0.0))
-                    .child(render_icon(
-                        IconName::Terminal,
-                        13.0,
-                        if is_auto {
-                            theme.accent
-                        } else {
-                            theme.text_muted
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(11.5))
-                            .font_weight(if is_auto {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if is_auto {
-                                theme.text
-                            } else {
-                                theme.text_muted
-                            })
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(i18n.t("core.profiles.auto_default").into_owned()),
-                    ),
-            )
-            .child(if is_auto {
-                render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
-            } else {
-                div()
-                    .w(px(ICON_SM))
-                    .h(px(ICON_SM))
-                    .flex_shrink_0()
-                    .into_any_element()
-            }),
-    );
+                    div()
+                        .w(px(ICON_SM))
+                        .h(px(ICON_SM))
+                        .flex_shrink_0()
+                        .into_any_element()
+                })
+        },
+    ));
 
     if catalog.profiles.is_empty() {
         list = list.child(
@@ -654,78 +654,86 @@ fn render_default_profile_section(
                 | LocalProfileKind::Custom => theme.text_muted,
             };
 
-            list = list.child(
-                div()
-                    .id(("profile-default-row", idx))
-                    .w_full()
-                    .min_h(px(34.0))
-                    .px(px(9.0))
-                    .py(px(6.0))
-                    .border_t_1()
-                    .border_color(theme.divider_hairline)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .bg(if selected {
-                        theme.accent_subtle_bg
-                    } else {
-                        rgb_to_hsla(theme.palette.colors.surface, 0.0)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if selected {
-                            s.bg(accent_hover_bg)
+            let row_base_bg = if selected {
+                theme.accent_subtle_bg
+            } else {
+                rgb_to_hsla(theme.palette.colors.surface, 0.0)
+            };
+            let row_hover_bg = if selected {
+                accent_hover_bg
+            } else {
+                theme.control_hover_bg
+            };
+            let divider_hairline = theme.divider_hairline;
+            let row_text = theme.text;
+            let row_muted = theme.text_muted;
+            let row_accent = theme.accent;
+            let profile_name = profile.name.clone();
+            let kind_label = profile.kind.label();
+            let comp_copy = *comp;
+
+            list = list.child(with_hover_motion(
+                ("profile-default-row-hover", idx),
+                true,
+                motion,
+                move |hover_t| {
+                    div()
+                        .id(("profile-default-row", idx))
+                        .w_full()
+                        .min_h(px(34.0))
+                        .px(px(9.0))
+                        .py(px(6.0))
+                        .border_t_1()
+                        .border_color(divider_hairline)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .bg(lerp_hsla(row_base_bg, row_hover_bg, hover_t))
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            cb_sel(
+                                CoreTerminalAction::SetDefaultProfile(Some(pid.clone())),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(render_icon(IconName::Terminal, 13.0, icon_color))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.5))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if selected { row_text } else { row_muted })
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(profile_name),
+                                )
+                                .child(Badge::new(kind_label, &comp_copy)),
+                        )
+                        .child(if selected {
+                            render_icon(IconName::Check, ICON_SM, row_accent).into_any_element()
                         } else {
-                            s.bg(theme.control_hover_bg)
-                        }
-                    })
-                    .on_click(move |_, window, cx| {
-                        cb_sel(
-                            CoreTerminalAction::SetDefaultProfile(Some(pid.clone())),
-                            window,
-                            cx,
-                        );
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .child(render_icon(IconName::Terminal, 13.0, icon_color))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_size(px(11.5))
-                                    .font_weight(if selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if selected {
-                                        theme.text
-                                    } else {
-                                        theme.text_muted
-                                    })
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .child(profile.name.clone()),
-                            )
-                            .child(Badge::new(profile.kind.label(), comp)),
-                    )
-                    .child(if selected {
-                        render_icon(IconName::Check, ICON_SM, theme.accent).into_any_element()
-                    } else {
-                        div()
-                            .w(px(ICON_SM))
-                            .h(px(ICON_SM))
-                            .flex_shrink_0()
-                            .into_any_element()
-                    }),
-            );
+                            div()
+                                .w(px(ICON_SM))
+                                .h(px(ICON_SM))
+                                .flex_shrink_0()
+                                .into_any_element()
+                        })
+                },
+            ));
         }
     }
 
@@ -804,136 +812,172 @@ fn render_font_fallback_section(
         let cb_down = on_action.clone();
         let cb_remove = on_action.clone();
 
-        let mut row = div()
-            .id(("font-chain-row", idx))
-            .w_full()
-            .px(px(8.0))
-            .py(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .hover(|s| s.bg(theme.control_hover_bg))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
+        let font_row_hover_bg = theme.control_hover_bg;
+        let divider_hairline = theme.divider_hairline;
+        let row_bg_primary = theme.accent_subtle_bg;
+        let row_bg_pill = theme.pill_bg;
+        let row_accent = theme.accent;
+        let row_text = theme.text;
+        let row_muted = theme.text_muted;
+        let family_label = family.clone();
+        let comp_copy = *comp;
+        let motion_copy = *motion;
+        let move_up_tip = i18n.t("core.tooltip.font_move_up").into_owned();
+        let move_down_tip = i18n.t("core.tooltip.font_move_down").into_owned();
+        let remove_tip = i18n.t("core.tooltip.font_remove").into_owned();
+
+        let row = with_hover_motion(
+            ("font-chain-row-hover", idx),
+            true,
+            motion,
+            move |hover_t| {
+                let mut row = div()
+                    .id(("font-chain-row", idx))
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .bg(lerp_hsla(
+                        gpui::transparent_black(),
+                        font_row_hover_bg,
+                        hover_t,
+                    ))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .rounded(px(5.0))
-                            .flex_shrink_0()
-                            .bg(if is_primary {
-                                theme.accent_subtle_bg
-                            } else {
-                                theme.pill_bg
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if is_primary {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(format!("{}", idx + 1)),
-                    )
+                    .justify_between()
+                    .gap(px(6.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .overflow_hidden()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .min_w(px(0.0))
-                                    .text_size(px(12.0))
-                                    .font_weight(if is_primary {
-                                        FontWeight::SEMIBOLD
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(5.0))
+                                    .flex_shrink_0()
+                                    .bg(if is_primary {
+                                        row_bg_primary
                                     } else {
-                                        FontWeight::MEDIUM
+                                        row_bg_pill
                                     })
-                                    .text_color(theme.text)
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .child(family.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if is_primary { row_accent } else { row_muted })
+                                    .child(format!("{}", idx + 1)),
                             )
-                            .child(Badge::new(role_label, comp).tone(if is_primary {
-                                Tone::Accent
-                            } else {
-                                Tone::Neutral
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .flex_shrink_0()
-                    .child(
-                        IconButton::new(("font-move-up", idx), IconName::ArrowUp, comp)
-                            .variant(ButtonVariant::Ghost)
-                            .box_size(22.0)
-                            .icon_size(ICON_SM)
-                            .disabled(!can_up)
-                            .tooltip(i18n.t("core.tooltip.font_move_up").into_owned())
-                            .motion(*motion)
-                            .on_click(move |window, cx| {
-                                cb_up(
-                                    CoreTerminalAction::MoveFont {
-                                        from: idx,
-                                        to: idx.saturating_sub(1),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .min_w(px(0.0))
+                                            .text_size(px(12.0))
+                                            .font_weight(if is_primary {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(row_text)
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(family_label),
+                                    )
+                                    .child(Badge::new(role_label, &comp_copy).tone(
+                                        if is_primary {
+                                            Tone::Accent
+                                        } else {
+                                            Tone::Neutral
+                                        },
+                                    )),
+                            ),
                     )
                     .child(
-                        IconButton::new(("font-move-down", idx), IconName::ArrowDown, comp)
-                            .variant(ButtonVariant::Ghost)
-                            .box_size(22.0)
-                            .icon_size(ICON_SM)
-                            .disabled(!can_down)
-                            .tooltip(i18n.t("core.tooltip.font_move_down").into_owned())
-                            .motion(*motion)
-                            .on_click(move |window, cx| {
-                                cb_down(
-                                    CoreTerminalAction::MoveFont {
-                                        from: idx,
-                                        to: idx + 1,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    )
-                    .child(
-                        IconButton::new(("font-remove", idx), IconName::Close, comp)
-                            .variant(ButtonVariant::Ghost)
-                            .box_size(22.0)
-                            .icon_size(ICON_SM)
-                            .disabled(!can_remove)
-                            .tooltip(i18n.t("core.tooltip.font_remove").into_owned())
-                            .motion(*motion)
-                            .on_click(move |window, cx| {
-                                cb_remove(CoreTerminalAction::RemoveFontAt(idx), window, cx);
-                            }),
-                    ),
-            );
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .flex_shrink_0()
+                            .child(
+                                IconButton::new(
+                                    ("font-move-up", idx),
+                                    IconName::ArrowUp,
+                                    &comp_copy,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .box_size(22.0)
+                                .icon_size(ICON_SM)
+                                .disabled(!can_up)
+                                .tooltip(move_up_tip)
+                                .motion(motion_copy)
+                                .on_click(move |window, cx| {
+                                    cb_up(
+                                        CoreTerminalAction::MoveFont {
+                                            from: idx,
+                                            to: idx.saturating_sub(1),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                IconButton::new(
+                                    ("font-move-down", idx),
+                                    IconName::ArrowDown,
+                                    &comp_copy,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .box_size(22.0)
+                                .icon_size(ICON_SM)
+                                .disabled(!can_down)
+                                .tooltip(move_down_tip)
+                                .motion(motion_copy)
+                                .on_click(move |window, cx| {
+                                    cb_down(
+                                        CoreTerminalAction::MoveFont {
+                                            from: idx,
+                                            to: idx + 1,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                IconButton::new(("font-remove", idx), IconName::Close, &comp_copy)
+                                    .variant(ButtonVariant::Ghost)
+                                    .box_size(22.0)
+                                    .icon_size(ICON_SM)
+                                    .disabled(!can_remove)
+                                    .tooltip(remove_tip)
+                                    .motion(motion_copy)
+                                    .on_click(move |window, cx| {
+                                        cb_remove(
+                                            CoreTerminalAction::RemoveFontAt(idx),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                    );
 
-        if idx > 0 {
-            row = row.border_t_1().border_color(theme.divider_hairline);
-        }
+                if idx > 0 {
+                    row = row.border_t_1().border_color(divider_hairline);
+                }
+                row
+            },
+        );
         chain_list = chain_list.child(row);
     }
 

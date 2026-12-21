@@ -1,6 +1,7 @@
 //! GitHub Releases client, manifest parser, SemVer comparison, and URL trust validation.
 
 use pawsh_config::UpdateChannel;
+use pawsh_core::Locale;
 use reqwest::header::{ACCEPT, HeaderMap, RETRY_AFTER};
 use reqwest::redirect::Policy;
 use reqwest::{Client, StatusCode, Url};
@@ -146,7 +147,27 @@ pub struct ReleaseInfo {
     pub release_url: String,
     pub checksums_url: Option<String>,
     pub notes: Option<String>,
+    pub notes_zh_cn: Option<String>,
     pub assets: Vec<ReleaseAsset>,
+}
+
+impl ReleaseInfo {
+    /// Returns localized release notes for `locale`, falling back to English when unavailable.
+    #[inline]
+    pub fn localized_notes(&self, locale: Locale) -> Option<&str> {
+        match locale {
+            Locale::ZhCn => self
+                .notes_zh_cn
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| self.notes.as_deref().filter(|s| !s.trim().is_empty())),
+            Locale::En => self
+                .notes
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| self.notes_zh_cn.as_deref().filter(|s| !s.trim().is_empty())),
+        }
+    }
 }
 
 /// Installs `rustls`'s pure-Rust `ring` crypto provider once before building any `reqwest` client.
@@ -241,6 +262,14 @@ pub fn is_newer_version(current: &str, candidate: &str) -> Result<bool, UpdateEr
 }
 
 #[derive(Deserialize)]
+struct ManifestLocalizedNotes {
+    #[serde(default)]
+    en: Option<String>,
+    #[serde(rename = "zh-CN", alias = "zh_CN", alias = "zh", default)]
+    zh_cn: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ManifestDocument {
     #[serde(rename = "schemaVersion")]
     schema_version: u32,
@@ -254,6 +283,10 @@ struct ManifestDocument {
     release_url: String,
     #[serde(rename = "checksumsUrl", default)]
     checksums_url: Option<String>,
+    #[serde(rename = "releaseNotes", default)]
+    release_notes: Option<String>,
+    #[serde(rename = "releaseNotesI18n", default)]
+    release_notes_i18n: Option<ManifestLocalizedNotes>,
     #[serde(default)]
     assets: Vec<ManifestAsset>,
 }
@@ -304,6 +337,19 @@ pub fn parse_release_manifest_json(body: &str) -> Result<ReleaseInfo, UpdateErro
         })
         .collect();
 
+    let (raw_en_notes, raw_zh_notes) = match doc.release_notes_i18n {
+        Some(i18n) => (i18n.en.or(doc.release_notes), i18n.zh_cn),
+        None => (doc.release_notes, None),
+    };
+    let notes = raw_en_notes
+        .as_deref()
+        .map(clean_release_notes)
+        .filter(|s| !s.is_empty());
+    let notes_zh_cn = raw_zh_notes
+        .as_deref()
+        .map(clean_release_notes)
+        .filter(|s| !s.is_empty());
+
     Ok(ReleaseInfo {
         version: doc.version,
         tag: doc.tag,
@@ -311,7 +357,8 @@ pub fn parse_release_manifest_json(body: &str) -> Result<ReleaseInfo, UpdateErro
         published_at: doc.published_at,
         release_url: doc.release_url,
         checksums_url: doc.checksums_url,
-        notes: None,
+        notes,
+        notes_zh_cn,
         assets,
     })
 }
@@ -348,12 +395,46 @@ fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Strips the auto-generated `## Downloads — Pawsh ...` table header from release notes so
-/// the UI presents only the changelog portion cleanly.
+const NOTES_EN_START: &str = "<!-- pawsh:notes:en:start -->";
+const NOTES_EN_END: &str = "<!-- pawsh:notes:en:end -->";
+const NOTES_ZH_START: &str = "<!-- pawsh:notes:zh-CN:start -->";
+const NOTES_ZH_END: &str = "<!-- pawsh:notes:zh-CN:end -->";
+
+fn extract_marked_block<'a>(raw: &'a str, start_marker: &str, end_marker: &str) -> Option<&'a str> {
+    let start_idx = raw.find(start_marker)?;
+    let content_start = start_idx + start_marker.len();
+    let end_rel = raw[content_start..].find(end_marker)?;
+    Some(raw[content_start..content_start + end_rel].trim())
+}
+
+/// Extracts bilingual `(en, zh-CN)` release notes from a GitHub Release Markdown body.
+///
+/// Prefers explicit `<!-- pawsh:notes:en:start -->` / `<!-- pawsh:notes:zh-CN:start -->`
+/// markers emitted by `generate-release-manifest.py` and falls back cleanly to
+/// [`clean_release_notes`] for legacy or hand-written bodies.
+pub fn extract_localized_github_notes(raw: &str) -> (Option<String>, Option<String>) {
+    let normalized = raw.replace("\r\n", "\n");
+    if let Some(en_block) = extract_marked_block(&normalized, NOTES_EN_START, NOTES_EN_END) {
+        let en = Some(clean_release_notes(en_block)).filter(|s| !s.is_empty());
+        let zh = extract_marked_block(&normalized, NOTES_ZH_START, NOTES_ZH_END)
+            .map(clean_release_notes)
+            .filter(|s| !s.is_empty());
+        return (en, zh);
+    }
+
+    let cleaned = clean_release_notes(&normalized);
+    let en = (!cleaned.is_empty()).then_some(cleaned);
+    (en, None)
+}
+
+/// Strips auto-generated `## Downloads — Pawsh ...` tables, wrapper `<details>` blocks,
+/// HTML comments, and banner headings from release notes so the UI presents only clean changelog text.
 pub fn clean_release_notes(raw: &str) -> String {
     let normalized = raw.replace("\r\n", "\n");
     let trimmed = normalized.trim();
-    let stripped = if trimmed.starts_with("## Downloads") {
+
+    // Handle legacy Downloads-first format (`## Downloads ...\n---\n<changelog>`).
+    let without_legacy_header = if trimmed.starts_with("## Downloads") {
         if let Some(sep_idx) = trimmed.find("\n---\n") {
             trimmed[sep_idx + "\n---\n".len()..].trim()
         } else if let Some(sep_idx) = trimmed.find("\n---") {
@@ -365,10 +446,55 @@ pub fn clean_release_notes(raw: &str) -> String {
         trimmed
     };
 
-    let mut out = String::with_capacity(stripped.len());
+    // Handle Notes-first format (`<changelog>\n---\n\n## Downloads ...`).
+    let without_trailing_downloads =
+        if let Some(dl_idx) = without_legacy_header.find("\n## Downloads") {
+            let prefix = without_legacy_header[..dl_idx].trim_end();
+            prefix.strip_suffix("---").unwrap_or(prefix).trim()
+        } else {
+            without_legacy_header
+        };
+
+    // Strip optional top banner heading (`## What's New in Pawsh ...`) and trailing Full Changelog line.
+    let mut out = String::with_capacity(without_trailing_downloads.len());
     let mut blank_run = 0usize;
-    for line in stripped.lines() {
-        if line.trim().is_empty() {
+    let mut in_comment = false;
+    let mut in_details = false;
+    let mut skipped_banner = false;
+
+    for line in without_trailing_downloads.lines() {
+        let t = line.trim();
+        if in_comment {
+            if t.contains("-->") {
+                in_comment = false;
+            }
+            continue;
+        }
+        if t.starts_with("<!--") {
+            if !t.contains("-->") {
+                in_comment = true;
+            }
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        if in_details {
+            if lower.starts_with("</details") {
+                in_details = false;
+            }
+            continue;
+        }
+        if lower.starts_with("<details") {
+            in_details = true;
+            continue;
+        }
+        if !skipped_banner && out.is_empty() && t.starts_with("## What's New") {
+            skipped_banner = true;
+            continue;
+        }
+        if t.starts_with("**Full Changelog**:") {
+            continue;
+        }
+        if t.is_empty() {
             blank_run += 1;
             if blank_run <= 1 && !out.is_empty() {
                 out.push('\n');
@@ -426,11 +552,10 @@ fn parse_github_release_internal(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let notes = obj
+    let (notes, notes_zh_cn) = obj
         .get("body")
         .and_then(Value::as_str)
-        .map(clean_release_notes)
-        .filter(|s| !s.is_empty());
+        .map_or((None, None), extract_localized_github_notes);
 
     let mut manifest_url = None;
     let mut checksums_url = None;
@@ -489,6 +614,7 @@ fn parse_github_release_internal(
             release_url,
             checksums_url: checksums_url.clone(),
             notes,
+            notes_zh_cn,
             assets,
         },
         manifest_url,
@@ -692,6 +818,9 @@ async fn enrich_release_from_helpers(
         if manifest_info.notes.is_none() {
             manifest_info.notes = parsed.info.notes.take();
         }
+        if manifest_info.notes_zh_cn.is_none() {
+            manifest_info.notes_zh_cn = parsed.info.notes_zh_cn.take();
+        }
         return manifest_info;
     }
 
@@ -748,8 +877,11 @@ pub async fn fetch_latest_release(
             {
                 Ok((status, _, body)) if status.is_success() => {
                     let mut info = parse_release_manifest_json(&body)?;
-                    // Only make the optional GitHub API call for release notes when newer.
-                    if is_newer_version(current_version, &info.version).unwrap_or(false) {
+                    // Only make the optional GitHub API call for release notes when newer
+                    // and the manifest does not already embed release notes.
+                    if is_newer_version(current_version, &info.version).unwrap_or(false)
+                        && info.notes.is_none()
+                    {
                         let tag_url = format!(
                             "{}/releases/tags/{}",
                             endpoint.api_base_url.trim_end_matches('/'),
@@ -767,9 +899,12 @@ pub async fn fetch_latest_release(
                             && let Ok(val) = serde_json::from_str::<Value>(&n_body)
                             && let Some(raw_notes) = val.get("body").and_then(Value::as_str)
                         {
-                            let cleaned = clean_release_notes(raw_notes);
-                            if !cleaned.is_empty() {
-                                info.notes = Some(cleaned);
+                            let (en, zh) = extract_localized_github_notes(raw_notes);
+                            if en.is_some() {
+                                info.notes = en;
+                            }
+                            if zh.is_some() && info.notes_zh_cn.is_none() {
+                                info.notes_zh_cn = zh;
                             }
                         }
                     }
@@ -1155,6 +1290,81 @@ mod tests {
             clean_release_notes(raw_notes),
             "## What's Changed\n\n* Added auto-update"
         );
+
+        let bilingual_body = "\
+## What's New in Pawsh `v0.4.0`
+
+<!-- pawsh:notes:en:start -->
+### Highlights
+
+- Added **tab groups**
+<!-- pawsh:notes:en:end -->
+
+<details>
+<summary>简体中文更新日志 / Release Notes (zh-CN)</summary>
+
+<!-- pawsh:notes:zh-CN:start -->
+### 亮点
+
+- 新增**标签分组**
+<!-- pawsh:notes:zh-CN:end -->
+
+</details>
+
+**Full Changelog**: [`v0.3.0...v0.4.0`](https://github.com/laolarou726/Pawsh/compare/v0.3.0...v0.4.0)
+
+---
+
+## Downloads — Pawsh `v0.4.0`
+| File | Size |
+";
+        let (en, zh) = extract_localized_github_notes(bilingual_body);
+        assert_eq!(
+            en.as_deref(),
+            Some("### Highlights\n\n- Added **tab groups**")
+        );
+        assert_eq!(zh.as_deref(), Some("### 亮点\n\n- 新增**标签分组**"));
+        assert_eq!(
+            clean_release_notes(bilingual_body),
+            "### Highlights\n\n- Added **tab groups**"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_latest_stable_prefers_manifest_embedded_bilingual_notes() {
+        let mut manifest_val: Value = serde_json::from_str(&sample_manifest_json(
+            "https://github.com/laolarou726/Pawsh/releases",
+            "0.4.0",
+            false,
+        ))
+        .unwrap();
+        manifest_val["releaseNotes"] = Value::String("### Highlights\n\n- New minimap".into());
+        manifest_val["releaseNotesI18n"] = serde_json::json!({
+            "en": "### Highlights\n\n- New minimap",
+            "zh-CN": "### 亮点\n\n- 新增小地图"
+        });
+        let (base, server) = spawn_mock_http(vec![(
+            "/releases/latest/download/release-manifest.json".to_string(),
+            200,
+            vec![("Content-Type".into(), "application/json".into())],
+            manifest_val.to_string(),
+        )])
+        .await;
+        let ep = UpdateEndpoint::for_local_server(&base);
+        let client = build_http_client(5, ep.allowed_custom_host.clone()).unwrap();
+        let info = fetch_latest_release(&client, &ep, UpdateChannel::Stable, "0.3.0")
+            .await
+            .unwrap()
+            .expect("expected release");
+        assert_eq!(
+            info.localized_notes(Locale::En),
+            Some("### Highlights\n\n- New minimap")
+        );
+        assert_eq!(
+            info.localized_notes(Locale::ZhCn),
+            Some("### 亮点\n\n- 新增小地图")
+        );
+        server.abort();
     }
 
     #[tokio::test]

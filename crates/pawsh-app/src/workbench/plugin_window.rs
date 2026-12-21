@@ -21,7 +21,7 @@ use gpui::{
 };
 use pawsh_components::{Card, EmptyState};
 use pawsh_core::{BackdropMode, PluginId, SessionId, global_i18n};
-use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset};
+use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset, lerp_hsla, with_hover_motion};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::TooltipView;
 use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, IconName, render_icon};
@@ -538,6 +538,11 @@ fn render_standalone_titlebar(
             IconName::Maximize
         };
 
+        let comp_copy = theme.components;
+        let min_tip = i18n.t("core.tooltip.minimize").into_owned();
+        let max_tip = i18n.t("core.tooltip.maximize").into_owned();
+        let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+
         bar = bar.child(
             div()
                 .flex()
@@ -554,87 +559,78 @@ fn render_standalone_titlebar(
                         .window_control_area(WindowControlArea::Drag)
                         .child(div().w(px(1.0)).h(px(14.0)).bg(glass.divider)),
                 )
-                .child(
-                    div()
-                        .id("plugin-win-min")
-                        .group("plugin-win-min-grp")
-                        .w(px(46.0))
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .window_control_area(WindowControlArea::Min)
-                        .tooltip(TooltipView::for_text(
-                            i18n.t("core.tooltip.minimize").into_owned(),
-                            &theme.components,
-                            policy,
-                        ))
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.minimize_window())
-                        .child(
-                            render_icon(IconName::Minimize, ICON_SM, icon_fg)
-                                .group_hover("plugin-win-min-grp", move |s| {
-                                    s.text_color(icon_hover_fg)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("plugin-win-max")
-                        .group("plugin-win-max-grp")
-                        .w(px(46.0))
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .window_control_area(WindowControlArea::Max)
-                        .tooltip(TooltipView::for_text(
-                            i18n.t("core.tooltip.maximize").into_owned(),
-                            &theme.components,
-                            policy,
-                        ))
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| toggle_window_maximize(window))
-                        .child(
-                            render_icon(max_icon, ICON_SM, icon_fg)
-                                .group_hover("plugin-win-max-grp", move |s| {
-                                    s.text_color(icon_hover_fg)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("plugin-win-close")
-                        .group("plugin-win-close-grp")
-                        .w(px(46.0))
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .window_control_area(WindowControlArea::Close)
-                        .tooltip(TooltipView::for_text(
-                            i18n.t("core.tooltip.close_window").into_owned(),
-                            &theme.components,
-                            policy,
-                        ))
-                        .hover(move |s| s.bg(close_hover_bg))
-                        .active(move |s| s.bg(close_active_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.remove_window())
-                        .child(
-                            render_icon(IconName::Close, ICON_SM, icon_fg)
-                                .group_hover("plugin-win-close-grp", |s| {
-                                    s.text_color(gpui::white())
-                                }),
-                        ),
-                ),
+                .child(with_hover_motion(
+                    "plugin-win-min-hover",
+                    true,
+                    &policy,
+                    move |hover_t| {
+                        let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                        let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
+                        div()
+                            .id("plugin-win-min")
+                            .w(px(46.0))
+                            .h_full()
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .window_control_area(WindowControlArea::Min)
+                            .tooltip(TooltipView::for_text(min_tip, &comp_copy, policy))
+                            .active(move |s| s.bg(active_bg))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, window, _| window.minimize_window())
+                            .child(render_icon(IconName::Minimize, ICON_SM, fg))
+                    },
+                ))
+                .child(with_hover_motion(
+                    "plugin-win-max-hover",
+                    true,
+                    &policy,
+                    move |hover_t| {
+                        let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                        let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
+                        div()
+                            .id("plugin-win-max")
+                            .w(px(46.0))
+                            .h_full()
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .window_control_area(WindowControlArea::Max)
+                            .tooltip(TooltipView::for_text(max_tip, &comp_copy, policy))
+                            .active(move |s| s.bg(active_bg))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, window, _| toggle_window_maximize(window))
+                            .child(render_icon(max_icon, ICON_SM, fg))
+                    },
+                ))
+                .child(with_hover_motion(
+                    "plugin-win-close-hover",
+                    true,
+                    &policy,
+                    move |hover_t| {
+                        let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
+                        let fg = lerp_hsla(icon_fg, gpui::white(), hover_t);
+                        div()
+                            .id("plugin-win-close")
+                            .w(px(46.0))
+                            .h_full()
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .window_control_area(WindowControlArea::Close)
+                            .tooltip(TooltipView::for_text(close_tip, &comp_copy, policy))
+                            .active(move |s| s.bg(close_active_bg))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, window, _| window.remove_window())
+                            .child(render_icon(IconName::Close, ICON_SM, fg))
+                    },
+                )),
         );
     }
 
@@ -656,6 +652,11 @@ fn render_standalone_titlebar(
             IconName::Maximize
         };
 
+        let comp_copy = theme.components;
+        let min_tip = i18n.t("core.tooltip.minimize").into_owned();
+        let max_tip = i18n.t("core.tooltip.maximize").into_owned();
+        let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+
         bar = bar.child(
             div()
                 .flex()
@@ -674,90 +675,81 @@ fn render_standalone_titlebar(
                         .window_control_area(WindowControlArea::Drag)
                         .child(div().w(px(1.0)).h(px(14.0)).bg(glass.divider)),
                 )
-                .child(
-                    div()
-                        .id("plugin-win-min")
-                        .group("plugin-win-min-grp")
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .window_control_area(WindowControlArea::Min)
-                        .tooltip(TooltipView::for_text(
-                            i18n.t("core.tooltip.minimize").into_owned(),
-                            &theme.components,
-                            policy,
-                        ))
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.minimize_window())
-                        .child(
-                            render_icon(IconName::Minimize, ICON_SM, icon_fg)
-                                .group_hover("plugin-win-min-grp", move |s| {
-                                    s.text_color(icon_hover_fg)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("plugin-win-max")
-                        .group("plugin-win-max-grp")
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .window_control_area(WindowControlArea::Max)
-                        .tooltip(TooltipView::for_text(
-                            i18n.t("core.tooltip.maximize").into_owned(),
-                            &theme.components,
-                            policy,
-                        ))
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.bg(active_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| toggle_window_maximize(window))
-                        .child(
-                            render_icon(max_icon, ICON_SM, icon_fg)
-                                .group_hover("plugin-win-max-grp", move |s| {
-                                    s.text_color(icon_hover_fg)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("plugin-win-close")
-                        .group("plugin-win-close-grp")
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .window_control_area(WindowControlArea::Close)
-                        .tooltip(TooltipView::for_text(
-                            i18n.t("core.tooltip.close_window").into_owned(),
-                            &theme.components,
-                            policy,
-                        ))
-                        .hover(move |s| s.bg(close_hover_bg))
-                        .active(move |s| s.bg(close_active_bg))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.remove_window())
-                        .child(
-                            render_icon(IconName::Close, ICON_SM, icon_fg)
-                                .group_hover("plugin-win-close-grp", |s| {
-                                    s.text_color(gpui::white())
-                                }),
-                        ),
-                ),
+                .child(with_hover_motion(
+                    "plugin-win-min-hover",
+                    true,
+                    &policy,
+                    move |hover_t| {
+                        let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                        let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
+                        div()
+                            .id("plugin-win-min")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .window_control_area(WindowControlArea::Min)
+                            .tooltip(TooltipView::for_text(min_tip, &comp_copy, policy))
+                            .active(move |s| s.bg(active_bg))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, window, _| window.minimize_window())
+                            .child(render_icon(IconName::Minimize, ICON_SM, fg))
+                    },
+                ))
+                .child(with_hover_motion(
+                    "plugin-win-max-hover",
+                    true,
+                    &policy,
+                    move |hover_t| {
+                        let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                        let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
+                        div()
+                            .id("plugin-win-max")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .window_control_area(WindowControlArea::Max)
+                            .tooltip(TooltipView::for_text(max_tip, &comp_copy, policy))
+                            .active(move |s| s.bg(active_bg))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, window, _| toggle_window_maximize(window))
+                            .child(render_icon(max_icon, ICON_SM, fg))
+                    },
+                ))
+                .child(with_hover_motion(
+                    "plugin-win-close-hover",
+                    true,
+                    &policy,
+                    move |hover_t| {
+                        let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
+                        let fg = lerp_hsla(icon_fg, gpui::white(), hover_t);
+                        div()
+                            .id("plugin-win-close")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .window_control_area(WindowControlArea::Close)
+                            .tooltip(TooltipView::for_text(close_tip, &comp_copy, policy))
+                            .active(move |s| s.bg(close_active_bg))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, window, _| window.remove_window())
+                            .child(render_icon(IconName::Close, ICON_SM, fg))
+                    },
+                )),
         );
     }
 

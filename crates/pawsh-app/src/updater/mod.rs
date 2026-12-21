@@ -893,6 +893,7 @@ mod tests {
                 release_url: "https://github.com/laolarou726/Pawsh/releases/tag/v0.2.0".to_string(),
                 checksums_url: None,
                 notes: None,
+                notes_zh_cn: None,
                 assets: Vec::new(),
             })),
             banner_dismissed_version: None,

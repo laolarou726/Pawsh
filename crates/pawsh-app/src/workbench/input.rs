@@ -265,7 +265,7 @@ impl PawshWorkbench {
         }
 
         // 2. Active plugin UI keyboard handlers (modals, command palette, sidebar filter, settings tabs)
-        let plugin_handled = self.with_render_view(window, cx, |ui_ext, view, window, cx| {
+        let plugin_handled = self.with_input_view(true, window, cx, |ui_ext, view, window, cx| {
             ui_ext.handle_key_down(ks, view, window, cx)
         });
         if let Some(actions) = plugin_handled {
@@ -472,9 +472,10 @@ impl PawshWorkbench {
         }
 
         // 2. Active plugin UI text input handlers
-        let plugin_handled = self.with_render_view(window, cx, |ui_ext, view, _window, _cx| {
-            ui_ext.handle_text_input(text, view)
-        });
+        let plugin_handled =
+            self.with_input_view(false, window, cx, |ui_ext, view, _window, _cx| {
+                ui_ext.handle_text_input(text, view)
+            });
         if let Some(actions) = plugin_handled {
             self.dispatch_host_actions(actions, window, cx);
             return;
@@ -1143,5 +1144,10 @@ mod tests {
                 assert!(!wb.state.terminal_ui.font_input.has_selection());
             })
             .unwrap();
+    }
+
+    #[test]
+    fn on_intellisense_hook_bit_matches_pawsh_term_worker_constant() {
+        assert_eq!(HookFlags::ON_INTELLISENSE.bits(), 1 << 17);
     }
 }

@@ -867,10 +867,11 @@ impl PawshWorkbench {
     pub(crate) fn bump_shared_appearance_revision(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion;
         let ui_reduce = self.state.config.ui.reduce_motion;
+        let system_accent = self.system_accent;
         if cx.has_global::<AppSharedContext>() {
             let mut next_rev = self.last_seen_appearance_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
-                shared.bump_appearance_revision(motion, ui_reduce);
+                shared.bump_appearance_revision(motion, ui_reduce, system_accent);
                 next_rev = shared.appearance_revision;
             });
             self.last_seen_appearance_rev = next_rev;

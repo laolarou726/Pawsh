@@ -247,10 +247,10 @@ pub const OOBE_EN: TranslationBundle = TranslationBundle::new(
             "plugin.sftp.desc",
             "Interactive remote directory explorer and file transfer view",
         ),
-        ("plugin.scp.name", "SCP Drag & Drop"),
+        ("plugin.scp.name", "SFTP Drag & Drop"),
         (
             "plugin.scp.desc",
-            "Drop local files onto an SSH terminal to upload immediately",
+            "Drop local files and folders onto an SSH terminal to upload immediately via SFTP",
         ),
         ("plugin.ssh_tunnels.name", "SSH Port Tunnels"),
         (
@@ -561,10 +561,10 @@ pub const OOBE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "plugin.sftp.desc",
             "可视化远程目录浏览、上传下载与文件传输视图",
         ),
-        ("plugin.scp.name", "SCP 拖拽传输"),
+        ("plugin.scp.name", "SFTP 拖拽传输"),
         (
             "plugin.scp.desc",
-            "将本地文件直接拖入 SSH 终端窗口即可快速上传",
+            "将本地文件或文件夹直接拖入 SSH 终端窗口即可通过 SFTP 快速上传",
         ),
         ("plugin.ssh_tunnels.name", "SSH 端口隧道"),
         (

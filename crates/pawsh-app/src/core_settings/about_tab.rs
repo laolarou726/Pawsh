@@ -1,12 +1,16 @@
 //! Core built-in `About` preferences tab featuring app identity, version + Check for Updates
 //! button, inline GitHub Releases auto-updater controls, build info, and project links.
 
+use crate::release_notes::{
+    InlineSpan, ReleaseNoteBlock, current_release_date, current_release_notes,
+    parse_release_notes_blocks,
+};
 use crate::updater::{
     UpdateSnapshot, UpdateStatus, format_bytes, format_epoch_utc, select_best_asset,
 };
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, ProgressBar, SectionHeader,
@@ -64,6 +68,10 @@ pub fn render_about_tab(
         .gap(px(14.0))
         .child(render_hero_card(
             snapshot, settings, i18n, theme, motion, on_action,
+        ))
+        .child(Divider::horizontal(comp))
+        .child(render_current_release_notes_section(
+            snapshot, i18n, theme, motion, on_action,
         ));
 
     if updater_enabled {
@@ -566,24 +574,21 @@ fn render_available_body(
         );
     }
 
-    if let Some(notes) = &release.notes
-        && !notes.trim().is_empty()
-    {
+    if let Some(notes) = release.localized_notes(i18n.locale()) {
         col = col.child(
             div()
-                .id("updates-release-notes")
                 .w_full()
-                .max_h(px(140.0))
-                .overflow_y_scroll()
                 .p(px(10.0))
                 .rounded(px(comp.radius_sm))
                 .bg(theme.window_bg)
                 .border_1()
                 .border_color(theme.subtle_border)
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(notes.clone())
-                .smooth_scroll(),
+                .child(render_release_notes_markdown(
+                    "updates-release-notes",
+                    notes,
+                    180.0,
+                    theme,
+                )),
         );
     }
 
@@ -889,6 +894,181 @@ fn render_ready_body(
     );
 
     col.child(buttons).into_any_element()
+}
+
+fn render_current_release_notes_section(
+    snapshot: &UpdateSnapshot,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreUpdateCallback,
+) -> AnyElement {
+    let comp = &theme.components;
+    let notes = current_release_notes(i18n.locale());
+    let release_tag_url = format!(
+        "https://github.com/{}/releases/tag/v{}",
+        snapshot.repo, snapshot.current_version
+    );
+    let cb_open = on_action.clone();
+
+    let mut header = SectionHeader::new(i18n.t("core.about.whats_new_section").into_owned(), comp)
+        .icon(IconName::Sparkles)
+        .badge(Badge::new(format!("v{}", snapshot.current_version), comp).tone(Tone::Accent));
+    if let Some(date) = current_release_date() {
+        header = header.trailing(date.to_string());
+    }
+    header = header.trailing_element(
+        Button::new(
+            "about-full-changelog-btn",
+            i18n.t("core.about.full_changelog").into_owned(),
+            comp,
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Xs)
+        .icon(IconName::Terminal)
+        .motion(*motion)
+        .on_click(move |window, cx| {
+            cb_open(
+                CoreUpdateAction::OpenReleaseUrl(release_tag_url.clone()),
+                window,
+                cx,
+            );
+        }),
+    );
+
+    let body = if notes.trim().is_empty() {
+        div()
+            .text_size(px(11.5))
+            .text_color(theme.text_muted)
+            .child(i18n.t("core.about.release_notes_empty").into_owned())
+            .into_any_element()
+    } else {
+        render_release_notes_markdown("about-current-release-notes", notes, 220.0, theme)
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(header)
+        .child(Card::new(comp).padding(10.0).motion(*motion).child(body))
+        .into_any_element()
+}
+
+fn render_release_notes_markdown(
+    id: &'static str,
+    markdown: &str,
+    max_height_px: f32,
+    theme: &ResolvedTheme,
+) -> AnyElement {
+    let blocks = parse_release_notes_blocks(markdown);
+    let mut scroll = div()
+        .id(id)
+        .w_full()
+        .min_w(px(0.0))
+        .max_h(px(max_height_px))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(5.0));
+
+    for (idx, block) in blocks.into_iter().enumerate() {
+        match block {
+            ReleaseNoteBlock::Heading { title, .. } => {
+                let mut el = div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(title);
+                if idx > 0 {
+                    el = el.pt(px(4.0));
+                }
+                scroll = scroll.child(el);
+            }
+            ReleaseNoteBlock::Bullet { spans } => {
+                scroll = scroll.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_start()
+                        .gap(px(7.0))
+                        .child(
+                            div()
+                                .w(px(4.5))
+                                .h(px(4.5))
+                                .mt(px(6.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(theme.accent),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(11.5))
+                                .text_color(theme.text_muted)
+                                .child(build_styled_inline_text(&spans, theme)),
+                        ),
+                );
+            }
+            ReleaseNoteBlock::Paragraph { spans } => {
+                scroll = scroll.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .text_size(px(11.5))
+                        .text_color(theme.text_muted)
+                        .child(build_styled_inline_text(&spans, theme)),
+                );
+            }
+        }
+    }
+
+    scroll.smooth_scroll().into_any_element()
+}
+
+fn build_styled_inline_text(spans: &[InlineSpan], theme: &ResolvedTheme) -> StyledText {
+    let mut plain = String::new();
+    let mut highlights = Vec::new();
+    for span in spans {
+        let start = plain.len();
+        match span {
+            InlineSpan::Text(text) => plain.push_str(text),
+            InlineSpan::Bold(text) => {
+                plain.push_str(text);
+                let end = plain.len();
+                if end > start {
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            color: Some(theme.text),
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
+            }
+            InlineSpan::Code(code) => {
+                plain.push_str(code);
+                let end = plain.len();
+                if end > start {
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            color: Some(theme.accent),
+                            background_color: Some(theme.control_bg),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    StyledText::new(plain).with_highlights(highlights)
 }
 
 fn render_preferences_section(

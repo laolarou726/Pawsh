@@ -22,11 +22,16 @@ use pawsh_core::{
     MouseButton as TermMouseButton, MouseEventKind, PaneId, RgbColor, RowHighlighter, SessionId,
     SessionWatermark, TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot,
 };
-use pawsh_motion::{SmoothScrollAxis, SpringPreset, SpringValue, schedule_frame_wake};
+use pawsh_motion::{
+    SmoothScrollAxis, SpringPreset, SpringValue, lerp_hsla, schedule_frame_wake,
+    with_hover_motion_cx,
+};
 use pawsh_plugin_api::{CommandId, HookFlags, HostAction, SearchOverlayStore};
+use pawsh_term::PromptSnapshot;
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::{
-    HostActionSink, IconName, MotionPolicy, ResolvedTheme, overlay_shadow, render_icon, rgb_to_hsla,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, IconName, MotionPolicy, ResolvedTheme,
+    WhenExt, render_icon, rgb_to_hsla,
 };
 use prep::TerminalCanvasCache;
 use rustc_hash::FxHasher;
@@ -182,7 +187,7 @@ fn gpui_to_term_modifiers(m: gpui::Modifiers) -> pawsh_core::Modifiers {
     mods
 }
 
-type CursorSignature = (usize, usize, bool, bool, bool, bool, bool, u64);
+type CursorSignature = Option<(usize, usize, u64, u64)>;
 type MinimapSignature = (usize, usize, u64);
 
 #[inline]
@@ -191,7 +196,11 @@ fn snapshot_minimap_signature(snap: &TerminalSnapshot) -> MinimapSignature {
 }
 
 #[inline]
-fn snapshot_cursor_signature(snap: &TerminalSnapshot) -> CursorSignature {
+fn compute_cursor_signature(
+    snap: &TerminalSnapshot,
+    prompt: Option<&PromptSnapshot>,
+) -> CursorSignature {
+    let p = prompt?;
     let in_alt = snap.mode.contains(TerminalModeFlags::ALT_SCREEN);
     let show_cursor = snap.mode.contains(TerminalModeFlags::SHOW_CURSOR);
     let mouse_reporting = snap.mode.intersects(
@@ -199,17 +208,31 @@ fn snapshot_cursor_signature(snap: &TerminalSnapshot) -> CursorSignature {
             | TerminalModeFlags::MOUSE_DRAG
             | TerminalModeFlags::MOUSE_MOTION,
     );
-    let row_hash = snap.rows.get(snap.cursor.row).map_or(0, |r| r.content_hash);
-    (
+    if in_alt || !show_cursor || mouse_reporting || !snap.cursor.visible || snap.display_offset > 0
+    {
+        return None;
+    }
+    let mut input_hasher = FxHasher::default();
+    p.input.hash(&mut input_hasher);
+    let mut cwd_hasher = FxHasher::default();
+    p.cwd_hint.as_deref().hash(&mut cwd_hasher);
+    Some((
         snap.cursor.row,
         snap.cursor.col,
-        snap.cursor.visible,
-        snap.display_offset > 0,
-        in_alt,
-        show_cursor,
-        mouse_reporting,
-        row_hash,
-    )
+        input_hasher.finish(),
+        cwd_hasher.finish(),
+    ))
+}
+
+/// Returns `true` when an open pane context menu needs the workbench's downsampled
+/// [`pawsh_ui::WindowBackdropBlurMap`] refreshed for live acrylic blur behind the menu.
+#[inline]
+#[must_use]
+const fn should_sync_context_menu_backdrop_blur(
+    context_menu_open: bool,
+    acrylic_blur: bool,
+) -> bool {
+    context_menu_open && acrylic_blur
 }
 
 /// Quotes a local filesystem path safely for pasting into a local terminal shell.
@@ -337,7 +360,7 @@ impl TerminalPaneView {
     ) -> Self {
         let reduce_motion = cx.reduce_motion();
         let initial_snap = Arc::new(TerminalSnapshot::blank(initial_size));
-        let initial_cursor_sig = snapshot_cursor_signature(&initial_snap);
+        let initial_cursor_sig: CursorSignature = None;
         let initial_minimap_sig = snapshot_minimap_signature(&initial_snap);
         let mut view = Self {
             pane_id,
@@ -427,7 +450,28 @@ impl TerminalPaneView {
     }
 
     #[inline]
+    pub fn has_context_menu(&self) -> bool {
+        self.pane_context_menu.is_some()
+    }
+
+    #[inline]
     pub fn cursor_rect(&self) -> Bounds<Pixels> {
+        let bounds = self.bounds_cell.get();
+        if bounds.size.width > px(0.0) && bounds.size.height > px(0.0) {
+            let metrics = self.current_metrics();
+            let padding = self.theme.surface_style.terminal_padding;
+            let cursor = self.snapshot.cursor;
+            let cx_px =
+                f32::from(bounds.origin.x) + padding + cursor.col as f32 * metrics.cell_width;
+            let cy_px = f32::from(bounds.origin.y)
+                + padding
+                + self.scroll_offset_y()
+                + cursor.row as f32 * metrics.line_height;
+            return Bounds::new(
+                point(px(cx_px), px(cy_px)),
+                gpui::size(px(metrics.cell_width), px(metrics.line_height)),
+            );
+        }
         self.cursor_rect_cell.get()
     }
 
@@ -472,8 +516,8 @@ impl TerminalPaneView {
         self.snapshot.mode.contains(TerminalModeFlags::ALT_SCREEN)
     }
 
-    /// Reads the current command line preceding the cursor when waiting at a verified shell prompt.
-    pub fn active_prompt_input(&self) -> Option<String> {
+    /// Lock-free read of the current prompt snapshot when waiting at a verified shell prompt.
+    pub fn active_prompt_snapshot(&self) -> Option<PromptSnapshot> {
         let mode = self.snapshot.mode;
         if self.in_alt_screen()
             || self.snapshot.display_offset > 0
@@ -487,7 +531,12 @@ impl TerminalPaneView {
         {
             return None;
         }
-        self.worker.as_ref()?.active_prompt_input()
+        self.worker.as_ref()?.latest_prompt_snapshot()
+    }
+
+    /// Reads the current command line preceding the cursor when waiting at a verified shell prompt.
+    pub fn active_prompt_input(&self) -> Option<String> {
+        self.active_prompt_snapshot().map(|p| p.input.to_string())
     }
 
     /// Reads the current command line preceding the cursor for IntelliSense completion.
@@ -519,13 +568,21 @@ impl TerminalPaneView {
         let blocks_changed = blocks_fp != self.last_blocks_fp;
         self.last_blocks_fp = blocks_fp;
 
-        let cursor_sig = snapshot_cursor_signature(&self.snapshot);
         let intellisense_active = self.is_focused
             && self.is_visible
             && self
                 .worker
                 .as_ref()
                 .is_some_and(|w| (w.active_hooks_bits() & HookFlags::ON_INTELLISENSE.bits()) != 0);
+        let cursor_sig = if intellisense_active {
+            let prompt = self
+                .worker
+                .as_ref()
+                .and_then(SessionWorkerHandle::latest_prompt_snapshot);
+            compute_cursor_signature(&self.snapshot, prompt.as_ref())
+        } else {
+            None
+        };
         let cursor_changed = intellisense_active && cursor_sig != self.last_cursor_sig;
         self.last_cursor_sig = cursor_sig;
 
@@ -533,7 +590,12 @@ impl TerminalPaneView {
         let minimap_changed = self.custom_scrollbar_active && minimap_sig != self.last_minimap_sig;
         self.last_minimap_sig = minimap_sig;
 
-        if (blocks_changed || cursor_changed || minimap_changed)
+        let context_menu_blur_active = should_sync_context_menu_backdrop_blur(
+            self.pane_context_menu.is_some(),
+            self.theme.components.acrylic_blur,
+        );
+
+        if (blocks_changed || cursor_changed || minimap_changed || context_menu_blur_active)
             && let Some(cb) = &self.on_overlay_sync
         {
             cb(cx);
@@ -699,7 +761,15 @@ impl TerminalPaneView {
         self.snapshot = worker.latest_snapshot();
         self.snap_scroll_to_snapshot();
         self.last_blocks_fp = visible_blocks_fingerprint(&self.snapshot.visible_blocks);
-        self.last_cursor_sig = snapshot_cursor_signature(&self.snapshot);
+        self.last_cursor_sig = if self.is_focused
+            && self.is_visible
+            && (worker.active_hooks_bits() & HookFlags::ON_INTELLISENSE.bits()) != 0
+        {
+            let prompt = worker.latest_prompt_snapshot();
+            compute_cursor_signature(&self.snapshot, prompt.as_ref())
+        } else {
+            None
+        };
         self.last_minimap_sig = snapshot_minimap_signature(&self.snapshot);
         self.last_overlay_scroll_pos = self.scroll_pos_lines();
         self.worker = Some(worker);
@@ -823,6 +893,9 @@ impl TerminalPaneView {
             cx.notify();
         }
         if changed {
+            if focused && visible {
+                self.last_cursor_sig = None;
+            }
             self.sync_blink_timer(cx);
             cx.notify();
         }
@@ -1063,18 +1136,22 @@ impl TerminalPaneView {
             return false;
         }
         let delta = base as i32 - current_offset as i32;
-        let overscan = worker.with_engine(|engine| {
+        let (overscan_gen, overscan) = worker.with_engine(|engine| {
             engine.scroll_lines(delta);
-            engine.overscan_top_row()
+            (engine.generation(), engine.overscan_top_row())
         });
         self.snapshot = worker.latest_snapshot();
         self.last_synced_display_offset = self.snapshot.display_offset;
-        self.overscan_top_cache = Some((
-            self.snapshot.generation,
-            self.snapshot.display_offset,
-            self.snapshot.history_size,
-            overscan,
-        ));
+        self.overscan_top_cache = if self.snapshot.generation == overscan_gen {
+            Some((
+                self.snapshot.generation,
+                self.snapshot.display_offset,
+                self.snapshot.history_size,
+                overscan,
+            ))
+        } else {
+            None
+        };
         if self.snapshot.display_offset != base {
             self.scroll_axis.snap(self.snapshot.display_offset as f32);
         }
@@ -1083,10 +1160,15 @@ impl TerminalPaneView {
         let blocks_changed = blocks_fp != self.last_blocks_fp;
         self.last_blocks_fp = blocks_fp;
 
-        let cursor_sig = snapshot_cursor_signature(&self.snapshot);
         let intellisense_active = self.is_focused
             && self.is_visible
             && (worker.active_hooks_bits() & HookFlags::ON_INTELLISENSE.bits()) != 0;
+        let cursor_sig = if intellisense_active {
+            let prompt = worker.latest_prompt_snapshot();
+            compute_cursor_signature(&self.snapshot, prompt.as_ref())
+        } else {
+            None
+        };
         let cursor_changed = intellisense_active && cursor_sig != self.last_cursor_sig;
         self.last_cursor_sig = cursor_sig;
 
@@ -1094,7 +1176,12 @@ impl TerminalPaneView {
         let minimap_changed = self.custom_scrollbar_active && minimap_sig != self.last_minimap_sig;
         self.last_minimap_sig = minimap_sig;
 
-        blocks_changed || cursor_changed || minimap_changed
+        let context_menu_blur_active = should_sync_context_menu_backdrop_blur(
+            self.pane_context_menu.is_some(),
+            self.theme.components.acrylic_blur,
+        );
+
+        blocks_changed || cursor_changed || minimap_changed || context_menu_blur_active
     }
 
     fn sync_engine_to_scroll_floor(&mut self, cx: &mut Context<Self>) {
@@ -1638,6 +1725,11 @@ impl TerminalPaneView {
                     event.position.y - bounds.origin.y,
                 );
                 self.pane_context_menu = Some(local);
+                if should_sync_context_menu_backdrop_blur(true, self.theme.components.acrylic_blur)
+                    && let Some(cb) = &self.on_overlay_sync
+                {
+                    cb(cx);
+                }
                 cx.notify();
             }
             RightClickAction::QuickCopyPaste => {
@@ -1960,14 +2052,14 @@ impl TerminalPaneView {
             Some(copy_hint),
             has_sel,
             theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.pane_context_menu = None;
-            if let Some(text) = this.copy_selection_and_clear(cx) {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            cx.notify();
-        }));
+            cx.listener(|this, _, _, cx| {
+                this.pane_context_menu = None;
+                if let Some(text) = this.copy_selection_and_clear(cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                cx.notify();
+            }),
+        );
 
         let paste_row = context_menu_item(
             ("pane-ctx-paste", self.pane_id.as_u64()),
@@ -1976,17 +2068,17 @@ impl TerminalPaneView {
             Some(paste_hint),
             true,
             theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.pane_context_menu = None;
-            if let Some(item) = cx.read_from_clipboard()
-                && let Some(text) = item.text()
-                && !text.is_empty()
-            {
-                this.paste_text(text, cx);
-            }
-            cx.notify();
-        }));
+            cx.listener(|this, _, _, cx| {
+                this.pane_context_menu = None;
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                    && !text.is_empty()
+                {
+                    this.paste_text(text, cx);
+                }
+                cx.notify();
+            }),
+        );
 
         let select_all_row = context_menu_item(
             ("pane-ctx-select-all", self.pane_id.as_u64()),
@@ -1995,11 +2087,11 @@ impl TerminalPaneView {
             None,
             true,
             theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.pane_context_menu = None;
-            this.select_all(cx);
-        }));
+            cx.listener(|this, _, _, cx| {
+                this.pane_context_menu = None;
+                this.select_all(cx);
+            }),
+        );
 
         let find_row = context_menu_item(
             ("pane-ctx-find", self.pane_id.as_u64()),
@@ -2008,16 +2100,16 @@ impl TerminalPaneView {
             Some(find_hint),
             true,
             theme,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.pane_context_menu = None;
-            (this.action_sink)(
-                HostAction::InvokeCommand(CommandId::new("search.open")),
-                window,
-                cx,
-            );
-            cx.notify();
-        }));
+            cx.listener(|this, _, window, cx| {
+                this.pane_context_menu = None;
+                (this.action_sink)(
+                    HostAction::InvokeCommand(CommandId::new("search.open")),
+                    window,
+                    cx,
+                );
+                cx.notify();
+            }),
+        );
 
         let clear_row = context_menu_item(
             ("pane-ctx-clear", self.pane_id.as_u64()),
@@ -2026,43 +2118,60 @@ impl TerminalPaneView {
             None,
             true,
             theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.pane_context_menu = None;
-            this.clear_scrollback(cx);
-        }));
+            cx.listener(|this, _, _, cx| {
+                this.pane_context_menu = None;
+                this.clear_scrollback(cx);
+            }),
+        );
 
-        div()
+        let ct = &theme.components;
+        let surface = div()
             .id(("terminal-pane-context-menu", self.pane_id.as_u64()))
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(menu_w))
+            .relative()
+            .w_full()
             .p(px(4.0))
-            .rounded(px(8.0))
-            .bg(theme.elevated)
+            .rounded(px(ct.radius_md))
+            .overflow_hidden()
+            .when(!ct.acrylic_blur, |d| d.bg(ct.popover_bg))
             .border_1()
-            .border_color(theme.border)
-            .shadow(overlay_shadow(theme))
+            .border_color(ct.border_overlay)
+            .shadow(ct.popover_shadow(&self.motion))
             .flex()
             .flex_col()
             .gap(px(1.0))
             .cursor_default()
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingPopover, ct.popover_bg, ct)
+                    .radius(ct.radius_md),
+            )
+            .when(!ct.acrylic_blur, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.0))
+                        .bg(ct.specular_rim),
+                )
+            })
             .child(copy_row)
             .child(paste_row)
             .child(select_all_row)
-            .child(
-                div()
-                    .w_full()
-                    .h(px(1.0))
-                    .my(px(3.0))
-                    .bg(theme.divider_hairline),
-            )
+            .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(ct.border_divider))
             .child(find_row)
-            .child(clear_row)
+            .child(clear_row);
+
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .child(surface)
             .into_any_element()
     }
 
@@ -2660,7 +2769,8 @@ fn context_menu_item(
     shortcut: Option<&'static str>,
     enabled: bool,
     theme: &ResolvedTheme,
-) -> gpui::Stateful<gpui::Div> {
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
     let fg = if enabled {
         theme.text
     } else {
@@ -2672,47 +2782,46 @@ fn context_menu_item(
         theme.border
     };
     let hover_bg = theme.control_hover_bg;
+    let text_muted = theme.text_muted;
 
-    let mut row = div()
-        .id(id)
-        .w_full()
-        .px(px(8.0))
-        .py(px(5.0))
-        .rounded(px(5.0))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .child(render_icon(icon, 13.0, icon_color))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg)
-                        .child(label),
-                ),
-        );
+    with_hover_motion_cx(id, enabled, move |hover_t| {
+        let mut row = div()
+            .id("ctx-item-body")
+            .w_full()
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(5.0))
+            .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(render_icon(icon, 13.0, icon_color))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(label),
+                    ),
+            );
 
-    if let Some(hint) = shortcut {
-        row = row.child(
-            div()
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .child(hint),
-        );
-    }
+        if let Some(hint) = shortcut {
+            row = row.child(div().text_size(px(10.5)).text_color(text_muted).child(hint));
+        }
 
-    if enabled {
-        row = row.cursor_pointer().hover(move |s| s.bg(hover_bg));
-    } else {
-        row = row.opacity(0.5);
-    }
-    row
+        if enabled {
+            row = row.cursor_pointer().on_click(on_click);
+        } else {
+            row = row.opacity(0.5);
+        }
+        row
+    })
 }
 
 #[cfg(test)]
@@ -2909,5 +3018,13 @@ mod overlay_sync_tests {
             pixel_to_cell(adjusted_row1, metrics, padding, 80, 24),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn context_menu_backdrop_blur_sync_triggers_only_when_menu_open_and_acrylic_enabled() {
+        assert!(!should_sync_context_menu_backdrop_blur(false, false));
+        assert!(!should_sync_context_menu_backdrop_blur(false, true));
+        assert!(!should_sync_context_menu_backdrop_blur(true, false));
+        assert!(should_sync_context_menu_backdrop_blur(true, true));
     }
 }

@@ -551,7 +551,7 @@ impl PawshWorkbench {
             }
         });
 
-        // Re-check OS reduced-motion preference on focus and cancel modifier hold gestures on blur.
+        // Re-check OS reduced-motion & accent preferences on focus and cancel modifier hold gestures on blur.
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 if this.ui_extensions.has_modifier_observers() {
@@ -567,9 +567,29 @@ impl PawshWorkbench {
                 return;
             }
             let next_reduce = detect_os_reduce_motion();
-            if this.os_reduce_motion != next_reduce {
-                this.os_reduce_motion = next_reduce;
+            let next_accent = detect_system_accent();
+            let reduce_changed = this.os_reduce_motion != next_reduce;
+            let accent_changed = this.system_accent != next_accent;
+            if reduce_changed || accent_changed {
+                let mut follow = VecDeque::new();
+                if reduce_changed {
+                    this.os_reduce_motion = next_reduce;
+                }
+                if accent_changed {
+                    this.system_accent = next_accent;
+                    this.broadcast_host_event(
+                        &HostEvent::SystemAccentChanged {
+                            accent: next_accent,
+                        },
+                        &mut follow,
+                        window,
+                        cx,
+                    );
+                }
                 this.refresh_appearance(window, cx);
+                if !follow.is_empty() {
+                    this.dispatch_host_actions(follow.into(), window, cx);
+                }
                 this.bump_shared_appearance_revision(cx);
             }
         });
@@ -582,6 +602,7 @@ impl PawshWorkbench {
                         appearance_rev,
                         shared_motion,
                         shared_ui_reduce,
+                        shared_system_accent,
                         shared_configs,
                     ) = {
                         let shared = cx.global::<AppSharedContext>();
@@ -601,6 +622,7 @@ impl PawshWorkbench {
                             shared.appearance_revision,
                             shared.shared_motion_policy,
                             shared.ui_reduce_motion,
+                            shared.shared_system_accent,
                             configs,
                         )
                     };
@@ -617,6 +639,7 @@ impl PawshWorkbench {
                         this.apply_cross_window_appearance_sync(
                             shared_motion,
                             shared_ui_reduce,
+                            shared_system_accent,
                             shared_configs,
                             cx,
                         );
@@ -1059,7 +1082,7 @@ impl PawshWorkbench {
             .map(|s| s.clamped())
     }
 
-    /// Builds [`ActiveCursorContext`] for the currently focused terminal pane (read-only).
+    /// Builds [`ActiveCursorContext`] for the currently focused terminal pane (lock-free).
     fn build_active_cursor_context(&self, cx: &gpui::App) -> Option<ActiveCursorContext> {
         let (pane_id, session_id) = self.state.active_pane_and_session()?;
         let pane_entity = self.pane_views.get(&pane_id)?;
@@ -1071,15 +1094,19 @@ impl PawshWorkbench {
                 .plugin_host
                 .hook_mask()
                 .is_active(HookFlags::ON_INTELLISENSE);
-        let (is_prompt_ready, line_before_cursor) = if wants_line {
-            match pane.active_prompt_input() {
-                Some(line) => (true, line),
-                None => (false, String::new()),
+        let (is_prompt_ready, line_before_cursor, prompt_cwd_hint) = if wants_line {
+            match pane.active_prompt_snapshot() {
+                Some(snap) => (true, snap.input.to_string(), snap.cwd_hint),
+                None => (false, String::new(), None),
             }
         } else {
-            (false, String::new())
+            (false, String::new(), None)
         };
-        let cwd = pane.snapshot().cwd.clone();
+        let cwd = pane
+            .snapshot()
+            .cwd
+            .clone()
+            .or(if is_local { prompt_cwd_hint } else { None });
         Some(ActiveCursorContext {
             pane_id,
             session_id,
@@ -1091,6 +1118,79 @@ impl PawshWorkbench {
             is_local,
             is_prompt_ready,
         })
+    }
+
+    /// Lightweight input-path variant of [`Self::with_render_view`] that skips allocating
+    /// `plugin_descriptors`, `active_env_style`, and (when typing directly into a terminal
+    /// with no overlay/settings open) `tabs`, `all_sessions`, `active_settings_tab`, and
+    /// `active_cursor`.
+    pub fn with_input_view<R>(
+        &mut self,
+        include_cursor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(
+            &mut UiExtensionRegistry,
+            &WorkspaceRenderView<'_>,
+            &mut Window,
+            &mut gpui::App,
+        ) -> R,
+    ) -> R {
+        let i18n = global_i18n().snapshot();
+        let fast_text_path = !include_cursor
+            && !self.state.settings_open
+            && self.state.active_overlay.is_none()
+            && self.state.active_popover.is_none();
+        let tabs = if fast_text_path {
+            Vec::new()
+        } else {
+            self.state.build_tab_summaries()
+        };
+        let all_sessions = if fast_text_path {
+            Vec::new()
+        } else {
+            self.state.build_all_session_summaries()
+        };
+        let active_session = self.state.build_active_session_summary();
+        let active_cursor = include_cursor
+            .then(|| self.build_active_cursor_context(cx))
+            .flatten();
+        let active_settings_tab = (!fast_text_path).then(|| {
+            resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
+                .to_string()
+        });
+
+        let view = WorkspaceRenderView {
+            window_id: self.state.window_id,
+            theme: &self.theme,
+            motion: &self.motion,
+            i18n: &i18n,
+            system_tone: self.system_tone,
+            system_accent: self.system_accent,
+            terminal_settings: &self.state.config.terminal,
+            tabs: &tabs,
+            active_tab: self.state.active_tab,
+            active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
+            active_session: active_session.as_ref(),
+            active_cursor: active_cursor.as_ref(),
+            active_env_style: None,
+            all_sessions: &all_sessions,
+            zoomed_pane: self.state.zoomed_pane,
+            font_zoom_percent: self.state.font_zoom_percent(),
+            window_focused: window.is_window_active(),
+            viewport_size: window.viewport_size(),
+            active_overlay: self.state.active_overlay.as_ref(),
+            active_popover: self.state.active_popover.as_ref(),
+            settings_open: self.state.settings_open,
+            active_settings_tab: active_settings_tab.as_deref(),
+            reduce_motion: cx.reduce_motion(),
+            commands: self.plugin_host.commands(),
+            quick_connect: self.plugin_host.quick_connect_providers(),
+            plugin_descriptors: &[],
+            services: self.plugin_host.services(),
+        };
+
+        f(&mut self.ui_extensions, &view, window, cx)
     }
 
     /// Runs `f` with a freshly constructed read-only [`WorkspaceRenderView`] without
@@ -1251,6 +1351,7 @@ impl PawshWorkbench {
         &mut self,
         shared_motion: Option<MotionPolicy>,
         shared_ui_reduce: Option<bool>,
+        shared_system_accent: Option<RgbColor>,
         shared_configs: Vec<(String, toml::Value)>,
         cx: &mut Context<Self>,
     ) {
@@ -1259,6 +1360,14 @@ impl PawshWorkbench {
             self.state.config.plugins.set_raw(&pid, cfg.clone());
             self.plugin_host
                 .notify_config_changed(&PluginId::new(pid), &cfg);
+        }
+        if shared_system_accent.is_some() && self.system_accent != shared_system_accent {
+            self.system_accent = shared_system_accent;
+            let _ = self
+                .plugin_host
+                .dispatch_host_event(&HostEvent::SystemAccentChanged {
+                    accent: self.system_accent,
+                });
         }
         self.os_reduce_motion = detect_os_reduce_motion();
         self.theme = self
@@ -1548,8 +1657,8 @@ impl PawshWorkbench {
         cx.notify();
 
         let mut launch = OobeLaunchConfig::from_app_config(&self.state.config, self.system_tone);
-        if let Some(accent) = self.system_accent {
-            launch.system_accent = Some(accent);
+        if launch.system_accent.is_none() {
+            launch.system_accent = self.system_accent;
         }
         let available_themes = launch.themes.clone();
         let main_window_handle = window.window_handle();
@@ -3406,6 +3515,19 @@ impl Render for PawshWorkbench {
         let bottom_bar = self.ui_extensions.render_bottom_bar(&view, &sink);
 
         // Publish downsampled blurred workspace snapshot before painting floating modals/popovers/toasts.
+        let has_pane_context_menu = self
+            .pane_views
+            .values()
+            .any(|p| p.read(cx).has_context_menu());
+        let has_active_overlay = settings_phase.is_mounted()
+            || self.popover_slot.rendered().is_some()
+            || self.overlay_slot.rendered().is_some()
+            || close_confirm_phase.is_mounted()
+            || self.notice_slot.rendered().is_some()
+            || update_snap
+                .should_show_toast(&self.state.config.update)
+                .is_some()
+            || has_pane_context_menu;
         backdrop_blur::sync_window_backdrop_blur(
             &mut self.backdrop_blur_cache,
             &self.theme,
@@ -3414,6 +3536,7 @@ impl Render for PawshWorkbench {
             !sidebars.is_empty(),
             !right_drawers.is_empty(),
             bottom_bar.is_some(),
+            has_active_overlay,
             window,
             cx,
         );

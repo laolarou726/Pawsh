@@ -392,6 +392,7 @@ fn main() {
                 appearance_revision: 1,
                 shared_motion_policy: None,
                 ui_reduce_motion: config.ui.reduce_motion,
+                shared_system_accent: None,
                 shared_plugin_configs: HashMap::new(),
                 runtime: shared_runtime,
                 workspace_hub,

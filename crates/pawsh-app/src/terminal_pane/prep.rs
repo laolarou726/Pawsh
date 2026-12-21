@@ -5,7 +5,7 @@
 //! the exact production pipeline:
 //! - **O(1) blank-row early out** returning a static shared sentinel (`0` allocs).
 //! - **Dual-level row cache**:
-//!   1. Per-row generation slot (`row_slots[row]`) keyed by `(row_gen, sel_range, theme_gen, font_gen, bold_as_bright)` -> `0` allocs, `0` scans, `0` shaping on idle/partial frames.
+//!   1. Per-row slot (`row_slots[row]`) keyed by `Arc::ptr_eq` immutable `TerminalRow` identity plus `(sel_range, theme_gen, font_gen, highlight_gen, bold_as_bright, allow_tier1)` -> `0` allocs, `0` scans, `0` shaping on idle/partial frames.
 //!   2. Content-hash LRU (`shaped_row_lru`, cap 512) keyed by `(content_hash, last_visible_col, row_flags, cols, sel_range, theme_gen, font_gen, bold_as_bright)` -> `0` allocs, `0` shaping across scroll shifts!
 //! - **Tier 1 (`AsciiDirect`)**: For `RowFlags::ASCII_ONLY` rows (when ligatures are off),
 //!   emits direct glyph draws (`col, byte, style_idx, fg`) + batched `BgSpan`s + batched
@@ -221,7 +221,6 @@ pub struct FramePrepStats {
 /// Fast row slot key checked in O(1) before consulting the content-hash LRU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct RowSlotKey {
-    row_gen: u64,
     sel_range: Option<(u16, u16)>,
     theme_gen: u64,
     font_gen: u64,
@@ -258,6 +257,7 @@ struct GraphemeCacheKey {
 }
 
 struct RowSlot<TLine> {
+    row: Arc<TerminalRow>,
     key: RowSlotKey,
     visual: Arc<CachedRowVisual<TLine>>,
 }
@@ -590,6 +590,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let row_count = visible_rows.min(snapshot.rows.len());
         if self.row_slots.len() < row_count {
             self.row_slots.resize_with(row_count, || None);
+        } else if self.row_slots.len() > row_count {
+            self.row_slots.truncate(row_count);
         }
         self.frame_rows.clear();
         if self.frame_rows.capacity() < row_count {
@@ -614,13 +616,15 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 && !row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG)
                 && sel_range.is_none()
             {
+                if self.row_slots[row_idx].is_some() {
+                    self.row_slots[row_idx] = None;
+                }
                 stats.blank_skips += 1;
                 self.frame_rows.push(Arc::clone(&self.blank_row));
                 continue;
             }
 
             let slot_key = RowSlotKey {
-                row_gen: row.generation,
                 sel_range,
                 theme_gen: theme.theme_gen,
                 font_gen,
@@ -629,8 +633,9 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 allow_tier1,
             };
 
-            // 2. Per-row generation slot hit (0 allocs, 0 scans, 0 shaping, 0 highlight calls).
+            // 2. Per-row immutable identity slot hit (0 allocs, 0 scans, 0 shaping, 0 highlight calls).
             if let Some(slot) = &self.row_slots[row_idx]
+                && Arc::ptr_eq(&slot.row, row)
                 && slot.key == slot_key
             {
                 stats.slot_hits += 1;
@@ -657,6 +662,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 stats.lru_hits += 1;
                 accumulate_cached_counts(&cached, &mut stats);
                 self.row_slots[row_idx] = Some(RowSlot {
+                    row: Arc::clone(row),
                     key: slot_key,
                     visual: Arc::clone(&cached),
                 });
@@ -692,6 +698,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             accumulate_cached_counts(&visual, &mut stats);
             self.shaped_row_lru.put(content_key, Arc::clone(&visual));
             self.row_slots[row_idx] = Some(RowSlot {
+                row: Arc::clone(row),
                 key: slot_key,
                 visual: Arc::clone(&visual),
             });
@@ -1955,5 +1962,352 @@ mod tests {
         };
         assert_eq!(bg_spans.len(), 1);
         assert_eq!((bg_spans[0].start_col, bg_spans[0].end_col), (5, 8));
+    }
+
+    struct RecordingShaper;
+
+    impl RowTextShaper<String> for RecordingShaper {
+        fn shape_segment(
+            &mut self,
+            text: &str,
+            _runs: &[TextRun],
+            _stride: SegmentStride,
+        ) -> String {
+            text.to_string()
+        }
+    }
+
+    fn snapshot_row_text(row: &TerminalRow) -> String {
+        row.cells
+            .iter()
+            .filter(|c| {
+                !c.flags
+                    .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
+            })
+            .map(|c| if c.ch == '\0' { ' ' } else { c.ch })
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    fn visual_row_text<TLine: AsRef<str>>(visual: &CachedRowVisual<TLine>, cols: usize) -> String {
+        let mut buf = vec![' '; cols];
+        match visual {
+            CachedRowVisual::Blank => {}
+            CachedRowVisual::AsciiDirect { glyphs, .. } => {
+                for g in glyphs {
+                    if let Some(slot) = buf.get_mut(g.col as usize) {
+                        *slot = g.byte as char;
+                    }
+                }
+            }
+            CachedRowVisual::Shaped { segments, .. } => {
+                for seg in segments {
+                    for (col, ch) in (seg.start_col as usize..).zip(seg.line.as_ref().chars()) {
+                        if col >= cols {
+                            break;
+                        }
+                        buf[col] = ch;
+                    }
+                }
+            }
+        }
+        buf.into_iter().collect::<String>().trim_end().to_string()
+    }
+
+    fn ascii_visual_row_text<TLine>(visual: &CachedRowVisual<TLine>, cols: usize) -> String {
+        let mut buf = vec![' '; cols];
+        match visual {
+            CachedRowVisual::Blank => {}
+            CachedRowVisual::AsciiDirect { glyphs, .. } => {
+                for g in glyphs {
+                    if let Some(slot) = buf.get_mut(g.col as usize) {
+                        *slot = g.byte as char;
+                    }
+                }
+            }
+            CachedRowVisual::Shaped { .. } => {
+                panic!("expected Blank or AsciiDirect row visual");
+            }
+        }
+        buf.into_iter().collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn scroll_up_and_down_with_shared_row_generation_never_duplicates_or_drops_lines() {
+        enum ScrollOp {
+            Lines(i32),
+            Top,
+            Bottom,
+        }
+
+        let cols = 60usize;
+        let rows = 10usize;
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+        let mut engine =
+            pawsh_term::TerminalEngine::new(TerminalSize::new(cols as u16, rows as u16), 500);
+
+        let mut payload = String::new();
+        for i in 0..40 {
+            use std::fmt::Write;
+            let _ = write!(payload, "line-{i:02} unique-entry\r\n");
+        }
+        engine.process_bytes(payload.as_bytes());
+
+        let snap0 = engine.sync_snapshot();
+        // Verify the real engine assigns the same generation across all initial rows.
+        assert!(
+            snap0
+                .rows
+                .windows(2)
+                .all(|w| w[0].generation == w[1].generation)
+        );
+        let _ = prep.prepare_frame(&snap0, &theme, true);
+        for r in 0..rows {
+            assert_eq!(
+                ascii_visual_row_text(&prep.cache.prepared_rows()[r], cols),
+                snapshot_row_text(&snap0.rows[r]),
+                "initial row {r} mismatch"
+            );
+        }
+
+        // Scroll up, down, jump to top/bottom, verifying every rendered line verbatim.
+        let ops = [
+            ScrollOp::Lines(1),
+            ScrollOp::Lines(1),
+            ScrollOp::Lines(1),
+            ScrollOp::Lines(3),
+            ScrollOp::Lines(2),
+            ScrollOp::Lines(-1),
+            ScrollOp::Lines(-2),
+            ScrollOp::Lines(-1),
+            ScrollOp::Lines(1),
+            ScrollOp::Lines(1),
+            ScrollOp::Lines(4),
+            ScrollOp::Top,
+            ScrollOp::Lines(-1),
+            ScrollOp::Lines(-1),
+            ScrollOp::Lines(-3),
+            ScrollOp::Bottom,
+        ];
+
+        for (step, op) in ops.iter().enumerate() {
+            let prev_offset = engine.display_offset();
+            match *op {
+                ScrollOp::Lines(delta) => engine.scroll_lines(delta),
+                ScrollOp::Top => engine.scroll_to_top(),
+                ScrollOp::Bottom => engine.scroll_to_bottom(),
+            }
+            let new_offset = engine.display_offset();
+            let shift = new_offset.abs_diff(prev_offset);
+            let snap = engine.sync_snapshot();
+            let stats = prep.prepare_frame(&snap, &theme, true);
+
+            // Re-rendered frame must match snapshot rows exactly with zero duplicates or gaps.
+            for r in 0..rows {
+                assert_eq!(
+                    ascii_visual_row_text(&prep.cache.prepared_rows()[r], cols),
+                    snapshot_row_text(&snap.rows[r]),
+                    "step {step} (offset {prev_offset}->{new_offset}) row {r} mismatch"
+                );
+            }
+            if shift > 0 && shift < rows {
+                let non_blank_retained = (0..rows)
+                    .filter(|&r| {
+                        let was_new = if new_offset > prev_offset {
+                            r < shift
+                        } else {
+                            r >= rows - shift
+                        };
+                        !was_new && snap.rows[r].last_visible_col.is_some()
+                    })
+                    .count();
+                assert!(
+                    stats.lru_hits >= non_blank_retained,
+                    "step {step}: retained rows should hit shaped_row_lru (previously seen rows may hit too)"
+                );
+                assert!(
+                    stats.tier1_builds + stats.tier2_builds <= shift,
+                    "step {step}: only newly exposed rows should build"
+                );
+            }
+
+            // Idle re-prepare of the exact same snapshot must hit all non-blank row slots.
+            let non_blank = snap
+                .rows
+                .iter()
+                .filter(|r| r.last_visible_col.is_some())
+                .count();
+            let idle = prep.prepare_frame(&snap, &theme, true);
+            assert_eq!(idle.slot_hits, non_blank, "step {step} idle slot hits");
+            assert_eq!(idle.lru_hits, 0, "step {step} idle lru hits");
+            assert_eq!(
+                idle.tier1_builds + idle.tier2_builds,
+                0,
+                "step {step} idle rebuilds"
+            );
+        }
+    }
+
+    #[test]
+    fn osc133_command_blocks_scroll_expanded_and_collapsed_without_duplicate_rows() {
+        let cols = 60usize;
+        let rows = 8usize;
+        let theme = ResolvedTheme::core_default();
+        let fonts = HeadlessPanePrep::new().fonts;
+        let mut cache: TerminalCanvasCache<String> = TerminalCanvasCache::new();
+        let mut shaper = RecordingShaper;
+        let mut engine =
+            pawsh_term::TerminalEngine::new(TerminalSize::new(cols as u16, rows as u16), 200);
+
+        let mut stream = String::new();
+        for b in 0..5 {
+            use std::fmt::Write;
+            let _ = write!(
+                stream,
+                "\x1b]133;A\x07$ \x1b]133;B\x07cmd_{b}\r\n\x1b]133;C\x07"
+            );
+            for l in 0..4 {
+                let _ = write!(stream, "b{b}_out_{l}\r\n");
+            }
+            stream.push_str("\x1b]133;D;0\x07");
+        }
+        stream.push_str("\x1b]133;A\x07$ \x1b]133;B\x07live");
+        engine.process_bytes(stream.as_bytes());
+
+        let assert_matches = |engine: &mut pawsh_term::TerminalEngine,
+                              cache: &mut TerminalCanvasCache<String>,
+                              shaper: &mut RecordingShaper,
+                              label: &str| {
+            let snap = engine.sync_snapshot();
+            cache.prepare_frame(&snap, rows, &theme, &fonts, 1, true, true, None, shaper);
+            for r in 0..rows {
+                assert_eq!(
+                    visual_row_text(&cache.prepared_rows()[r], cols),
+                    snapshot_row_text(&snap.rows[r]),
+                    "{label}: row {r} mismatch"
+                );
+            }
+        };
+
+        // Expanded scrolling up and down
+        assert_matches(&mut engine, &mut cache, &mut shaper, "expanded-bottom");
+        for delta in [1, 2, 1, 3, -1, -2, 4, -3, 1, -1] {
+            engine.scroll_lines(delta);
+            assert_matches(
+                &mut engine,
+                &mut cache,
+                &mut shaper,
+                &format!("expanded-delta-{delta}"),
+            );
+        }
+
+        // Collapse one block and scroll up and down across its synthetic summary row
+        let b2_id = engine.command_blocks()[2].id;
+        assert!(engine.toggle_block_collapsed(b2_id));
+        engine.scroll_to_bottom();
+        assert_matches(&mut engine, &mut cache, &mut shaper, "collapsed-bottom");
+        for delta in [1, 1, 2, 3, 2, -1, -2, -1, 4, -4] {
+            engine.scroll_lines(delta);
+            assert_matches(
+                &mut engine,
+                &mut cache,
+                &mut shaper,
+                &format!("collapsed-delta-{delta}"),
+            );
+        }
+    }
+
+    #[test]
+    fn blank_row_transition_and_viewport_shrink_clear_stale_row_slots() {
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+
+        // Start with 4 non-blank ASCII rows sharing generation 1.
+        let mut row_a = vec![CompactCell::blank(); 20];
+        let mut row_b = vec![CompactCell::blank(); 20];
+        for (i, ch) in "alpha".chars().enumerate() {
+            row_a[i].ch = ch;
+        }
+        for (i, ch) in "bravo".chars().enumerate() {
+            row_b[i].ch = ch;
+        }
+        let arc_a = make_row_from_cells(row_a, 1);
+        let arc_b = make_row_from_cells(row_b, 1);
+        let blank = Arc::new(TerminalRow::blank(20, 1));
+
+        let snap1 = TerminalSnapshot {
+            size: TerminalSize::new(20, 4),
+            rows: vec![
+                Arc::clone(&arc_a),
+                Arc::clone(&arc_b),
+                Arc::clone(&arc_a),
+                Arc::clone(&arc_b),
+            ]
+            .into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::empty(),
+            display_offset: 0,
+            history_size: 0,
+            title: None,
+            selection: None,
+            generation: 1,
+            damaged_rows_hint: u64::MAX,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
+        };
+        let _ = prep.prepare_frame(&snap1, &theme, true);
+        assert_eq!(
+            ascii_visual_row_text(&prep.cache.prepared_rows()[1], 20),
+            "bravo"
+        );
+
+        // Transition row 1 to blank and shrink viewport to 2 rows.
+        let snap2 = TerminalSnapshot {
+            size: TerminalSize::new(20, 2),
+            rows: vec![Arc::clone(&arc_a), Arc::clone(&blank)].into(),
+            generation: 2,
+            ..snap1.clone()
+        };
+        let _ = prep.prepare_frame(&snap2, &theme, true);
+        assert_eq!(prep.cache.row_slots.len(), 2);
+        assert!(prep.cache.row_slots[1].is_none());
+        assert_eq!(
+            ascii_visual_row_text(&prep.cache.prepared_rows()[1], 20),
+            ""
+        );
+
+        // Grow back to 4 rows with row 1 still same-generation `arc_a`: must NOT hit stale `arc_b`!
+        let snap3 = TerminalSnapshot {
+            size: TerminalSize::new(20, 4),
+            rows: vec![
+                Arc::clone(&arc_a),
+                Arc::clone(&arc_a),
+                Arc::clone(&arc_b),
+                Arc::clone(&arc_a),
+            ]
+            .into(),
+            generation: 3,
+            ..snap1
+        };
+        let _ = prep.prepare_frame(&snap3, &theme, true);
+        assert_eq!(
+            ascii_visual_row_text(&prep.cache.prepared_rows()[0], 20),
+            "alpha"
+        );
+        assert_eq!(
+            ascii_visual_row_text(&prep.cache.prepared_rows()[1], 20),
+            "alpha"
+        );
+        assert_eq!(
+            ascii_visual_row_text(&prep.cache.prepared_rows()[2], 20),
+            "bravo"
+        );
+        assert_eq!(
+            ascii_visual_row_text(&prep.cache.prepared_rows()[3], 20),
+            "alpha"
+        );
     }
 }

@@ -33,7 +33,7 @@ use pawsh_ui::motion::{
     EasingCurve, MotionChannel, MotionExt, MotionPolicy, MotionPreset, MotionTokens,
     PageTransitionController, PrepaintMotionElement, PresenceController, SmoothScrollExt,
     SpringPreset, TransitionDirection, TransitionPreset, detect_os_reduce_motion, lerp_f32,
-    lerp_hsla, with_motion_value,
+    lerp_hsla, with_hover_motion, with_motion_value,
 };
 #[cfg(not(test))]
 use pawsh_ui::spawn_system_accent_watcher;
@@ -325,6 +325,7 @@ pub struct OobeWindowView {
     cursor_phase_start: Instant,
     preview_blink_task: Option<Task<()>>,
     _appearance_sub: Subscription,
+    _activation_sub: Subscription,
     _system_accent_task: Task<()>,
     _system_accent_watcher: Option<SystemAccentWatcher>,
 }
@@ -403,6 +404,33 @@ impl OobeWindowView {
             }
         });
 
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            let next_accent = detect_system_accent();
+            let next_os_reduce = detect_os_reduce_motion();
+            let mut theme_changed = false;
+            let mut motion_changed = false;
+
+            if this.state.system_accent != next_accent {
+                this.state.set_system_accent(next_accent);
+                theme_changed = true;
+            }
+            if this.state.set_os_reduce_motion(next_os_reduce) {
+                motion_changed = true;
+            }
+            if motion_changed {
+                this.sync_motion(cx);
+            }
+            if theme_changed {
+                this.refresh_theme(cx);
+            }
+            if theme_changed || motion_changed {
+                cx.notify();
+            }
+        });
+
         #[cfg(not(test))]
         let (system_accent_watcher, system_accent_task) = {
             let (accent_tx, mut accent_rx) =
@@ -456,6 +484,7 @@ impl OobeWindowView {
             cursor_phase_start: Instant::now(),
             preview_blink_task: None,
             _appearance_sub: appearance_sub,
+            _activation_sub: activation_sub,
             _system_accent_task: system_accent_task,
             _system_accent_watcher: system_accent_watcher,
         };
@@ -1015,33 +1044,35 @@ impl OobeWindowView {
             } else {
                 px(30.0)
             };
-            let close_btn = div()
-                .id("oobe-win-close")
-                .group("oobe-win-close-grp")
-                .w(ctrl_w)
-                .when(cfg!(target_os = "windows"), Styled::h_full)
-                .when(!cfg!(target_os = "windows"), |d| {
-                    d.h(px(28.0)).mr(px(8.0)).rounded(px(6.0))
-                })
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .window_control_area(WindowControlArea::Close)
-                .tooltip(pawsh_ui::components::TooltipView::for_text(
-                    i18n.t("core.tooltip.close_window").into_owned(),
-                    ct,
-                    policy,
-                ))
-                .hover(move |s| s.bg(close_hover_bg))
-                .active(move |s| s.bg(close_active_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, window, _| window.remove_window())
-                .child(
-                    render_icon(IconName::Close, ICON_SM, theme.text_muted)
-                        .group_hover("oobe-win-close-grp", move |s| s.text_color(close_hover_fg)),
-                );
+            let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+            let comp_copy = *ct;
+            let text_muted = theme.text_muted;
+            let close_btn =
+                with_hover_motion("oobe-win-close-hover", true, &policy, move |hover_t| {
+                    let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
+                    let fg = lerp_hsla(text_muted, close_hover_fg, hover_t);
+                    div()
+                        .id("oobe-win-close")
+                        .w(ctrl_w)
+                        .when(cfg!(target_os = "windows"), Styled::h_full)
+                        .when(!cfg!(target_os = "windows"), |d| {
+                            d.h(px(28.0)).mr(px(8.0)).rounded(px(6.0))
+                        })
+                        .bg(bg)
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .window_control_area(WindowControlArea::Close)
+                        .tooltip(pawsh_ui::components::TooltipView::for_text(
+                            close_tip, &comp_copy, policy,
+                        ))
+                        .active(move |s| s.bg(close_active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, window, _| window.remove_window())
+                        .child(render_icon(IconName::Close, ICON_SM, fg))
+                });
             bar = bar.child(close_btn);
         }
 

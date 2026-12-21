@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgba,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px, rgba,
 };
 use pawsh_components::{
     ButtonVariant, Divider, Icon, IconButton, IconSource, Popover, TabPill, Tone, TooltipView,
@@ -12,7 +12,7 @@ use pawsh_components::{
 use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SplitDirection};
 use pawsh_motion::{
     MotionChannel, MotionTokens, PopoverEdge, PresencePhase, SmoothScrollExt, SpringPreset,
-    with_motion_value,
+    lerp_hsla, with_hover_motion, with_motion_value,
 };
 use pawsh_plugin_api::{CommandId, HostAction, OverlayId, TitlebarSlot};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
@@ -182,6 +182,11 @@ pub fn render_core_titlebar(
         },
     )
     .channel(MotionChannel::Control);
+    let tab_inactive_text = glass.tab_inactive_text;
+    let comp_copy = theme.components;
+    let motion_copy = *view.motion;
+    let new_tab_tip = view.i18n.t("core.tooltip.new_local_tab").into_owned();
+    let profile_menu_tip = view.i18n.t("core.tooltip.terminal_profiles").into_owned();
     bar = bar.child(
         div()
             .id("titlebar-new-tab-group")
@@ -196,41 +201,42 @@ pub fn render_core_titlebar(
             .border_color(glass.subtle_border)
             .bg(glass.control_bg)
             .overflow_hidden()
-            .child(
-                div()
-                    .id("titlebar-new-tab")
-                    .group("titlebar-new-tab-grp")
-                    .w(px(26.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .tooltip(TooltipView::for_shortcut(
-                        view.i18n.t("core.tooltip.new_local_tab").into_owned(),
-                        if cfg!(target_os = "macos") {
-                            "⌘T"
-                        } else {
-                            "Ctrl+Shift+T"
-                        },
-                        &theme.components,
-                        *view.motion,
-                    ))
-                    .hover(move |s| s.bg(plus_hover_bg))
-                    .active(move |s| s.bg(plus_active_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_ev, window, cx| {
-                        new_tab_sink(HostAction::OpenLocalTab, window, cx);
-                    })
-                    .child(
-                        render_icon(IconName::Plus, ICON_TOOLBAR, glass.tab_inactive_text)
-                            .group_hover("titlebar-new-tab-grp", move |s| {
-                                s.text_color(icon_hover_fg)
-                            }),
-                    ),
-            )
+            .child(with_hover_motion(
+                "titlebar-new-tab-hover",
+                true,
+                view.motion,
+                move |hover_t| {
+                    let bg = lerp_hsla(rgba(0x00000000).into(), plus_hover_bg, hover_t);
+                    let icon_fg = lerp_hsla(tab_inactive_text, icon_hover_fg, hover_t);
+                    div()
+                        .id("titlebar-new-tab")
+                        .w(px(26.0))
+                        .h_full()
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .tooltip(TooltipView::for_shortcut(
+                            new_tab_tip,
+                            if cfg!(target_os = "macos") {
+                                "⌘T"
+                            } else {
+                                "Ctrl+Shift+T"
+                            },
+                            &comp_copy,
+                            motion_copy,
+                        ))
+                        .active(move |s| s.bg(plus_active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_ev, window, cx| {
+                            new_tab_sink(HostAction::OpenLocalTab, window, cx);
+                        })
+                        .child(render_icon(IconName::Plus, ICON_TOOLBAR, icon_fg))
+                },
+            ))
             .child(
                 div()
                     .h_full()
@@ -238,36 +244,42 @@ pub fn render_core_titlebar(
                     .items_center()
                     .child(div().w(px(1.0)).h(px(14.0)).bg(glass.divider)),
             )
-            .child(
-                div()
-                    .id("titlebar-profile-menu")
-                    .group("titlebar-profile-menu-grp")
-                    .w(px(20.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .tooltip(TooltipView::for_text(
-                        view.i18n.t("core.tooltip.terminal_profiles").into_owned(),
-                        &theme.components,
-                        *view.motion,
-                    ))
-                    .bg(menu_active_bg)
-                    .hover(move |s| s.bg(plus_hover_bg))
-                    .active(move |s| s.bg(plus_active_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_ev, window, cx| {
-                        profile_menu_sink(
-                            HostAction::TogglePopover(OverlayId::new(CORE_POPOVER_LOCAL_PROFILES)),
-                            window,
-                            cx,
-                        );
-                    })
-                    .child(chevron_el),
-            ),
+            .child(with_hover_motion(
+                "titlebar-profile-menu-hover",
+                true,
+                view.motion,
+                move |hover_t| {
+                    let bg = lerp_hsla(menu_active_bg, plus_hover_bg, hover_t);
+                    div()
+                        .id("titlebar-profile-menu")
+                        .w(px(20.0))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .tooltip(TooltipView::for_text(
+                            profile_menu_tip,
+                            &comp_copy,
+                            motion_copy,
+                        ))
+                        .bg(bg)
+                        .active(move |s| s.bg(plus_active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_ev, window, cx| {
+                            profile_menu_sink(
+                                HostAction::TogglePopover(OverlayId::new(
+                                    CORE_POPOVER_LOCAL_PROFILES,
+                                )),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(chevron_el)
+                },
+            )),
     );
 
     // 4. Flexible Window Drag Spacer (adapts min-width on narrow viewports)
@@ -429,7 +441,6 @@ pub fn render_local_profiles_popover(
             let target_split = target_open.clone();
             let open_sink = sink.clone();
             let split_sink = sink.clone();
-            let grp = SharedString::from(format!("lp-row-grp-{idx}"));
 
             let icon_color = match profile.kind {
                 LocalProfileKind::PowerShell => rgb_to_hsla(theme.palette.ansi.blue, 1.0),
@@ -453,163 +464,183 @@ pub fn render_local_profiles_popover(
                 }
             });
 
-            let split_grp = SharedString::from(format!("lp-split-grp-{idx}"));
-            let mut item_el = div()
-                .id(("local-profile-item", idx))
-                .group(grp.clone())
+            let base_bg = if is_default {
+                theme.accent_subtle_bg
+            } else {
+                rgba(0x00000000).into()
+            };
+            let target_hover_bg = if is_default {
+                default_hover_bg
+            } else {
+                hover_bg
+            };
+            let profile_name = profile.name.clone();
+            let split_tip = i18n.t("core.tooltip.open_in_split").into_owned();
+            let comp_copy = *comp;
+            let text_muted = theme.text_muted;
+            let text_fg = theme.text;
+
+            let row_el = with_hover_motion(
+                ("local-profile-item-hover", idx),
+                !exiting,
+                &motion,
+                move |row_hover_t| {
+                    let cur_bg = lerp_hsla(base_bg, target_hover_bg, row_hover_t);
+                    let mut item_el = div()
+                        .id(("local-profile-item", idx))
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(cur_bg)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0));
+
+                    if !exiting {
+                        item_el = item_el.cursor_pointer().on_click(move |_, window, cx| {
+                            open_sink(HostAction::OpenTab(target_open.clone()), window, cx);
+                        });
+                    }
+
+                    let split_btn = with_hover_motion(
+                        ("local-profile-split-hover", idx),
+                        !exiting,
+                        &motion,
+                        move |btn_hover_t| {
+                            let sbg =
+                                lerp_hsla(rgba(0x00000000).into(), action_hover_bg, btn_hover_t);
+                            let sfg = lerp_hsla(text_muted, split_hover_fg, btn_hover_t);
+                            let mut btn = div()
+                                .id(("local-profile-split", idx))
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(4.0))
+                                .bg(sbg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(TooltipView::for_text(split_tip, &comp_copy, motion))
+                                .opacity(row_hover_t)
+                                .child(render_icon(IconName::SplitHorizontal, 12.0, sfg));
+
+                            if !exiting {
+                                btn = btn
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        split_sink(
+                                            HostAction::SplitActive {
+                                                direction: SplitDirection::Horizontal,
+                                                target: Some(target_split.clone()),
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                            }
+                            btn
+                        },
+                    );
+
+                    item_el
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .child(render_icon(IconName::Terminal, ICON_INLINE, icon_color))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(12.0))
+                                        .font_weight(if is_default {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(text_fg)
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(profile_name),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .flex_shrink_0()
+                                .child(if let Some(hint) = shortcut_hint {
+                                    div()
+                                        .whitespace_nowrap()
+                                        .text_size(px(10.5))
+                                        .text_color(text_muted)
+                                        .child(hint)
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
+                                .child(split_btn),
+                        )
+                },
+            );
+
+            list = list.child(row_el);
+        }
+    }
+
+    let manage_label = i18n.t("core.profiles.manage").into_owned();
+    let manage_accent = theme.accent;
+    let manage_row = with_hover_motion(
+        "local-profiles-open-settings-hover",
+        !exiting,
+        &motion,
+        move |hover_t| {
+            let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+            let mut row = div()
+                .id("local-profiles-open-settings")
                 .w_full()
                 .px(px(8.0))
                 .py(px(6.0))
                 .rounded(px(6.0))
-                .bg(if is_default {
-                    theme.accent_subtle_bg
-                } else {
-                    rgba(0x00000000).into()
-                })
+                .bg(bg)
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(8.0));
-
-            if !exiting {
-                item_el = item_el
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if is_default {
-                            s.bg(default_hover_bg)
-                        } else {
-                            s.bg(hover_bg)
-                        }
-                    })
-                    .on_click(move |_, window, cx| {
-                        open_sink(HostAction::OpenTab(target_open.clone()), window, cx);
-                    });
-            }
-
-            let mut split_btn = div()
-                .id(("local-profile-split", idx))
-                .group(split_grp.clone())
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .tooltip(TooltipView::for_text(
-                    i18n.t("core.tooltip.open_in_split").into_owned(),
-                    comp,
-                    motion,
-                ))
-                .opacity(0.0)
-                .group_hover(grp, |s| s.opacity(1.0))
+                .gap(px(6.0))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(manage_accent)
+                .child(render_icon(IconName::Settings, ICON_INLINE, manage_accent))
                 .child(
-                    render_icon(IconName::SplitHorizontal, 12.0, theme.text_muted)
-                        .group_hover(split_grp, move |s| s.text_color(split_hover_fg)),
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(manage_label),
                 );
-
             if !exiting {
-                split_btn = split_btn
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(action_hover_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        split_sink(
-                            HostAction::SplitActive {
-                                direction: SplitDirection::Horizontal,
-                                target: Some(target_split.clone()),
-                            },
-                            window,
-                            cx,
-                        );
-                    });
+                row = row.cursor_pointer().on_click(move |_, window, cx| {
+                    manage_sink(HostAction::ClosePopover, window, cx);
+                    manage_sink(
+                        HostAction::OpenSettingsTab("terminal".to_string()),
+                        window,
+                        cx,
+                    );
+                });
             }
-
-            list = list.child(
-                item_el
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .child(render_icon(IconName::Terminal, ICON_INLINE, icon_color))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_size(px(12.0))
-                                    .font_weight(if is_default {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(theme.text)
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .child(profile.name.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .flex_shrink_0()
-                            .child(if let Some(hint) = shortcut_hint {
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.text_muted)
-                                    .child(hint)
-                                    .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            })
-                            .child(split_btn),
-                    ),
-            );
-        }
-    }
-
-    let mut manage_row = div()
-        .id("local-profiles-open-settings")
-        .w_full()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.accent)
-        .child(render_icon(IconName::Settings, ICON_INLINE, theme.accent))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .whitespace_nowrap()
-                .truncate()
-                .child(i18n.t("core.profiles.manage").into_owned()),
-        );
-    if !exiting {
-        manage_row = manage_row
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(move |_, window, cx| {
-                manage_sink(HostAction::ClosePopover, window, cx);
-                manage_sink(
-                    HostAction::OpenSettingsTab("terminal".to_string()),
-                    window,
-                    cx,
-                );
-            });
-    }
+            row
+        },
+    );
 
     let popover = Popover::new("local-profiles-popover", comp)
         .edge(PopoverEdge::Top)
@@ -888,52 +919,62 @@ fn render_right_toolbar(
             IconName::Download
         };
         let badge_sink = sink.clone();
-        row = row.child(
-            div()
-                .id("titlebar-update-badge")
-                .h(px(24.0))
-                .max_w(px(140.0))
-                .px(px(7.0))
-                .mr(px(3.0))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .rounded(px(6.0))
-                .bg(badge_bg)
-                .border_1()
-                .border_color(badge_border)
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .cursor_pointer()
-                .tooltip(TooltipView::for_text(
-                    badge.label.clone(),
-                    &theme.components,
-                    *view.motion,
-                ))
-                .hover(move |s| s.bg(badge_hover))
-                .active(move |s| s.bg(badge_active))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .on_click(move |_ev, window, cx| {
-                    badge_sink(
-                        HostAction::OpenSettingsTab(crate::core_settings::TAB_ABOUT.to_string()),
-                        window,
-                        cx,
-                    );
-                })
-                .child(render_icon(badge_icon, 11.5, badge_fg))
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(badge_fg)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(badge.label.clone()),
-                ),
-        );
+        let badge_label = badge.label.clone();
+        let comp_copy = theme.components;
+        let motion_copy = *view.motion;
+        row = row.child(with_hover_motion(
+            "titlebar-update-badge-hover",
+            true,
+            view.motion,
+            move |hover_t| {
+                let cur_bg = lerp_hsla(badge_bg, badge_hover, hover_t);
+                div()
+                    .id("titlebar-update-badge")
+                    .h(px(24.0))
+                    .max_w(px(140.0))
+                    .px(px(7.0))
+                    .mr(px(3.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .rounded(px(6.0))
+                    .bg(cur_bg)
+                    .border_1()
+                    .border_color(badge_border)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .cursor_pointer()
+                    .tooltip(TooltipView::for_text(
+                        badge_label.clone(),
+                        &comp_copy,
+                        motion_copy,
+                    ))
+                    .active(move |s| s.bg(badge_active))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_ev, window, cx| {
+                        badge_sink(
+                            HostAction::OpenSettingsTab(
+                                crate::core_settings::TAB_ABOUT.to_string(),
+                            ),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(render_icon(badge_icon, 11.5, badge_fg))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(badge_fg)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(badge_label),
+                    )
+            },
+        ));
     }
 
     // Core Preferences button — ALWAYS visible even in pure Core-only mode.
@@ -1006,6 +1047,11 @@ fn render_right_platform_controls(
             IconName::Maximize
         };
 
+        let comp_copy = theme.components;
+        let min_tip = i18n.t("core.tooltip.minimize").into_owned();
+        let max_tip = i18n.t("core.tooltip.maximize").into_owned();
+        let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+
         div()
             .flex()
             .flex_row()
@@ -1021,87 +1067,84 @@ fn render_right_platform_controls(
                     .window_control_area(WindowControlArea::Drag)
                     .child(div().w(px(1.0)).h(px(14.0)).bg(glass.divider)),
             )
-            .child(
-                div()
-                    .id("win-ctrl-min")
-                    .group("win-ctrl-min-grp")
-                    .w(px(46.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .window_control_area(WindowControlArea::Min)
-                    .tooltip(TooltipView::for_text(
-                        i18n.t("core.tooltip.minimize").into_owned(),
-                        &theme.components,
-                        policy,
-                    ))
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, window, cx| {
-                        min_sink(HostAction::WindowMinimize, window, cx);
-                    })
-                    .child(
-                        render_icon(IconName::Minimize, ICON_SM, icon_fg)
-                            .group_hover("win-ctrl-min-grp", move |s| s.text_color(icon_hover_fg)),
-                    ),
-            )
-            .child(
-                div()
-                    .id("win-ctrl-max")
-                    .group("win-ctrl-max-grp")
-                    .w(px(46.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .window_control_area(WindowControlArea::Max)
-                    .tooltip(TooltipView::for_text(
-                        i18n.t("core.tooltip.maximize").into_owned(),
-                        &theme.components,
-                        policy,
-                    ))
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, window, cx| {
-                        max_sink(HostAction::WindowMaximize, window, cx);
-                    })
-                    .child(
-                        render_icon(max_icon, ICON_SM, icon_fg)
-                            .group_hover("win-ctrl-max-grp", move |s| s.text_color(icon_hover_fg)),
-                    ),
-            )
-            .child(
-                div()
-                    .id("win-ctrl-close")
-                    .group("win-ctrl-close-grp")
-                    .w(px(46.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .window_control_area(WindowControlArea::Close)
-                    .tooltip(TooltipView::for_text(
-                        i18n.t("core.tooltip.close_window").into_owned(),
-                        &theme.components,
-                        policy,
-                    ))
-                    .hover(move |s| s.bg(close_hover_bg))
-                    .active(move |s| s.bg(close_active_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, window, cx| {
-                        close_sink(HostAction::WindowClose, window, cx);
-                    })
-                    .child(
-                        render_icon(IconName::Close, ICON_SM, icon_fg)
-                            .group_hover("win-ctrl-close-grp", |s| s.text_color(gpui::white())),
-                    ),
-            )
+            .child(with_hover_motion(
+                "win-ctrl-min-hover",
+                true,
+                &policy,
+                move |hover_t| {
+                    let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                    let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
+                    div()
+                        .id("win-ctrl-min")
+                        .w(px(46.0))
+                        .h_full()
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .window_control_area(WindowControlArea::Min)
+                        .tooltip(TooltipView::for_text(min_tip, &comp_copy, policy))
+                        .active(move |s| s.bg(active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_ev, window, cx| {
+                            min_sink(HostAction::WindowMinimize, window, cx);
+                        })
+                        .child(render_icon(IconName::Minimize, ICON_SM, fg))
+                },
+            ))
+            .child(with_hover_motion(
+                "win-ctrl-max-hover",
+                true,
+                &policy,
+                move |hover_t| {
+                    let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                    let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
+                    div()
+                        .id("win-ctrl-max")
+                        .w(px(46.0))
+                        .h_full()
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .window_control_area(WindowControlArea::Max)
+                        .tooltip(TooltipView::for_text(max_tip, &comp_copy, policy))
+                        .active(move |s| s.bg(active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_ev, window, cx| {
+                            max_sink(HostAction::WindowMaximize, window, cx);
+                        })
+                        .child(render_icon(max_icon, ICON_SM, fg))
+                },
+            ))
+            .child(with_hover_motion(
+                "win-ctrl-close-hover",
+                true,
+                &policy,
+                move |hover_t| {
+                    let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
+                    let fg = lerp_hsla(icon_fg, gpui::white(), hover_t);
+                    div()
+                        .id("win-ctrl-close")
+                        .w(px(46.0))
+                        .h_full()
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .window_control_area(WindowControlArea::Close)
+                        .tooltip(TooltipView::for_text(close_tip, &comp_copy, policy))
+                        .active(move |s| s.bg(close_active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_ev, window, cx| {
+                            close_sink(HostAction::WindowClose, window, cx);
+                        })
+                        .child(render_icon(IconName::Close, ICON_SM, fg))
+                },
+            ))
             .into_any_element()
     }
 
@@ -1126,6 +1169,11 @@ fn render_right_platform_controls(
             IconName::Maximize
         };
 
+        let comp_copy = theme.components;
+        let min_tip = i18n.t("core.tooltip.minimize").into_owned();
+        let max_tip = i18n.t("core.tooltip.maximize").into_owned();
+        let close_tip = i18n.t("core.tooltip.close_window").into_owned();
+
         div()
             .flex()
             .flex_row()
@@ -1143,94 +1191,87 @@ fn render_right_platform_controls(
                     .window_control_area(WindowControlArea::Drag)
                     .child(div().w(px(1.0)).h(px(14.0)).bg(glass.divider)),
             )
-            .child(
-                div()
-                    .id("linux-ctrl-min")
-                    .group("linux-ctrl-min-grp")
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .rounded(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .window_control_area(WindowControlArea::Min)
-                    .tooltip(TooltipView::for_text(
-                        i18n.t("core.tooltip.minimize").into_owned(),
-                        &theme.components,
-                        policy,
-                    ))
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, window, cx| {
-                        min_sink(HostAction::WindowMinimize, window, cx);
-                    })
-                    .child(
-                        render_icon(IconName::Minimize, ICON_SM, icon_fg)
-                            .group_hover("linux-ctrl-min-grp", move |s| {
-                                s.text_color(icon_hover_fg)
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .id("linux-ctrl-max")
-                    .group("linux-ctrl-max-grp")
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .rounded(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .window_control_area(WindowControlArea::Max)
-                    .tooltip(TooltipView::for_text(
-                        i18n.t("core.tooltip.maximize").into_owned(),
-                        &theme.components,
-                        policy,
-                    ))
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, window, cx| {
-                        max_sink(HostAction::WindowMaximize, window, cx);
-                    })
-                    .child(
-                        render_icon(max_icon, ICON_SM, icon_fg)
-                            .group_hover("linux-ctrl-max-grp", move |s| {
-                                s.text_color(icon_hover_fg)
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .id("linux-ctrl-close")
-                    .group("linux-ctrl-close-grp")
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .rounded(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .window_control_area(WindowControlArea::Close)
-                    .tooltip(TooltipView::for_text(
-                        i18n.t("core.tooltip.close_window").into_owned(),
-                        &theme.components,
-                        policy,
-                    ))
-                    .hover(move |s| s.bg(close_hover_bg))
-                    .active(move |s| s.bg(close_active_bg))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_ev, window, cx| {
-                        close_sink(HostAction::WindowClose, window, cx);
-                    })
-                    .child(
-                        render_icon(IconName::Close, ICON_SM, icon_fg)
-                            .group_hover("linux-ctrl-close-grp", |s| s.text_color(gpui::white())),
-                    ),
-            )
+            .child(with_hover_motion(
+                "linux-ctrl-min-hover",
+                true,
+                &policy,
+                move |hover_t| {
+                    let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                    let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
+                    div()
+                        .id("linux-ctrl-min")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(6.0))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .window_control_area(WindowControlArea::Min)
+                        .tooltip(TooltipView::for_text(min_tip, &comp_copy, policy))
+                        .active(move |s| s.bg(active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_ev, window, cx| {
+                            min_sink(HostAction::WindowMinimize, window, cx);
+                        })
+                        .child(render_icon(IconName::Minimize, ICON_SM, fg))
+                },
+            ))
+            .child(with_hover_motion(
+                "linux-ctrl-max-hover",
+                true,
+                &policy,
+                move |hover_t| {
+                    let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
+                    let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
+                    div()
+                        .id("linux-ctrl-max")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(6.0))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .window_control_area(WindowControlArea::Max)
+                        .tooltip(TooltipView::for_text(max_tip, &comp_copy, policy))
+                        .active(move |s| s.bg(active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_ev, window, cx| {
+                            max_sink(HostAction::WindowMaximize, window, cx);
+                        })
+                        .child(render_icon(max_icon, ICON_SM, fg))
+                },
+            ))
+            .child(with_hover_motion(
+                "linux-ctrl-close-hover",
+                true,
+                &policy,
+                move |hover_t| {
+                    let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
+                    let fg = lerp_hsla(icon_fg, gpui::white(), hover_t);
+                    div()
+                        .id("linux-ctrl-close")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(6.0))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .window_control_area(WindowControlArea::Close)
+                        .tooltip(TooltipView::for_text(close_tip, &comp_copy, policy))
+                        .active(move |s| s.bg(close_active_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_ev, window, cx| {
+                            close_sink(HostAction::WindowClose, window, cx);
+                        })
+                        .child(render_icon(IconName::Close, ICON_SM, fg))
+                },
+            ))
             .into_any_element()
     }
 }
