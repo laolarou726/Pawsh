@@ -4,7 +4,7 @@
 pub mod client;
 pub mod protocol;
 
-pub use client::{SftpClient, validate_sftp_entry_name};
+pub use client::{SftpClient, SftpTransferSummary, validate_sftp_entry_name};
 pub use protocol::{FileAttributes, SFTP_PROTOCOL_VERSION, ServerVersion};
 
 use pawsh_core::{SessionId, TransportError};

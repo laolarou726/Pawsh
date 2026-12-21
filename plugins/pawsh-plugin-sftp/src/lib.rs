@@ -768,42 +768,44 @@ impl UiPlugin for SftpUiPlugin {
         let hover_bg = theme.control_hover_bg;
         let active_bg = theme.control_active_bg;
 
-        let btn = div()
-            .id("sftp-titlebar-toggle")
-            .h(px(26.0))
-            .px(px(6.0))
-            .rounded(px(6.0))
-            .bg(bg)
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .active(move |s| s.bg(active_bg))
-            .tooltip(TooltipView::for_shortcut(
-                tip,
-                shortcut,
-                &theme.components,
-                motion,
-            ))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_click(move |_, window, cx| {
-                sink_click(
-                    HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
-                    window,
-                    cx,
-                );
-            })
-            .child(render_icon(IconName::Folder, ICON_TOOLBAR, fg).flex_shrink_0())
-            .child(
-                Badge::new(active_transfers.to_string(), &theme.components)
-                    .tone(Tone::Accent)
-                    .size(ControlSize::Xs),
-            );
+        let comp_copy = theme.components;
+        let btn = pawsh_ui::motion::with_hover_motion(
+            "sftp-titlebar-toggle-hover",
+            true,
+            &motion,
+            move |hover_t| {
+                div()
+                    .id("sftp-titlebar-toggle")
+                    .h(px(26.0))
+                    .px(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(pawsh_ui::motion::lerp_hsla(bg, hover_bg, hover_t))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .active(move |s| s.bg(active_bg))
+                    .tooltip(TooltipView::for_shortcut(tip, shortcut, &comp_copy, motion))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        sink_click(
+                            HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(render_icon(IconName::Folder, ICON_TOOLBAR, fg).flex_shrink_0())
+                    .child(
+                        Badge::new(active_transfers.to_string(), &comp_copy)
+                            .tone(Tone::Accent)
+                            .size(ControlSize::Xs),
+                    )
+            },
+        );
 
         vec![btn.into_any_element()]
     }

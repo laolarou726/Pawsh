@@ -1,5 +1,5 @@
-//! Preferences tab for `pawsh.scp`: enable drag-and-drop SCP, fallback remote directory,
-//! SFTP fallback toggle, status-bar progress toggle, and recent transfer log.
+//! Preferences tab for `pawsh.scp`: enable drag-and-drop SFTP uploads, fallback remote
+//! directory, status-bar progress toggle, and recent transfer log.
 
 use crate::PLUGIN_ID;
 use crate::state::{ScpConfig, ScpTransferRecord, ScpTransferStatus, ScpUiMsg, format_bytes};
@@ -26,7 +26,7 @@ fn dispatch(
     }
 }
 
-/// Renders the `SCP Transfer` Preferences tab.
+/// Renders the `Drag & Drop Transfer` Preferences tab.
 pub fn render_settings_tab(
     cfg: &ScpConfig,
     editing_dir: bool,
@@ -221,12 +221,7 @@ pub fn render_settings_tab(
                     view.t("scp.settings.badge.running").into_owned(),
                     Tone::Accent,
                 ),
-                ScpTransferStatus::Completed {
-                    used_sftp_fallback: false,
-                } => (view.t("scp.settings.badge.scp").into_owned(), Tone::Success),
-                ScpTransferStatus::Completed {
-                    used_sftp_fallback: true,
-                } => (
+                ScpTransferStatus::Completed { .. } => (
                     view.t("scp.settings.badge.sftp").into_owned(),
                     Tone::Success,
                 ),
@@ -356,21 +351,6 @@ pub fn render_settings_tab(
             .subtitle(view.t("scp.settings.enabled.subtitle").into_owned())
             .motion(motion)
             .on_toggle(dispatch(sink, ScpUiMsg::SetEnabled(!cfg.enabled))),
-        )
-        .child(
-            ToggleRow::new(
-                "scp-sftp-fallback",
-                view.t("scp.settings.sftp_fallback.title").into_owned(),
-                cfg.enable_sftp_fallback,
-                ct,
-            )
-            .subtitle(view.t("scp.settings.sftp_fallback.subtitle").into_owned())
-            .disabled(!enabled)
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                ScpUiMsg::SetSftpFallback(!cfg.enable_sftp_fallback),
-            )),
         )
         .child(
             ToggleRow::new(

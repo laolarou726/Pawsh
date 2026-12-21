@@ -1,10 +1,13 @@
-//! State management, OSC 7 CWD tracking, hover filtering, and non-blocking async SCP
+//! State management, OSC 7 CWD tracking, hover filtering, and non-blocking async SFTP
 //! upload orchestration for `pawsh.scp`.
 
 use parking_lot::RwLock;
 use pawsh_core::{PaneId, SessionId};
 use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry};
-use pawsh_ssh::{ScpClient, ScpError, SshSessionRegistry, TransferCancelToken, TransferProgress};
+use pawsh_ssh::{
+    SftpClient, SftpError, SftpTransferSummary, SshSessionRegistry, TransferCancelToken,
+    TransferProgress,
+};
 use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -13,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Unique identifier for a drag-and-drop SCP transfer batch.
+/// Unique identifier for a drag-and-drop SFTP transfer batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScpTransferId(pub u64);
 
@@ -22,13 +25,11 @@ pub struct ScpTransferId(pub u64);
 #[serde(default)]
 pub struct ScpConfig {
     pub enabled: bool,
-    /// Fallback remote directory used when neither OSC 7 nor `pwd` yields a working directory.
+    /// Fallback remote directory used when the terminal has not reported an OSC 7 working directory.
     pub fallback_remote_dir: String,
-    /// Automatically fall back to SFTP when the remote host does not ship an `scp` binary.
-    pub enable_sftp_fallback: bool,
     /// Auto-dismiss duration for completed pane toast overlays (milliseconds).
     pub auto_dismiss_ms: u64,
-    /// Whether to display active SCP progress in the bottom status bar.
+    /// Whether to display active SFTP upload progress in the bottom status bar.
     pub show_status_segment: bool,
 }
 
@@ -37,7 +38,6 @@ impl Default for ScpConfig {
         Self {
             enabled: true,
             fallback_remote_dir: "~".to_string(),
-            enable_sftp_fallback: true,
             auto_dismiss_ms: 4_500,
             show_status_segment: true,
         }
@@ -78,11 +78,14 @@ pub struct DropHoverState {
     pub file_count: usize,
 }
 
-/// Lifecycle state of an SCP upload batch.
+/// Lifecycle state of a drag-and-drop SFTP upload batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScpTransferStatus {
     Running,
-    Completed { used_sftp_fallback: bool },
+    Completed {
+        files_transferred: usize,
+        directories_created: usize,
+    },
     Cancelled,
     Failed(String),
 }
@@ -93,7 +96,7 @@ impl ScpTransferStatus {
     }
 }
 
-/// Live & historical record of a single drag-and-drop SCP upload batch.
+/// Live & historical record of a single drag-and-drop SFTP upload batch.
 #[derive(Clone, Debug)]
 pub struct ScpTransferRecord {
     pub id: ScpTransferId,
@@ -147,7 +150,6 @@ impl ScpTransferRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScpUiMsg {
     SetEnabled(bool),
-    SetSftpFallback(bool),
     SetShowStatusSegment(bool),
     BeginEditFallbackDir,
     SetFallbackDirSelection {
@@ -270,9 +272,9 @@ impl ScpSharedState {
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
                     .enable_all()
-                    .thread_name("pawsh-scp-io")
+                    .thread_name("pawsh-drag-sftp-io")
                     .build()
-                    .expect("build fallback SCP Tokio runtime")
+                    .expect("build fallback drag-and-drop SFTP Tokio runtime")
             })
             .handle()
             .clone()
@@ -339,7 +341,7 @@ impl ScpSharedState {
         }
 
         let Some(live) = self.session_registry.get(session_id) else {
-            // Local shell pane — never show SCP drop overlay.
+            // Local shell pane — never show drag-and-drop SFTP overlay.
             return false;
         };
         if !live.is_connected() {
@@ -363,7 +365,7 @@ impl ScpSharedState {
     }
 
     /// Handles external files dropped onto a pane: ignores local sessions, and spawns a
-    /// non-blocking async SCP upload (with optional SFTP fallback) for live SSH sessions.
+    /// non-blocking async pipelined SFTP upload for live SSH sessions.
     pub fn handle_files_dropped(
         self: &Arc<Self>,
         pane_id: PaneId,
@@ -427,20 +429,25 @@ impl ScpSharedState {
         self.bump_revision();
 
         let shared = Arc::clone(self);
-        let use_sftp_fallback = cfg.enable_sftp_fallback;
         let fallback_dir = cfg.fallback_remote_dir;
 
         self.tokio_handle().spawn(async move {
-            let scp = ScpClient::from_live_session(live);
-
-            // Resolve remote target dir via OSC 7 or `pwd`, falling back to configured dir if `"."`.
-            let mut resolved_dir = scp.resolve_target_directory(osc7_cwd.as_deref()).await;
-            if (resolved_dir.is_empty() || resolved_dir == ".")
-                && !fallback_dir.is_empty()
-                && fallback_dir != "~"
-            {
-                resolved_dir = fallback_dir;
+            if cancel_token.is_cancelled() {
+                shared.finish_transfer(tid, Err(SftpError::Cancelled), &cancel_token);
+                return;
             }
+
+            let sftp = match SftpClient::from_live_session(live).await {
+                Ok(client) => client,
+                Err(err) => {
+                    shared.finish_transfer(tid, Err(err), &cancel_token);
+                    return;
+                }
+            };
+
+            let resolved_dir = sftp
+                .resolve_target_directory(osc7_cwd.as_deref(), &fallback_dir)
+                .await;
             if let Some(rec) = shared.transfers.write().iter_mut().find(|r| r.id == tid) {
                 rec.target_dir.clone_from(&resolved_dir);
             }
@@ -451,29 +458,49 @@ impl ScpSharedState {
                 shared_progress.update_progress(tid, &p);
             };
 
-            let res = if use_sftp_fallback {
-                scp.upload_paths_with_fallback(&paths, &resolved_dir, &cancel_token, on_progress)
-                    .await
-            } else {
-                scp.upload_paths(&paths, &resolved_dir, &cancel_token, on_progress)
-                    .await
-            };
+            let res = sftp
+                .upload_paths(&paths, &resolved_dir, &cancel_token, on_progress)
+                .await;
+            let _ = sftp.close().await;
 
-            let mut list = shared.transfers.write();
-            if let Some(rec) = list.iter_mut().find(|r| r.id == tid) {
-                rec.speed_bytes_per_sec = 0;
+            shared.finish_transfer(tid, res, &cancel_token);
+        });
+
+        Some(tid)
+    }
+
+    pub(crate) fn finish_transfer(
+        &self,
+        id: ScpTransferId,
+        res: Result<SftpTransferSummary, SftpError>,
+        cancel_token: &TransferCancelToken,
+    ) {
+        let mut list = self.transfers.write();
+        if let Some(rec) = list.iter_mut().find(|r| r.id == id) {
+            rec.speed_bytes_per_sec = 0;
+            if rec.finished_at.is_none() {
                 rec.finished_at = Some(Instant::now());
+            }
+            if cancel_token.is_cancelled() || matches!(res, Err(SftpError::Cancelled)) {
+                rec.status = ScpTransferStatus::Cancelled;
+            } else {
                 match res {
                     Ok(summary) => {
                         rec.bytes_transferred = summary.bytes_transferred;
                         rec.total_bytes = rec.total_bytes.max(summary.bytes_transferred);
-                        rec.items_completed = summary.files_transferred.max(1);
-                        rec.items_total = rec.items_total.max(rec.items_completed);
+                        let completed_count = if summary.files_transferred > 0 {
+                            summary.files_transferred
+                        } else {
+                            summary.directories_created
+                        };
+                        rec.items_completed = completed_count;
+                        rec.items_total = rec.items_total.max(completed_count);
                         rec.status = ScpTransferStatus::Completed {
-                            used_sftp_fallback: summary.used_sftp_fallback,
+                            files_transferred: summary.files_transferred,
+                            directories_created: summary.directories_created,
                         };
                     }
-                    Err(ScpError::Cancelled) => {
+                    Err(SftpError::Cancelled) => {
                         rec.status = ScpTransferStatus::Cancelled;
                     }
                     Err(err) => {
@@ -481,11 +508,9 @@ impl ScpSharedState {
                     }
                 }
             }
-            drop(list);
-            shared.bump_revision();
-        });
-
-        Some(tid)
+        }
+        drop(list);
+        self.bump_revision();
     }
 
     fn update_progress(&self, id: ScpTransferId, p: &TransferProgress) {
@@ -579,6 +604,11 @@ impl ScpSharedState {
 
     pub fn all_transfers(&self) -> Vec<ScpTransferRecord> {
         self.transfers.read().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_transfer_for_test(&self, record: ScpTransferRecord) {
+        self.transfers.write().insert(0, record);
     }
 
     pub fn is_editing_fallback_dir(&self) -> bool {

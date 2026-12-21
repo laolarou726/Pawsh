@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Drag-and-drop SCP file and directory transfer plugin for Pawsh"
+description = "Drag-and-drop SFTP file and directory transfer plugin for Pawsh"
 
 [dependencies]
 gpui.workspace = true

@@ -25,7 +25,7 @@ use pawsh_ssh::{
     CredentialKey, InMemoryCredentialStore, KnownHostsStore, MockFido2Provider,
     ProfileJumpHostResolver, ProxyConfig, ProxyKind, ReconnectNoticeState, ReconnectPolicy,
     RemoteTelemetryHandle, RemoteTelemetryStatus, ScpClient, SecurityKeyHandle, SftpBinding,
-    SftpClient, SshAuthMethod, SshClient, SshConnectOptions, SshPluginEvent, SshProfile,
+    SftpClient, SftpError, SshAuthMethod, SshClient, SshConnectOptions, SshPluginEvent, SshProfile,
     SshSessionRegistry, SshTransport, SystemLifecycleMonitor, TransferCancelToken, TunnelConfig,
     TunnelManager, TunnelSpec, collect_once,
 };
@@ -1578,6 +1578,128 @@ async fn remote_telemetry_reports_unsupported_gracefully_when_exec_rejected() {
     assert!(saw_unsupported, "restricted host must report Unsupported");
     telem.stop();
 
+    live.disconnect().await;
+    ssh_handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn sftp_drag_upload_paths_and_target_dir_resolution_work_without_exec() {
+    let dir = temp_dir("sftp-drag-upload");
+    let sftp_root = dir.join("remote_root");
+    let local_src = dir.join("local_drop");
+    let nested_dir = local_src.join("bundle").join("deep");
+    let empty_dir = local_src.join("bundle").join("empty");
+    fs::create_dir_all(&sftp_root).unwrap();
+    fs::create_dir_all(&nested_dir).unwrap();
+    fs::create_dir_all(&empty_dir).unwrap();
+
+    let payload_big: Vec<u8> = (0..(96 * 1024)).map(|i| (i % 251) as u8).collect();
+    fs::write(local_src.join("readme.txt"), b"drag-and-drop-sftp").unwrap();
+    fs::write(local_src.join("empty.txt"), b"").unwrap();
+    fs::write(nested_dir.join("data.bin"), &payload_big).unwrap();
+
+    let srv_key =
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+    let mut mock_srv = FullMockServer::password("drag-pw");
+    mock_srv.sftp_root = Some(sftp_root.clone());
+    mock_srv.allow_telemetry = false;
+    let (ssh_port, ssh_handle) = spawn_server(srv_key.clone(), mock_srv).await;
+
+    let kh = build_trusted_store(&dir, &[(ssh_port, srv_key.public_key())]);
+    let cred_store = store_with_passwords(&[(ssh_port, "tester", "drag-pw")]);
+    let mut profile = SshProfile::new("sftp-drag-host", "127.0.0.1", "tester");
+    profile.port = ssh_port;
+    profile.auth = SshAuthMethod::Password;
+
+    let live = SshClient::connect(
+        profile,
+        SshConnectOptions {
+            known_hosts: kh,
+            credential_store: cred_store,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let sftp = SftpClient::from_live_session(live.clone()).await.unwrap();
+
+    // Target directory resolution uses SFTP `realpath(".")`, never exec("pwd") (which returns /srv/app).
+    assert_eq!(
+        sftp.resolve_target_directory(Some("/var/log"), "/fallback")
+            .await,
+        "/var/log"
+    );
+    assert_eq!(
+        sftp.resolve_target_directory(Some("~/inbox"), "/fallback")
+            .await,
+        "/inbox"
+    );
+    assert_eq!(sftp.resolve_target_directory(None, "~").await, "/");
+    assert_eq!(
+        sftp.resolve_target_directory(None, "/custom/dir").await,
+        "/custom/dir"
+    );
+    assert_eq!(
+        sftp.resolve_target_directory(None, "~/drops").await,
+        "/drops"
+    );
+    assert_eq!(
+        sftp.resolve_target_directory(None, "rel/target").await,
+        "/rel/target"
+    );
+
+    // Multi-file + nested directory + empty directory + zero-byte file upload into missing nested dir.
+    let cancel = TransferCancelToken::new();
+    let mut progress_bytes = Vec::new();
+    let summary = sftp
+        .upload_paths(
+            &[
+                local_src.join("readme.txt"),
+                local_src.join("empty.txt"),
+                local_src.join("bundle"),
+            ],
+            "/custom/nested/target",
+            &cancel,
+            |p| progress_bytes.push(p.bytes_transferred),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(summary.files_transferred, 3);
+    assert_eq!(summary.directories_created, 3);
+    assert_eq!(summary.bytes_transferred, 18 + payload_big.len() as u64);
+    assert!(progress_bytes.len() >= 4);
+    assert!(progress_bytes.windows(2).all(|w| w[0] <= w[1]));
+
+    let dest = sftp_root.join("custom").join("nested").join("target");
+    assert_eq!(
+        fs::read(dest.join("readme.txt")).unwrap(),
+        b"drag-and-drop-sftp"
+    );
+    assert_eq!(fs::read(dest.join("empty.txt")).unwrap(), b"");
+    assert_eq!(
+        fs::read(dest.join("bundle").join("deep").join("data.bin")).unwrap(),
+        payload_big
+    );
+    assert!(dest.join("bundle").join("empty").is_dir());
+
+    // Pre-cancelled token aborts immediately with SftpError::Cancelled.
+    let pre_cancel = TransferCancelToken::new();
+    pre_cancel.cancel();
+    let err = sftp
+        .upload_paths(
+            &[local_src.join("readme.txt")],
+            "/should_not_exist",
+            &pre_cancel,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SftpError::Cancelled));
+
+    sftp.close().await.unwrap();
     live.disconnect().await;
     ssh_handle.abort();
     let _ = fs::remove_dir_all(&dir);

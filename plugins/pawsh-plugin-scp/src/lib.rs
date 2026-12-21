@@ -1,9 +1,9 @@
-//! Drag-and-Drop SCP File Transfer plugin (`pawsh.scp`) for Pawsh.
+//! Drag-and-Drop SFTP File Transfer plugin (`pawsh.scp`) for Pawsh.
 //!
 //! Listens to `HostEvent::ExternalFilesHover`, `HostEvent::ExternalFilesDropped`, and
 //! `HostEvent::CwdChanged`, renders a sleek target-aware drop overlay on live SSH panes
 //! (ignoring local shells), uploads single files / multi-file drops / recursive folders
-//! asynchronously via `pawsh_ssh::ScpClient::upload_paths_with_fallback`, and surfaces
+//! asynchronously via pipelined `pawsh_ssh::SftpClient::upload_paths`, and surfaces
 //! live progress toasts, a status-bar segment, and a Preferences history tab.
 
 pub mod i18n;
@@ -38,7 +38,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Canonical plugin identifier for Pawsh's Drag-and-Drop SCP plugin.
+/// Canonical plugin identifier for Pawsh's drag-and-drop SFTP transfer plugin.
 pub const PLUGIN_ID: &str = "pawsh.scp";
 
 /// Preferences tab slug contributed by `pawsh.scp`.
@@ -93,9 +93,9 @@ impl PawshPlugin for ScpPlugin {
     fn manifest(&self) -> PluginManifest {
         PluginManifest {
             id: PluginId::from(PLUGIN_ID),
-            name: "Drag-and-Drop SCP Transfer",
+            name: "Drag-and-Drop SFTP Transfer",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Drop local files and folders directly onto SSH terminal panes to upload via SCP (with automatic SFTP fallback).",
+            description: "Drop local files and folders directly onto SSH terminal panes to upload via pipelined SFTP.",
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: CAPABILITIES,
@@ -118,18 +118,22 @@ impl PawshPlugin for ScpPlugin {
                 | HookFlags::ON_SESSION_CLOSED,
         )?;
         ctx.register_command(
-            CommandSpec::new(CMD_TOGGLE_SCP, PLUGIN_ID, "Toggle Drag-and-Drop SCP")
-                .with_description("Enable or disable drag-and-drop SCP uploads onto SSH panes")
-                .with_category("SCP")
+            CommandSpec::new(CMD_TOGGLE_SCP, PLUGIN_ID, "Toggle Drag-and-Drop SFTP")
+                .with_description("Enable or disable drag-and-drop SFTP uploads onto SSH panes")
+                .with_category("SFTP")
                 .with_icon(IconName::ArrowUp.asset_path()),
         )?;
         ctx.register_command(
-            CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open SCP Transfer Settings")
-                .with_description(
-                    "Configure drag-and-drop SCP destination, SFTP fallback, and transfer history",
-                )
-                .with_category("SCP")
-                .with_icon(IconName::ArrowUp.asset_path()),
+            CommandSpec::new(
+                CMD_OPEN_SETTINGS,
+                PLUGIN_ID,
+                "Open Drag-and-Drop Transfer Settings",
+            )
+            .with_description(
+                "Configure drag-and-drop SFTP destination, status bar progress, and transfer history",
+            )
+            .with_category("SFTP")
+            .with_icon(IconName::ArrowUp.asset_path()),
         )?;
         Ok(())
     }
@@ -222,12 +226,6 @@ impl ScpUiPlugin {
             ScpUiMsg::SetEnabled(v) => {
                 let mut cfg = self.shared.config();
                 cfg.enabled = v;
-                self.shared.set_config(cfg.clone());
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
-            }
-            ScpUiMsg::SetSftpFallback(v) => {
-                let mut cfg = self.shared.config();
-                cfg.enable_sftp_fallback = v;
                 self.shared.set_config(cfg.clone());
                 vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
             }
@@ -413,7 +411,7 @@ impl UiPlugin for ScpUiPlugin {
     ) -> Vec<HostAction> {
         // Authoritative event handling (CwdChanged, ExternalFilesHover, ExternalFilesDropped,
         // SessionClosed, LocaleChanged) lives exclusively in `ScpPlugin::on_host_event` so
-        // `broadcast_host_event` never triggers duplicate concurrent SCP uploads on a single drop.
+        // `broadcast_host_event` never triggers duplicate concurrent SFTP uploads on a single drop.
         Vec::new()
     }
 
@@ -624,7 +622,6 @@ mod tests {
         let cfg = ScpConfig {
             enabled: true,
             fallback_remote_dir: "  /srv/uploads  ".into(),
-            enable_sftp_fallback: false,
             auto_dismiss_ms: 50,
             show_status_segment: true,
         }
@@ -634,6 +631,23 @@ mod tests {
 
         let toml_val = cfg.to_toml();
         assert_eq!(ScpConfig::from_toml(Some(&toml_val)), cfg);
+
+        // Legacy configs containing `enable_sftp_fallback` must deserialize cleanly.
+        let legacy: toml::Value = toml::from_str(
+            r#"
+            enabled = true
+            fallback_remote_dir = "/srv/legacy"
+            enable_sftp_fallback = false
+            auto_dismiss_ms = 5000
+            show_status_segment = false
+            "#,
+        )
+        .unwrap();
+        let loaded = ScpConfig::from_toml(Some(&legacy));
+        assert!(loaded.enabled);
+        assert_eq!(loaded.fallback_remote_dir, "/srv/legacy");
+        assert_eq!(loaded.auto_dismiss_ms, 5000);
+        assert!(!loaded.show_status_segment);
 
         let empty_dir = ScpConfig {
             fallback_remote_dir: "   ".into(),
@@ -704,9 +718,9 @@ mod tests {
                 .is_some()
         );
 
-        assert_eq!(host.i18n().t("scp.tab.title"), "SCP Transfer");
+        assert_eq!(host.i18n().t("scp.tab.title"), "Drag & Drop Transfer");
         host.i18n().set_locale(Locale::ZhCn);
-        assert_eq!(host.i18n().t("scp.tab.title"), "SCP 传输");
+        assert_eq!(host.i18n().t("scp.tab.title"), "拖拽传输");
 
         // CwdChanged host event updates tracked remote target directory.
         let sid = SessionId::new();
@@ -770,7 +784,8 @@ mod tests {
         assert!(rec.is_visible_toast(Duration::from_secs(4)));
 
         rec.status = ScpTransferStatus::Completed {
-            used_sftp_fallback: true,
+            files_transferred: 2,
+            directories_created: 0,
         };
         rec.finished_at = Some(now);
         assert!((rec.fraction() - 1.0).abs() < 1e-4);
@@ -916,5 +931,112 @@ mod tests {
         );
         shared.edit_fallback_dir_insert("releases");
         assert_eq!(shared.fallback_dir_draft(), "/srv/releases/tmp");
+    }
+
+    #[test]
+    fn finish_transfer_preserves_cancellation_and_tracks_files_and_empty_dirs() {
+        let reg = Arc::new(SshSessionRegistry::new());
+        let shared = Arc::new(ScpSharedState::with_session_registry(reg));
+        shared.activate(None, None);
+
+        let sid = SessionId::new();
+        let pane_id = PaneId::new();
+        let make_rec = |id: u64, cancel_token: pawsh_ssh::TransferCancelToken| {
+            let now = std::time::Instant::now();
+            ScpTransferRecord {
+                id: ScpTransferId(id),
+                pane_id,
+                session_id: sid,
+                host_label: "ops@prod".into(),
+                target_dir: "/srv/app".into(),
+                current_item: "item".into(),
+                items_completed: 0,
+                items_total: 1,
+                bytes_transferred: 0,
+                total_bytes: 0,
+                speed_bytes_per_sec: 128,
+                status: ScpTransferStatus::Running,
+                cancel_token,
+                toast_dismissed: false,
+                started_at: now,
+                last_sample_at: now,
+                last_sample_bytes: 0,
+                finished_at: None,
+            }
+        };
+
+        // 1. Cancelled token wins over a subsequent transport error (no race overwrite to Failed).
+        let cancel_tok = pawsh_ssh::TransferCancelToken::new();
+        cancel_tok.cancel();
+        let rec_cancel = make_rec(1, cancel_tok.clone());
+        shared.insert_transfer_for_test(rec_cancel);
+        shared.finish_transfer(
+            ScpTransferId(1),
+            Err(pawsh_ssh::SftpError::Closed),
+            &cancel_tok,
+        );
+        let after_cancel = shared
+            .all_transfers()
+            .into_iter()
+            .find(|r| r.id == ScpTransferId(1))
+            .unwrap();
+        assert_eq!(after_cancel.status, ScpTransferStatus::Cancelled);
+        assert_eq!(after_cancel.speed_bytes_per_sec, 0);
+        assert!(after_cancel.finished_at.is_some());
+
+        // 2. Normal file batch completion records file count and bytes.
+        let tok_ok = pawsh_ssh::TransferCancelToken::new();
+        shared.insert_transfer_for_test(make_rec(2, tok_ok.clone()));
+        shared.finish_transfer(
+            ScpTransferId(2),
+            Ok(pawsh_ssh::SftpTransferSummary {
+                bytes_transferred: 4096,
+                files_transferred: 3,
+                directories_created: 1,
+            }),
+            &tok_ok,
+        );
+        let after_ok = shared
+            .all_transfers()
+            .into_iter()
+            .find(|r| r.id == ScpTransferId(2))
+            .unwrap();
+        assert_eq!(
+            after_ok.status,
+            ScpTransferStatus::Completed {
+                files_transferred: 3,
+                directories_created: 1,
+            }
+        );
+        assert_eq!(after_ok.items_completed, 3);
+        assert_eq!(after_ok.items_total, 3);
+        assert_eq!(after_ok.bytes_transferred, 4096);
+
+        // 3. Empty-directory-only batch records created directory count.
+        let tok_dir = pawsh_ssh::TransferCancelToken::new();
+        shared.insert_transfer_for_test(make_rec(3, tok_dir.clone()));
+        shared.finish_transfer(
+            ScpTransferId(3),
+            Ok(pawsh_ssh::SftpTransferSummary {
+                bytes_transferred: 0,
+                files_transferred: 0,
+                directories_created: 2,
+            }),
+            &tok_dir,
+        );
+        let after_dir = shared
+            .all_transfers()
+            .into_iter()
+            .find(|r| r.id == ScpTransferId(3))
+            .unwrap();
+        assert_eq!(
+            after_dir.status,
+            ScpTransferStatus::Completed {
+                files_transferred: 0,
+                directories_created: 2,
+            }
+        );
+        assert_eq!(after_dir.items_completed, 2);
+        assert_eq!(after_dir.items_total, 2);
     }
 }

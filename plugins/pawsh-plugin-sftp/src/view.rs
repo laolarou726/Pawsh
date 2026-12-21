@@ -24,7 +24,7 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset,
-    TransitionPreset, with_motion_value,
+    TransitionPreset, lerp_hsla, with_hover_motion, with_hover_motion_cx, with_motion_value,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone, WorkspaceRenderView,
@@ -79,28 +79,33 @@ fn row_action_button(
 ) -> AnyElement {
     let hover_bg = theme.control_hover_bg;
     let active_bg = theme.control_active_bg;
-    div()
-        .id(id.into())
-        .w(px(20.0))
-        .h(px(20.0))
-        .rounded(px(5.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .flex_shrink_0()
-        .hover(move |s| s.bg(hover_bg))
-        .active(move |s| s.bg(active_bg))
-        .tooltip(TooltipView::for_text(tooltip, &theme.components, motion))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_click(window, cx);
-        })
-        .child(render_icon(icon, 12.0, theme.text_muted))
-        .into_any_element()
+    let comp_copy = theme.components;
+    let text_muted = theme.text_muted;
+    let tip = tooltip.into();
+    with_hover_motion(id.into(), true, &motion, move |hover_t| {
+        div()
+            .id("sftp-row-act-body")
+            .w(px(20.0))
+            .h(px(20.0))
+            .rounded(px(5.0))
+            .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .flex_shrink_0()
+            .active(move |s| s.bg(active_bg))
+            .tooltip(TooltipView::for_text(tip, &comp_copy, motion))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_click(window, cx);
+            })
+            .child(render_icon(icon, 12.0, text_muted))
+    })
+    .into_any_element()
 }
 
 /// Renders the right-docked SFTP browser drawer bound to the active/locked SSH session,
@@ -1227,35 +1232,46 @@ fn render_local_nav_bar(
                         .flex_shrink_0()
                         .child(view.t("sftp.pane.local").into_owned()),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("sftp-{slug}-local-path")))
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(24.0))
-                        .overflow_hidden()
-                        .px(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(theme.control_bg)
-                        .flex()
-                        .items_center()
-                        .font_family(platform_mono_font())
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg).text_color(theme.text))
-                        .active(move |s| s.bg(active_bg))
-                        .tooltip(TooltipView::for_text(dir_tip, ct, motion))
-                        .on_click(move |_, window, cx| on_path_click(window, cx))
-                        .child(
+                .child(with_hover_motion(
+                    SharedString::from(format!("sftp-{slug}-local-path-hover")),
+                    true,
+                    &motion,
+                    {
+                        let local_path_id = SharedString::from(format!("sftp-{slug}-local-path"));
+                        let rest_bg = theme.control_bg;
+                        let rest_fg = theme.text_muted;
+                        let hover_fg = theme.text;
+                        let comp_copy = *ct;
+                        move |hover_t| {
                             div()
+                                .id(local_path_id)
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .child(SharedString::from(dir_str)),
-                        ),
-                ),
+                                .h(px(24.0))
+                                .overflow_hidden()
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
+                                .flex()
+                                .items_center()
+                                .font_family(platform_mono_font())
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(lerp_hsla(rest_fg, hover_fg, hover_t))
+                                .cursor_pointer()
+                                .active(move |s| s.bg(active_bg))
+                                .tooltip(TooltipView::for_text(dir_tip, &comp_copy, motion))
+                                .on_click(move |_, window, cx| on_path_click(window, cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(SharedString::from(dir_str)),
+                                )
+                        }
+                    },
+                )),
         )
         .child(
             div()
@@ -2154,41 +2170,54 @@ fn render_transfer_queue(
         .items_center()
         .justify_between()
         .gap(px(6.0))
-        .child(
-            div()
-                .id(SharedString::from(format!("sftp-{prefix}-queue-toggle")))
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .px(px(4.0))
-                .py(px(2.0))
-                .rounded(px(ct.radius_sm))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(toggle_hover_bg))
-                .active(move |s| s.bg(toggle_active_bg))
-                .on_click({
-                    let f = dispatch(sink, SftpUiMsg::ToggleQueueExpanded);
-                    move |_, window, cx| f(window, cx)
-                })
-                .child(chevron)
-                .child(
+        .child(with_hover_motion(
+            SharedString::from(format!("sftp-{prefix}-queue-toggle-hover")),
+            true,
+            &motion,
+            {
+                let radius_sm = ct.radius_sm;
+                let text_fg = theme.text;
+                let comp_copy = *ct;
+                let queue_title = view.t("sftp.queue.title").into_owned();
+                let toggle_fn = dispatch(sink, SftpUiMsg::ToggleQueueExpanded);
+                move |hover_t| {
                     div()
+                        .id(SharedString::from(format!("sftp-{prefix}-queue-toggle")))
+                        .flex_1()
                         .min_w_0()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text)
-                        .truncate()
-                        .child(view.t("sftp.queue.title").into_owned()),
-                )
-                .children(active_badge.map(|label| {
-                    Badge::new(label, ct)
-                        .tone(Tone::Accent)
-                        .size(ControlSize::Xs)
-                })),
-        );
+                        .overflow_hidden()
+                        .px(px(4.0))
+                        .py(px(2.0))
+                        .rounded(px(radius_sm))
+                        .bg(lerp_hsla(
+                            gpui::transparent_black(),
+                            toggle_hover_bg,
+                            hover_t,
+                        ))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .active(move |s| s.bg(toggle_active_bg))
+                        .on_click(move |_, window, cx| toggle_fn(window, cx))
+                        .child(chevron)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_fg)
+                                .truncate()
+                                .child(queue_title),
+                        )
+                        .children(active_badge.map(|label| {
+                            Badge::new(label, &comp_copy)
+                                .tone(Tone::Accent)
+                                .size(ControlSize::Xs)
+                        }))
+                }
+            },
+        ));
 
     if has_finished {
         bar = bar.child(
@@ -2381,43 +2410,46 @@ fn sort_header_cell(
     flex_grow: bool,
 ) -> AnyElement {
     let active = col == active_col;
+    let rest_fg = if active {
+        theme.accent
+    } else {
+        theme.text_muted
+    };
     let hover_fg = if active { theme.accent } else { theme.text };
     let text = if active {
         format!("{label} {}", if ascending { "▲" } else { "▼" })
     } else {
         label
     };
-    let mut el = div()
-        .id(SharedString::from(id))
-        .cursor_pointer()
-        .text_size(px(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(if active {
-            theme.accent
-        } else {
-            theme.text_muted
-        })
-        .hover(move |s| s.text_color(hover_fg))
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(SharedString::from(text));
+    with_hover_motion_cx(SharedString::from(id), true, move |hover_t| {
+        let mut el = div()
+            .id("sftp-sort-body")
+            .cursor_pointer()
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(lerp_hsla(rest_fg, hover_fg, hover_t))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .on_click(move |_, window, cx| on_click(window, cx))
+            .child(SharedString::from(text));
 
-    if flex_grow {
-        el = el.flex_1().min_w_0().pl(px(22.0)).truncate();
-    } else {
-        let w = match col {
-            SortColumn::Size => COL_SIZE_WIDTH,
-            SortColumn::Permissions => COL_PERMS_WIDTH,
-            SortColumn::Modified => COL_MODIFIED_WIDTH,
-            SortColumn::Name => 120.0,
-        };
-        el = el.w(px(w)).flex_shrink_0();
-        if col == SortColumn::Size {
-            el = el.text_right();
+        if flex_grow {
+            el = el.flex_1().min_w_0().pl(px(22.0)).truncate();
+        } else {
+            let w = match col {
+                SortColumn::Size => COL_SIZE_WIDTH,
+                SortColumn::Permissions => COL_PERMS_WIDTH,
+                SortColumn::Modified => COL_MODIFIED_WIDTH,
+                SortColumn::Name => 120.0,
+            };
+            el = el.w(px(w)).flex_shrink_0();
+            if col == SortColumn::Size {
+                el = el.text_right();
+            }
         }
-    }
-    el.into_any_element()
+        el
+    })
+    .into_any_element()
 }
 
 fn empty_notice(

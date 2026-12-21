@@ -58,7 +58,7 @@ struct ToastPresenceEntry {
     presence: PresenceController,
 }
 
-/// Stateful per-pane presence registry enabling smooth enter AND exit animations for SCP drop
+/// Stateful per-pane presence registry enabling smooth enter AND exit animations for SFTP drop
 /// zones and floating transfer toasts across `Ultra`, `Balanced`, `LowEnd`, `Minimal`, and `Off`.
 #[derive(Debug, Default)]
 pub struct ScpOverlayMotion {
@@ -276,7 +276,7 @@ fn resolve_hover(shared: &ScpSharedState, ctx: &PaneOverlayContext<'_>) -> Optio
     })
 }
 
-/// Renders the SCP drop-zone overlay and/or live transfer progress toasts for `ctx.pane_id`
+/// Renders the SFTP drop-zone overlay and/or live transfer progress toasts for `ctx.pane_id`
 /// using stateless enter presets (preserved public helper for direct callers).
 pub fn render_scp_overlay(
     shared: &ScpSharedState,
@@ -335,7 +335,7 @@ pub fn render_scp_overlay(
     elements
 }
 
-/// Renders the SCP drop-zone overlay and/or live transfer progress toasts with stateful enter
+/// Renders the SFTP drop-zone overlay and/or live transfer progress toasts with stateful enter
 /// AND exit choreography managed by [`ScpOverlayMotion`].
 pub fn render_scp_overlay_with_motion(
     shared: &ScpSharedState,
@@ -700,13 +700,16 @@ fn build_toast_copy(rec: &ScpTransferRecord, view: &WorkspaceRenderView<'_>) -> 
             );
             (Tone::Accent, IconName::ArrowUp, title, sub)
         }
-        ScpTransferStatus::Completed { used_sftp_fallback } => {
-            let key = if *used_sftp_fallback {
-                "scp.toast.completed_sftp"
+        ScpTransferStatus::Completed {
+            files_transferred,
+            directories_created,
+        } => {
+            let (key, count) = if *files_transferred == 0 && *directories_created > 0 {
+                ("scp.toast.completed_dirs", *directories_created)
             } else {
-                "scp.toast.completed_scp"
+                ("scp.toast.completed", rec.items_completed)
             };
-            let title = view.t_args(key, &[("count", &rec.items_completed.to_string())]);
+            let title = view.t_args(key, &[("count", &count.to_string())]);
             let sub = format!(
                 "{} → {} ({})",
                 rec.host_label,

@@ -6,7 +6,7 @@
 //! SFTP fallback when the remote host does not ship an `scp` binary.
 
 use crate::session::LiveSshSession;
-use crate::sftp::{SftpClient, SftpError, TransferCancelToken, TransferProgress, join_remote_path};
+use crate::sftp::{SftpClient, SftpError, TransferCancelToken, TransferProgress};
 use pawsh_core::TransportError;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -205,87 +205,14 @@ impl ScpClient {
             Ok(summary) => Ok(summary),
             Err(ScpError::RemoteScpUnavailable(_)) => {
                 let sftp = SftpClient::from_live_session(self.session.clone()).await?;
-                let plan = build_upload_plan(local_paths)?;
-                let mut total_sent = 0u64;
-                let mut files_done = 0usize;
-
-                // Track remote directory stack corresponding to plan ops.
-                let mut remote_stack = vec![remote_target_dir.to_string()];
-                for op in &plan.ops {
-                    if cancel.is_cancelled() {
-                        let _ = sftp.close().await;
-                        return Err(ScpError::Cancelled);
-                    }
-                    match op {
-                        UploadOp::EnterDir { name, mode } => {
-                            let parent = remote_stack.last().unwrap();
-                            let next = join_remote_path(parent, name);
-                            match sftp.mkdir(&next, Some(*mode)).await {
-                                Ok(()) => {}
-                                Err(SftpError::Cancelled) => {
-                                    let _ = sftp.close().await;
-                                    return Err(ScpError::Cancelled);
-                                }
-                                Err(err) => {
-                                    // Ignore error if directory already exists.
-                                    if !sftp.stat(&next).await.is_ok_and(|m| m.is_dir()) {
-                                        let _ = sftp.close().await;
-                                        return Err(ScpError::SftpFallback(err));
-                                    }
-                                }
-                            }
-                            remote_stack.push(next);
-                        }
-                        UploadOp::LeaveDir => {
-                            if remote_stack.len() > 1 {
-                                remote_stack.pop();
-                            }
-                        }
-                        UploadOp::File {
-                            local_path, name, ..
-                        } => {
-                            let parent = remote_stack.last().unwrap();
-                            let remote_file = join_remote_path(parent, name);
-                            let base_sent = total_sent;
-                            let items_total = plan.total_files;
-                            let total_bytes = plan.total_bytes;
-                            let item_name = name.clone();
-
-                            let written = match sftp
-                                .upload_file(local_path, &remote_file, cancel, |p| {
-                                    on_progress(TransferProgress {
-                                        bytes_transferred: base_sent + p.bytes_transferred,
-                                        total_bytes,
-                                        current_item: item_name.clone(),
-                                        items_completed: files_done,
-                                        items_total,
-                                    });
-                                })
-                                .await
-                            {
-                                Ok(n) => n,
-                                Err(err) => {
-                                    let _ = sftp.close().await;
-                                    return Err(map_sftp_fallback_error(err));
-                                }
-                            };
-                            total_sent += written;
-                            files_done += 1;
-                            on_progress(TransferProgress {
-                                bytes_transferred: total_sent,
-                                total_bytes: total_bytes.max(total_sent),
-                                current_item: name.clone(),
-                                items_completed: files_done,
-                                items_total,
-                            });
-                        }
-                    }
-                }
-
+                let res = sftp
+                    .upload_paths(local_paths, remote_target_dir, cancel, &mut on_progress)
+                    .await;
                 let _ = sftp.close().await;
+                let summary = res.map_err(map_sftp_fallback_error)?;
                 Ok(ScpTransferSummary {
-                    bytes_transferred: total_sent,
-                    files_transferred: files_done,
+                    bytes_transferred: summary.bytes_transferred,
+                    files_transferred: summary.files_transferred,
                     used_sftp_fallback: true,
                 })
             }

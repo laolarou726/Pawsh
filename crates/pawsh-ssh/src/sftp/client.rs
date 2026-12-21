@@ -17,8 +17,8 @@ use crate::sftp::{
 use crate::types::SshProfile;
 use parking_lot::Mutex;
 use pawsh_core::TransportError;
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -30,6 +30,17 @@ pub const SFTP_CHUNK_SIZE: usize = 32 * 1024;
 
 /// Maximum concurrent in-flight SFTP read/write requests during pipelined file transfers.
 pub const SFTP_PIPELINE_DEPTH: usize = 16;
+
+/// Maximum nested directory depth walked when building a recursive SFTP upload plan.
+const MAX_SFTP_UPLOAD_DEPTH: usize = 64;
+
+/// Summary returned after an SFTP multi-path upload completes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SftpTransferSummary {
+    pub bytes_transferred: u64,
+    pub files_transferred: usize,
+    pub directories_created: usize,
+}
 
 type PendingMap = Arc<Mutex<HashMap<u32, oneshot::Sender<Result<RawPacket, SftpError>>>>>;
 
@@ -560,6 +571,27 @@ impl SftpClient {
         local_path: &Path,
         remote_path: &str,
         cancel: &TransferCancelToken,
+        on_progress: F,
+    ) -> Result<u64, SftpError>
+    where
+        F: FnMut(TransferProgress),
+    {
+        self.upload_file_with_attrs(
+            local_path,
+            remote_path,
+            FileAttributes::default(),
+            cancel,
+            on_progress,
+        )
+        .await
+    }
+
+    async fn upload_file_with_attrs<F>(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        attrs: FileAttributes,
+        cancel: &TransferCancelToken,
         mut on_progress: F,
     ) -> Result<u64, SftpError>
     where
@@ -580,7 +612,7 @@ impl SftpClient {
             .open_file(
                 remote_path,
                 SSH_FXF_WRITE | SSH_FXF_CREAT | SSH_FXF_TRUNC,
-                FileAttributes::default(),
+                attrs,
             )
             .await?;
 
@@ -669,6 +701,261 @@ impl SftpClient {
             items_total: 1,
         });
         Ok(acked_bytes)
+    }
+
+    /// Resolves the remote target directory for drag-and-drop SFTP uploads.
+    ///
+    /// Prefers a trimmed non-empty `osc7_cwd`, otherwise `fallback_dir`, otherwise `"."`.
+    /// Canonicalizes `"~"`, `"~/..."`, relative paths, and existing absolute paths via
+    /// `SSH_FXP_REALPATH` without invoking a remote shell command.
+    pub async fn resolve_target_directory(
+        &self,
+        osc7_cwd: Option<&str>,
+        fallback_dir: &str,
+    ) -> String {
+        let candidate = osc7_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let fb = fallback_dir.trim();
+                (!fb.is_empty()).then_some(fb)
+            })
+            .unwrap_or(".");
+        self.resolve_remote_dir_path(candidate).await
+    }
+
+    async fn resolve_remote_dir_path(&self, raw: &str) -> String {
+        let norm = normalize_remote_input(raw);
+        if norm.is_empty() || norm == "." || norm == "~" {
+            return self.realpath(".").await.unwrap_or_else(|_| ".".to_string());
+        }
+        if let Some(rest) = norm.strip_prefix("~/") {
+            let home = self.realpath(".").await.unwrap_or_else(|_| ".".to_string());
+            let rel = rest.trim_matches('/');
+            if rel.is_empty() {
+                return home;
+            }
+            let joined = join_remote_path(&home, rel);
+            return self.realpath(&joined).await.unwrap_or(joined);
+        }
+        if !is_remote_absolute(&norm) {
+            let home = self.realpath(".").await.unwrap_or_else(|_| ".".to_string());
+            let rel = norm
+                .strip_prefix("./")
+                .unwrap_or(&norm)
+                .trim_end_matches('/');
+            if rel.is_empty() || rel == "." {
+                return home;
+            }
+            let joined = join_remote_path(&home, rel);
+            return self.realpath(&joined).await.unwrap_or(joined);
+        }
+        let clean = trim_trailing_remote_slashes(&norm);
+        self.realpath(&clean).await.unwrap_or(clean)
+    }
+
+    async fn ensure_dir_all(
+        &self,
+        dir: &str,
+        cancel: &TransferCancelToken,
+    ) -> Result<(), SftpError> {
+        let clean = trim_trailing_remote_slashes(&normalize_remote_input(dir));
+        if clean.is_empty() || clean == "." || is_remote_root(&clean) {
+            return Ok(());
+        }
+        if cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
+        }
+
+        match self.stat(&clean).await {
+            Ok(meta) if meta.is_dir() => return Ok(()),
+            Ok(_) => {
+                return Err(SftpError::Protocol(format!(
+                    "remote destination '{clean}' exists and is not a directory"
+                )));
+            }
+            Err(err) if err.is_not_found() => {}
+            Err(err) => return Err(err),
+        }
+
+        let mut missing = vec![clean.clone()];
+        let mut cursor = clean;
+        while let Some(parent) = remote_parent_dir(&cursor) {
+            if cancel.is_cancelled() {
+                return Err(SftpError::Cancelled);
+            }
+            if is_remote_root(&parent) {
+                break;
+            }
+            match self.stat(&parent).await {
+                Ok(meta) if meta.is_dir() => break,
+                Ok(_) => {
+                    return Err(SftpError::Protocol(format!(
+                        "remote destination ancestor '{parent}' exists and is not a directory"
+                    )));
+                }
+                Err(err) if err.is_not_found() => {
+                    missing.push(parent.clone());
+                    cursor = parent;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        for path in missing.into_iter().rev() {
+            if cancel.is_cancelled() {
+                return Err(SftpError::Cancelled);
+            }
+            match self.mkdir(&path, Some(0o755)).await {
+                Ok(()) => {}
+                Err(SftpError::Cancelled) => return Err(SftpError::Cancelled),
+                Err(err) => {
+                    if !self.stat(&path).await.is_ok_and(|m| m.is_dir()) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Recursively uploads one or more local files and/or directories into `remote_target_dir`
+    /// over pipelined SFTP v3 with progress callbacks and cooperative cancellation.
+    pub async fn upload_paths<F>(
+        &self,
+        local_paths: &[PathBuf],
+        remote_target_dir: &str,
+        cancel: &TransferCancelToken,
+        mut on_progress: F,
+    ) -> Result<SftpTransferSummary, SftpError>
+    where
+        F: FnMut(TransferProgress),
+    {
+        if cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
+        }
+        if local_paths.is_empty() {
+            return Ok(SftpTransferSummary {
+                bytes_transferred: 0,
+                files_transferred: 0,
+                directories_created: 0,
+            });
+        }
+
+        let paths_owned = local_paths.to_vec();
+        let cancel_scan = cancel.clone();
+        let plan =
+            tokio::task::spawn_blocking(move || build_sftp_upload_plan(&paths_owned, &cancel_scan))
+                .await
+                .map_err(|err| SftpError::Protocol(format!("upload scan task failed: {err}")))??;
+
+        let target_dir = self.resolve_remote_dir_path(remote_target_dir).await;
+        self.ensure_dir_all(&target_dir, cancel).await?;
+
+        let progress_items_total = if plan.total_files > 0 {
+            plan.total_files
+        } else {
+            plan.total_dirs.max(1)
+        };
+        on_progress(TransferProgress {
+            bytes_transferred: 0,
+            total_bytes: plan.total_bytes,
+            current_item: plan.first_item_name.clone(),
+            items_completed: 0,
+            items_total: progress_items_total,
+        });
+
+        let mut total_sent = 0u64;
+        let mut files_done = 0usize;
+        let mut directories_created = 0usize;
+        let mut remote_stack = vec![target_dir];
+
+        for op in &plan.ops {
+            if cancel.is_cancelled() {
+                return Err(SftpError::Cancelled);
+            }
+            match op {
+                SftpUploadOp::EnterDir { name, mode } => {
+                    let parent = remote_stack
+                        .last()
+                        .expect("remote_stack always retains target root");
+                    let next = join_remote_path(parent, name);
+                    match self.mkdir(&next, Some(*mode)).await {
+                        Ok(()) => {}
+                        Err(SftpError::Cancelled) => return Err(SftpError::Cancelled),
+                        Err(err) => {
+                            if !self.stat(&next).await.is_ok_and(|m| m.is_dir()) {
+                                return Err(err);
+                            }
+                        }
+                    }
+                    directories_created += 1;
+                    remote_stack.push(next);
+                    if plan.total_files == 0 {
+                        on_progress(TransferProgress {
+                            bytes_transferred: 0,
+                            total_bytes: 0,
+                            current_item: name.clone(),
+                            items_completed: directories_created,
+                            items_total: progress_items_total,
+                        });
+                    }
+                }
+                SftpUploadOp::LeaveDir => {
+                    if remote_stack.len() > 1 {
+                        remote_stack.pop();
+                    }
+                }
+                SftpUploadOp::File {
+                    local_path,
+                    name,
+                    mode,
+                    ..
+                } => {
+                    let parent = remote_stack
+                        .last()
+                        .expect("remote_stack always retains target root");
+                    let remote_file = join_remote_path(parent, name);
+                    let base_sent = total_sent;
+                    let total_bytes = plan.total_bytes;
+                    let item_name = name.clone();
+                    #[cfg(unix)]
+                    let attrs = FileAttributes::with_permissions(*mode);
+                    #[cfg(not(unix))]
+                    let attrs = {
+                        let _ = mode;
+                        FileAttributes::default()
+                    };
+
+                    let written = self
+                        .upload_file_with_attrs(local_path, &remote_file, attrs, cancel, |p| {
+                            on_progress(TransferProgress {
+                                bytes_transferred: base_sent + p.bytes_transferred,
+                                total_bytes: total_bytes.max(base_sent + p.bytes_transferred),
+                                current_item: item_name.clone(),
+                                items_completed: files_done,
+                                items_total: progress_items_total,
+                            });
+                        })
+                        .await?;
+                    total_sent += written;
+                    files_done += 1;
+                    on_progress(TransferProgress {
+                        bytes_transferred: total_sent,
+                        total_bytes: total_bytes.max(total_sent),
+                        current_item: name.clone(),
+                        items_completed: files_done,
+                        items_total: progress_items_total,
+                    });
+                }
+            }
+        }
+
+        Ok(SftpTransferSummary {
+            bytes_transferred: total_sent,
+            files_transferred: files_done,
+            directories_created,
+        })
     }
 
     /// Pipelined download from `remote_path` to `local_path` with progress callbacks & cancellation.
@@ -978,6 +1265,243 @@ fn parse_data_response(resp: &RawPacket) -> Result<Vec<u8>, SftpError> {
     Ok(r.read_bytes()?)
 }
 
+#[derive(Debug)]
+enum SftpUploadOp {
+    EnterDir {
+        name: String,
+        mode: u32,
+    },
+    LeaveDir,
+    File {
+        local_path: PathBuf,
+        name: String,
+        #[allow(dead_code)]
+        size: u64,
+        mode: u32,
+    },
+}
+
+#[derive(Debug)]
+struct SftpUploadPlan {
+    ops: Vec<SftpUploadOp>,
+    total_bytes: u64,
+    total_files: usize,
+    total_dirs: usize,
+    first_item_name: String,
+}
+
+fn build_sftp_upload_plan(
+    paths: &[PathBuf],
+    cancel: &TransferCancelToken,
+) -> Result<SftpUploadPlan, SftpError> {
+    let mut ops = Vec::new();
+    let mut total_bytes = 0u64;
+    let mut total_files = 0usize;
+    let mut total_dirs = 0usize;
+    let mut first_item_name = String::new();
+    let mut visited_dirs = HashSet::new();
+
+    for root in paths {
+        if cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
+        }
+        collect_sftp_path_ops(
+            root,
+            0,
+            cancel,
+            &mut visited_dirs,
+            &mut ops,
+            &mut total_bytes,
+            &mut total_files,
+            &mut total_dirs,
+            &mut first_item_name,
+        )?;
+    }
+
+    Ok(SftpUploadPlan {
+        ops,
+        total_bytes,
+        total_files,
+        total_dirs,
+        first_item_name,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_sftp_path_ops(
+    path: &Path,
+    depth: usize,
+    cancel: &TransferCancelToken,
+    visited_dirs: &mut HashSet<PathBuf>,
+    ops: &mut Vec<SftpUploadOp>,
+    total_bytes: &mut u64,
+    total_files: &mut usize,
+    total_dirs: &mut usize,
+    first_item_name: &mut String,
+) -> Result<(), SftpError> {
+    if cancel.is_cancelled() {
+        return Err(SftpError::Cancelled);
+    }
+    if depth > MAX_SFTP_UPLOAD_DEPTH {
+        tracing::warn!(
+            path = %path.display(),
+            depth,
+            "skipping deeply nested directory during SFTP upload plan"
+        );
+        return Ok(());
+    }
+
+    let sym_meta = std::fs::symlink_metadata(path)?;
+    // Never follow nested symlinks (prevents symlink-loop stack overflow and unintended exfil).
+    // If the user explicitly dropped a top-level symlink (depth == 0), resolve it once.
+    let meta = if sym_meta.file_type().is_symlink() {
+        if depth > 0 {
+            return Ok(());
+        }
+        std::fs::metadata(path)?
+    } else {
+        sym_meta
+    };
+
+    let name = path
+        .file_name()
+        .ok_or_else(|| SftpError::Protocol(format!("path has no filename: {}", path.display())))?
+        .to_string_lossy()
+        .into_owned();
+    validate_sftp_entry_name(&name)?;
+
+    if meta.is_dir() {
+        if let Ok(canon) = std::fs::canonicalize(path)
+            && !visited_dirs.insert(canon)
+        {
+            return Ok(());
+        }
+        if first_item_name.is_empty() {
+            first_item_name.clone_from(&name);
+        }
+        *total_dirs += 1;
+        let mode = local_file_mode(&meta, 0o755);
+        ops.push(SftpUploadOp::EnterDir { name, mode });
+
+        let mut children: Vec<PathBuf> = std::fs::read_dir(path)?
+            .filter_map(|e| e.ok().map(|de| de.path()))
+            .collect();
+        children.sort();
+        for child in children {
+            collect_sftp_path_ops(
+                &child,
+                depth + 1,
+                cancel,
+                visited_dirs,
+                ops,
+                total_bytes,
+                total_files,
+                total_dirs,
+                first_item_name,
+            )?;
+        }
+        ops.push(SftpUploadOp::LeaveDir);
+    } else if meta.is_file() {
+        if first_item_name.is_empty() {
+            first_item_name.clone_from(&name);
+        }
+        let size = meta.len();
+        let mode = local_file_mode(&meta, 0o644);
+        *total_bytes = total_bytes.saturating_add(size);
+        *total_files += 1;
+        ops.push(SftpUploadOp::File {
+            local_path: path.to_path_buf(),
+            name,
+            size,
+            mode,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn local_file_mode(meta: &std::fs::Metadata, _fallback: u32) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o7777
+}
+
+#[cfg(not(unix))]
+fn local_file_mode(_meta: &std::fs::Metadata, fallback: u32) -> u32 {
+    fallback
+}
+
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn normalize_remote_input(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if has_windows_drive_prefix(trimmed)
+        || (trimmed.starts_with('/') && has_windows_drive_prefix(&trimmed[1..]))
+    {
+        trimmed.replace('\\', "/")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_remote_absolute(path: &str) -> bool {
+    path.starts_with('/') || has_windows_drive_prefix(path)
+}
+
+fn is_remote_root(path: &str) -> bool {
+    if path.is_empty() || path == "/" {
+        return true;
+    }
+    let bytes = path.as_bytes();
+    // Match `C:`, `C:/`, `/C:`, `/C:/`
+    if has_windows_drive_prefix(path) {
+        return bytes.len() == 2 || (bytes.len() == 3 && bytes[2] == b'/');
+    }
+    if bytes.first() == Some(&b'/') && has_windows_drive_prefix(&path[1..]) {
+        return bytes.len() == 3 || (bytes.len() == 4 && bytes[3] == b'/');
+    }
+    false
+}
+
+fn trim_trailing_remote_slashes(path: &str) -> String {
+    if is_remote_root(path) {
+        if has_windows_drive_prefix(path) && path.len() == 2 {
+            return format!("{path}/");
+        }
+        if path.starts_with('/') && has_windows_drive_prefix(&path[1..]) && path.len() == 3 {
+            return format!("{path}/");
+        }
+        if path.is_empty() {
+            return "/".to_string();
+        }
+        return path.to_string();
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn remote_parent_dir(path: &str) -> Option<String> {
+    let clean = trim_trailing_remote_slashes(path);
+    if is_remote_root(&clean) {
+        return None;
+    }
+    let idx = clean.rfind('/')?;
+    if idx == 0 {
+        return Some("/".to_string());
+    }
+    let prefix = &clean[..idx];
+    if is_remote_root(prefix) {
+        return Some(trim_trailing_remote_slashes(prefix));
+    }
+    Some(prefix.to_string())
+}
+
 /// Validates a single remote directory entry filename returned by SFTP `READDIR` before joining
 /// it onto a local destination directory.
 ///
@@ -1036,5 +1560,423 @@ mod tests {
         {
             assert!(validate_sftp_entry_name("C:evil.txt").is_err());
         }
+    }
+
+    #[test]
+    fn remote_path_helpers_handle_posix_and_windows_drive_paths() {
+        assert_eq!(normalize_remote_input("  /var/www/  "), "/var/www/");
+        assert_eq!(
+            normalize_remote_input(r"C:\Users\alice\"),
+            "C:/Users/alice/"
+        );
+        assert_eq!(normalize_remote_input(r"/C:\temp\a"), "/C:/temp/a");
+
+        assert!(is_remote_absolute("/srv/app"));
+        assert!(is_remote_absolute("C:/Users"));
+        assert!(is_remote_absolute("/C:/Users"));
+        assert!(!is_remote_absolute("relative/dir"));
+        assert!(!is_remote_absolute("~/drops"));
+
+        assert!(is_remote_root("/"));
+        assert!(is_remote_root("C:"));
+        assert!(is_remote_root("C:/"));
+        assert!(is_remote_root("/C:"));
+        assert!(is_remote_root("/C:/"));
+        assert!(!is_remote_root("/srv"));
+        assert!(!is_remote_root("C:/Users"));
+        assert!(!is_remote_root("/C:/Users"));
+
+        assert_eq!(trim_trailing_remote_slashes("/"), "/");
+        assert_eq!(trim_trailing_remote_slashes("/a/b///"), "/a/b");
+        assert_eq!(trim_trailing_remote_slashes("C:"), "C:/");
+        assert_eq!(trim_trailing_remote_slashes("C:/"), "C:/");
+        assert_eq!(trim_trailing_remote_slashes("C:/foo/bar/"), "C:/foo/bar");
+        assert_eq!(trim_trailing_remote_slashes("/C:"), "/C:/");
+        assert_eq!(trim_trailing_remote_slashes("/C:/"), "/C:/");
+        assert_eq!(trim_trailing_remote_slashes("/C:/foo/"), "/C:/foo");
+
+        assert_eq!(remote_parent_dir("/"), None);
+        assert_eq!(remote_parent_dir("/srv"), Some("/".to_string()));
+        assert_eq!(
+            remote_parent_dir("/srv/app/sub"),
+            Some("/srv/app".to_string())
+        );
+        assert_eq!(remote_parent_dir("C:/"), None);
+        assert_eq!(remote_parent_dir("C:/Users"), Some("C:/".to_string()));
+        assert_eq!(
+            remote_parent_dir("C:/Users/alice"),
+            Some("C:/Users".to_string())
+        );
+        assert_eq!(remote_parent_dir("/C:/"), None);
+        assert_eq!(remote_parent_dir("/C:/Users"), Some("/C:/".to_string()));
+        assert_eq!(
+            remote_parent_dir("/C:/Users/alice"),
+            Some("/C:/Users".to_string())
+        );
+    }
+
+    #[test]
+    fn upload_plan_handles_dirs_depth_dedup_symlinks_and_cancel() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("pawsh-sftp-plan-{}-{nanos}", std::process::id()));
+        let nested = dir.join("nested");
+        let empty = dir.join("empty_sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(dir.join("a.txt"), b"hello").unwrap();
+        std::fs::write(nested.join("b.bin"), vec![1u8; 1024]).unwrap();
+
+        let cancel = TransferCancelToken::new();
+        let plan = build_sftp_upload_plan(std::slice::from_ref(&dir), &cancel).unwrap();
+        assert_eq!(plan.total_files, 2);
+        assert_eq!(plan.total_dirs, 3);
+        assert_eq!(plan.total_bytes, 5 + 1024);
+        assert_eq!(
+            plan.first_item_name,
+            dir.file_name().unwrap().to_string_lossy()
+        );
+
+        // Passing the same directory twice deduplicates via canonical path tracking.
+        let dup_plan = build_sftp_upload_plan(&[dir.clone(), dir.clone()], &cancel).unwrap();
+        assert_eq!(dup_plan.total_files, 2);
+        assert_eq!(dup_plan.total_dirs, 3);
+
+        // Depth limit skips overly nested directories without failing.
+        let mut ops = Vec::new();
+        let mut bytes = 0u64;
+        let mut files = 0usize;
+        let mut dirs_count = 0usize;
+        let mut first = String::new();
+        let mut visited = HashSet::new();
+        collect_sftp_path_ops(
+            &dir,
+            MAX_SFTP_UPLOAD_DEPTH + 1,
+            &cancel,
+            &mut visited,
+            &mut ops,
+            &mut bytes,
+            &mut files,
+            &mut dirs_count,
+            &mut first,
+        )
+        .unwrap();
+        assert!(ops.is_empty());
+
+        // Pre-cancelled token aborts immediately.
+        let cancelled = TransferCancelToken::new();
+        cancelled.cancel();
+        assert!(matches!(
+            build_sftp_upload_plan(std::slice::from_ref(&dir), &cancelled),
+            Err(SftpError::Cancelled)
+        ));
+
+        // On Unix, verify top-level symlink resolves once while nested symlinks are skipped.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = std::env::temp_dir()
+                .join(format!("pawsh-sftp-sym-{}-{nanos}.txt", std::process::id()));
+            std::fs::write(&outside, b"symlinked").unwrap();
+            let top_link = dir.join("top_link.txt");
+            let nested_link = nested.join("skip_me.txt");
+            symlink(&outside, &top_link).unwrap();
+            symlink(&outside, &nested_link).unwrap();
+
+            let sym_plan = build_sftp_upload_plan(&[top_link, nested.clone()], &cancel).unwrap();
+            assert_eq!(sym_plan.total_files, 2); // top_link.txt + b.bin; nested skip_me.txt skipped
+            let _ = std::fs::remove_file(&outside);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strict_mock_sftp_resolves_target_ensures_parents_uploads_batch_and_cancels() {
+        use crate::sftp::protocol::{EXT_POSIX_RENAME, SSH_FX_NO_SUCH_FILE, SSH_FXP_INIT};
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("pawsh-sftp-strict-{}-{nanos}", std::process::id()));
+        let remote_root = base.join("remote");
+        let local_root = base.join("local");
+        let sub_dir = local_root.join("pkg").join("nested");
+        let empty_dir = local_root.join("pkg").join("empty");
+        std::fs::create_dir_all(&remote_root).unwrap();
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        std::fs::write(local_root.join("single.txt"), b"root-file").unwrap();
+        std::fs::write(local_root.join("zero.txt"), b"").unwrap();
+        std::fs::write(sub_dir.join("big.bin"), vec![0x5Au8; 80_000]).unwrap();
+        std::fs::write(remote_root.join("existing_file"), b"not-a-dir").unwrap();
+
+        let (client_stream, mut server_stream) = tokio::io::duplex(128 * 1024);
+        let srv_root = remote_root.clone();
+        let srv_task = tokio::spawn(async move {
+            let status_pkt = |req_id: u32, code: u32, msg: &str| {
+                let mut w = PacketWriter::new(SSH_FXP_STATUS);
+                w.write_u32(req_id);
+                w.write_u32(code);
+                w.write_str(msg);
+                w.write_str("");
+                w.finish()
+            };
+            let init = read_packet(&mut server_stream).await.unwrap();
+            assert_eq!(init.packet_type, SSH_FXP_INIT);
+            let mut ver = PacketWriter::new(SSH_FXP_VERSION);
+            ver.write_u32(3);
+            ver.write_str(EXT_POSIX_RENAME);
+            ver.write_str("1");
+            write_packet(&mut server_stream, &ver.finish())
+                .await
+                .unwrap();
+
+            let resolve = |p: &str| -> PathBuf {
+                let trimmed = p.trim_start_matches('/');
+                if trimmed.is_empty() || trimmed == "." {
+                    srv_root.clone()
+                } else {
+                    srv_root.join(trimmed)
+                }
+            };
+
+            let mut handles: HashMap<Vec<u8>, PathBuf> = HashMap::new();
+            let mut next_h = 1u32;
+
+            while let Ok(pkt) = read_packet(&mut server_stream).await {
+                let mut r = PacketReader::new(&pkt.payload);
+                let Ok(req_id) = r.read_u32() else { break };
+                let reply = match pkt.packet_type {
+                    SSH_FXP_REALPATH => {
+                        let p = r.read_str().unwrap_or_default();
+                        if p == "." || p.is_empty() {
+                            let home = "/home/tester";
+                            let mut w = PacketWriter::new(SSH_FXP_NAME);
+                            w.write_u32(req_id);
+                            w.write_u32(1);
+                            w.write_str(home);
+                            w.write_str(home);
+                            w.write_attrs(&FileAttributes::default());
+                            w.finish()
+                        } else {
+                            let real = resolve(&p);
+                            if real.exists() {
+                                let norm = if p.starts_with('/') {
+                                    p
+                                } else {
+                                    format!("/{p}")
+                                };
+                                let mut w = PacketWriter::new(SSH_FXP_NAME);
+                                w.write_u32(req_id);
+                                w.write_u32(1);
+                                w.write_str(&norm);
+                                w.write_str(&norm);
+                                w.write_attrs(&FileAttributes::default());
+                                w.finish()
+                            } else {
+                                status_pkt(req_id, SSH_FX_NO_SUCH_FILE, "no such file")
+                            }
+                        }
+                    }
+                    SSH_FXP_STAT | SSH_FXP_LSTAT => {
+                        let p = r.read_str().unwrap_or_default();
+                        match std::fs::metadata(resolve(&p)) {
+                            Ok(meta) => {
+                                let mode = if meta.is_dir() { 0o040755 } else { 0o100644 };
+                                let mut w = PacketWriter::new(SSH_FXP_ATTRS);
+                                w.write_u32(req_id);
+                                w.write_attrs(&FileAttributes {
+                                    size: Some(meta.len()),
+                                    permissions: Some(mode),
+                                    ..Default::default()
+                                });
+                                w.finish()
+                            }
+                            Err(e) => status_pkt(req_id, SSH_FX_NO_SUCH_FILE, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_MKDIR => {
+                        let p = r.read_str().unwrap_or_default();
+                        let _ = r.read_attrs();
+                        // Strict non-recursive mkdir: fails if parent directory does not exist.
+                        match std::fs::create_dir(resolve(&p)) {
+                            Ok(()) => status_pkt(req_id, SSH_FX_OK, "ok"),
+                            Err(e) => status_pkt(req_id, 4, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_OPEN => {
+                        let p = r.read_str().unwrap_or_default();
+                        let pflags = r.read_u32().unwrap_or(0);
+                        let _ = r.read_attrs();
+                        let path = resolve(&p);
+                        // Strict open: never auto-creates parent directories.
+                        let res = std::fs::OpenOptions::new()
+                            .create((pflags & SSH_FXF_CREAT) != 0)
+                            .write((pflags & SSH_FXF_WRITE) != 0)
+                            .truncate((pflags & SSH_FXF_TRUNC) != 0)
+                            .open(&path);
+                        match res {
+                            Ok(_) => {
+                                let h = next_h.to_be_bytes().to_vec();
+                                next_h += 1;
+                                handles.insert(h.clone(), path);
+                                let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                                w.write_u32(req_id);
+                                w.write_bytes(&h);
+                                w.finish()
+                            }
+                            Err(e) => status_pkt(req_id, 4, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_WRITE => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        let offset = r.read_u64().unwrap_or(0);
+                        let data = r.read_bytes().unwrap_or_default();
+                        if let Some(path) = handles.get(&h) {
+                            use std::io::{Seek, SeekFrom, Write};
+                            match std::fs::OpenOptions::new().write(true).open(path).and_then(
+                                |mut f| {
+                                    f.seek(SeekFrom::Start(offset))?;
+                                    f.write_all(&data)
+                                },
+                            ) {
+                                Ok(()) => status_pkt(req_id, SSH_FX_OK, "ok"),
+                                Err(e) => status_pkt(req_id, 4, &e.to_string()),
+                            }
+                        } else {
+                            status_pkt(req_id, 4, "bad handle")
+                        }
+                    }
+                    SSH_FXP_CLOSE => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        handles.remove(&h);
+                        status_pkt(req_id, SSH_FX_OK, "ok")
+                    }
+                    _ => status_pkt(req_id, 8, "unsupported"),
+                };
+                if write_packet(&mut server_stream, &reply).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let client = SftpClient::from_stream(client_stream).await.unwrap();
+
+        // Target directory resolution
+        assert_eq!(
+            client
+                .resolve_target_directory(Some("~"), "/fallback")
+                .await,
+            "/home/tester"
+        );
+        assert_eq!(
+            client
+                .resolve_target_directory(Some("~/drops/new"), "/fallback")
+                .await,
+            "/home/tester/drops/new"
+        );
+        assert_eq!(
+            client.resolve_target_directory(None, "~").await,
+            "/home/tester"
+        );
+        assert_eq!(
+            client.resolve_target_directory(None, "rel/uploads/").await,
+            "/home/tester/rel/uploads"
+        );
+        assert_eq!(
+            client
+                .resolve_target_directory(Some("   "), "/deep/missing/target/")
+                .await,
+            "/deep/missing/target"
+        );
+
+        // Upload into non-existent nested remote target with strict non-recursive mkdir.
+        let cancel = TransferCancelToken::new();
+        let mut updates = Vec::new();
+        let summary = client
+            .upload_paths(
+                &[
+                    local_root.join("single.txt"),
+                    local_root.join("zero.txt"),
+                    local_root.join("pkg"),
+                ],
+                "/deep/missing/target",
+                &cancel,
+                |p| updates.push(p),
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.files_transferred, 3);
+        assert_eq!(summary.directories_created, 3);
+        assert_eq!(summary.bytes_transferred, 9 + 80_000);
+        assert!(updates.len() >= 4);
+        assert!(
+            updates
+                .windows(2)
+                .all(|w| w[0].bytes_transferred <= w[1].bytes_transferred)
+        );
+
+        let dest = remote_root.join("deep").join("missing").join("target");
+        assert_eq!(
+            std::fs::read(dest.join("single.txt")).unwrap(),
+            b"root-file"
+        );
+        assert_eq!(std::fs::read(dest.join("zero.txt")).unwrap(), b"");
+        assert_eq!(
+            std::fs::read(dest.join("pkg").join("nested").join("big.bin")).unwrap(),
+            vec![0x5Au8; 80_000]
+        );
+        assert!(dest.join("pkg").join("empty").is_dir());
+
+        // Uploading to an existing non-directory file returns a clear error.
+        let err = client
+            .upload_paths(
+                &[local_root.join("single.txt")],
+                "/existing_file",
+                &cancel,
+                |_| {},
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SftpError::Protocol(_)));
+
+        // Uploading empty directory only succeeds and reports directories_created.
+        let empty_only_summary = client
+            .upload_paths(
+                &[local_root.join("pkg").join("empty")],
+                "/empty_dest",
+                &cancel,
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_only_summary.files_transferred, 0);
+        assert_eq!(empty_only_summary.directories_created, 1);
+        assert!(remote_root.join("empty_dest").join("empty").is_dir());
+
+        // Cancellation returns SftpError::Cancelled immediately.
+        let cancelled = TransferCancelToken::new();
+        cancelled.cancel();
+        let cancel_err = client
+            .upload_paths(
+                &[local_root.join("single.txt")],
+                "/cancelled_dest",
+                &cancelled,
+                |_| {},
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(cancel_err, SftpError::Cancelled));
+
+        client.close().await.unwrap();
+        drop(client);
+        let _ = srv_task.await;
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

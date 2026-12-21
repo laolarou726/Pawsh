@@ -45,8 +45,8 @@ pub use session::{
 };
 pub use sftp::{
     FileAttributes, SFTP_PROTOCOL_VERSION, ServerVersion, SftpBinding, SftpClient, SftpDirEntry,
-    SftpError, SftpFileKind, SftpMetadata, TransferCancelToken, TransferProgress, join_remote_path,
-    validate_sftp_entry_name,
+    SftpError, SftpFileKind, SftpMetadata, SftpTransferSummary, TransferCancelToken,
+    TransferProgress, join_remote_path, validate_sftp_entry_name,
 };
 pub use ssh_config::{
     SshConfigError, SshConfigLoadResult, SshConfigLoader, SshConfigWatchSnapshot,
