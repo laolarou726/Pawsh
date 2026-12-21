@@ -54,7 +54,7 @@ pub use slider::{
 };
 pub use surface::{
     Badge, Banner, Callout, Card, CardRow, Divider, EmptyState, ProgressBar, SectionHeader,
-    SelectableCard, StatusDot, SwatchPill,
+    SelectableCard, SettingRow, SettingsGroup, StatusDot, SwatchPill,
 };
 pub use toggle::{Checkbox, Switch, ToggleRow};
 pub use tokens::{
@@ -1339,5 +1339,300 @@ mod tests {
         focus_and_draw(cx, |v| v.modal_focus.clone());
         press(cx, "escape");
         assert_eq!(modal_dismisses.get(), 1);
+    }
+
+    #[gpui::test]
+    fn setting_row_with_compact_segmented_control_preserves_label_width(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Bounds, Pixels, canvas};
+        use std::cell::RefCell;
+
+        struct RowHarness {
+            row_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            ctrl_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for RowHarness {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let policy = MotionPolicy::instant();
+                let rb = Rc::clone(&self.row_bounds);
+                let cb = Rc::clone(&self.ctrl_bounds);
+
+                let seg = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(
+                        SegmentedControl::new(
+                            "seg-compact-row",
+                            vec![
+                                SegmentedItem::new("Low"),
+                                SegmentedItem::new("Med"),
+                                SegmentedItem::new("High"),
+                            ],
+                            1,
+                            &theme,
+                        )
+                        .compact()
+                        .size(ControlSize::Sm)
+                        .motion(policy),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let row = div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        SettingRow::new("sr-1", "Font ligatures", &theme)
+                            .subtitle("Controls shaping behavior")
+                            .control(seg)
+                            .motion(policy),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *rb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                div()
+                    .w(px(520.0))
+                    .p(px(16.0))
+                    .child(SettingsGroup::new(&theme).motion(policy).child(row))
+            }
+        }
+
+        let row_bounds = Rc::new(RefCell::new(None));
+        let ctrl_bounds = Rc::new(RefCell::new(None));
+        let win = cx.open_window(size(px(600.0), px(300.0)), {
+            let (rb, cb) = (Rc::clone(&row_bounds), Rc::clone(&ctrl_bounds));
+            move |_, _| RowHarness {
+                row_bounds: rb,
+                ctrl_bounds: cb,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let rb = row_bounds.borrow().expect("SettingRow should prepaint");
+        let cb = ctrl_bounds.borrow().expect("control should prepaint");
+        let label_col_w = f32::from(rb.size.width) - f32::from(cb.size.width) - 24.0 - 14.0;
+        assert!(
+            label_col_w > 150.0,
+            "label column must stay > 150px wide, got {label_col_w} (row={}, ctrl={})",
+            f32::from(rb.size.width),
+            f32::from(cb.size.width)
+        );
+        assert!(
+            f32::from(rb.size.height) < 60.0,
+            "SettingRow height must stay < 60px (no vertical squishing), got {}",
+            f32::from(rb.size.height)
+        );
+    }
+
+    #[gpui::test]
+    fn compact_segmented_control_aligns_pill_to_variable_width_segments(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Bounds, Pixels};
+        use std::cell::RefCell;
+
+        struct SegHarness {
+            active: usize,
+            pill_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for SegHarness {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                div().p(px(16.0)).flex().items_center().child(
+                    SegmentedControl::new(
+                        "seg-var-width",
+                        vec![
+                            SegmentedItem::new("A"),
+                            SegmentedItem::new("Very Long Label Option"),
+                            SegmentedItem::new("B"),
+                        ],
+                        self.active,
+                        &theme,
+                    )
+                    .full_width(false)
+                    .motion(MotionPolicy::instant())
+                    .with_pill_bounds_probe(Rc::clone(&self.pill_bounds)),
+                )
+            }
+        }
+
+        let probe = Rc::new(RefCell::new(None));
+        let win = cx.open_window(size(px(640.0), px(120.0)), {
+            let probe = Rc::clone(&probe);
+            move |_, _| SegHarness {
+                active: 0,
+                pill_bounds: probe,
+            }
+        });
+
+        let mut measured = Vec::new();
+        for idx in 0..3 {
+            win.update(cx, |v, _, cx| {
+                v.active = idx;
+                cx.notify();
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            let b = probe.borrow().expect("pill bounds should be measured");
+            measured.push(b);
+        }
+
+        // Origins strictly advance across segments 0 -> 1 -> 2.
+        assert!(
+            f32::from(measured[1].origin.x) > f32::from(measured[0].origin.x),
+            "pill x must advance from 0 to 1: {:?} vs {:?}",
+            measured[0],
+            measured[1]
+        );
+        assert!(
+            f32::from(measured[2].origin.x) > f32::from(measured[1].origin.x),
+            "pill x must advance from 1 to 2: {:?} vs {:?}",
+            measured[1],
+            measured[2]
+        );
+        // Contiguous flush edges: seg[i].right() == seg[i+1].left().
+        assert!(
+            (f32::from(measured[0].right()) - f32::from(measured[1].origin.x)).abs() < 1.0,
+            "pill 0 right must touch pill 1 left: {} vs {}",
+            f32::from(measured[0].right()),
+            f32::from(measured[1].origin.x)
+        );
+        assert!(
+            (f32::from(measured[1].right()) - f32::from(measured[2].origin.x)).abs() < 1.0,
+            "pill 1 right must touch pill 2 left: {} vs {}",
+            f32::from(measured[1].right()),
+            f32::from(measured[2].origin.x)
+        );
+        // Variable width: middle segment ("Very Long Label Option") is noticeably wider than "A" and "B".
+        assert!(
+            f32::from(measured[1].size.width) > f32::from(measured[0].size.width) + 30.0,
+            "middle pill must hug long label width: {} vs {}",
+            f32::from(measured[1].size.width),
+            f32::from(measured[0].size.width)
+        );
+        assert!(
+            (f32::from(measured[0].size.width) - f32::from(measured[2].size.width)).abs() < 4.0,
+            "short outer pills should have similar widths: {} vs {}",
+            f32::from(measured[0].size.width),
+            f32::from(measured[2].size.width)
+        );
+    }
+
+    #[gpui::test]
+    fn modal_max_height_clamps_card_and_keeps_header_and_footer_intact(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Bounds, Pixels, canvas};
+        use std::cell::RefCell;
+
+        struct ModalClampHarness {
+            header_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            footer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for ModalClampHarness {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let hb = Rc::clone(&self.header_bounds);
+                let fb = Rc::clone(&self.footer_bounds);
+
+                let footer = div()
+                    .relative()
+                    .w_full()
+                    .h(px(28.0))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        Button::new("modal-ok", "OK", &theme).motion(MotionPolicy::instant()),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *fb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let header_probe = div()
+                    .relative()
+                    .w_full()
+                    .h(px(800.0))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *hb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(10.0)),
+                    );
+
+                div().size_full().relative().child(
+                    Modal::new("clamp-modal", &theme)
+                        .title("Scrollable Preferences")
+                        .max_height(300.0)
+                        .scrollable(true)
+                        .motion(MotionPolicy::instant())
+                        .footer(footer)
+                        .child(header_probe),
+                )
+            }
+        }
+
+        let hb = Rc::new(RefCell::new(None));
+        let fb = Rc::new(RefCell::new(None));
+        let win = cx.open_window(size(px(800.0), px(600.0)), {
+            let (h, f) = (Rc::clone(&hb), Rc::clone(&fb));
+            move |_, _| ModalClampHarness {
+                header_bounds: h,
+                footer_bounds: f,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let body_top = f32::from(hb.borrow().expect("body probe should prepaint").origin.y);
+        let footer = fb.borrow().expect("footer probe should prepaint");
+        // Modal is centered inside 600px window with max_height(300.0) => card spans [150, 450].
+        assert!(
+            f32::from(footer.origin.y) >= 150.0 && f32::from(footer.bottom()) <= 450.5,
+            "footer must remain visible inside clamped 300px card: top={}, bottom={}",
+            f32::from(footer.origin.y),
+            f32::from(footer.bottom())
+        );
+        assert!(
+            f32::from(footer.size.height) >= 27.5,
+            "footer must not shrink/collapse: height={}",
+            f32::from(footer.size.height)
+        );
+        // Header stays above body_top (so body_top >= 150 + header_h > 180).
+        assert!(
+            body_top >= 180.0,
+            "header must remain intact above body: body_top={body_top}"
+        );
     }
 }

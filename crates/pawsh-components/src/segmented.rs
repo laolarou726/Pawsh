@@ -14,15 +14,147 @@ use crate::icon::{IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion};
 use gpui::{
-    AnyElement, App, AppContext, ElementId, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px, relative, transparent_black,
+    AnyElement, App, AppContext, BorderStyle, Bounds, BoxShadow, Corners, Edges, Element,
+    ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
+    InteractiveElement, IntoElement, KeyDownEvent, LayoutId, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px, quad,
+    transparent_black,
 };
 use pawsh_motion::{
-    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_hover_motion,
-    with_motion_value,
+    MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_f32, lerp_hsla,
+    with_hover_motion, with_motion_value,
 };
+use std::cell::RefCell;
+use std::panic::Location;
 use std::rc::Rc;
+
+/// Custom track element that prepaints all segment children first (capturing each segment's exact
+/// layout bounds via invisible canvas probes), then paints the sliding active pill behind them at
+/// the interpolated `(left_px, width_px)` coordinates on the very first frame with zero extra
+/// layout passes or redraws.
+struct MeasuredPillTrack {
+    inner: AnyElement,
+    seg_bounds: Rc<RefCell<Vec<Option<Bounds<Pixels>>>>>,
+    animated_idx: f32,
+    count: usize,
+    pill_bg: Hsla,
+    pill_border: Hsla,
+    pill_radius: f32,
+    pill_shadow: Vec<BoxShadow>,
+    #[cfg(test)]
+    test_pill_bounds: Option<Rc<RefCell<Option<Bounds<Pixels>>>>>,
+}
+
+struct MeasuredPillPrepaintState {
+    pill_bounds: Bounds<Pixels>,
+}
+
+impl Element for MeasuredPillTrack {
+    type RequestLayoutState = ();
+    type PrepaintState = MeasuredPillPrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.inner.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        // Clear previous frame's measurements before prepainting current segment children.
+        {
+            let mut slots = self.seg_bounds.borrow_mut();
+            slots.clear();
+            slots.resize(self.count, None);
+        }
+
+        self.inner.prepaint(window, cx);
+
+        let n = self.count.max(1);
+        let max_pos = (n.saturating_sub(1)) as f32;
+        let pos = self.animated_idx.clamp(0.0, max_pos);
+
+        let measured = self.seg_bounds.borrow();
+        let all_valid = measured.len() == n
+            && measured
+                .iter()
+                .all(|slot| slot.is_some_and(|b| b.size.width > px(0.5)));
+
+        let pill_bounds = if all_valid {
+            let i0 = (pos.floor() as usize).min(n - 1);
+            let i1 = (i0 + 1).min(n - 1);
+            let frac = (pos - i0 as f32).clamp(0.0, 1.0);
+            let b0 = measured[i0].unwrap();
+            let b1 = measured[i1].unwrap();
+            let left = lerp_f32(f32::from(b0.origin.x), f32::from(b1.origin.x), frac);
+            let width = lerp_f32(f32::from(b0.size.width), f32::from(b1.size.width), frac);
+            Bounds::new(
+                gpui::point(px(left), bounds.origin.y),
+                gpui::size(px(width), bounds.size.height),
+            )
+        } else {
+            // Fallback to equal 1/n fractions before segment bounds are measured.
+            let n_f = n as f32;
+            let total_w = f32::from(bounds.size.width);
+            let seg_w = total_w / n_f;
+            Bounds::new(
+                gpui::point(bounds.origin.x + px(seg_w * pos), bounds.origin.y),
+                gpui::size(px(seg_w), bounds.size.height),
+            )
+        };
+
+        #[cfg(test)]
+        if let Some(ref probe) = self.test_pill_bounds {
+            *probe.borrow_mut() = Some(pill_bounds);
+        }
+
+        MeasuredPillPrepaintState { pill_bounds }
+    }
+
+    fn paint(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _state: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let radii = Corners::all(px(self.pill_radius));
+        if !self.pill_shadow.is_empty() {
+            window.paint_drop_shadows(prepaint.pill_bounds, radii, &self.pill_shadow);
+        }
+        window.paint_quad(quad(
+            prepaint.pill_bounds,
+            radii,
+            self.pill_bg,
+            Edges::all(px(1.0)),
+            self.pill_border,
+            BorderStyle::Solid,
+        ));
+        self.inner.paint(window, cx);
+    }
+}
 
 /// Callback invoked when the user selects a segment index in [`SegmentedControl`].
 pub type SegmentChangeHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -102,6 +234,8 @@ pub struct SegmentedControl {
     on_change: Option<SegmentChangeHandler>,
     a11y: A11yProps,
     focus_handle: Option<FocusHandle>,
+    #[cfg(test)]
+    test_pill_bounds: Option<Rc<RefCell<Option<Bounds<Pixels>>>>>,
 }
 
 impl SegmentedControl {
@@ -125,7 +259,18 @@ impl SegmentedControl {
             on_change: None,
             a11y: A11yProps::new().role(ComponentA11yRole::TabList),
             focus_handle: None,
+            #[cfg(test)]
+            test_pill_bounds: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_pill_bounds_probe(
+        mut self,
+        probe: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    ) -> Self {
+        self.test_pill_bounds = Some(probe);
+        self
     }
 
     pub fn size(mut self, size: ControlSize) -> Self {
@@ -141,6 +286,12 @@ impl SegmentedControl {
     pub fn full_width(mut self, full_width: bool) -> Self {
         self.full_width = full_width;
         self
+    }
+
+    /// Convenience alias for `.full_width(false)` so the control hugs its segment contents
+    /// cleanly inside horizontal [`crate::SettingRow`]s without squishing sibling labels.
+    pub fn compact(self) -> Self {
+        self.full_width(false)
     }
 
     /// Disables the entire control and visually mutes the active sliding pill indicator.
@@ -258,7 +409,19 @@ impl RenderOnce for SegmentedControl {
         } else {
             theme.control_shadow()
         };
-        let hover_bg = theme.control_hover.alpha(0.65);
+        let hover_bg = theme.control_hover.alpha(0.85);
+        let seg_pad_x = if full_width {
+            8.0
+        } else {
+            match size {
+                ControlSize::Xs => 8.0,
+                ControlSize::Sm => 10.0,
+                ControlSize::Md => 12.0,
+                ControlSize::Lg => 14.0,
+            }
+        };
+        #[cfg(test)]
+        let test_pill_bounds = self.test_pill_bounds;
 
         with_motion_value(
             self.id,
@@ -268,29 +431,16 @@ impl RenderOnce for SegmentedControl {
             SpringPreset::Snappy,
             MotionTokens::DEFAULT.fast,
             move |track_root, animated_idx| {
-                let n = count as f32;
                 let max_pos = (count.saturating_sub(1)) as f32;
                 let pos = animated_idx.clamp(0.0, max_pos);
-
-                let sliding_pill = div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(relative(pos / n))
-                    .w(relative(1.0 / n))
-                    .rounded(px(inner_radius))
-                    .bg(pill_bg)
-                    .border_1()
-                    .border_color(pill_border)
-                    .when(!pill_shadow.is_empty(), |d| d.shadow(pill_shadow));
+                let seg_bounds = Rc::new(RefCell::new(vec![None; count]));
 
                 let mut inner = div()
                     .relative()
                     .h_full()
                     .when(full_width, |d| d.w_full().min_w(px(0.0)))
                     .flex()
-                    .items_center()
-                    .child(sliding_pill);
+                    .items_center();
 
                 for (idx, item) in items.into_iter().enumerate() {
                     let is_active = idx == clamped_idx;
@@ -313,6 +463,7 @@ impl RenderOnce for SegmentedControl {
                     let icon = item.icon;
                     let label = item.label;
                     let tip = item.tooltip;
+                    let bounds_probe_ref = Rc::clone(&seg_bounds);
 
                     let seg = with_hover_motion(
                         ("seg-item-hover", idx),
@@ -331,14 +482,25 @@ impl RenderOnce for SegmentedControl {
                                 base_icon_fg
                             };
 
+                            let bounds_probe = canvas(
+                                move |bounds, _window, _cx| {
+                                    let mut slots = bounds_probe_ref.borrow_mut();
+                                    if idx < slots.len() {
+                                        slots[idx] = Some(bounds);
+                                    }
+                                },
+                                |_bounds, (), _window, _cx| {},
+                            )
+                            .absolute()
+                            .inset_0();
+
                             let mut seg = div()
                                 .id(("seg-item", idx))
                                 .relative()
-                                .flex_1()
                                 .h_full()
-                                .when(full_width, |d| d.min_w(px(0.0)).overflow_hidden())
+                                .when(full_width, |d| d.flex_1().min_w(px(0.0)).overflow_hidden())
                                 .when(!full_width, Styled::flex_shrink_0)
-                                .px(px(8.0))
+                                .px(px(seg_pad_x))
                                 .rounded(px(inner_radius))
                                 .bg(bg)
                                 .flex()
@@ -352,6 +514,7 @@ impl RenderOnce for SegmentedControl {
                                     FontWeight::MEDIUM
                                 })
                                 .text_color(fg)
+                                .child(bounds_probe)
                                 .when_some(leading, |d, el| {
                                     d.child(div().flex_shrink_0().child(el))
                                 })
@@ -392,6 +555,19 @@ impl RenderOnce for SegmentedControl {
                     inner = inner.child(seg);
                 }
 
+                let measured_track = MeasuredPillTrack {
+                    inner: inner.into_any_element(),
+                    seg_bounds,
+                    animated_idx: pos,
+                    count,
+                    pill_bg,
+                    pill_border,
+                    pill_radius: inner_radius,
+                    pill_shadow,
+                    #[cfg(test)]
+                    test_pill_bounds,
+                };
+
                 track_root
                     .h(px(outer_h))
                     .p(px(2.0))
@@ -427,7 +603,7 @@ impl RenderOnce for SegmentedControl {
                                 }
                             })
                     })
-                    .child(inner)
+                    .child(measured_track)
             },
         )
         .channel(MotionChannel::Control)

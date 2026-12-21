@@ -29,7 +29,8 @@ use gpui::{
 };
 use pawsh_motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, PopoverEdge, PrepaintMotionElement,
-    PresencePhase, SpringPreset, TransitionPreset, lerp_hsla, with_hover_motion, with_motion_value,
+    PresencePhase, SmoothScrollExt, SpringPreset, TransitionPreset, lerp_hsla, with_hover_motion,
+    with_motion_value,
 };
 use std::rc::Rc;
 
@@ -225,13 +226,18 @@ impl RenderOnce for Modal {
             card_shadows.extend(focus_ring_style(&self.theme, self.theme.modal_bg).shadows);
         }
 
+        let avail_h = (f32::from(window.viewport_size().height) - 40.0).max(0.0);
+        let card_max_h = self
+            .max_height
+            .map(|h| if avail_h > 0.0 { h.min(avail_h) } else { h });
+
         let mut card = div()
             .id("modal-card")
             .relative()
             .w_full()
             .max_w(px(self.width.unwrap_or(self.max_width)))
-            .when_some(self.max_height, |d, h| d.max_h(px(h)))
-            .max_h_full()
+            .when_some(card_max_h, |d, h| d.max_h(px(h)))
+            .when(card_max_h.is_none(), Styled::max_h_full)
             .rounded(px(self.theme.radius_lg))
             .overflow_hidden()
             .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.modal_bg))
@@ -253,6 +259,8 @@ impl RenderOnce for Modal {
                     })
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 AcrylicBackdrop::new(
                     AcrylicSurfaceKind::FloatingModal,
@@ -314,6 +322,7 @@ impl RenderOnce for Modal {
 
             let mut header = div()
                 .w_full()
+                .flex_shrink_0()
                 .px(px(16.0))
                 .py(px(12.0))
                 .border_b_1()
@@ -350,23 +359,26 @@ impl RenderOnce for Modal {
             .id("modal-body")
             .flex_1()
             .min_h(px(0.0))
+            .min_w(px(0.0))
             .px(px(16.0))
             .py(px(14.0))
-            .when(
-                self.scrollable,
-                StatefulInteractiveElement::overflow_y_scroll,
-            )
             .flex()
             .flex_col()
             .gap(px(10.0))
             .children(self.children);
-        card = card.child(body);
+        let body_el: AnyElement = if self.scrollable {
+            body.overflow_y_scroll().smooth_scroll().into_any_element()
+        } else {
+            body.into_any_element()
+        };
+        card = card.child(body_el);
 
         // Optional footer
         if let Some(footer) = self.footer {
             card = card.child(
                 div()
                     .w_full()
+                    .flex_shrink_0()
                     .px(px(16.0))
                     .py(px(12.0))
                     .border_t_1()
@@ -406,6 +418,8 @@ impl RenderOnce for Modal {
             .items_center()
             .justify_center()
             .p(px(20.0))
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(card_el);
 
         if !exiting && let Some(dismiss_cb) = self.on_dismiss {
@@ -508,6 +522,8 @@ impl RenderOnce for Popover {
             .flex_col()
             .gap(px(6.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 AcrylicBackdrop::new(
                     AcrylicSurfaceKind::FloatingPopover,
@@ -831,6 +847,7 @@ impl RenderOnce for Toast {
 
         let mut body_row = div()
             .w_full()
+            .min_w(px(0.0))
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -1182,6 +1199,7 @@ impl RenderOnce for CollapsibleSection {
         let mut root = div()
             .id(self.id)
             .w_full()
+            .min_w(px(0.0))
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -1191,6 +1209,7 @@ impl RenderOnce for CollapsibleSection {
             root = root.child(
                 div()
                     .w_full()
+                    .min_w(px(0.0))
                     .pl(px(14.0))
                     .flex()
                     .flex_col()

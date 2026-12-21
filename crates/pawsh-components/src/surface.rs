@@ -172,7 +172,13 @@ impl RenderOnce for Card {
         let (bg, border) = match self.tone {
             Tone::Neutral => (
                 match self.elevation {
-                    Elevation::Flat => self.theme.surface,
+                    Elevation::Flat => {
+                        if self.theme.acrylic_blur {
+                            self.theme.control_bg
+                        } else {
+                            self.theme.surface
+                        }
+                    }
                     Elevation::Control => self.theme.elevated,
                     Elevation::Popover => self.theme.popover_bg,
                     Elevation::Modal => self.theme.modal_bg,
@@ -448,6 +454,297 @@ impl RenderOnce for SelectableCard {
     }
 }
 
+/// Clean grouped settings container (`radius_md`, unified flat/frosted card surface, `1px`
+/// `border_subtle` outline, and automatic `1px` inset `border_divider` hairlines between child rows).
+#[derive(IntoElement)]
+pub struct SettingsGroup {
+    theme: ComponentTheme,
+    padding_x: f32,
+    motion: Option<MotionPolicy>,
+    children: Vec<AnyElement>,
+}
+
+impl SettingsGroup {
+    /// Creates an empty grouped settings card styled from `theme`.
+    #[must_use]
+    pub fn new(theme: &ComponentTheme) -> Self {
+        Self {
+            theme: *theme,
+            padding_x: 0.0,
+            motion: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// Sets horizontal inner padding (defaults to `0.0` for row-managed padding such as
+    /// [`SettingRow`] and [`crate::ToggleRow`]).
+    pub fn padding_x(mut self, padding_px: f32) -> Self {
+        self.padding_x = padding_px.max(0.0);
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+}
+
+impl ParentElement for SettingsGroup {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for SettingsGroup {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let _policy = resolve_motion(self.motion, cx);
+        let bg = if self.theme.acrylic_blur {
+            self.theme.control_bg
+        } else {
+            self.theme.surface
+        };
+        let divider_inset = if self.padding_x > 0.0 { 0.0 } else { 12.0 };
+        let child_count = self.children.len();
+
+        let mut container = div()
+            .w_full()
+            .min_w(px(0.0))
+            .when(self.padding_x > 0.0, |d| d.px(px(self.padding_x)))
+            .rounded(px(self.theme.radius_md))
+            .bg(bg)
+            .border_1()
+            .border_color(self.theme.border_subtle)
+            .overflow_hidden()
+            .when(self.theme.acrylic_blur, Styled::relative)
+            .flex()
+            .flex_col()
+            .when(self.theme.acrylic_blur, |d| {
+                d.child(
+                    AcrylicBackdrop::new(AcrylicSurfaceKind::CardSurface, bg, &self.theme)
+                        .radius(self.theme.radius_md),
+                )
+            });
+
+        for (idx, child) in self.children.into_iter().enumerate() {
+            container = container.child(child);
+            if idx + 1 < child_count {
+                container = container.child(
+                    div().w_full().px(px(divider_inset)).child(
+                        div()
+                            .w_full()
+                            .h(px(1.0))
+                            .flex_shrink_0()
+                            .bg(self.theme.border_divider),
+                    ),
+                );
+            }
+        }
+
+        container
+    }
+}
+
+/// Canonical preference row preventing horizontal squishing permanently.
+///
+/// Supports both horizontal (`title + subtitle` left, compact `control` right with
+/// `flex_shrink_0()`) and stacked (`title + subtitle` above, full-width `control` below)
+/// layouts, optional badge, disabled muting, and left-indented vertical rail cues for dependent
+/// child settings.
+#[derive(IntoElement)]
+pub struct SettingRow {
+    id: ElementId,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    badge: Option<SharedString>,
+    disabled: bool,
+    indent: bool,
+    stacked: bool,
+    control: Option<AnyElement>,
+    theme: ComponentTheme,
+    motion: Option<MotionPolicy>,
+}
+
+impl SettingRow {
+    /// Creates a new horizontal [`SettingRow`] with `title`.
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        theme: &ComponentTheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: None,
+            badge: None,
+            disabled: false,
+            indent: false,
+            stacked: false,
+            control: None,
+            theme: *theme,
+            motion: None,
+        }
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        let s: SharedString = subtitle.into();
+        if !s.is_empty() {
+            self.subtitle = Some(s);
+        }
+        self
+    }
+
+    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Indents the row with a subtle `2px` vertical rail cue for dependent child settings.
+    pub fn indent(mut self, indent: bool) -> Self {
+        self.indent = indent;
+        self
+    }
+
+    /// Places the label/subtitle above a full-width control slot instead of side-by-side.
+    pub fn stacked(mut self, stacked: bool) -> Self {
+        self.stacked = stacked;
+        self
+    }
+
+    pub fn control(mut self, control: impl IntoElement) -> Self {
+        self.control = Some(control.into_any_element());
+        self
+    }
+
+    pub fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.motion = Some(policy);
+        self
+    }
+}
+
+impl RenderOnce for SettingRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let _policy = resolve_motion(self.motion, cx);
+        let title_color = if self.disabled {
+            self.theme.disabled_text()
+        } else {
+            self.theme.text
+        };
+        let subtitle_color = if self.disabled {
+            self.theme.disabled_text()
+        } else {
+            self.theme.text_muted
+        };
+        let (badge_bg, badge_fg) = if self.disabled {
+            (self.theme.pill_bg, self.theme.disabled_text())
+        } else {
+            (self.theme.accent_subtle, self.theme.accent)
+        };
+
+        let mut title_row = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(title_color)
+                    .child(self.title),
+            );
+
+        if let Some(badge) = self.badge {
+            title_row = title_row.child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded(px(self.theme.radius_xs))
+                    .bg(badge_bg)
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(badge_fg)
+                    .child(badge),
+            );
+        }
+
+        let mut text_col = div()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .when(!self.stacked, Styled::flex_1)
+            .when(self.stacked, Styled::w_full)
+            .child(title_row);
+
+        if let Some(sub) = self.subtitle {
+            text_col = text_col.child(
+                div()
+                    .min_w(px(0.0))
+                    .text_size(px(11.0))
+                    .text_color(subtitle_color)
+                    .child(sub),
+            );
+        }
+
+        let rail = self.indent.then(|| {
+            div()
+                .absolute()
+                .left(px(12.0))
+                .top(px(8.0))
+                .bottom(px(8.0))
+                .w(px(2.0))
+                .rounded_full()
+                .bg(self.theme.border_divider)
+        });
+
+        if self.stacked {
+            div()
+                .id(self.id)
+                .relative()
+                .w_full()
+                .min_w(px(0.0))
+                .px(px(12.0))
+                .when(self.indent, |d| d.pl(px(26.0)))
+                .py(px(9.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .when_some(rail, ParentElement::child)
+                .child(text_col)
+                .when_some(self.control, |d, ctrl| {
+                    d.child(div().w_full().min_w(px(0.0)).child(ctrl))
+                })
+        } else {
+            div()
+                .id(self.id)
+                .relative()
+                .w_full()
+                .min_w(px(0.0))
+                .px(px(12.0))
+                .when(self.indent, |d| d.pl(px(26.0)))
+                .py(px(9.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(14.0))
+                .when_some(rail, ParentElement::child)
+                .child(text_col)
+                .when_some(self.control, |d, ctrl| {
+                    d.child(div().flex_shrink_0().flex().items_center().child(ctrl))
+                })
+        }
+    }
+}
+
 /// Understated `11px` muted section header with optional leading icon, inline badge next to
 /// the title, and right-side caption or trailing action element.
 #[derive(IntoElement)]
@@ -505,7 +802,14 @@ impl RenderOnce for SectionHeader {
             .gap(px(6.0));
 
         if let Some(ic) = self.icon {
-            left = left.child(render_svg_icon(ic, 12.0, self.theme.text_muted));
+            left = left.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(render_svg_icon(ic, 12.0, self.theme.text_muted)),
+            );
         }
 
         left = left.child(
@@ -526,6 +830,7 @@ impl RenderOnce for SectionHeader {
         let mut row = div()
             .w_full()
             .min_w(px(0.0))
+            .pt(px(4.0))
             .flex()
             .items_center()
             .justify_between()
@@ -930,6 +1235,7 @@ impl RenderOnce for Banner {
         let mut row = div()
             .id(self.id.clone())
             .w_full()
+            .min_w(px(0.0))
             .px(px(10.0))
             .py(px(8.0))
             .rounded(px(self.theme.radius_md))
@@ -1021,6 +1327,7 @@ impl RenderOnce for EmptyState {
         let policy = resolve_motion(self.motion, cx);
         let mut col = div()
             .w_full()
+            .min_w(px(0.0))
             .py(px(24.0))
             .px(px(16.0))
             .flex()
@@ -1395,6 +1702,7 @@ impl RenderOnce for ProgressBar {
             move |root, t| {
                 let frac = t.clamp(0.0, 1.0);
                 root.w_full()
+                    .min_w(px(0.0))
                     .h(px(height_px))
                     .rounded_full()
                     .overflow_hidden()

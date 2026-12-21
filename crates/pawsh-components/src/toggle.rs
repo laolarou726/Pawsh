@@ -141,19 +141,26 @@ impl RenderOnce for Switch {
         let top_offset = ((inner_h - knob_d) * 0.5).max(0.0);
 
         let off_bg = if disabled {
-            theme.control_bg
+            theme
+                .track_off_bg()
+                .alpha(if theme.is_light { 0.45 } else { 0.55 })
         } else {
             theme.track_off_bg()
         };
         let on_bg = if disabled {
-            theme.accent.alpha(0.35)
+            lerp_hsla(theme.track_off_bg(), theme.accent, 0.25)
+                .alpha(if theme.is_light { 0.65 } else { 0.60 })
         } else {
             theme.accent
         };
         let off_border = theme.border_subtle;
-        let on_border = theme.accent.alpha(0.0);
+        let on_border = if disabled {
+            theme.accent.alpha(if theme.is_light { 0.24 } else { 0.22 })
+        } else {
+            theme.accent.alpha(0.0)
+        };
         let knob_bg: Hsla = if disabled {
-            rgba(0xFFFFFF99).into()
+            rgba(0xFFFFFFB8).into()
         } else {
             rgba(0xFFFFFFFA).into()
         };
@@ -242,6 +249,7 @@ pub struct ToggleRow {
     badge: Option<SharedString>,
     checked: bool,
     disabled: bool,
+    indent: bool,
     size: ControlSize,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
@@ -265,6 +273,7 @@ impl ToggleRow {
             badge: None,
             checked,
             disabled: false,
+            indent: false,
             size: ControlSize::Sm,
             theme: *theme,
             motion: None,
@@ -289,6 +298,13 @@ impl ToggleRow {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Indents the row with a subtle `2px` vertical rail cue for dependent child settings,
+    /// matching [`crate::SettingRow::indent`].
+    pub fn indent(mut self, indent: bool) -> Self {
+        self.indent = indent;
         self
     }
 
@@ -390,6 +406,12 @@ impl RenderOnce for ToggleRow {
                     .child(self.title),
             );
 
+        let (badge_bg, badge_fg) = if self.disabled {
+            (self.theme.pill_bg, self.theme.disabled_text())
+        } else {
+            (self.theme.accent_subtle, self.theme.accent)
+        };
+
         if let Some(badge) = self.badge {
             title_row = title_row.child(
                 div()
@@ -398,10 +420,10 @@ impl RenderOnce for ToggleRow {
                     .px(px(5.0))
                     .py(px(1.0))
                     .rounded(px(self.theme.radius_xs))
-                    .bg(self.theme.accent_subtle)
+                    .bg(badge_bg)
                     .text_size(px(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(self.theme.accent)
+                    .text_color(badge_fg)
                     .child(badge),
             );
         }
@@ -424,6 +446,7 @@ impl RenderOnce for ToggleRow {
         }
 
         let disabled = self.disabled;
+        let indent = self.indent;
         let radius_sm = self.theme.radius_sm;
         let on_toggle = self.on_toggle;
 
@@ -431,17 +454,31 @@ impl RenderOnce for ToggleRow {
             let bg = lerp_hsla(transparent_black(), hover_bg, hover_t);
             let mut row = div()
                 .id("toggle-row-body")
+                .relative()
                 .w_full()
                 .min_w(px(0.0))
-                .px(px(6.0))
-                .py(px(7.0))
+                .px(px(12.0))
+                .when(indent, |d| d.pl(px(26.0)))
+                .py(px(9.0))
                 .rounded(px(radius_sm))
                 .bg(bg)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(px(14.0))
                 .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                .when(indent, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(12.0))
+                            .top(px(8.0))
+                            .bottom(px(8.0))
+                            .w(px(2.0))
+                            .rounded_full()
+                            .bg(theme.border_divider),
+                    )
+                })
                 .child(text_col)
                 .child(switch);
 

@@ -116,6 +116,8 @@ struct SliderTrackElement {
     policy: MotionPolicy,
     mode: SliderVisualMode,
     on_pick: SliderPickHandler,
+    #[cfg(test)]
+    test_bounds: Option<Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>>,
 }
 
 struct SliderLayoutState {
@@ -454,6 +456,10 @@ impl Element for SliderTrackElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        #[cfg(test)]
+        if let Some(ref probe) = self.test_bounds {
+            *probe.borrow_mut() = Some(bounds);
+        }
         state.child.prepaint(window, cx);
         let hitbox = window.insert_hitbox(slider_hit_bounds(bounds), HitboxBehavior::Normal);
         SliderPrepaintState { hitbox }
@@ -562,6 +568,8 @@ pub struct Slider {
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_pick: SliderPickHandler,
+    #[cfg(test)]
+    test_bounds: Option<Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>>,
 }
 
 impl Slider {
@@ -579,7 +587,18 @@ impl Slider {
             theme: *theme,
             motion: None,
             on_pick,
+            #[cfg(test)]
+            test_bounds: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_bounds_probe(
+        mut self,
+        probe: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    ) -> Self {
+        self.test_bounds = Some(probe);
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -614,6 +633,8 @@ impl RenderOnce for Slider {
                 policy,
                 mode: SliderVisualMode::Fill,
                 on_pick: self.on_pick,
+                #[cfg(test)]
+                test_bounds: self.test_bounds,
             })
     }
 }
@@ -707,6 +728,8 @@ impl RenderOnce for GradientSlider {
                     thumb_color: self.thumb_color,
                 },
                 on_pick: self.on_pick,
+                #[cfg(test)]
+                test_bounds: None,
             })
     }
 }
@@ -909,5 +932,92 @@ mod tests {
         assert_eq!(hit.origin.y, track.origin.y);
         assert_eq!(hit.size.width, px(200.0 + SLIDER_THUMB_HIT_SLOP_PX * 2.0));
         assert_eq!(hit.size.height, track.size.height);
+    }
+
+    #[gpui::test]
+    fn slider_lays_out_with_22px_height_and_positive_width_in_row_and_col(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, Context, Render, div};
+        use std::cell::RefCell;
+
+        struct SliderLayoutHarness {
+            row_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            col_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for SliderLayoutHarness {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                let policy = MotionPolicy::instant();
+                let pick: SliderPickHandler = Rc::new(|_, _, _| {});
+
+                div()
+                    .w(px(320.0))
+                    .h(px(240.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(22.0)).h(px(22.0)).flex_shrink_0())
+                            .child(
+                                Slider::new("sl-row", 0.5, &theme, Rc::clone(&pick))
+                                    .motion(policy)
+                                    .with_bounds_probe(Rc::clone(&self.row_bounds)),
+                            )
+                            .child(div().w(px(22.0)).h(px(22.0)).flex_shrink_0()),
+                    )
+                    .child(
+                        div().w_full().flex().flex_col().gap(px(6.0)).child(
+                            Slider::new("sl-col", 0.5, &theme, pick)
+                                .motion(policy)
+                                .with_bounds_probe(Rc::clone(&self.col_bounds)),
+                        ),
+                    )
+            }
+        }
+
+        let row_bounds = Rc::new(RefCell::new(None));
+        let col_bounds = Rc::new(RefCell::new(None));
+        let win = cx.open_window(size(px(360.0), px(280.0)), {
+            let (r, c) = (Rc::clone(&row_bounds), Rc::clone(&col_bounds));
+            move |_, _| SliderLayoutHarness {
+                row_bounds: r,
+                col_bounds: c,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let rb = row_bounds.borrow().expect("row slider should prepaint");
+        let cb = col_bounds.borrow().expect("col slider should prepaint");
+
+        assert!(
+            (f32::from(rb.size.height) - 22.0).abs() < 0.5,
+            "row slider height must be 22px, got {}",
+            f32::from(rb.size.height)
+        );
+        assert!(
+            f32::from(rb.size.width) > 200.0,
+            "row slider width must expand cleanly, got {}",
+            f32::from(rb.size.width)
+        );
+        assert!(
+            (f32::from(cb.size.height) - 22.0).abs() < 0.5,
+            "col slider height must be 22px, got {}",
+            f32::from(cb.size.height)
+        );
+        assert!(
+            f32::from(cb.size.width) > 250.0,
+            "col slider width must fill column, got {}",
+            f32::from(cb.size.width)
+        );
     }
 }

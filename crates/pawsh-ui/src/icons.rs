@@ -1,6 +1,6 @@
 //! Crisp embedded Lucide-style vector SVG icon catalog for Pawsh.
 //!
-//! Preserves all 41 embedded icons including [`IconName::Pawsh`] (`"icons/pawsh.svg"`).
+//! Preserves all 42 embedded icons including [`IconName::Pawsh`] (`"icons/pawsh.svg"`).
 //! Plugins can also render dynamic SVG paths registered via [`crate::PawshAssets`] using
 //! [`render_icon_path`].
 
@@ -63,11 +63,12 @@ pub enum IconName {
     Wifi,
     Zap,
     Folder,
+    Globe,
 }
 
 impl IconName {
-    /// Complete ordered list of all 41 embedded icons.
-    pub const ALL: [Self; 41] = [
+    /// Complete ordered list of all 42 embedded icons.
+    pub const ALL: [Self; 42] = [
         Self::Pawsh,
         Self::Terminal,
         Self::Server,
@@ -109,6 +110,7 @@ impl IconName {
         Self::Wifi,
         Self::Zap,
         Self::Folder,
+        Self::Globe,
     ];
 
     /// Asset path registered in [`crate::assets::PawshAssets`].
@@ -155,6 +157,7 @@ impl IconName {
             Self::Wifi => "icons/wifi.svg",
             Self::Zap => "icons/zap.svg",
             Self::Folder => "icons/folder.svg",
+            Self::Globe => "icons/globe.svg",
         }
     }
 
@@ -203,6 +206,7 @@ impl IconName {
             "icons/wifi.svg" => Some(Self::Wifi),
             "icons/zap.svg" => Some(Self::Zap),
             "icons/folder.svg" => Some(Self::Folder),
+            "icons/globe.svg" => Some(Self::Globe),
             _ => None,
         }
     }
@@ -251,6 +255,7 @@ impl IconName {
             Self::Wifi => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg>"##,
             Self::Zap => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>"##,
             Self::Folder => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"##,
+            Self::Globe => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>"##,
         }
     }
 }
@@ -292,8 +297,9 @@ mod tests {
             assert!(seen.insert(path), "duplicate icon path: {path}");
             assert_eq!(IconName::from_asset_path(path), Some(icon));
         }
-        assert_eq!(seen.len(), 41);
+        assert_eq!(seen.len(), 42);
         assert_eq!(IconName::Pawsh.asset_path(), "icons/pawsh.svg");
+        assert_eq!(IconName::Globe.asset_path(), "icons/globe.svg");
         assert_eq!(
             pawsh_components::IconSource::from(IconName::Check).as_str(),
             "icons/check.svg"
