@@ -20,7 +20,9 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, ControlSize, EmptyState, IconButton, ListRow,
     SearchInput, SectionHeader, Tone, TooltipView,
 };
-use pawsh_ui::motion::{MotionExt, MotionPolicy, SmoothScrollExt, TransitionPreset};
+use pawsh_ui::motion::{
+    MotionExt, MotionPolicy, SmoothScrollExt, TransitionPreset, lerp_hsla, with_hover_motion,
+};
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
     ResolvedTheme, WorkspaceRenderView, hsla_relative_luminance, render_icon, resolve_color_tag,
@@ -545,6 +547,7 @@ fn render_active_sessions_tree(
             group_has_unread,
             provider,
             theme,
+            motion,
             sink,
         ));
         if !group.collapsed {
@@ -613,6 +616,7 @@ fn render_ssh_tree_group_header(
     has_unread: bool,
     provider: &Arc<dyn TabOrganizationProvider>,
     theme: &ResolvedTheme,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
@@ -631,55 +635,67 @@ fn render_ssh_tree_group_header(
     } else {
         group.name.clone()
     };
+    let radius_sm = ct.radius_sm;
+    let text_color = ct.text;
+    let text_muted = ct.text_muted;
+    let accent = theme.accent;
+    let is_collapsed = group.collapsed;
 
-    let mut row = div()
-        .id(("ssh-sess-tree-grp", group_id as usize))
-        .mx(px(8.0))
-        .px(px(7.0))
-        .py(px(4.0))
-        .rounded(px(ct.radius_sm))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            toggle_provider.toggle_group_collapsed(group_id);
-            toggle_sink(HostAction::NotifyPluginUi, window, cx);
-        })
-        .child(render_icon(chevron, 12.0, ct.text_muted))
-        .child(
-            div()
-                .w(px(8.0))
-                .h(px(8.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(color),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ct.text)
-                .truncate()
-                .child(label),
-        )
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(ct.text_muted)
-                .child(count.to_string()),
-        );
+    with_hover_motion(
+        ("ssh-sess-tree-grp-hover", group_id as usize),
+        true,
+        &motion,
+        move |hover_t| {
+            let mut row = div()
+                .id(("ssh-sess-tree-grp", group_id as usize))
+                .mx(px(8.0))
+                .px(px(7.0))
+                .py(px(4.0))
+                .rounded(px(radius_sm))
+                .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    toggle_provider.toggle_group_collapsed(group_id);
+                    toggle_sink(HostAction::NotifyPluginUi, window, cx);
+                })
+                .child(render_icon(chevron, 12.0, text_muted))
+                .child(
+                    div()
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(color),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_color)
+                        .truncate()
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(text_muted)
+                        .child(count.to_string()),
+                );
 
-    if has_unread && group.collapsed {
-        row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent));
-    }
-
-    row.into_any_element()
+            if has_unread && is_collapsed {
+                row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent));
+            }
+            row
+        },
+    )
+    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -728,59 +744,71 @@ fn render_tree_tab_branch(
     let select_sink = Rc::clone(sink);
     let hover_bg = ct.control_hover;
 
-    let mut header = div()
-        .id(("ssh-sess-tree-tab", tab_id.as_u64() as usize))
-        .mx(px(8.0))
-        .px(px(7.0))
-        .py(px(3.0))
-        .rounded(px(ct.radius_sm))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(5.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            select_sink(HostAction::SelectTab(tab_id), window, cx);
-        })
-        .child(render_icon(
-            IconName::SplitHorizontal,
-            12.0,
-            if is_active_tab {
-                theme.accent
-            } else {
-                ct.text_muted
-            },
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(11.5))
-                .font_weight(if is_active_tab {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if is_active_tab {
-                    ct.text
-                } else {
-                    ct.text_muted
-                })
-                .truncate()
-                .child(tab_title),
-        )
-        .child(
-            div()
-                .text_size(px(10.0))
-                .text_color(ct.text_muted)
-                .child(format!("{}×", items.len())),
-        );
+    let tab_title_fg = if is_active_tab {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+    let tab_icon_fg = if is_active_tab {
+        theme.accent
+    } else {
+        ct.text_muted
+    };
+    let radius_sm = ct.radius_sm;
+    let tab_key = tab_id.as_u64() as usize;
 
-    if tab_unread {
-        header = header.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent));
-    }
+    let count_text = format!("{}×", items.len());
+    let text_muted = ct.text_muted;
+    let accent = theme.accent;
+    let header = with_hover_motion(
+        ("ssh-sess-tree-tab-hover", tab_key),
+        true,
+        &motion,
+        move |hover_t| {
+            let mut row = div()
+                .id(("ssh-sess-tree-tab", tab_key))
+                .mx(px(8.0))
+                .px(px(7.0))
+                .py(px(3.0))
+                .rounded(px(radius_sm))
+                .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    select_sink(HostAction::SelectTab(tab_id), window, cx);
+                })
+                .child(render_icon(IconName::SplitHorizontal, 12.0, tab_icon_fg))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.5))
+                        .font_weight(if is_active_tab {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(tab_title_fg)
+                        .truncate()
+                        .child(tab_title),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(text_muted)
+                        .child(count_text),
+                );
+            if tab_unread {
+                row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent));
+            }
+            row
+        },
+    )
+    .into_any_element();
 
     let mut container = div().flex().flex_col().gap(px(1.0)).child(header);
     let mut panes = div()
@@ -1006,38 +1034,42 @@ fn render_profile_row(
         has_trailing = true;
         let fav_hover_bg = theme.control_hover_bg;
         let fav_active_bg = theme.control_active_bg;
-        trailing = trailing.child(
-            div()
-                .id(("ssh-sav-fav", key))
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(4.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(fav_hover_bg))
-                .active(move |s| s.bg(fav_active_bg))
-                .tooltip(TooltipView::for_text(
-                    view.t("ssh.tooltip.favorite_remove").into_owned(),
-                    ct,
-                    motion,
-                ))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_ev, window, cx| {
-                    cx.stop_propagation();
-                    fav_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ToggleProfileFavorite(p_fav_id.clone()),
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .child(render_icon(IconName::Star, ICON_SM, theme.warning)),
-        );
+        let fav_tip = view.t("ssh.tooltip.favorite_remove").into_owned();
+        let comp_copy = *ct;
+        let warn_fg = theme.warning;
+        trailing = trailing.child(with_hover_motion(
+            ("ssh-sav-fav-hover", key),
+            true,
+            &motion,
+            move |hover_t| {
+                div()
+                    .id(("ssh-sav-fav", key))
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(4.0))
+                    .bg(lerp_hsla(gpui::transparent_black(), fav_hover_bg, hover_t))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .active(move |s| s.bg(fav_active_bg))
+                    .tooltip(TooltipView::for_text(fav_tip, &comp_copy, motion))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_ev, window, cx| {
+                        cx.stop_propagation();
+                        fav_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SshUiMessage::ToggleProfileFavorite(p_fav_id.clone()),
+                            ),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(render_icon(IconName::Star, ICON_SM, warn_fg))
+            },
+        ));
     }
 
     if let Some(env) = profile.environment.as_ref().filter(|e| e.enabled) {

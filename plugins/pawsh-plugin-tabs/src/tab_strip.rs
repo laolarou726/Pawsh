@@ -19,9 +19,11 @@ use gpui::{
 use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, TabId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{IconSource, TabPill, TooltipView};
-use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, SmoothScrollExt};
+use pawsh_ui::motion::{
+    MotionPolicy, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
+};
 use pawsh_ui::{
-    GlassTokens, HostActionSink, IconName, ResolvedTheme, TabSummary, WhenExt, WorkspaceRenderView,
+    GlassTokens, HostActionSink, IconName, ResolvedTheme, TabSummary, WorkspaceRenderView,
     render_icon, render_icon_path, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
 use std::collections::HashMap;
@@ -327,149 +329,170 @@ fn render_group_chip(
         group_color.alpha(0.45)
     };
 
-    let mut chip = div()
-        .id(ElementId::from(("tabs-group-chip", group_id)))
-        .relative()
-        .h(px(24.0))
-        .px(px(8.0))
-        .rounded(px(ct.radius_sm))
-        .bg(chip_bg)
-        .border_1()
-        .border_color(chip_border)
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(5.0))
-        .flex_shrink_0()
-        .cursor_pointer()
-        .hover(move |s| s.bg(chip_hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-            cx.stop_propagation();
-            ctx_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::OpenGroupContextMenu {
-                        group_id,
-                        anchor_x: f32::from(ev.position.x),
-                        anchor_y: f32::from(ev.position.y),
-                    },
-                ),
-                window,
-                cx,
-            );
-        })
-        .on_click(move |_, window, cx| {
-            toggle_sink(
-                HostAction::plugin_message(PLUGIN_ID, TabsMessage::ToggleGroupCollapsed(group_id)),
-                window,
-                cx,
-            );
-        })
-        .on_drag(drag_payload, move |payload, _, _, cx| {
-            let (name, count) = match payload {
-                TabDragPayload::Group { name, count, .. } => (name.clone(), Some(*count)),
-                TabDragPayload::Tab { title, .. } => (title.clone(), None),
-            };
-            cx.new(|_| TabDragPreview {
-                label: SharedString::from(name),
-                accent: group_color,
-                bg: preview_bg,
-                fg: preview_fg,
-                border: preview_border,
-                is_group: true,
-                count,
-            })
-        })
-        .can_drop(|value, _, _| value.is::<TabDragPayload>())
-        .on_drag_move::<TabDragPayload>(move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
-            let indicator = match ev.drag(cx) {
-                TabDragPayload::Tab { .. } => DragDropIndicator::IntoGroup(group_id),
-                TabDragPayload::Group {
-                    group_id: dragged, ..
-                } => {
-                    if *dragged == group_id {
-                        return;
-                    }
-                    let mid_x =
-                        f32::from(ev.bounds.origin.x) + f32::from(ev.bounds.size.width) * 0.5;
-                    if f32::from(ev.event.position.x) >= mid_x {
-                        DragDropIndicator::AfterGroup(group_id)
-                    } else {
-                        DragDropIndicator::BeforeGroup(group_id)
-                    }
-                }
-            };
-            if drag_indicator != Some(indicator) {
-                drag_move_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        TabsMessage::SetDragIndicator(Some(indicator)),
-                    ),
-                    window,
-                    cx,
-                );
-            }
-        })
-        .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
-            let place_after = matches!(drag_indicator, Some(DragDropIndicator::AfterGroup(_)));
-            drop_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::DropOnGroup {
-                        payload: payload.clone(),
-                        target_group_id: group_id,
-                        place_after,
-                    },
-                ),
-                window,
-                cx,
-            );
-        })
-        .child(
-            div()
-                .w(px(7.0))
-                .h(px(7.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(group_color),
-        )
-        .child(
-            div()
-                .max_w(px(96.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if view.window_focused {
-                    ct.text
-                } else {
-                    glass.tab_inactive_text
-                })
-                .truncate()
-                .child(label),
-        );
-
-    if group.collapsed {
-        chip = chip.child(
-            div()
-                .px(px(4.0))
-                .rounded_full()
-                .bg(group_color.alpha(0.28))
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ct.text)
-                .child(member_count.to_string()),
-        );
-        if unread_count > 0 {
-            chip = chip.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent));
-        }
-    }
-
+    let radius_sm = ct.radius_sm;
+    let chip_text = ct.text;
+    let chip_label_fg = if view.window_focused {
+        ct.text
+    } else {
+        glass.tab_inactive_text
+    };
+    let chip_collapsed = group.collapsed;
+    let chip_unread = unread_count > 0;
+    let chip_accent = theme.accent;
+    let chip_count_text = member_count.to_string();
     let tip = if group.collapsed {
         view.t("tabs.group.expand").into_owned()
     } else {
         view.t("tabs.group.collapse").into_owned()
     };
-    chip = chip.tooltip(TooltipView::for_text(tip, ct, *policy));
+    let tip_ct = *ct;
+    let tip_policy = *policy;
+    let chip = with_hover_motion(
+        ("tabs-group-chip-hover", group_id),
+        true,
+        policy,
+        move |hover_t| {
+            let mut el = div()
+                .id(ElementId::from(("tabs-group-chip", group_id)))
+                .relative()
+                .h(px(24.0))
+                .px(px(8.0))
+                .rounded(px(radius_sm))
+                .bg(lerp_hsla(chip_bg, chip_hover_bg, hover_t))
+                .border_1()
+                .border_color(chip_border)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .flex_shrink_0()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    ctx_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TabsMessage::OpenGroupContextMenu {
+                                group_id,
+                                anchor_x: f32::from(ev.position.x),
+                                anchor_y: f32::from(ev.position.y),
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .on_click(move |_, window, cx| {
+                    toggle_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TabsMessage::ToggleGroupCollapsed(group_id),
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .on_drag(drag_payload, move |payload, _, _, cx| {
+                    let (name, count) = match payload {
+                        TabDragPayload::Group { name, count, .. } => (name.clone(), Some(*count)),
+                        TabDragPayload::Tab { title, .. } => (title.clone(), None),
+                    };
+                    cx.new(|_| TabDragPreview {
+                        label: SharedString::from(name),
+                        accent: group_color,
+                        bg: preview_bg,
+                        fg: preview_fg,
+                        border: preview_border,
+                        is_group: true,
+                        count,
+                    })
+                })
+                .can_drop(|value, _, _| value.is::<TabDragPayload>())
+                .on_drag_move::<TabDragPayload>(
+                    move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                        let indicator = match ev.drag(cx) {
+                            TabDragPayload::Tab { .. } => DragDropIndicator::IntoGroup(group_id),
+                            TabDragPayload::Group {
+                                group_id: dragged, ..
+                            } => {
+                                if *dragged == group_id {
+                                    return;
+                                }
+                                let mid_x = f32::from(ev.bounds.origin.x)
+                                    + f32::from(ev.bounds.size.width) * 0.5;
+                                if f32::from(ev.event.position.x) >= mid_x {
+                                    DragDropIndicator::AfterGroup(group_id)
+                                } else {
+                                    DragDropIndicator::BeforeGroup(group_id)
+                                }
+                            }
+                        };
+                        if drag_indicator != Some(indicator) {
+                            drag_move_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TabsMessage::SetDragIndicator(Some(indicator)),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                    let place_after =
+                        matches!(drag_indicator, Some(DragDropIndicator::AfterGroup(_)));
+                    drop_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TabsMessage::DropOnGroup {
+                                payload: payload.clone(),
+                                target_group_id: group_id,
+                                place_after,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .child(
+                    div()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(group_color),
+                )
+                .child(
+                    div()
+                        .max_w(px(96.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(chip_label_fg)
+                        .truncate()
+                        .child(label),
+                );
+
+            if chip_collapsed {
+                el = el.child(
+                    div()
+                        .px(px(4.0))
+                        .rounded_full()
+                        .bg(group_color.alpha(0.28))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(chip_text)
+                        .child(chip_count_text),
+                );
+                if chip_unread {
+                    el = el.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(chip_accent));
+                }
+            }
+
+            el.tooltip(TooltipView::for_text(tip, &tip_ct, tip_policy))
+        },
+    );
 
     wrap_with_drop_bars(
         chip.into_any_element(),
@@ -819,63 +842,77 @@ fn render_compact_pinned_pill(
         format!("{} · {}", tab.title, view.t("tabs.tab.pinned_tooltip"))
     };
 
-    let mut pill = div()
-        .id(ElementId::from(("tabs-pinned-pill", tab_num)))
-        .relative()
-        .h(px(26.0))
-        .w(px(36.0))
-        .rounded(px(comp_theme.radius_sm))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .when(!tab.is_active, |d| d.hover(move |s| s.bg(hover_bg)))
-        .on_click(move |_, window, cx| {
-            select_sink(HostAction::SelectTab(tab_id), window, cx);
-        })
-        .tooltip(TooltipView::for_text(tooltip, comp_theme, *policy))
-        .child(icon_el);
+    let radius_sm = comp_theme.radius_sm;
+    let comp_copy = *comp_theme;
+    let policy_copy = *policy;
+    let is_active_tab = tab.is_active;
+    let is_unread_dot = has_unread && hint_style.is_enabled();
+    let theme_accent = view.theme.accent;
+    let pill = with_hover_motion(
+        ("tabs-pinned-pill-hover", tab_num),
+        !is_active_tab,
+        policy,
+        move |hover_t| {
+            let mut el = div()
+                .id(ElementId::from(("tabs-pinned-pill", tab_num)))
+                .relative()
+                .h(px(26.0))
+                .w(px(36.0))
+                .rounded(px(radius_sm))
+                .bg(lerp_hsla(bg, hover_bg, hover_t))
+                .border_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    select_sink(HostAction::SelectTab(tab_id), window, cx);
+                })
+                .tooltip(TooltipView::for_text(tooltip, &comp_copy, policy_copy))
+                .child(icon_el);
 
-    if tab.is_active {
-        pill = pill.child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left(px(7.0))
-                .right(px(7.0))
-                .h(px(2.0))
-                .rounded_full()
-                .bg(accent),
-        );
-    }
+            if is_active_tab {
+                el = el.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left(px(7.0))
+                        .right(px(7.0))
+                        .h(px(2.0))
+                        .rounded_full()
+                        .bg(accent),
+                );
+            }
 
-    // Small top-right corner badge: unread dot takes precedence, else subtle pin dot
-    if has_unread && hint_style.is_enabled() {
-        pill = pill.child(
-            div()
-                .absolute()
-                .top(px(3.0))
-                .right(px(3.0))
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(view.theme.accent),
-        );
-    } else {
-        pill = pill.child(
-            div()
-                .absolute()
-                .top(px(3.0))
-                .right(px(3.0))
-                .w(px(4.0))
-                .h(px(4.0))
-                .rounded_full()
-                .bg(accent.alpha(0.55)),
-        );
-    }
+            // Small top-right corner badge: unread dot takes precedence, else subtle pin dot
+            if is_unread_dot {
+                el = el.child(
+                    div()
+                        .absolute()
+                        .top(px(3.0))
+                        .right(px(3.0))
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(theme_accent),
+                );
+            } else {
+                el = el.child(
+                    div()
+                        .absolute()
+                        .top(px(3.0))
+                        .right(px(3.0))
+                        .w(px(4.0))
+                        .h(px(4.0))
+                        .rounded_full()
+                        .bg(accent.alpha(0.55)),
+                );
+            }
+
+            el
+        },
+    );
 
     pill.into_any_element()
 }

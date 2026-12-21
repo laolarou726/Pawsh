@@ -18,7 +18,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, PrepaintMotionElement,
     PresenceController, PresencePhase, SmoothScrollExt, SpringPreset, TransitionPreset, lerp_hsla,
-    with_motion_value,
+    with_hover_motion, with_motion_value,
 };
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_TOOLBAR, IconName,
@@ -730,66 +730,76 @@ fn render_target_chip(
         MotionTokens::DEFAULT.micro,
         move |root, t| {
             let t = t.clamp(0.0, 1.0);
-            let bg = lerp_hsla(inactive_bg, active_bg, t);
+            let base_bg = lerp_hsla(inactive_bg, active_bg, t);
             let border = lerp_hsla(inactive_border, active_border, t);
-            let label_fg = lerp_hsla(theme.text_muted, theme.text, t);
+            let base_label_fg = lerp_hsla(theme.text_muted, theme.text, t);
+            let chip_label = display_label.clone();
 
-            let mut chip = root
-                .id(("broadcast-target", session_key))
-                .h(px(22.0))
-                .max_w(px(220.0))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .px(px(7.0))
-                .rounded(px(theme.radius_sm))
-                .bg(bg)
-                .border_1()
-                .border_color(border)
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .text_size(px(11.0))
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(label_fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .active(move |s| {
-                    let styled = s.bg(pressed_bg);
-                    if allow_detent {
-                        styled.relative().top(px(0.5))
-                    } else {
-                        styled
+            let chip = with_hover_motion(
+                ("broadcast-target-hover", session_key),
+                true,
+                &motion,
+                move |hover_t| {
+                    let bg = lerp_hsla(base_bg, hover_bg, hover_t);
+                    let label_fg = lerp_hsla(base_label_fg, hover_fg, hover_t);
+                    let mut chip = root
+                        .id(("broadcast-target", session_key))
+                        .h(px(22.0))
+                        .max_w(px(220.0))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .px(px(7.0))
+                        .rounded(px(theme.radius_sm))
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(px(11.0))
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(label_fg)
+                        .cursor_pointer()
+                        .active(move |s| {
+                            let styled = s.bg(pressed_bg);
+                            if allow_detent {
+                                styled.relative().top(px(0.5))
+                            } else {
+                                styled
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            on_toggle(window, cx);
+                        })
+                        .child(StatusDot::from_tone(dot_tone, &theme).size(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(chip_label),
+                        );
+
+                    if let Some(tag) = env_tag {
+                        let tag_tone = if is_prod { Tone::Danger } else { Tone::Warning };
+                        chip = chip.child(
+                            Badge::new(tag, &theme)
+                                .tone(tag_tone)
+                                .max_width(72.0)
+                                .size(ControlSize::Xs),
+                        );
                     }
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, window, cx| {
-                    on_toggle(window, cx);
-                })
-                .child(StatusDot::from_tone(dot_tone, &theme).size(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(display_label),
-                );
-
-            if let Some(tag) = env_tag {
-                let tag_tone = if is_prod { Tone::Danger } else { Tone::Warning };
-                chip = chip.child(
-                    Badge::new(tag, &theme)
-                        .tone(tag_tone)
-                        .max_width(72.0)
-                        .size(ControlSize::Xs),
-                );
-            }
+                    chip
+                },
+            );
 
             div().flex_shrink_0().child(chip)
         },

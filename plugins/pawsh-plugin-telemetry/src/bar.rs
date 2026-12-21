@@ -20,7 +20,7 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{
     MotionExt, MotionPolicy, PrepaintMotionElement, PresenceController, PresencePhase,
-    TransitionPreset,
+    TransitionPreset, lerp_hsla, with_hover_motion,
 };
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_SM, IconName,
@@ -480,33 +480,7 @@ pub fn render_status_bar_segments(
     let tooltip_ct = *ct;
     let click_sink = Rc::clone(sink);
 
-    let mut cluster = div()
-        .id("telemetry-status-segment")
-        .h(px(20.0))
-        .px(px(6.0))
-        .rounded(px(4.0))
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .hover(move |s| s.bg(hover_bg))
-        .active(move |s| s.bg(active_bg))
-        .tooltip(move |_window, cx| {
-            let text = tooltip_text.clone();
-            cx.new(move |_| TooltipView::new(text, None, &tooltip_ct, motion))
-                .into()
-        })
-        .on_click(move |_, window, cx| {
-            click_sink(
-                HostAction::OpenSettingsTab(TAB_TELEMETRY.to_string()),
-                window,
-                cx,
-            );
-        });
-
+    let mut children: Vec<AnyElement> = Vec::new();
     match &snapshot.status {
         TelemetryStatus::Ready => {
             let mut has_prev = false;
@@ -515,24 +489,28 @@ pub fn render_status_bar_segments(
                 let cpu_color = usage_threshold_color(snapshot.cpu_usage_pct, theme);
                 let cpu_label = view.t("telemetry.metric.cpu").into_owned();
                 if config.style == TelemetryStyle::Bars {
-                    cluster = cluster.child(render_mini_bar_metric(
-                        "telemetry-status-cpu-bar",
-                        cpu_label,
-                        snapshot.cpu_usage_pct,
-                        format!("{:.0}%", snapshot.cpu_usage_pct),
-                        cpu_tone,
-                        ct,
-                        motion,
-                    ));
+                    children.push(
+                        render_mini_bar_metric(
+                            "telemetry-status-cpu-bar",
+                            cpu_label,
+                            snapshot.cpu_usage_pct,
+                            format!("{:.0}%", snapshot.cpu_usage_pct),
+                            cpu_tone,
+                            ct,
+                            motion,
+                        )
+                        .into_any_element(),
+                    );
                 } else {
-                    cluster = cluster.child(
+                    children.push(
                         div()
                             .flex_shrink_0()
                             .whitespace_nowrap()
                             .text_size(px(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(cpu_color)
-                            .child(format!("{cpu_label} {:.0}%", snapshot.cpu_usage_pct)),
+                            .child(format!("{cpu_label} {:.0}%", snapshot.cpu_usage_pct))
+                            .into_any_element(),
                     );
                 }
                 has_prev = true;
@@ -543,79 +521,122 @@ pub fn render_status_bar_segments(
                 let mem_label = view.t("telemetry.metric.mem").into_owned();
                 let pair = format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes);
                 if config.style == TelemetryStyle::Bars {
-                    cluster = cluster.child(render_mini_bar_metric(
-                        "telemetry-status-mem-bar",
-                        mem_label,
-                        mem_pct,
-                        pair,
-                        mem_tone,
-                        ct,
-                        motion,
-                    ));
+                    children.push(
+                        render_mini_bar_metric(
+                            "telemetry-status-mem-bar",
+                            mem_label,
+                            mem_pct,
+                            pair,
+                            mem_tone,
+                            ct,
+                            motion,
+                        )
+                        .into_any_element(),
+                    );
                 } else {
                     let text = if has_prev {
                         format!("· {mem_label} {pair}")
                     } else {
                         format!("{mem_label} {pair}")
                     };
-                    cluster = cluster.child(
+                    children.push(
                         div()
                             .flex_shrink_0()
                             .whitespace_nowrap()
                             .text_size(px(11.0))
                             .text_color(ct.text_muted)
-                            .child(text),
+                            .child(text)
+                            .into_any_element(),
                     );
                 }
             }
             if config.show_net {
-                cluster = cluster.child(render_net_compact(
-                    snapshot.net_rx_bytes_per_sec,
-                    snapshot.net_tx_bytes_per_sec,
-                    theme,
-                ));
+                children.push(
+                    render_net_compact(
+                        snapshot.net_rx_bytes_per_sec,
+                        snapshot.net_tx_bytes_per_sec,
+                        theme,
+                    )
+                    .into_any_element(),
+                );
             }
         }
         TelemetryStatus::Collecting => {
-            cluster = cluster
-                .child(
-                    StatusDot::from_tone(Tone::Accent, ct)
-                        .size(6.0)
-                        .pulsing("telemetry-status-collecting-dot", true)
-                        .motion(motion),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_size(px(10.5))
-                        .text_color(ct.text_muted)
-                        .child(view.t("telemetry.status.collecting").into_owned()),
-                );
-        }
-        TelemetryStatus::Unsupported => {
-            cluster = cluster.child(
+            children.push(
+                StatusDot::from_tone(Tone::Accent, ct)
+                    .size(6.0)
+                    .pulsing("telemetry-status-collecting-dot", true)
+                    .motion(motion)
+                    .into_any_element(),
+            );
+            children.push(
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_size(px(10.5))
                     .text_color(ct.text_muted)
-                    .child("—"),
+                    .child(view.t("telemetry.status.collecting").into_owned())
+                    .into_any_element(),
+            );
+        }
+        TelemetryStatus::Unsupported => {
+            children.push(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(10.5))
+                    .text_color(ct.text_muted)
+                    .child("—")
+                    .into_any_element(),
             );
         }
         TelemetryStatus::Unavailable(_) => {
-            cluster = cluster
-                .child(StatusDot::from_tone(Tone::Warning, ct).size(6.0))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_size(px(10.5))
-                        .text_color(ct.warning)
-                        .child(view.t("telemetry.status.unavailable").into_owned()),
-                );
+            children.push(
+                StatusDot::from_tone(Tone::Warning, ct)
+                    .size(6.0)
+                    .into_any_element(),
+            );
+            children.push(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(10.5))
+                    .text_color(ct.warning)
+                    .child(view.t("telemetry.status.unavailable").into_owned())
+                    .into_any_element(),
+            );
         }
     }
+
+    let cluster = with_hover_motion("telemetry-status-hover", true, &motion, move |hover_t| {
+        div()
+            .id("telemetry-status-segment")
+            .h(px(20.0))
+            .px(px(6.0))
+            .rounded(px(4.0))
+            .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .active(move |s| s.bg(active_bg))
+            .tooltip(move |_window, cx| {
+                let text = tooltip_text.clone();
+                cx.new(move |_| TooltipView::new(text, None, &tooltip_ct, motion))
+                    .into()
+            })
+            .on_click(move |_, window, cx| {
+                click_sink(
+                    HostAction::OpenSettingsTab(TAB_TELEMETRY.to_string()),
+                    window,
+                    cx,
+                );
+            })
+            .children(children)
+    });
 
     vec![cluster.into_any_element()]
 }

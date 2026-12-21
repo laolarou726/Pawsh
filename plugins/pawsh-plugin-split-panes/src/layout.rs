@@ -19,8 +19,8 @@ use pawsh_ui::components::{
     Badge, ButtonVariant, ControlSize, Icon, IconButton, IconSource, StatusDot, Tone,
 };
 use pawsh_ui::motion::{
-    MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset,
-    lerp_hsla, with_motion_value,
+    MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
+    lerp_hsla, with_hover_motion, with_motion_value,
 };
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
@@ -305,7 +305,6 @@ fn render_node(
             let split_path = path.clone();
             let divider_hairline = view.theme.components.border_divider;
             let divider_hover = view.theme.focus_ring;
-            let divider_group = SharedString::from(format!("split-div-{tree_key:x}"));
 
             let drag_payload = SplitDividerDrag {
                 tab_id,
@@ -355,43 +354,41 @@ fn render_node(
                             .overflow_hidden()
                             .child(first_el),
                     )
-                    .child(
-                        div()
-                            .id(("split-divider", tree_key))
-                            .group(divider_group.clone())
-                            .w(px(6.0))
-                            .h_full()
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_row()
-                            .justify_center()
-                            .items_stretch()
-                            .cursor_col_resize()
-                            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                                cx.stop_propagation();
-                                if ev.click_count >= 2 {
-                                    reset_sink(
-                                        HostAction::SetSplitRatio {
-                                            tab_id,
-                                            path: reset_path.clone(),
-                                            ratio: 0.5,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })
-                            .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-                            .child(
-                                div()
-                                    .w(px(1.0))
-                                    .h_full()
-                                    .bg(divider_hairline)
-                                    .group_hover(divider_group, move |s| {
-                                        s.w(px(2.0)).bg(divider_hover)
-                                    }),
-                            ),
-                    )
+                    .child(with_hover_motion(
+                        ("split-divider-hover", tree_key),
+                        true,
+                        view.motion,
+                        move |hover_t| {
+                            let line_w = lerp_f32(1.0, 2.0, hover_t);
+                            let line_bg = lerp_hsla(divider_hairline, divider_hover, hover_t);
+                            div()
+                                .id(("split-divider", tree_key))
+                                .w(px(6.0))
+                                .h_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_row()
+                                .justify_center()
+                                .items_stretch()
+                                .cursor_col_resize()
+                                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                                    cx.stop_propagation();
+                                    if ev.click_count >= 2 {
+                                        reset_sink(
+                                            HostAction::SetSplitRatio {
+                                                tab_id,
+                                                path: reset_path.clone(),
+                                                ratio: 0.5,
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                })
+                                .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
+                                .child(div().w(px(line_w)).h_full().bg(line_bg))
+                        },
+                    ))
                     .child(
                         div()
                             .flex_grow(second_grow)
@@ -439,43 +436,41 @@ fn render_node(
                             .overflow_hidden()
                             .child(first_el),
                     )
-                    .child(
-                        div()
-                            .id(("split-divider", tree_key))
-                            .group(divider_group.clone())
-                            .h(px(6.0))
-                            .w_full()
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .items_stretch()
-                            .cursor_row_resize()
-                            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                                cx.stop_propagation();
-                                if ev.click_count >= 2 {
-                                    reset_sink(
-                                        HostAction::SetSplitRatio {
-                                            tab_id,
-                                            path: reset_path.clone(),
-                                            ratio: 0.5,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })
-                            .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-                            .child(
-                                div()
-                                    .h(px(1.0))
-                                    .w_full()
-                                    .bg(divider_hairline)
-                                    .group_hover(divider_group, move |s| {
-                                        s.h(px(2.0)).bg(divider_hover)
-                                    }),
-                            ),
-                    )
+                    .child(with_hover_motion(
+                        ("split-divider-hover", tree_key),
+                        true,
+                        view.motion,
+                        move |hover_t| {
+                            let line_h = lerp_f32(1.0, 2.0, hover_t);
+                            let line_bg = lerp_hsla(divider_hairline, divider_hover, hover_t);
+                            div()
+                                .id(("split-divider", tree_key))
+                                .h(px(6.0))
+                                .w_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .items_stretch()
+                                .cursor_row_resize()
+                                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                                    cx.stop_propagation();
+                                    if ev.click_count >= 2 {
+                                        reset_sink(
+                                            HostAction::SetSplitRatio {
+                                                tab_id,
+                                                path: reset_path.clone(),
+                                                ratio: 0.5,
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                })
+                                .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
+                                .child(div().h(px(line_h)).w_full().bg(line_bg))
+                        },
+                    ))
                     .child(
                         div()
                             .flex_grow(second_grow)

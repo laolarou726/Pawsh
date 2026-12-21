@@ -3,13 +3,16 @@
 use crate::PLUGIN_ID;
 use crate::state::{PaneSearchSession, SearchMessage, format_match_counter};
 use gpui::{
-    AnyElement, AppContext, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::SessionId;
 use pawsh_plugin_api::HostAction;
-use pawsh_ui::components::{ButtonVariant, ControlSize, IconButton, SearchInput};
-use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, overlay_shadow};
+use pawsh_ui::components::{ButtonVariant, ControlSize, IconButton, SearchInput, TooltipView};
+use pawsh_ui::motion::{lerp_hsla, with_hover_motion_cx};
+use pawsh_ui::{
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, IconName, WhenExt, WorkspaceRenderView,
+};
 use std::rc::Rc;
 
 /// Renders the compact floating search bar anchored to the top-right corner of a terminal pane.
@@ -110,6 +113,7 @@ pub fn render_search_bar(
         session.case_sensitive,
         view.t("search.bar.case_tooltip").into_owned(),
         theme,
+        motion,
         Rc::clone(sink),
         SearchMessage::ToggleCase(session_id),
     );
@@ -119,6 +123,7 @@ pub fn render_search_bar(
         session.whole_word,
         view.t("search.bar.word_tooltip").into_owned(),
         theme,
+        motion,
         Rc::clone(sink),
         SearchMessage::ToggleWholeWord(session_id),
     );
@@ -128,6 +133,7 @@ pub fn render_search_bar(
         session.use_regex,
         view.t("search.bar.regex_tooltip").into_owned(),
         theme,
+        motion,
         Rc::clone(sink),
         SearchMessage::ToggleRegex(session_id),
     );
@@ -191,7 +197,11 @@ pub fn render_search_bar(
         );
     });
 
-    let border_col = if has_error { comp.danger } else { theme.border };
+    let border_col = if has_error {
+        comp.danger
+    } else {
+        comp.border_overlay
+    };
 
     let mut bar = div()
         .id(("pawsh-search-bar", session_id.as_u64()))
@@ -201,16 +211,21 @@ pub fn render_search_bar(
         .px(px(8.0))
         .py(px(5.0))
         .rounded(px(8.0))
-        .bg(theme.elevated)
+        .overflow_hidden()
+        .when(!comp.acrylic_blur, |d| d.bg(theme.elevated))
         .border_1()
         .border_color(border_col)
-        .shadow(overlay_shadow(theme))
+        .shadow(comp.popover_shadow(&motion))
         .flex()
         .items_center()
         .gap(px(5.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(
+            AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingPopover, comp.popover_bg, comp)
+                .radius(8.0),
+        )
         .child(div().w(px(196.0)).child(search_input));
 
     if !status_text.is_empty() {
@@ -254,6 +269,7 @@ fn render_option_toggle(
     active: bool,
     tooltip_text: String,
     theme: &pawsh_ui::ResolvedTheme,
+    motion: pawsh_ui::MotionPolicy,
     sink: HostActionSink,
     msg: SearchMessage,
 ) -> AnyElement {
@@ -278,71 +294,35 @@ fn render_option_toggle(
     } else {
         gpui::transparent_black()
     };
-    let tip_bg = theme.elevated;
-    let tip_border = theme.border;
-    let tip_fg = theme.text;
+    let comp_copy = *comp;
 
-    div()
-        .id(id)
-        .h(px(22.0))
-        .min_w(px(24.0))
-        .px(px(5.0))
-        .rounded(px(4.0))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(10.5))
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(fg)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .tooltip(move |_, cx| {
-            let text = tooltip_text.clone();
-            cx.new(|_| SearchTooltip {
-                text,
-                bg: tip_bg,
-                border: tip_border,
-                fg: tip_fg,
-            })
-            .into()
-        })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
-        })
-        .child(label)
-        .into_any_element()
-}
-
-struct SearchTooltip {
-    text: String,
-    bg: gpui::Hsla,
-    border: gpui::Hsla,
-    fg: gpui::Hsla,
-}
-
-impl gpui::Render for SearchTooltip {
-    fn render(
-        &mut self,
-        _window: &mut gpui::Window,
-        _cx: &mut gpui::Context<Self>,
-    ) -> impl IntoElement {
+    with_hover_motion_cx(id, true, move |hover_t| {
         div()
-            .px(px(7.0))
-            .py(px(4.0))
-            .rounded(px(5.0))
-            .bg(self.bg)
+            .id("search-chip-body")
+            .h(px(22.0))
+            .min_w(px(24.0))
+            .px(px(5.0))
+            .rounded(px(4.0))
+            .bg(lerp_hsla(bg, hover_bg, hover_t))
             .border_1()
-            .border_color(self.border)
-            .text_size(px(11.0))
-            .text_color(self.fg)
-            .child(self.text.clone())
-    }
+            .border_color(border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(10.5))
+            .font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(fg)
+            .cursor_pointer()
+            .tooltip(TooltipView::for_text(tooltip_text, &comp_copy, motion))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
+            })
+            .child(label)
+    })
+    .into_any_element()
 }

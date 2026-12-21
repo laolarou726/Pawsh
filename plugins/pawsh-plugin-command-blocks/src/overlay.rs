@@ -169,6 +169,60 @@ pub(crate) fn compute_pill_height(line_height: f32) -> f32 {
     (line_height - 2.0).clamp(16.0, 22.0)
 }
 
+/// Computes the right-edge offset in logical pixels for a floating command block action pill,
+/// keeping a clean margin beside either the standard overlay scrollbar or an active custom
+/// scrollbar/minimap rail (`scrollbar_inset_px > 0`).
+#[inline]
+pub(crate) fn resolve_pill_right_px(padding: f32, scrollbar_inset_px: f32) -> f32 {
+    let pad = if padding.is_finite() {
+        padding.max(0.0)
+    } else {
+        0.0
+    };
+    let sb = if scrollbar_inset_px.is_finite() {
+        scrollbar_inset_px.max(0.0)
+    } else {
+        0.0
+    };
+    if sb > 0.0 {
+        sb + pad.max(12.0)
+    } else {
+        (pad + 10.0).max(18.0)
+    }
+}
+
+/// Computes `(pill_right, max_pill_w, show_action_labels, show_timestamp_compact)` for a
+/// floating command block pill, accounting for any active minimap/scrollbar inset.
+#[inline]
+pub(crate) fn resolve_pill_horizontal_budget(
+    pane_w: f32,
+    padding: f32,
+    scrollbar_inset_px: f32,
+    pill_h: f32,
+    show_timestamp: bool,
+) -> (f32, f32, bool, bool) {
+    let sb = if scrollbar_inset_px.is_finite() {
+        scrollbar_inset_px.max(0.0)
+    } else {
+        0.0
+    };
+    let pill_right = resolve_pill_right_px(padding, sb);
+    let effective_pane_w = if pane_w > 1.0 {
+        (pane_w - sb).max(0.0)
+    } else {
+        0.0
+    };
+    let show_action_labels = pill_h >= 21.0 && (pane_w <= 1.0 || effective_pane_w >= 620.0);
+    let show_timestamp_compact = show_timestamp && (pane_w <= 1.0 || effective_pane_w >= 460.0);
+    let max_pill_w = if pane_w > 1.0 {
+        let preferred = (pane_w - pill_right - 22.0).max(96.0);
+        preferred.min((pane_w - pill_right - 12.0).max(32.0))
+    } else {
+        420.0
+    };
+    (pill_right, max_pill_w, show_action_labels, show_timestamp_compact)
+}
+
 /// Computes `(top_px, height_px)` in grid-local coordinates (`0.0 == grid_top`) for a block's
 /// left gutter accent stripe, returning `None` if completely clipped out of `[0, grid_h]`.
 #[inline]
@@ -200,8 +254,9 @@ pub(crate) fn resolve_gutter_stripe(
 }
 
 /// Computes the grid-local `top_px` (`0.0 == grid_top`) for a block's floating action pill,
-/// returning `None` whenever the pill should be hidden to avoid covering scrolled output or
-/// colliding vertically with an earlier pill.
+/// pinning uncollapsed `clipped_top` blocks sticky to row 0 (without sub-pixel jitter) and
+/// returning `None` whenever the pill should be hidden to avoid colliding vertically with an
+/// earlier pill or falling outside the grid height.
 pub(crate) fn resolve_block_pill_top(
     block: &CommandBlockVisualSpan,
     config: &CommandBlocksConfig,
@@ -226,16 +281,11 @@ pub(crate) fn resolve_block_pill_top(
             // Collapsed block whose prompt scrolled off still shows its summary row at `end_row`;
             // keep the Expand pill anchored to that summary row.
             scroll_offset_y + block.end_row as f32 * line_height + center_offset
-        } else if block.header_in_overscan_top && scroll_offset_y > 0.001 {
-            // Smoothly glide the header pill off the top edge along with `overscan_top_row`.
-            let top = (scroll_offset_y - line_height) + center_offset;
-            if top + pill_h <= 0.5 {
-                return None;
-            }
-            top
         } else {
-            // Uncollapsed header has scrolled above the viewport: never pin the pill onto row 0!
-            return None;
+            // Uncollapsed header scrolled above the viewport: pin the pill sticky at the top row
+            // without adding `scroll_offset_y` so it stays steady during sub-pixel smooth scrolling
+            // and hands off cleanly with 0.0px delta at `start_row == 0, scroll_offset_y == 0.0`.
+            center_offset
         }
     } else {
         scroll_offset_y + block.start_row as f32 * line_height + center_offset
@@ -324,7 +374,7 @@ pub fn render_command_blocks_overlay(
             has_children = true;
         }
 
-        // 2. Floating action pill (strictly anchored to visible header / collapsed summary row)
+        // 2. Floating action pill (sticks to top for clipped_top blocks; anchors to summary row when collapsed)
         let Some(pill_top) = resolve_block_pill_top(
             block,
             config,
@@ -389,13 +439,14 @@ fn render_block_action_pill(
     let muted_color = ct.text_muted;
 
     let pane_w = f32::from(ctx.pane_bounds.size.width);
-    let show_action_labels = pill_h >= 21.0 && (pane_w <= 1.0 || pane_w >= 620.0);
-    let show_timestamp_compact = config.show_timestamp && (pane_w <= 1.0 || pane_w >= 460.0);
-    let max_pill_w = if pane_w > 1.0 {
-        (pane_w - 40.0).max(96.0)
-    } else {
-        420.0
-    };
+    let (pill_right, max_pill_w, show_action_labels, show_timestamp_compact) =
+        resolve_pill_horizontal_budget(
+            pane_w,
+            padding,
+            ctx.scrollbar_inset_px,
+            pill_h,
+            config.show_timestamp,
+        );
     let icon_btn_box = (pill_h - 2.0).clamp(14.0, 18.0);
     let icon_glyph_sz = (icon_btn_box - 5.0).clamp(10.0, ICON_SM - 2.0);
     let pill_font_px = if pill_h < 19.0 { 10.0 } else { 10.5 };
@@ -662,7 +713,7 @@ fn render_block_action_pill(
     div()
         .absolute()
         .top(px(pill_top))
-        .right(px((padding + 10.0).max(18.0)))
+        .right(px(pill_right))
         .child(pill.motion_enter(enter_id, &motion, TransitionPreset::Fade))
         .into_any_element()
 }
@@ -701,58 +752,86 @@ mod tests {
     }
 
     #[test]
-    fn pill_placement_hides_clipped_top_glides_overscan_keeps_collapsed_and_prevents_overlap() {
+    fn pill_placement_sticks_clipped_top_keeps_collapsed_and_prevents_overlap() {
         let cfg = CommandBlocksConfig::default();
         let line_h = 19.0;
         let pill_h = compute_pill_height(line_h);
         assert_eq!(pill_h, 17.0);
         assert!(pill_h <= line_h - 2.0);
+        let center_offset = (line_h - pill_h) * 0.5;
 
-        // 1. Uncollapsed block whose header scrolled above viewport must NOT render a sticky pill.
+        // 1. Uncollapsed block whose header scrolled above viewport sticks steadily to row 0.
         let clipped = make_span(1, 0, 5, true, false, false, false);
-        assert_eq!(
-            resolve_block_pill_top(
-                &clipped,
+        let unclipped_row0 = make_span(1, 0, 5, false, false, false, false);
+        let handoff_top = resolve_block_pill_top(
+            &unclipped_row0,
+            &cfg,
+            line_h,
+            0.0,
+            pill_h,
+            Some(200.0),
+            f32::NEG_INFINITY,
+        )
+        .expect("unclipped row 0 should render");
+        assert!((handoff_top - center_offset).abs() < 1e-3);
+
+        for (header_in_overscan_top, scroll_offset_y) in
+            [(false, 0.0), (false, 10.0), (true, 0.0), (true, 10.0)]
+        {
+            let span = make_span(1, 0, 5, true, header_in_overscan_top, false, false);
+            let sticky_top = resolve_block_pill_top(
+                &span,
                 &cfg,
                 line_h,
-                0.0,
+                scroll_offset_y,
                 pill_h,
                 Some(200.0),
-                f32::NEG_INFINITY
-            ),
-            None
-        );
+                f32::NEG_INFINITY,
+            )
+            .expect("clipped_top uncollapsed block should stick to top");
+            assert!((sticky_top - center_offset).abs() < 1e-3);
+            assert!((sticky_top - handoff_top).abs() < 1e-3);
+        }
         // Its left gutter stripe stays flush at y = 0.0 (covering overscan row cleanly).
         let (stripe_top, stripe_h) =
             resolve_gutter_stripe(&clipped, line_h, 8.0, Some(200.0)).unwrap();
         assert_eq!(stripe_top, 0.0);
         assert!((stripe_h - (8.0 + 6.0 * line_h - 2.0)).abs() < 1e-3);
 
-        // 2. Header sitting on overscan top row smoothly glides out while scroll_offset_y > 0.
-        let overscan = make_span(2, 0, 5, true, true, false, false);
-        assert_eq!(
-            resolve_block_pill_top(
-                &overscan,
+        // 2. Running clipped_top block respects show_running_indicator.
+        let mut running_clipped = make_span(2, 0, 5, true, false, true, false);
+        running_clipped.state = CommandBlockState::Running;
+        assert!(
+            (resolve_block_pill_top(
+                &running_clipped,
                 &cfg,
                 line_h,
                 0.0,
                 pill_h,
                 Some(200.0),
-                f32::NEG_INFINITY
+                f32::NEG_INFINITY,
+            )
+            .expect("running clipped block should stick when indicator enabled")
+                - center_offset)
+                .abs()
+                < 1e-3
+        );
+        let cfg_no_running = CommandBlocksConfig {
+            show_running_indicator: false,
+            ..cfg
+        };
+        assert_eq!(
+            resolve_block_pill_top(
+                &running_clipped,
+                &cfg_no_running,
+                line_h,
+                0.0,
+                pill_h,
+                Some(200.0),
+                f32::NEG_INFINITY,
             ),
             None
         );
-        let gliding = resolve_block_pill_top(
-            &overscan,
-            &cfg,
-            line_h,
-            10.0,
-            pill_h,
-            Some(200.0),
-            f32::NEG_INFINITY,
-        )
-        .expect("overscan header should glide smoothly");
-        assert!(gliding < 0.0 && gliding + pill_h > 0.5);
 
         // 3. Collapsed block whose prompt scrolled off still anchors Expand pill to its summary row.
         let collapsed_clipped = make_span(3, 0, 0, true, false, false, true);
@@ -768,9 +847,33 @@ mod tests {
         .expect("collapsed summary row must keep its Expand pill");
         assert!((collapsed_top - 1.0).abs() < 1e-3);
 
-        // 4. Consecutive 1-line blocks at rows 0 and 1 never overlap vertically.
-        let row0 = make_span(4, 0, 0, false, false, false, false);
+        // 4. Subsequent block at row 1 below a sticky clipped_top block (end_row = 0) does not overlap.
+        let clipped_end0 = make_span(4, 0, 0, true, false, false, false);
         let row1 = make_span(5, 1, 1, false, false, false, false);
+        let sticky_top0 = resolve_block_pill_top(
+            &clipped_end0,
+            &cfg,
+            line_h,
+            0.0,
+            pill_h,
+            Some(200.0),
+            f32::NEG_INFINITY,
+        )
+        .unwrap();
+        let next_top1 = resolve_block_pill_top(
+            &row1,
+            &cfg,
+            line_h,
+            0.0,
+            pill_h,
+            Some(200.0),
+            sticky_top0 + pill_h,
+        )
+        .expect("row 1 should render below sticky row 0 pill on normal line height");
+        assert!(next_top1 >= sticky_top0 + pill_h + 1.0);
+
+        // 5. Consecutive 1-line blocks at rows 0 and 1 never overlap vertically.
+        let row0 = make_span(6, 0, 0, false, false, false, false);
         let top0 = resolve_block_pill_top(
             &row0,
             &cfg,
@@ -786,7 +889,7 @@ mod tests {
                 .unwrap();
         assert!(top1 >= top0 + pill_h + 1.0);
 
-        // 5. Explicit overlap guard drops a colliding pill on tight line heights (e.g. line_h = 14).
+        // 6. Explicit overlap guard drops a colliding pill on tight line heights (e.g. line_h = 14).
         let tight_line_h = 14.0;
         let tight_pill_h = compute_pill_height(tight_line_h);
         assert_eq!(tight_pill_h, 16.0);
@@ -812,11 +915,76 @@ mod tests {
             ),
             None
         );
+        let t0_sticky = resolve_block_pill_top(
+            &clipped_end0,
+            &cfg,
+            tight_line_h,
+            0.0,
+            tight_pill_h,
+            Some(200.0),
+            f32::NEG_INFINITY,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_block_pill_top(
+                &row1,
+                &cfg,
+                tight_line_h,
+                0.0,
+                tight_pill_h,
+                Some(200.0),
+                t0_sticky + tight_pill_h,
+            ),
+            None
+        );
 
-        // 6. Clipped bottom gutter extends cleanly through grid bottom.
-        let clipped_bottom = make_span(6, 8, 9, false, false, true, false);
+        // 7. Clipped bottom gutter extends cleanly through grid bottom.
+        let clipped_bottom = make_span(7, 8, 9, false, false, true, false);
         let (_, cb_h) = resolve_gutter_stripe(&clipped_bottom, line_h, 0.0, Some(190.0)).unwrap();
         assert!((cb_h - (190.0 - (8.0 * line_h + 2.0))).abs() < 1e-3);
+    }
+
+    #[test]
+    fn pill_horizontal_layout_clears_minimap_scrollbar_and_adapts_budget() {
+        // Standard scrollbar: preserves existing `(padding + 10).max(18)` clearance and budget.
+        let (right_std, max_w_std, labels_std, ts_std) =
+            resolve_pill_horizontal_budget(640.0, 8.0, 0.0, 22.0, true);
+        assert!((right_std - 18.0).abs() < 1e-3);
+        assert!((max_w_std - (640.0 - 40.0)).abs() < 1e-3);
+        assert!(labels_std);
+        assert!(ts_std);
+
+        // Default minimap (72px) with 8px padding: clears rail with a 12px gap (72 + 12 = 84px).
+        let (right_mm, max_w_mm, labels_mm, ts_mm) =
+            resolve_pill_horizontal_budget(640.0, 8.0, 72.0, 22.0, true);
+        assert!((right_mm - 84.0).abs() < 1e-3);
+        assert!((max_w_mm - (640.0 - 84.0 - 22.0)).abs() < 1e-3);
+        // Effective width is 640 - 72 = 568 (< 620), so action labels collapse to icon buttons.
+        assert!(!labels_mm);
+        assert!(ts_mm);
+
+        // Wide minimap (112px) with 8px padding and 16px padding cases.
+        assert!((resolve_pill_right_px(8.0, 112.0) - 124.0).abs() < 1e-3);
+        assert!((resolve_pill_right_px(16.0, 72.0) - 88.0).abs() < 1e-3);
+
+        // Timestamp hides when effective width drops below 460px due to minimap width.
+        let (_, _, labels_tight, ts_tight) =
+            resolve_pill_horizontal_budget(500.0, 8.0, 72.0, 22.0, true);
+        assert!(!labels_tight);
+        assert!(!ts_tight);
+
+        // Narrow pane with minimap caps max_pill_w so pill never collides with left gutter.
+        let (right_narrow, max_w_narrow, _, _) =
+            resolve_pill_horizontal_budget(180.0, 8.0, 72.0, 22.0, true);
+        assert!((right_narrow - 84.0).abs() < 1e-3);
+        assert!(right_narrow + max_w_narrow <= 180.0 - 12.0 + 1e-3);
+
+        // Non-finite and negative inputs degrade safely without NaN propagation.
+        let (right_nan, max_w_nan, _, _) =
+            resolve_pill_horizontal_budget(500.0, f32::NAN, -10.0, 22.0, true);
+        assert!(right_nan.is_finite() && (right_nan - 18.0).abs() < 1e-3);
+        assert!(max_w_nan.is_finite() && max_w_nan > 0.0);
+        assert!((resolve_pill_right_px(-4.0, f32::NAN) - 18.0).abs() < 1e-3);
     }
 
     struct LiveDurationHarness {

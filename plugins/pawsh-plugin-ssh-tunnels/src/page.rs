@@ -19,7 +19,8 @@ use pawsh_ui::components::{
     TextInput, ToggleRow, TooltipView,
 };
 use pawsh_ui::motion::{
-    MotionChannel, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset, with_motion_value,
+    MotionChannel, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset, lerp_hsla,
+    with_hover_motion, with_motion_value,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
@@ -104,58 +105,63 @@ pub fn render_titlebar_button(
         theme.text_muted
     };
 
-    let mut btn = div()
-        .id("ssh-tunnels-titlebar-btn")
-        .h(px(26.0))
-        .px(px(7.0))
-        .rounded(px(6.0))
-        .bg(rest_bg)
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .active(move |s| s.bg(active_bg))
-        .tooltip(TooltipView::for_text(
-            view.t("ssh_tunnels.title").into_owned(),
-            &theme.components,
-            motion,
-        ))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(move |_, window, cx| {
-            sink(
-                HostAction::OpenPluginTab {
-                    plugin_id: PluginId::from(PLUGIN_ID),
-                    view_id: VIEW_TUNNELS.to_string(),
-                    title: match &open_action {
-                        HostAction::OpenPluginTab { title, .. } => title.clone(),
-                        _ => "SSH Tunnels".to_string(),
-                    },
-                    icon_path: Some(IconName::Wifi.asset_path().to_string()),
-                    bound_session: match &open_action {
-                        HostAction::OpenPluginTab { bound_session, .. } => *bound_session,
-                        _ => None,
-                    },
-                },
-                window,
-                cx,
-            );
-        })
-        .child(render_icon(IconName::Wifi, ICON_TOOLBAR, fg).flex_shrink_0());
+    let tip = view.t("ssh_tunnels.title").into_owned();
+    let comp_copy = theme.components;
+    with_hover_motion(
+        "ssh-tunnels-titlebar-hover",
+        true,
+        &motion,
+        move |hover_t| {
+            let mut btn = div()
+                .id("ssh-tunnels-titlebar-btn")
+                .h(px(26.0))
+                .px(px(7.0))
+                .rounded(px(6.0))
+                .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .active(move |s| s.bg(active_bg))
+                .tooltip(TooltipView::for_text(tip, &comp_copy, motion))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    sink(
+                        HostAction::OpenPluginTab {
+                            plugin_id: PluginId::from(PLUGIN_ID),
+                            view_id: VIEW_TUNNELS.to_string(),
+                            title: match &open_action {
+                                HostAction::OpenPluginTab { title, .. } => title.clone(),
+                                _ => "SSH Tunnels".to_string(),
+                            },
+                            icon_path: Some(IconName::Wifi.asset_path().to_string()),
+                            bound_session: match &open_action {
+                                HostAction::OpenPluginTab { bound_session, .. } => *bound_session,
+                                _ => None,
+                            },
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .child(render_icon(IconName::Wifi, ICON_TOOLBAR, fg).flex_shrink_0());
 
-    if active > 0 {
-        btn = btn.child(
-            Badge::new(active.to_string(), &theme.components)
-                .tone(Tone::Success)
-                .size(ControlSize::Xs),
-        );
-    }
+            if active > 0 {
+                btn = btn.child(
+                    Badge::new(active.to_string(), &comp_copy)
+                        .tone(Tone::Success)
+                        .size(ControlSize::Xs),
+                );
+            }
 
-    btn.into_any_element()
+            btn
+        },
+    )
+    .into_any_element()
 }
 
 /// Renders the compact bottom status-bar indicator showing active tunnels & aggregate throughput.
@@ -204,71 +210,72 @@ pub fn render_status_segment(
     let bound = view.active_session.map(|s| s.id);
     let sink = Rc::clone(sink);
 
-    let mut seg = div()
-        .id("ssh-tunnels-status-segment")
-        .h(px(22.0))
-        .px(px(7.0))
-        .rounded(px(5.0))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .active(move |s| s.bg(active_bg))
-        .tooltip(TooltipView::for_text(
-            view.t("ssh_tunnels.action.open_page").into_owned(),
-            &theme.components,
-            motion,
-        ))
-        .on_click(move |_, window, cx| {
-            sink(
-                HostAction::OpenPluginTab {
-                    plugin_id: PluginId::from(PLUGIN_ID),
-                    view_id: VIEW_TUNNELS.to_string(),
-                    title: title.clone(),
-                    icon_path: Some(IconName::Wifi.asset_path().to_string()),
-                    bound_session: bound,
-                },
-                window,
-                cx,
-            );
-        })
-        .child(
-            StatusDot::new(dot_color)
-                .size(6.0)
-                .pulsing(
-                    "ssh-tunnels-status-bar-dot",
-                    agg.active_count > 0 && agg.conflict_count == 0,
-                )
-                .motion(motion),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if agg.active_count > 0 {
-                    theme.text
-                } else {
-                    theme.text_muted
+    let tip = view.t("ssh_tunnels.action.open_page").into_owned();
+    let comp_copy = theme.components;
+    let text_fg = theme.text;
+    let muted_fg = theme.text_muted;
+    let is_pulsing = agg.active_count > 0 && agg.conflict_count == 0;
+    let has_active = agg.active_count > 0;
+
+    Some(
+        with_hover_motion("ssh-tunnels-status-hover", true, &motion, move |hover_t| {
+            let mut seg = div()
+                .id("ssh-tunnels-status-segment")
+                .h(px(22.0))
+                .px(px(7.0))
+                .rounded(px(5.0))
+                .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .active(move |s| s.bg(active_bg))
+                .tooltip(TooltipView::for_text(tip, &comp_copy, motion))
+                .on_click(move |_, window, cx| {
+                    sink(
+                        HostAction::OpenPluginTab {
+                            plugin_id: PluginId::from(PLUGIN_ID),
+                            view_id: VIEW_TUNNELS.to_string(),
+                            title: title.clone(),
+                            icon_path: Some(IconName::Wifi.asset_path().to_string()),
+                            bound_session: bound,
+                        },
+                        window,
+                        cx,
+                    );
                 })
-                .whitespace_nowrap()
-                .child(base_label),
-        );
+                .child(
+                    StatusDot::new(dot_color)
+                        .size(6.0)
+                        .pulsing("ssh-tunnels-status-bar-dot", is_pulsing)
+                        .motion(motion),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if has_active { text_fg } else { muted_fg })
+                        .whitespace_nowrap()
+                        .child(base_label),
+                );
 
-    if let Some(rates) = rate_label {
-        seg = seg.child(
-            div()
-                .font_family(platform_mono_font())
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .whitespace_nowrap()
-                .child(format!("· {rates}")),
-        );
-    }
+            if let Some(rates) = rate_label {
+                seg = seg.child(
+                    div()
+                        .font_family(platform_mono_font())
+                        .text_size(px(10.5))
+                        .text_color(muted_fg)
+                        .whitespace_nowrap()
+                        .child(format!("· {rates}")),
+                );
+            }
 
-    Some(seg.into_any_element())
+            seg
+        })
+        .into_any_element(),
+    )
 }
 
 /// Renders the full-tab SSH Tunnels management page (`view_id = "tunnels"`).

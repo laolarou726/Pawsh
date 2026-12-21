@@ -17,7 +17,7 @@ use pawsh_ui::components::{
     Button, ButtonVariant, ControlSize, Divider, Modal, Popover, SectionHeader, SegmentedControl,
     SegmentedItem, SegmentedPillStyle, Slider, TextInput, ToggleRow, TooltipView,
 };
-use pawsh_ui::motion::PopoverEdge;
+use pawsh_ui::motion::{PopoverEdge, lerp_hsla, with_hover_motion, with_hover_motion_cx};
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView, render_icon,
     render_icon_path, resolve_color_tag, rgb_to_hsla,
@@ -235,45 +235,54 @@ pub fn render_context_menu_popover(
                     } else {
                         g.name.clone()
                     };
-                    grp_pills = grp_pills.child(
-                        div()
-                            .id(("tabs-ctx-join-grp", gid as usize))
-                            .px(px(7.0))
-                            .py(px(2.5))
-                            .rounded_full()
-                            .bg(gcolor.alpha(if is_member { 0.30 } else { 0.14 }))
-                            .border_1()
-                            .border_color(gcolor.alpha(if is_member { 0.85 } else { 0.40 }))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(gcolor.alpha(0.32)))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, window, cx| {
-                                assign_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        TabsMessage::AssignTabToGroup {
-                                            tab_id: tid,
-                                            group_id: gid,
-                                        },
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(gcolor))
-                            .child(
-                                div()
-                                    .max_w(px(84.0))
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ct.text)
-                                    .truncate()
-                                    .child(label),
-                            ),
-                    );
+                    let rest_bg = gcolor.alpha(if is_member { 0.30 } else { 0.14 });
+                    let hover_bg = gcolor.alpha(0.32);
+                    let border_col = gcolor.alpha(if is_member { 0.85 } else { 0.40 });
+                    let text_col = ct.text;
+                    let motion = view.effective_motion();
+                    grp_pills = grp_pills.child(with_hover_motion(
+                        ("tabs-ctx-join-grp-hover", gid as usize),
+                        true,
+                        &motion,
+                        move |hover_t| {
+                            div()
+                                .id(("tabs-ctx-join-grp", gid as usize))
+                                .px(px(7.0))
+                                .py(px(2.5))
+                                .rounded_full()
+                                .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
+                                .border_1()
+                                .border_color(border_col)
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    assign_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            TabsMessage::AssignTabToGroup {
+                                                tab_id: tid,
+                                                group_id: gid,
+                                            },
+                                        ),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(gcolor))
+                                .child(
+                                    div()
+                                        .max_w(px(84.0))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(text_col)
+                                        .truncate()
+                                        .child(label),
+                                )
+                        },
+                    ));
                 }
                 pop = pop.child(grp_pills);
             }
@@ -907,32 +916,35 @@ fn menu_row(
         ct.control_hover
     };
 
-    div()
-        .id(id)
-        .w_full()
-        .h(px(28.0))
-        .px(px(8.0))
-        .rounded(px(ct.radius_sm))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(render_icon_path(icon_path, ICON_SM, icon_fg))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg)
-                .truncate()
-                .child(label),
-        )
-        .into_any_element()
+    let radius_sm = ct.radius_sm;
+    with_hover_motion_cx(id, true, move |hover_t| {
+        div()
+            .id("tabs-ctx-item-body")
+            .w_full()
+            .h(px(28.0))
+            .px(px(8.0))
+            .rounded(px(radius_sm))
+            .bg(lerp_hsla(transparent_black(), hover_bg, hover_t))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| on_click(window, cx))
+            .child(render_icon_path(icon_path, ICON_SM, icon_fg))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .truncate()
+                    .child(label),
+            )
+    })
+    .into_any_element()
 }
 
 fn render_color_picker_row(
@@ -993,79 +1005,89 @@ fn render_color_picker_row(
         let clear_msg = make_msg(None);
         let clear_sink = Rc::clone(sink);
         let hover_bg = ct.control_hover;
-        swatches = swatches.child(
-            div()
-                .id("tabs-color-swatch-clear")
-                .w(px(18.0))
-                .h(px(18.0))
-                .rounded_full()
-                .bg(ct.pill_bg)
-                .border_1()
-                .border_color(if active_hex.is_none() {
-                    ct.accent
-                } else {
-                    ct.border_subtle
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .tooltip(TooltipView::for_text(
-                    view.t("tabs.menu.clear_color").into_owned(),
-                    ct,
-                    motion,
-                ))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    clear_sink(
-                        HostAction::plugin_message(PLUGIN_ID, clear_msg.clone()),
-                        window,
-                        cx,
-                    );
-                })
-                .child(render_icon(IconName::Close, 10.0, ct.text_muted)),
-        );
+        let rest_bg = ct.pill_bg;
+        let border_col = if active_hex.is_none() {
+            ct.accent
+        } else {
+            ct.border_subtle
+        };
+        let icon_fg = ct.text_muted;
+        let tip = view.t("tabs.menu.clear_color").into_owned();
+        let comp_copy = *ct;
+        swatches = swatches.child(with_hover_motion(
+            "tabs-color-swatch-clear-hover",
+            true,
+            &motion,
+            move |hover_t| {
+                div()
+                    .id("tabs-color-swatch-clear")
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .rounded_full()
+                    .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
+                    .border_1()
+                    .border_color(border_col)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .tooltip(TooltipView::for_text(tip, &comp_copy, motion))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        clear_sink(
+                            HostAction::plugin_message(PLUGIN_ID, clear_msg.clone()),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(render_icon(IconName::Close, 10.0, icon_fg))
+            },
+        ));
     }
 
     if let Some(custom_msg) = custom_hex_msg {
         let custom_sink = Rc::clone(sink);
         let hover_bg = ct.control_hover;
-        swatches = swatches.child(
-            div()
-                .id("tabs-color-swatch-custom")
-                .h(px(18.0))
-                .px(px(5.0))
-                .rounded_full()
-                .bg(ct.pill_bg)
-                .border_1()
-                .border_color(ct.border_subtle)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .tooltip(TooltipView::for_text(
-                    view.t("tabs.menu.custom_color").into_owned(),
-                    ct,
-                    motion,
-                ))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    custom_sink(
-                        HostAction::plugin_message(PLUGIN_ID, custom_msg.clone()),
-                        window,
-                        cx,
-                    );
-                })
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ct.text_muted)
-                        .child("#"),
-                ),
-        );
+        let rest_bg = ct.pill_bg;
+        let border_col = ct.border_subtle;
+        let text_fg = ct.text_muted;
+        let tip = view.t("tabs.menu.custom_color").into_owned();
+        let comp_copy = *ct;
+        swatches = swatches.child(with_hover_motion(
+            "tabs-color-swatch-custom-hover",
+            true,
+            &motion,
+            move |hover_t| {
+                div()
+                    .id("tabs-color-swatch-custom")
+                    .h(px(18.0))
+                    .px(px(5.0))
+                    .rounded_full()
+                    .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
+                    .border_1()
+                    .border_color(border_col)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .tooltip(TooltipView::for_text(tip, &comp_copy, motion))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        custom_sink(
+                            HostAction::plugin_message(PLUGIN_ID, custom_msg.clone()),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_fg)
+                            .child("#"),
+                    )
+            },
+        ));
     }
 
     div()

@@ -16,7 +16,7 @@ use gpui::{
 use pawsh_core::{LOCAL_TRANSPORT_ID, TabId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{ButtonVariant, IconButton, SectionHeader, TooltipView};
-use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::{
     ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme,
     TabSummary, WorkspaceRenderView, render_icon, render_icon_path, resolve_color_tag,
@@ -299,6 +299,7 @@ fn render_sidebar_group_header(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
+    let motion = view.effective_motion();
     let group_id = group.id;
     let label = if group.name.trim().is_empty() {
         let n = group_id.to_string();
@@ -314,129 +315,148 @@ fn render_sidebar_group_header(
     let drop_sink = Rc::clone(sink);
     let hover_bg = ct.control_hover;
 
-    let mut row = div()
-        .id(("tabs-sb-grp", group_id as usize))
-        .mx(px(8.0))
-        .px(px(7.0))
-        .py(px(5.0))
-        .rounded(px(ct.radius_sm))
-        .bg(if is_drop_into {
-            group_color.alpha(0.24)
-        } else {
-            gpui::transparent_black()
-        })
-        .border_1()
-        .border_color(if is_drop_into {
-            group_color
-        } else {
-            gpui::transparent_black()
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-            cx.stop_propagation();
-            ctx_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::OpenGroupContextMenu {
-                        group_id,
-                        anchor_x: f32::from(ev.position.x),
-                        anchor_y: f32::from(ev.position.y),
+    let rest_bg = if is_drop_into {
+        group_color.alpha(0.24)
+    } else {
+        gpui::transparent_black()
+    };
+    let border_col = if is_drop_into {
+        group_color
+    } else {
+        gpui::transparent_black()
+    };
+    let radius_sm = ct.radius_sm;
+    let text_col = ct.text;
+    let text_muted = ct.text_muted;
+    let accent = theme.accent;
+    let is_collapsed = group.collapsed;
+
+    with_hover_motion(
+        ("tabs-sb-grp-hover", group_id as usize),
+        true,
+        &motion,
+        move |hover_t| {
+            let mut row = div()
+                .id(ElementId::from(("tabs-sb-grp", group_id as usize)))
+                .mx(px(8.0))
+                .px(px(7.0))
+                .py(px(5.0))
+                .rounded(px(radius_sm))
+                .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
+                .border_1()
+                .border_color(border_col)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    ctx_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TabsMessage::OpenGroupContextMenu {
+                                group_id,
+                                anchor_x: f32::from(ev.position.x),
+                                anchor_y: f32::from(ev.position.y),
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .on_click(move |_, window, cx| {
+                    toggle_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TabsMessage::ToggleGroupCollapsed(group_id),
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .can_drop(|value, _, _| value.is::<TabDragPayload>())
+                .on_drag_move::<TabDragPayload>(
+                    move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
+                        let next = match ev.drag(cx) {
+                            TabDragPayload::Tab { .. } => DragDropIndicator::IntoGroup(group_id),
+                            TabDragPayload::Group {
+                                group_id: dragged, ..
+                            } => {
+                                if *dragged == group_id {
+                                    return;
+                                }
+                                DragDropIndicator::BeforeGroup(group_id)
+                            }
+                        };
+                        if drag_indicator != Some(next) {
+                            drag_move_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TabsMessage::SetDragIndicator(Some(next)),
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
                     },
-                ),
-                window,
-                cx,
-            );
-        })
-        .on_click(move |_, window, cx| {
-            toggle_sink(
-                HostAction::plugin_message(PLUGIN_ID, TabsMessage::ToggleGroupCollapsed(group_id)),
-                window,
-                cx,
-            );
-        })
-        .can_drop(|value, _, _| value.is::<TabDragPayload>())
-        .on_drag_move::<TabDragPayload>(move |ev: &DragMoveEvent<TabDragPayload>, window, cx| {
-            let next = match ev.drag(cx) {
-                TabDragPayload::Tab { .. } => DragDropIndicator::IntoGroup(group_id),
-                TabDragPayload::Group {
-                    group_id: dragged, ..
-                } => {
-                    if *dragged == group_id {
-                        return;
-                    }
-                    DragDropIndicator::BeforeGroup(group_id)
-                }
-            };
-            if drag_indicator != Some(next) {
-                drag_move_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        TabsMessage::SetDragIndicator(Some(next)),
-                    ),
-                    window,
-                    cx,
+                )
+                .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
+                    drop_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TabsMessage::DropOnGroup {
+                                payload: payload.clone(),
+                                target_group_id: group_id,
+                                place_after: false,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .child(render_icon(
+                    if is_collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    },
+                    12.0,
+                    text_muted,
+                ))
+                .child(
+                    div()
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(group_color),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_col)
+                        .truncate()
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(text_muted)
+                        .child(count.to_string()),
                 );
+
+            if unread_count > 0 && is_collapsed {
+                row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent));
             }
-        })
-        .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
-            drop_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::DropOnGroup {
-                        payload: payload.clone(),
-                        target_group_id: group_id,
-                        place_after: false,
-                    },
-                ),
-                window,
-                cx,
-            );
-        })
-        .child(render_icon(
-            if group.collapsed {
-                IconName::ChevronRight
-            } else {
-                IconName::ChevronDown
-            },
-            12.0,
-            ct.text_muted,
-        ))
-        .child(
-            div()
-                .w(px(8.0))
-                .h(px(8.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(group_color),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ct.text)
-                .truncate()
-                .child(label),
-        )
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(ct.text_muted)
-                .child(count.to_string()),
-        );
-
-    if unread_count > 0 && group.collapsed {
-        row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent));
-    }
-
-    row.into_any_element()
+            row
+        },
+    )
+    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -535,107 +555,121 @@ fn render_sidebar_tab_node(
         );
     }
 
-    let mut row = div()
-        .id(ElementId::from(("tabs-sb-tab", tab_num)))
-        .group(grp_name)
-        .mx(px(8.0))
-        .px(px(8.0))
-        .py(px(5.0))
-        .rounded(px(ct.radius_sm))
-        .bg(row_bg)
-        .border_1()
-        .border_color(if tab.is_active {
-            ct.border_subtle
-        } else {
-            gpui::transparent_black()
-        })
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-            cx.stop_propagation();
-            ctx_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::OpenTabContextMenu {
-                        tab_id,
-                        session_id,
-                        anchor_x: f32::from(ev.position.x),
-                        anchor_y: f32::from(ev.position.y),
-                    },
-                ),
-                window,
-                cx,
+    let border_col = if tab.is_active {
+        ct.border_subtle
+    } else {
+        gpui::transparent_black()
+    };
+    let radius_sm = ct.radius_sm;
+    let tab_color_dot = resolve_color_tag(tab.color_tag.as_deref(), theme);
+    let tab_title = tab.title.clone();
+    let tab_is_active = tab.is_active;
+    let tab_text_col = if tab_is_active {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+    let unread_tip = has_unread.then(|| view.t("tabs.tab.unread_tooltip").into_owned());
+    let unread_ct = *ct;
+    let accent_col = theme.accent;
+    let pane_count = panes.len();
+    let pill_bg = ct.pill_bg;
+    let text_muted = ct.text_muted;
+    let row = with_hover_motion(
+        ("tabs-sb-tab-hover", tab_num),
+        true,
+        &motion,
+        move |hover_t| {
+            let mut row = div()
+                .id(ElementId::from(("tabs-sb-tab", tab_num)))
+                .group(grp_name)
+                .mx(px(8.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(radius_sm))
+                .bg(lerp_hsla(row_bg, hover_bg, hover_t))
+                .border_1()
+                .border_color(border_col)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    ctx_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            TabsMessage::OpenTabContextMenu {
+                                tab_id,
+                                session_id,
+                                anchor_x: f32::from(ev.position.x),
+                                anchor_y: f32::from(ev.position.y),
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                })
+                .on_click(move |_, window, cx| {
+                    select_sink(HostAction::SelectTab(tab_id), window, cx);
+                });
+
+            if let Some(color) = tab_color_dot {
+                row = row.child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(color),
+                );
+            }
+
+            row = row.child(icon_el).child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(12.0))
+                    .font_weight(if tab_is_active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(tab_text_col)
+                    .truncate()
+                    .child(tab_title),
             );
-        })
-        .on_click(move |_, window, cx| {
-            select_sink(HostAction::SelectTab(tab_id), window, cx);
-        });
 
-    if let Some(color) = resolve_color_tag(tab.color_tag.as_deref(), theme) {
-        row = row.child(
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(color),
-        );
-    }
+            if let Some(tip) = unread_tip {
+                row = row.child(
+                    div()
+                        .id(("tabs-sb-unread", tab_num))
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(accent_col)
+                        .tooltip(TooltipView::for_text(tip, &unread_ct, motion)),
+                );
+            }
 
-    row = row.child(icon_el).child(
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .text_size(px(12.0))
-            .font_weight(if tab.is_active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(if tab.is_active {
-                ct.text
-            } else {
-                ct.text_muted
-            })
-            .truncate()
-            .child(tab.title.clone()),
+            if pane_count > 1 {
+                row = row.child(
+                    div()
+                        .px(px(4.0))
+                        .rounded(px(4.0))
+                        .bg(pill_bg)
+                        .text_size(px(10.0))
+                        .text_color(text_muted)
+                        .child(format!("{pane_count}×")),
+                );
+            }
+
+            row.child(actions)
+        },
     );
-
-    if has_unread {
-        row = row.child(
-            div()
-                .id(("tabs-sb-unread", tab_num))
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(theme.accent)
-                .tooltip(TooltipView::for_text(
-                    view.t("tabs.tab.unread_tooltip").into_owned(),
-                    ct,
-                    motion,
-                )),
-        );
-    }
-
-    if panes.len() > 1 {
-        row = row.child(
-            div()
-                .px(px(4.0))
-                .rounded(px(4.0))
-                .bg(ct.pill_bg)
-                .text_size(px(10.0))
-                .text_color(ct.text_muted)
-                .child(format!("{}×", panes.len())),
-        );
-    }
-
-    row = row.child(actions);
 
     // Single-pane tabs render as one clean leaf; split-pane tabs show nested child pane rows
     if panes.len() <= 1 {
@@ -662,72 +696,83 @@ fn render_sidebar_tab_node(
             && state.unread_sessions.contains(&pane.session_id);
         let pane_hover = ct.control_hover;
 
-        let mut p_row = div()
-            .id(("tabs-sb-pane", pane_id.as_u64() as usize))
-            .mr(px(8.0))
-            .px(px(7.0))
-            .py(px(3.5))
-            .rounded(px(ct.radius_sm))
-            .bg(if pane.is_active {
-                ct.elevated.alpha(0.75)
-            } else {
-                gpui::transparent_black()
-            })
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(pane_hover))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| {
-                focus_sink(
-                    HostAction::FocusSession {
-                        tab_id: pane_tab_id,
-                        pane_id,
-                    },
-                    window,
-                    cx,
-                );
-            })
-            .child(
-                div()
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(dot),
-            )
-            .child(render_icon(
-                if pane.transport_id == LOCAL_TRANSPORT_ID {
-                    IconName::Terminal
-                } else {
-                    IconName::Server
-                },
-                11.5,
-                if pane.is_active {
-                    theme.accent
-                } else {
-                    ct.text_muted
-                },
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
-                    .text_color(if pane.is_active {
-                        ct.text
-                    } else {
-                        ct.text_muted
-                    })
-                    .truncate()
-                    .child(pane.title.clone()),
-            );
+        let pane_bg = if pane.is_active {
+            ct.elevated.alpha(0.75)
+        } else {
+            gpui::transparent_black()
+        };
+        let pane_radius_sm = ct.radius_sm;
+        let pane_icon = if pane.transport_id == LOCAL_TRANSPORT_ID {
+            IconName::Terminal
+        } else {
+            IconName::Server
+        };
+        let pane_icon_fg = if pane.is_active {
+            theme.accent
+        } else {
+            ct.text_muted
+        };
+        let pane_key = pane_id.as_u64() as usize;
+        let pane_title_fg = if pane.is_active {
+            ct.text
+        } else {
+            ct.text_muted
+        };
+        let pane_title = pane.title.clone();
+        let pane_accent = theme.accent;
 
-        if pane_unread {
-            p_row = p_row.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(theme.accent));
-        }
+        let p_row = with_hover_motion(
+            ("tabs-sb-pane-hover", pane_key),
+            true,
+            &motion,
+            move |hover_t| {
+                let mut p_row = div()
+                    .id(("tabs-sb-pane", pane_key))
+                    .mr(px(8.0))
+                    .px(px(7.0))
+                    .py(px(3.5))
+                    .rounded(px(pane_radius_sm))
+                    .bg(lerp_hsla(pane_bg, pane_hover, hover_t))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        focus_sink(
+                            HostAction::FocusSession {
+                                tab_id: pane_tab_id,
+                                pane_id,
+                            },
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(
+                        div()
+                            .w(px(5.0))
+                            .h(px(5.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(dot),
+                    )
+                    .child(render_icon(pane_icon, 11.5, pane_icon_fg))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(11.0))
+                            .text_color(pane_title_fg)
+                            .truncate()
+                            .child(pane_title),
+                    );
+                if pane_unread {
+                    p_row = p_row.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(pane_accent));
+                }
+                p_row
+            },
+        );
 
         pane_list = pane_list.child(p_row);
     }

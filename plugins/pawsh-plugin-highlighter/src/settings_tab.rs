@@ -25,7 +25,9 @@ use pawsh_ui::components::{
     IconButton, NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
     StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
 };
-use pawsh_ui::motion::{MotionExt, SmoothScrollExt, TransitionPreset};
+use pawsh_ui::motion::{
+    MotionExt, SmoothScrollExt, TransitionPreset, lerp_hsla, with_hover_motion,
+};
 use pawsh_ui::{
     HostActionSink, ICON_SM, IconName, ResolvedTheme, WhenExt, WorkspaceRenderView, rgb_to_hsla,
 };
@@ -583,34 +585,45 @@ fn render_rule_card(
                     .motion(motion)
                     .on_toggle(toggle_cb),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("hl-rule-select-{id_key}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .min_w_0()
-                        .flex_1()
-                        .px(px(4.0))
-                        .py(px(2.0))
-                        .rounded(px(ct.radius_xs))
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .when(muted_card, |d| d.opacity(0.62))
-                        .on_click(move |_, window, cx| select_cb(window, cx))
-                        .child(sample_badge)
-                        .child(
+                .child(with_hover_motion(
+                    SharedString::from(format!("hl-rule-select-hover-{id_key}")),
+                    true,
+                    &motion,
+                    {
+                        let select_id = SharedString::from(format!("hl-rule-select-{id_key}"));
+                        let pattern = rule.pattern.clone();
+                        let text_muted = ct.text_muted;
+                        let radius_xs = ct.radius_xs;
+                        move |hover_t| {
                             div()
-                                .flex_1()
+                                .id(select_id)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
                                 .min_w_0()
-                                .text_size(px(10.5))
-                                .text_color(ct.text_muted)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(rule.pattern.clone()),
-                        ),
-                ),
+                                .flex_1()
+                                .px(px(4.0))
+                                .py(px(2.0))
+                                .rounded(px(radius_xs))
+                                .bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                                .overflow_hidden()
+                                .cursor_pointer()
+                                .when(muted_card, |d| d.opacity(0.62))
+                                .on_click(move |_, window, cx| select_cb(window, cx))
+                                .child(sample_badge)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(10.5))
+                                        .text_color(text_muted)
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(pattern),
+                                )
+                        }
+                    },
+                )),
         )
         .child(right_meta);
 

@@ -18,7 +18,9 @@ use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ComponentTheme, ControlSize, EmptyState, IconButton, SearchInput,
     Tone, TooltipView,
 };
-use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, SmoothScrollExt};
+use pawsh_ui::motion::{
+    MotionPolicy, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
+};
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, WhenExt,
     WorkspaceRenderView, render_icon, render_icon_path,
@@ -686,21 +688,28 @@ fn render_shortcut_row(
         let hover_bg = ct.control_hover;
         let active_bg = ct.control_active;
         let invoke_sink = Rc::clone(sink);
-        row = row
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .active(move |s| s.bg(active_bg))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| {
-                invoke_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        HudMessage::InvokeCommand(cmd_id.clone()),
-                    ),
-                    window,
-                    cx,
-                );
-            });
+        return with_hover_motion(
+            ("shortcuts-hud-row-hover", idx),
+            true,
+            &motion,
+            move |hover_t| {
+                row.bg(lerp_hsla(gpui::transparent_black(), hover_bg, hover_t))
+                    .cursor_pointer()
+                    .active(move |s| s.bg(active_bg))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        invoke_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                HudMessage::InvokeCommand(cmd_id.clone()),
+                            ),
+                            window,
+                            cx,
+                        );
+                    })
+            },
+        )
+        .into_any_element();
     }
 
     row.into_any_element()

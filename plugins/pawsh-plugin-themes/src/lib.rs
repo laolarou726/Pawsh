@@ -579,50 +579,57 @@ impl UiPlugin for ThemesUiPlugin {
         };
         let sink_click = Rc::clone(sink);
 
+        let rest_bg = if popover_open {
+            glass.control_active_bg
+        } else {
+            rgba(0x00000000).into()
+        };
+        let radius_xs = ct.radius_xs;
+        let accent = theme.accent;
+        let tip = view.t("themes.statusbar.tooltip").into_owned();
+        let comp_copy = *ct;
+
         vec![
-            div()
-                .id("statusbar-theme-popover")
-                .h(px(20.0))
-                .px(px(6.0))
-                .rounded(px(ct.radius_xs))
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(if popover_open {
-                    glass.control_active_bg
-                } else {
-                    rgba(0x00000000).into()
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.0))
-                .text_size(px(11.0))
-                .text_color(fg)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .tooltip(TooltipView::for_shortcut(
-                    view.t("themes.statusbar.tooltip").into_owned(),
-                    shortcut,
-                    ct,
-                    motion,
-                ))
-                .on_click(move |_ev, window, cx| {
-                    sink_click(
-                        HostAction::TogglePopover(OverlayId::from(OVERLAY_THEME_POPOVER)),
-                        window,
-                        cx,
-                    );
-                })
-                .child(StatusDot::new(theme.accent).size(6.5))
-                .child(
+            pawsh_ui::motion::with_hover_motion(
+                "statusbar-theme-hover",
+                true,
+                &motion,
+                move |hover_t| {
                     div()
-                        .max_w(px(140.0))
-                        .min_w(px(0.0))
+                        .id("statusbar-theme-popover")
+                        .h(px(20.0))
+                        .px(px(6.0))
+                        .rounded(px(radius_xs))
+                        .flex_shrink_0()
                         .whitespace_nowrap()
-                        .truncate()
-                        .child(theme_name),
-                )
-                .into_any_element(),
+                        .cursor_pointer()
+                        .bg(pawsh_ui::motion::lerp_hsla(rest_bg, hover_bg, hover_t))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(px(11.0))
+                        .text_color(pawsh_ui::motion::lerp_hsla(fg, hover_fg, hover_t))
+                        .tooltip(TooltipView::for_shortcut(tip, shortcut, &comp_copy, motion))
+                        .on_click(move |_ev, window, cx| {
+                            sink_click(
+                                HostAction::TogglePopover(OverlayId::from(OVERLAY_THEME_POPOVER)),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(StatusDot::new(accent).size(6.5))
+                        .child(
+                            div()
+                                .max_w(px(140.0))
+                                .min_w(px(0.0))
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(theme_name),
+                        )
+                },
+            )
+            .into_any_element(),
         ]
     }
 

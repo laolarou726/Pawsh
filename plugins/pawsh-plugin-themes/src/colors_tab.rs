@@ -20,6 +20,7 @@ use pawsh_ui::components::{
     NumericStepper, SectionHeader, SegmentedControl, SegmentedItem, SelectableCard, SwatchPill,
     TextInput, TooltipView,
 };
+use pawsh_ui::motion::{lerp_f32, with_hover_motion};
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, MotionExt, MotionPolicy, ResolvedTheme,
     SliderPickHandler, TextEditState, Tone, TransitionPreset, WhenExt, WorkspaceRenderView,
@@ -969,61 +970,76 @@ fn render_ansi_row(
             swatch_dot_border(color, theme)
         };
 
-        let mut cell = div()
-            .id(("ansi-cell", idx as usize))
-            .relative()
-            .flex_1()
-            .min_w(px(0.0))
-            .h(px(28.0))
-            .rounded(px(ct.radius_sm))
-            .bg(rgb_to_hsla(color, 1.0))
-            .border_1()
-            .border_color(border_col)
-            .flex()
-            .items_center()
-            .justify_center()
-            .whitespace_nowrap()
-            .text_size(px(10.5))
-            .font_weight(if is_selected {
-                FontWeight::BOLD
-            } else {
-                FontWeight::SEMIBOLD
-            })
-            .text_color(rgb_to_hsla(label_fg, 0.92))
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.90))
-            .active(move |s| {
-                if allow_detent {
-                    s.relative().top(px(0.5))
-                } else {
-                    s
-                }
-            })
-            .tooltip(TooltipView::for_text(tooltip_label, ct, motion))
-            .when(is_selected, |d| {
-                // Always render a subtle accent focus ring around the selected swatch so
-                // selection stays unmistakable even when the ANSI color matches `ct.accent`.
-                d.shadow(ct.focus_halo_shadow(0.95))
-            })
-            .on_click(move |_, window, cx| {
-                sink_click(
-                    HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SelectColorSlot(slot)),
-                    window,
-                    cx,
-                );
-            })
-            .child(format!("{idx}"));
-
-        if is_selected {
-            cell = cell.child(
-                div()
-                    .absolute()
-                    .inset(px(1.5))
-                    .rounded(px((ct.radius_sm - 2.0).max(2.0)))
+        let radius_sm = ct.radius_sm;
+        let bg_col = rgb_to_hsla(color, 1.0);
+        let fg_col = rgb_to_hsla(label_fg, 0.92);
+        let focus_shadow = is_selected.then(|| ct.focus_halo_shadow(0.95));
+        let inner_radius = (ct.radius_sm - 2.0).max(2.0);
+        let inner_border = rgb_to_hsla(label_fg, 0.65);
+        let comp_copy = *ct;
+        let cell = with_hover_motion(
+            ("ansi-cell-hover", idx as usize),
+            true,
+            &motion,
+            move |hover_t| {
+                let mut el = div()
+                    .id(("ansi-cell", idx as usize))
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(28.0))
+                    .rounded(px(radius_sm))
+                    .bg(bg_col)
                     .border_1()
-                    .border_color(rgb_to_hsla(label_fg, 0.65)),
-            );
-        }
+                    .border_color(border_col)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .text_size(px(10.5))
+                    .font_weight(if is_selected {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::SEMIBOLD
+                    })
+                    .text_color(fg_col)
+                    .opacity(lerp_f32(1.0, 0.90, hover_t))
+                    .cursor_pointer()
+                    .active(move |s| {
+                        if allow_detent {
+                            s.relative().top(px(0.5))
+                        } else {
+                            s
+                        }
+                    })
+                    .tooltip(TooltipView::for_text(tooltip_label, &comp_copy, motion))
+                    .when_some(focus_shadow, Styled::shadow)
+                    .on_click(move |_, window, cx| {
+                        sink_click(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                ThemesMessage::SelectColorSlot(slot),
+                            ),
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(format!("{idx}"));
+
+                if is_selected {
+                    el = el.child(
+                        div()
+                            .absolute()
+                            .inset(px(1.5))
+                            .rounded(px(inner_radius))
+                            .border_1()
+                            .border_color(inner_border),
+                    );
+                }
+
+                el
+            },
+        );
 
         row = row.child(cell);
     }

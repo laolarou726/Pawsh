@@ -325,43 +325,50 @@ impl UiPlugin for WindowEffectsUiPlugin {
         };
         let sink_click = Rc::clone(sink);
 
+        let rest_bg = if popover_open {
+            glass.control_active_bg
+        } else {
+            rgba(0x00000000).into()
+        };
+        let radius_xs = ct.radius_xs;
+        let tip = view.t("window_effects.statusbar.tooltip").into_owned();
+        let comp_copy = *ct;
+
         vec![
-            div()
-                .id("statusbar-acrylic-popover")
-                .h(px(20.0))
-                .px(px(6.0))
-                .rounded(px(ct.radius_xs))
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .bg(if popover_open {
-                    glass.control_active_bg
-                } else {
-                    rgba(0x00000000).into()
-                })
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(11.0))
-                .text_color(fg)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .tooltip(TooltipView::for_shortcut(
-                    view.t("window_effects.statusbar.tooltip").into_owned(),
-                    shortcut,
-                    ct,
-                    motion,
-                ))
-                .on_click(move |_ev, window, cx| {
-                    sink_click(
-                        HostAction::TogglePopover(OverlayId::from(OVERLAY_ACRYLIC_POPOVER)),
-                        window,
-                        cx,
-                    );
-                })
-                .child(render_icon(IconName::Layers, ICON_SM, fg))
-                .child(div().whitespace_nowrap().child(badge))
-                .into_any_element(),
+            pawsh_ui::motion::with_hover_motion(
+                "statusbar-acrylic-hover",
+                true,
+                &motion,
+                move |hover_t| {
+                    let cur_fg = pawsh_ui::motion::lerp_hsla(fg, hover_fg, hover_t);
+                    div()
+                        .id("statusbar-acrylic-popover")
+                        .h(px(20.0))
+                        .px(px(6.0))
+                        .rounded(px(radius_xs))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .bg(pawsh_ui::motion::lerp_hsla(rest_bg, hover_bg, hover_t))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(cur_fg)
+                        .tooltip(TooltipView::for_shortcut(tip, shortcut, &comp_copy, motion))
+                        .on_click(move |_ev, window, cx| {
+                            sink_click(
+                                HostAction::TogglePopover(OverlayId::from(OVERLAY_ACRYLIC_POPOVER)),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(render_icon(IconName::Layers, ICON_SM, cur_fg))
+                        .child(div().whitespace_nowrap().child(badge))
+                },
+            )
+            .into_any_element(),
         ]
     }
 
