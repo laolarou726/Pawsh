@@ -26,6 +26,16 @@ contents:
     file_info:
       mode: 0644
 
+  - src: "${REPO_ROOT}/packaging/linux/io.github.pawsh.Pawsh.metainfo.xml"
+    dst: "/usr/share/metainfo/io.github.pawsh.Pawsh.metainfo.xml"
+    file_info:
+      mode: 0644
+
+  - src: "${REPO_ROOT}/packaging/linux/pawsh-open-here.desktop"
+    dst: "/usr/share/kio/servicemenus/pawsh-open-here.desktop"
+    file_info:
+      mode: 0644
+
   - src: "${REPO_ROOT}/assets/icons/linux/hicolor/16x16/apps/pawsh.png"
     dst: "/usr/share/icons/hicolor/16x16/apps/pawsh.png"
     file_info:

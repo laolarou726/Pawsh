@@ -1,0 +1,22 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Pawsh
+GenericName=Terminal Emulator & SSH Client
+GenericName[zh_CN]=终端模拟器与 SSH 客户端
+Comment=GPU-accelerated terminal emulator and pure-Rust SSH workstation
+Comment[zh_CN]=基于 Rust + GPUI 构建的 GPU 加速终端模拟器与纯 Rust SSH 工作台
+Exec=pawsh
+Icon=io.github.pawsh.Pawsh
+Terminal=false
+Categories=System;TerminalEmulator;Utility;Development;
+Keywords=shell;prompt;command;commandline;cmd;ssh;terminal;
+Keywords[zh_CN]=终端;命令行;控制台;ssh;shell;
+StartupNotify=true
+StartupWMClass=pawsh
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[zh_CN]=新建窗口
+Exec=pawsh

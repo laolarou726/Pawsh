@@ -1,0 +1,25 @@
+pkgbase = pawsh-bin
+	pkgdesc = High-performance GPU terminal emulator and pure-Rust SSH workstation
+	pkgver = 0.5.0
+	pkgrel = 1
+	url = https://pawsh.larou.io
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	depends = fontconfig
+	depends = freetype2
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = libxcb
+	depends = wayland
+	optdepends = vulkan-icd-loader: Vulkan GPU acceleration
+	optdepends = libsecret: Linux Secret Service SSH credential vault
+	provides = pawsh
+	conflicts = pawsh
+	options = !strip
+	source_x86_64 = Pawsh-0.5.0-linux-x86_64.tar.gz::https://github.com/laolarou726/Pawsh/releases/download/v0.5.0/Pawsh-0.5.0-linux-x86_64.tar.gz
+	sha256sums_x86_64 = 0000000000000000000000000000000000000000000000000000000000000000
+	source_aarch64 = Pawsh-0.5.0-linux-arm64.tar.gz::https://github.com/laolarou726/Pawsh/releases/download/v0.5.0/Pawsh-0.5.0-linux-arm64.tar.gz
+	sha256sums_aarch64 = 0000000000000000000000000000000000000000000000000000000000000000
+
+pkgname = pawsh-bin

@@ -1,4 +1,4 @@
-#ifndef AppVersion
+﻿#ifndef AppVersion
   #error "AppVersion define is required"
 #endif
 #ifndef AppNumericVersion
@@ -59,10 +59,22 @@ ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl,ChineseSimplified.isl"
+
+[CustomMessages]
+english.SystemIntegrationGroup=System integration:
+english.AddToPathTask=Add Pawsh to PATH (run 'pawsh' from any terminal)
+english.ExplorerContextMenuTask=Add 'Open in Pawsh here' to Windows Explorer context menu
+english.OpenInPawshHere=Open in Pawsh here
+chinesesimplified.SystemIntegrationGroup=系统集成：
+chinesesimplified.AddToPathTask=将 Pawsh 添加到 PATH（可在任意终端运行 'pawsh'）
+chinesesimplified.ExplorerContextMenuTask=在 Windows 资源管理器右键菜单中添加“在此处用 Pawsh 打开”
+chinesesimplified.OpenInPawshHere=在此处用 Pawsh 打开
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "addtopath"; Description: "Add Pawsh to PATH (run 'pawsh' from any terminal)"; GroupDescription: "System integration:"
+Name: "addtopath"; Description: "{cm:AddToPathTask}"; GroupDescription: "{cm:SystemIntegrationGroup}"
+Name: "contextmenu"; Description: "{cm:ExplorerContextMenuTask}"; GroupDescription: "{cm:SystemIntegrationGroup}"
 
 [Files]
 Source: "{#BinaryPath}"; DestDir: "{app}"; DestName: "pawsh.exe"; Flags: ignoreversion
@@ -77,6 +89,16 @@ Name: "{autodesktop}\Pawsh"; Filename: "{app}\pawsh.exe"; Tasks: desktopicon; Co
 [Registry]
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\pawsh.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\pawsh.exe"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\pawsh.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Flags: uninsdeletekey
+
+; Windows Explorer context menu integration ("Open in Pawsh here" -> "{app}\pawsh.exe" --cwd "%V")
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\Pawsh"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenInPawshHere}"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\Pawsh"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\pawsh.exe"",0"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\Pawsh\command"; ValueType: string; ValueName: ""; ValueData: """{app}\pawsh.exe"" --cwd ""%V"""; Tasks: contextmenu; Flags: uninsdeletekey
+
+; Windows Explorer folder background context menu integration
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\Pawsh"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenInPawshHere}"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\Pawsh"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\pawsh.exe"",0"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\Pawsh\command"; ValueType: string; ValueName: ""; ValueData: """{app}\pawsh.exe"" --cwd ""%V"""; Tasks: contextmenu; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\pawsh.exe"; Description: "{cm:LaunchProgram,Pawsh}"; Flags: nowait postinstall skipifsilent

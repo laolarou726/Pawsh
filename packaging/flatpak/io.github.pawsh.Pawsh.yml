@@ -1,0 +1,45 @@
+# Template Flatpak manifest — release CI replaces SHA-256 checksums from SHA256SUMS.txt.
+id: io.github.pawsh.Pawsh
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: pawsh
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=ssh-auth
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.Flatpak
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.portal.Desktop
+modules:
+  - name: pawsh
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 bin/pawsh /app/bin/pawsh
+      - install -Dm644 pawsh.desktop /app/share/applications/io.github.pawsh.Pawsh.desktop
+      - install -Dm644 io.github.pawsh.Pawsh.metainfo.xml /app/share/metainfo/io.github.pawsh.Pawsh.metainfo.xml
+      - install -Dm644 share/icons/hicolor/scalable/apps/pawsh.svg /app/share/icons/hicolor/scalable/apps/io.github.pawsh.Pawsh.svg
+      - for s in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do install -Dm644 share/icons/hicolor/$s/apps/pawsh.png /app/share/icons/hicolor/$s/apps/io.github.pawsh.Pawsh.png; done
+      - install -Dm644 LICENSE /app/share/licenses/io.github.pawsh.Pawsh/LICENSE
+    sources:
+      - type: archive
+        only-arches:
+          - x86_64
+        url: https://github.com/laolarou726/Pawsh/releases/download/v0.5.0/Pawsh-0.5.0-linux-x86_64.tar.gz
+        sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+        strip-components: 1
+      - type: archive
+        only-arches:
+          - aarch64
+        url: https://github.com/laolarou726/Pawsh/releases/download/v0.5.0/Pawsh-0.5.0-linux-arm64.tar.gz
+        sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+        strip-components: 1
+      - type: file
+        path: io.github.pawsh.Pawsh.metainfo.xml
+      - type: file
+        path: pawsh.desktop

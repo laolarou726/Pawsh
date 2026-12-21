@@ -432,6 +432,32 @@ jobs:
           echo "$PUBLISHED_AT" > .release-notes/published-at.txt
           ls -lh dist/
 
+      - name: Generate package manager manifests (Homebrew, Winget, Scoop, AUR, Flatpak)
+        shell: bash
+        run: |
+          RELEASE_DATE="$(tr -d '[:space:]' < .release-notes/release-date.txt 2>/dev/null || true)"
+          if [[ -z "$RELEASE_DATE" ]]; then
+            RELEASE_DATE="$(date -u +%Y-%m-%d)"
+          fi
+          python3 scripts/generate-package-manifests.py \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --tag "${{ needs.prepare.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --release-date "$RELEASE_DATE" \
+            --checksums-file dist/SHA256SUMS.txt \
+            --out-dir package-manifests \
+            --archive-out "dist/Pawsh-${{ needs.prepare.outputs.version }}-package-manifests.tar.gz"
+          find package-manifests -type f | sort
+
+      - name: Upload package manager manifests artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-manifests
+          path: package-manifests
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Create or update GitHub Release
         shell: bash
         env:
@@ -466,6 +492,162 @@ jobs:
               CREATE_ARGS+=(--prerelease)
             fi
             gh release create "$TAG" dist/* "${CREATE_ARGS[@]}"
+          fi
+
+      - name: Publish package manager manifests (optional, token-gated)
+        if: needs.prepare.outputs.is_draft != 'true' && needs.prepare.outputs.is_prerelease != 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          SCOOP_BUCKET_REPO: ${{ vars.SCOOP_BUCKET_REPO }}
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          WINGET_FORK_REPO: ${{ vars.WINGET_FORK_REPO }}
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ vars.AUR_USERNAME }}
+          AUR_EMAIL: ${{ vars.AUR_EMAIL }}
+          FLATHUB_REPO: ${{ vars.FLATHUB_REPO }}
+          FLATHUB_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          WORK_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$WORK_ROOT"' EXIT
+
+          prepare_pr_repo() {
+            local repo_dir="$1"
+            local target_repo="$2"
+            local token="$3"
+            local branch="$4"
+
+            git clone --depth 1 "https://x-access-token:${token}@github.com/${target_repo}.git" "$repo_dir"
+            git -C "$repo_dir" config user.name "Pawsh Release Bot"
+            git -C "$repo_dir" config user.email "pawsh@larou.io"
+            git -C "$repo_dir" checkout -B "$branch"
+          }
+
+          finalize_pr_repo() {
+            local repo_dir="$1"
+            local target_repo="$2"
+            local token="$3"
+            local branch="$4"
+            local commit_msg="$5"
+            local pr_title="$6"
+            local pr_body="$7"
+            local upstream_repo="${8:-$target_repo}"
+
+            if git -C "$repo_dir" status --porcelain | grep -q .; then
+              git -C "$repo_dir" add -A
+              git -C "$repo_dir" commit -m "$commit_msg"
+              git -C "$repo_dir" push --force origin "$branch"
+              local head_ref="$branch"
+              if [[ "$upstream_repo" != "$target_repo" ]]; then
+                head_ref="${target_repo%%/*}:${branch}"
+              fi
+              GH_TOKEN="$token" gh pr create \
+                --repo "$upstream_repo" \
+                --head "$head_ref" \
+                --title "$pr_title" \
+                --body "$pr_body" || true
+            else
+              echo "No manifest changes for ${target_repo} (${TAG})."
+            fi
+          }
+
+          PUBLISHED=0
+
+          if [[ -n "$HOMEBREW_TAP_REPO" && -n "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo "Updating Homebrew Tap (${HOMEBREW_TAP_REPO})..."
+            (
+              DIR="$WORK_ROOT/homebrew-tap"
+              prepare_pr_repo "$DIR" "$HOMEBREW_TAP_REPO" "$HOMEBREW_TAP_TOKEN" "pawsh-${TAG}"
+              mkdir -p "$DIR/Casks"
+              cp package-manifests/homebrew/pawsh.rb "$DIR/Casks/pawsh.rb"
+              finalize_pr_repo "$DIR" "$HOMEBREW_TAP_REPO" "$HOMEBREW_TAP_TOKEN" "pawsh-${TAG}" \
+                "pawsh ${VERSION}" "Update Pawsh cask to ${TAG}" "Automated release update for Pawsh ${TAG}."
+            ) || echo "::warning::Homebrew Tap publish failed"
+            PUBLISHED=1
+          else
+            echo "Skipping Homebrew Tap publish (configure vars.HOMEBREW_TAP_REPO + secrets.HOMEBREW_TAP_TOKEN)."
+          fi
+
+          if [[ -n "$SCOOP_BUCKET_REPO" && -n "$SCOOP_BUCKET_TOKEN" ]]; then
+            echo "Updating Scoop Bucket (${SCOOP_BUCKET_REPO})..."
+            (
+              DIR="$WORK_ROOT/scoop-bucket"
+              prepare_pr_repo "$DIR" "$SCOOP_BUCKET_REPO" "$SCOOP_BUCKET_TOKEN" "pawsh-${TAG}"
+              mkdir -p "$DIR/bucket"
+              cp package-manifests/scoop/pawsh.json "$DIR/bucket/pawsh.json"
+              finalize_pr_repo "$DIR" "$SCOOP_BUCKET_REPO" "$SCOOP_BUCKET_TOKEN" "pawsh-${TAG}" \
+                "pawsh: Update to version ${VERSION}" "pawsh: Update to version ${VERSION}" "Automated release update for Pawsh ${TAG}."
+            ) || echo "::warning::Scoop Bucket publish failed"
+            PUBLISHED=1
+          else
+            echo "Skipping Scoop Bucket publish (configure vars.SCOOP_BUCKET_REPO + secrets.SCOOP_BUCKET_TOKEN)."
+          fi
+
+          if [[ -n "$WINGET_FORK_REPO" && -n "$WINGET_GITHUB_TOKEN" ]]; then
+            echo "Preparing Winget PR from ${WINGET_FORK_REPO} -> microsoft/winget-pkgs..."
+            (
+              DIR="$WORK_ROOT/winget-pkgs"
+              prepare_pr_repo "$DIR" "$WINGET_FORK_REPO" "$WINGET_GITHUB_TOKEN" "pawsh-${TAG}"
+              mkdir -p "$DIR/manifests/p/Pawsh/Pawsh/${VERSION}"
+              cp package-manifests/winget/*.yaml "$DIR/manifests/p/Pawsh/Pawsh/${VERSION}/"
+              finalize_pr_repo "$DIR" "$WINGET_FORK_REPO" "$WINGET_GITHUB_TOKEN" "pawsh-${TAG}" \
+                "New version: Pawsh.Pawsh version ${VERSION}" "New version: Pawsh.Pawsh version ${VERSION}" \
+                "Automated Winget 1.6.0 manifest submission for Pawsh ${TAG}." "microsoft/winget-pkgs"
+            ) || echo "::warning::Winget PR publish failed"
+            PUBLISHED=1
+          else
+            echo "Skipping Winget publish (configure vars.WINGET_FORK_REPO + secrets.WINGET_GITHUB_TOKEN)."
+          fi
+
+          if [[ -n "$AUR_SSH_PRIVATE_KEY" ]]; then
+            echo "Updating AUR package (pawsh-bin)..."
+            (
+              AUR_KEY="$WORK_ROOT/aur_id_ed25519"
+              printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$AUR_KEY"
+              chmod 600 "$AUR_KEY"
+              AUR_DIR="$WORK_ROOT/aur-pawsh-bin"
+              GIT_SSH_COMMAND="ssh -i ${AUR_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+                git clone "ssh://aur@aur.archlinux.org/pawsh-bin.git" "$AUR_DIR"
+              git -C "$AUR_DIR" config user.name "${AUR_USERNAME:-Pawsh Release Bot}"
+              git -C "$AUR_DIR" config user.email "${AUR_EMAIL:-pawsh@larou.io}"
+              cp package-manifests/aur/PKGBUILD "$AUR_DIR/PKGBUILD"
+              cp package-manifests/aur/.SRCINFO "$AUR_DIR/.SRCINFO"
+              if git -C "$AUR_DIR" status --porcelain | grep -q .; then
+                git -C "$AUR_DIR" add PKGBUILD .SRCINFO
+                git -C "$AUR_DIR" commit -m "Update pawsh-bin to ${VERSION}"
+                GIT_SSH_COMMAND="ssh -i ${AUR_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+                  git -C "$AUR_DIR" push origin master
+              fi
+              rm -f "$AUR_KEY"
+            ) || echo "::warning::AUR publish failed"
+            PUBLISHED=1
+          else
+            echo "Skipping AUR publish (configure secrets.AUR_SSH_PRIVATE_KEY)."
+          fi
+
+          if [[ -n "$FLATHUB_REPO" && -n "$FLATHUB_TOKEN" ]]; then
+            echo "Updating Flathub repository (${FLATHUB_REPO})..."
+            (
+              DIR="$WORK_ROOT/flathub"
+              prepare_pr_repo "$DIR" "$FLATHUB_REPO" "$FLATHUB_TOKEN" "pawsh-${TAG}"
+              cp package-manifests/flatpak/* "$DIR/"
+              finalize_pr_repo "$DIR" "$FLATHUB_REPO" "$FLATHUB_TOKEN" "pawsh-${TAG}" \
+                "Update Pawsh to ${VERSION}" "Update Pawsh to ${TAG}" "Automated Flatpak manifest update for Pawsh ${TAG}."
+            ) || echo "::warning::Flathub publish failed"
+            PUBLISHED=1
+          else
+            echo "Skipping Flathub publish (configure vars.FLATHUB_REPO + secrets.FLATHUB_TOKEN)."
+          fi
+
+          if [[ "$PUBLISHED" -eq 0 ]]; then
+            echo "No external package manager publish credentials configured; generated manifests are archived in the 'package-manifests' workflow artifact and release tar.gz."
           fi
 
       - name: Notify larou.io release page (optional)

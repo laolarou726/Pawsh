@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<actions>
+  <action>
+    <icon>pawsh</icon>
+    <name>Open in Pawsh here</name>
+    <name xml:lang="zh_CN">在此处用 Pawsh 打开</name>
+    <submenu></submenu>
+    <unique-id>1734768000000001-1</unique-id>
+    <command>pawsh --cwd %f</command>
+    <description>Open a new Pawsh terminal window in the selected directory</description>
+    <description xml:lang="zh_CN">在所选目录中打开新的 Pawsh 终端窗口</description>
+    <range>*</range>
+    <patterns>*</patterns>
+    <directories/>
+  </action>
+</actions>

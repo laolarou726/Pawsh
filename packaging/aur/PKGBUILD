@@ -1,0 +1,47 @@
+# Maintainer: Pawsh Contributors <pawsh@larou.io>
+# Template PKGBUILD — release CI replaces SHA-256 checksums from SHA256SUMS.txt.
+pkgname=pawsh-bin
+pkgver=0.5.0
+pkgrel=1
+pkgdesc="High-performance GPU terminal emulator and pure-Rust SSH workstation"
+arch=('x86_64' 'aarch64')
+url="https://pawsh.larou.io"
+license=('MIT')
+depends=(
+  'fontconfig'
+  'freetype2'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'libxcb'
+  'wayland'
+)
+optdepends=(
+  'vulkan-icd-loader: Vulkan GPU acceleration'
+  'libsecret: Linux Secret Service SSH credential vault'
+)
+provides=('pawsh')
+conflicts=('pawsh')
+options=('!strip')
+source_x86_64=("Pawsh-${pkgver}-linux-x86_64.tar.gz::https://github.com/laolarou726/Pawsh/releases/download/v${pkgver}/Pawsh-${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("Pawsh-${pkgver}-linux-arm64.tar.gz::https://github.com/laolarou726/Pawsh/releases/download/v${pkgver}/Pawsh-${pkgver}-linux-arm64.tar.gz")
+sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
+
+package() {
+  local _arch_dir
+  if [[ "$CARCH" == "aarch64" ]]; then
+    _arch_dir="pawsh-${pkgver}-linux-arm64"
+  else
+    _arch_dir="pawsh-${pkgver}-linux-x86_64"
+  fi
+  local _src="${srcdir}/${_arch_dir}"
+
+  install -Dm755 "${_src}/bin/pawsh" "${pkgdir}/usr/bin/pawsh"
+  install -Dm644 "${_src}/share/applications/pawsh.desktop" "${pkgdir}/usr/share/applications/pawsh.desktop"
+  install -Dm644 "${_src}/share/icons/hicolor/scalable/apps/pawsh.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/pawsh.svg"
+  for _size in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do
+    install -Dm644 "${_src}/share/icons/hicolor/${_size}/apps/pawsh.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${_size}/apps/pawsh.png"
+  done
+  install -Dm644 "${_src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

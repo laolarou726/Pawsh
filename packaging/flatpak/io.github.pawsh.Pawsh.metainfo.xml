@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.pawsh.Pawsh</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Pawsh</name>
+  <summary>GPU-accelerated terminal emulator and pure-Rust SSH workstation</summary>
+  <summary xml:lang="zh-CN">GPU 加速终端模拟器与纯 Rust SSH 工作台</summary>
+  <developer id="io.larou.pawsh">
+    <name>Pawsh Contributors</name>
+  </developer>
+  <description>
+    <p>
+      Pawsh is a high-performance, modular, cross-platform GPU terminal emulator
+      and pure-Rust SSH workstation built with Rust and GPUI 0.3.
+    </p>
+    <p>
+      Every non-core capability—SSH, SFTP, SCP, port-forwarding tunnels, split
+      panes, command palette, broadcast, OSC 133 command blocks, IntelliSense,
+      output highlighting, telemetry, themes, acrylic backdrop, environment
+      isolation, and cloud sync—is an independently toggleable built-in plugin.
+    </p>
+    <p xml:lang="zh-CN">
+      Pawsh 是基于 Rust 与 GPUI 0.3 构建的高性能、模块化、跨平台 GPU 终端模拟器与纯 Rust SSH 工作台，
+      内置 SSH、SFTP/SCP、端口转发隧道、分屏窗格、命令面板、OSC 133 命令块、智能补全、输出高亮与实时系统监控等可独立开关的微内核插件。
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.pawsh.Pawsh.desktop</launchable>
+  <url type="homepage">https://pawsh.larou.io</url>
+  <url type="bugtracker">https://github.com/laolarou726/Pawsh/issues</url>
+  <url type="vcs-browser">https://github.com/laolarou726/Pawsh</url>
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+    <category>Development</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>ssh</keyword>
+    <keyword>sftp</keyword>
+    <keyword>gpu</keyword>
+    <keyword>rust</keyword>
+  </keywords>
+  <provides>
+    <binary>pawsh</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.5.0" date="2026-12-21">
+      <url type="details">https://github.com/laolarou726/Pawsh/releases/tag/v0.5.0</url>
+    </release>
+  </releases>
+</component>
