@@ -10,20 +10,74 @@ use crate::core_settings::{
 };
 use crate::terminal_pane::input::keystroke_to_terminal_input;
 use crate::workbench::PawshWorkbench;
-use crate::workbench::command_guard::CommandGuardAction;
+use crate::workbench::command_guard::{CommandGuardAction, SessionCommandLineTracker};
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, EntityInputHandler, IntoElement, KeyDownEvent,
     Keystroke, ParentElement, Pixels, Point, Size, Styled, UTF16Selection, Window, div, point, px,
     size,
 };
 use pawsh_components::TextEditOutcome;
-use pawsh_core::{KeyCode, Modifiers as TermModifiers, TerminalInputEvent};
+use pawsh_core::{
+    KeyCode, KeyEventKind, Modifiers as TermModifiers, SessionId, TerminalInputEvent,
+};
 use pawsh_plugin_api::{
     CommandExecutionContext, CommandInterceptDecision, HookFlags, HostEvent, TerminalInputKind,
 };
 use pawsh_ui::ResolvedTheme;
 use std::collections::VecDeque;
 use std::ops::Range;
+
+/// Extracts `(code, modifiers)` from a non-release [`TerminalInputEvent::Key`] or
+/// [`TerminalInputEvent::KeyEvent`]. Release events return `None` so key-up never double-triggers
+/// classification, command-guard Enter interception, or command-line tracking.
+#[inline]
+fn extract_active_key(event: &TerminalInputEvent) -> Option<(KeyCode, TermModifiers)> {
+    match event {
+        TerminalInputEvent::Key { code, modifiers } => Some((*code, *modifiers)),
+        TerminalInputEvent::KeyEvent(ev) if ev.kind != KeyEventKind::Release => {
+            Some((ev.code, ev.modifiers))
+        }
+        _ => None,
+    }
+}
+
+/// Returns `true` when `event` is a non-release unmodified Enter press (supporting both
+/// legacy `Key` and Kitty-protocol `KeyEvent`).
+#[inline]
+pub(crate) fn is_plain_enter_input(event: &TerminalInputEvent) -> bool {
+    matches!(
+        extract_active_key(event),
+        Some((KeyCode::Enter, modifiers)) if modifiers.is_empty()
+    )
+}
+
+/// Synchronizes the fallback per-session command-line tracker on editing/control keys across
+/// both `TerminalInputEvent::Key` and `TerminalInputEvent::KeyEvent` (ignoring `Release`).
+pub(crate) fn sync_command_line_tracker_for_input(
+    tracker: &mut SessionCommandLineTracker,
+    session_id: SessionId,
+    event: &TerminalInputEvent,
+) {
+    let Some((code, modifiers)) = extract_active_key(event) else {
+        return;
+    };
+    match code {
+        KeyCode::Backspace if modifiers.is_empty() => {
+            tracker.backspace(session_id);
+        }
+        KeyCode::Enter => {
+            tracker.clear(session_id);
+        }
+        KeyCode::Char(ch)
+            if modifiers.contains(TermModifiers::CTRL)
+                && !modifiers.intersects(TermModifiers::ALT | TermModifiers::SUPER)
+                && matches!(ch.to_ascii_lowercase(), 'c' | 'u' | 'd' | 'l') =>
+        {
+            tracker.clear(session_id);
+        }
+        _ => {}
+    }
+}
 
 /// Classifies a terminal input event so IntelliSense can distinguish typing intent
 /// from deletion, command submission, history/cursor navigation, shortcuts, and paste.
@@ -32,7 +86,10 @@ pub(crate) fn classify_terminal_input(event: &TerminalInputEvent) -> TerminalInp
     match event {
         TerminalInputEvent::Text(_) => TerminalInputKind::Text,
         TerminalInputEvent::Paste(_) => TerminalInputKind::ControlOrPaste,
-        TerminalInputEvent::Key { code, modifiers } => {
+        TerminalInputEvent::Key { .. } | TerminalInputEvent::KeyEvent(_) => {
+            let Some((code, modifiers)) = extract_active_key(event) else {
+                return TerminalInputKind::ControlOrPaste;
+            };
             if modifiers.intersects(TermModifiers::CTRL | TermModifiers::ALT | TermModifiers::SUPER)
             {
                 return TerminalInputKind::ControlOrPaste;
@@ -504,13 +561,7 @@ impl PawshWorkbench {
         {
             // P0.5 Production Dangerous-Command Protection: intercept Enter on primary screen
             // whenever an active plugin subscribes to `HookFlags::ON_COMMAND_INTERCEPT`.
-            let is_plain_enter = matches!(
-                input_ev,
-                TerminalInputEvent::Key {
-                    code: KeyCode::Enter,
-                    modifiers,
-                } if modifiers.is_empty()
-            );
+            let is_plain_enter = is_plain_enter_input(&input_ev);
             if is_plain_enter
                 && !pane.read(cx).in_alt_screen()
                 && self
@@ -566,27 +617,11 @@ impl PawshWorkbench {
             }
 
             // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
-            match &input_ev {
-                TerminalInputEvent::Key {
-                    code: KeyCode::Backspace,
-                    modifiers,
-                } if modifiers.is_empty() => {
-                    self.command_line_tracker.backspace(session_id);
-                }
-                TerminalInputEvent::Key {
-                    code: KeyCode::Enter,
-                    ..
-                } => {
-                    self.command_line_tracker.clear(session_id);
-                }
-                TerminalInputEvent::Key {
-                    code: KeyCode::Char('c' | 'u' | 'd' | 'l'),
-                    modifiers,
-                } if modifiers.contains(TermModifiers::CTRL) => {
-                    self.command_line_tracker.clear(session_id);
-                }
-                _ => {}
-            }
+            sync_command_line_tracker_for_input(
+                &mut self.command_line_tracker,
+                session_id,
+                &input_ev,
+            );
 
             cx.stop_propagation();
             pane.update(cx, |pane, cx| {
@@ -605,7 +640,7 @@ impl PawshWorkbench {
 
     fn notify_intellisense_input(
         &mut self,
-        session_id: pawsh_core::SessionId,
+        session_id: SessionId,
         pane_id: pawsh_core::PaneId,
         kind: TerminalInputKind,
         window: &mut Window,
@@ -1123,6 +1158,106 @@ mod tests {
             }),
             TerminalInputKind::ControlOrPaste
         );
+    }
+
+    #[test]
+    fn key_event_classification_plain_enter_and_command_line_tracker_sync() {
+        use pawsh_core::TerminalKeyEvent;
+
+        let press = |code: KeyCode, mods: TermModifiers| {
+            TerminalInputEvent::KeyEvent(TerminalKeyEvent::press(code, mods))
+        };
+        let release = |code: KeyCode, mods: TermModifiers| {
+            TerminalInputEvent::KeyEvent(
+                TerminalKeyEvent::press(code, mods).with_kind(KeyEventKind::Release),
+            )
+        };
+
+        // Classification across KeyEvent Press vs Release
+        assert_eq!(
+            classify_terminal_input(&press(KeyCode::Char('a'), TermModifiers::empty())),
+            TerminalInputKind::Text
+        );
+        assert_eq!(
+            classify_terminal_input(&press(KeyCode::Backspace, TermModifiers::empty())),
+            TerminalInputKind::Delete
+        );
+        assert_eq!(
+            classify_terminal_input(&press(KeyCode::Enter, TermModifiers::empty())),
+            TerminalInputKind::Submit
+        );
+        assert_eq!(
+            classify_terminal_input(&press(KeyCode::Up, TermModifiers::empty())),
+            TerminalInputKind::Navigation
+        );
+        assert_eq!(
+            classify_terminal_input(&press(KeyCode::Char('c'), TermModifiers::CTRL)),
+            TerminalInputKind::ControlOrPaste
+        );
+        assert_eq!(
+            classify_terminal_input(&release(KeyCode::Enter, TermModifiers::empty())),
+            TerminalInputKind::ControlOrPaste
+        );
+
+        // Plain Enter detection across Key + KeyEvent + Shift+Enter + Release
+        assert!(is_plain_enter_input(&press(
+            KeyCode::Enter,
+            TermModifiers::empty()
+        )));
+        assert!(!is_plain_enter_input(&press(
+            KeyCode::Enter,
+            TermModifiers::SHIFT
+        )));
+        assert!(!is_plain_enter_input(&release(
+            KeyCode::Enter,
+            TermModifiers::empty()
+        )));
+
+        // Command-line tracker sync for KeyEvent Backspace, Enter, Ctrl+{c,u,d,l}, and ignored Release
+        let sid = SessionId::new();
+        let mut tracker = SessionCommandLineTracker::new();
+        tracker.push_text(sid, "rm -rf /tmp/x");
+        sync_command_line_tracker_for_input(
+            &mut tracker,
+            sid,
+            &release(KeyCode::Backspace, TermModifiers::empty()),
+        );
+        assert_eq!(tracker.current_line(sid), Some("rm -rf /tmp/x"));
+
+        sync_command_line_tracker_for_input(
+            &mut tracker,
+            sid,
+            &press(KeyCode::Backspace, TermModifiers::empty()),
+        );
+        assert_eq!(tracker.current_line(sid), Some("rm -rf /tmp/"));
+
+        for ctrl_key in ['c', 'u', 'd', 'l'] {
+            tracker.push_text(sid, "terraform destroy");
+            // Key-up must NOT clear line prematurely
+            sync_command_line_tracker_for_input(
+                &mut tracker,
+                sid,
+                &release(KeyCode::Char(ctrl_key), TermModifiers::CTRL),
+            );
+            assert!(tracker.current_line(sid).is_some());
+
+            // Key-down Ctrl+{c,u,d,l} MUST clear line
+            sync_command_line_tracker_for_input(
+                &mut tracker,
+                sid,
+                &press(KeyCode::Char(ctrl_key), TermModifiers::CTRL),
+            );
+            assert_eq!(tracker.current_line(sid), None);
+        }
+
+        // Shift+Enter / plain Enter KeyEvent clears tracker after execution
+        tracker.push_text(sid, "echo hi");
+        sync_command_line_tracker_for_input(
+            &mut tracker,
+            sid,
+            &press(KeyCode::Enter, TermModifiers::SHIFT),
+        );
+        assert_eq!(tracker.current_line(sid), None);
     }
 
     #[gpui::test]

@@ -470,6 +470,8 @@ impl Drop for SystemTrayController {
     }
 }
 
+/// Exact Win32 `NOTIFYICONDATAW` V1 layout (`NOTIFYICONDATAW_V1_SIZE`: 168 bytes on 64-bit,
+/// 152 bytes on 32-bit Windows). `Shell_NotifyIconW` strictly validates `cb_size`.
 #[cfg(target_os = "windows")]
 #[repr(C)]
 struct NotifyIconDataW {
@@ -479,7 +481,7 @@ struct NotifyIconDataW {
     u_flags: u32,
     u_callback_message: u32,
     h_icon: isize,
-    sz_tip: [u16; 128],
+    sz_tip: [u16; 64],
 }
 
 #[cfg(target_os = "windows")]
@@ -498,8 +500,8 @@ fn win32_tray_add_icon(hwnd: isize, tooltip: &str) -> bool {
         fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NotifyIconDataW) -> i32;
     }
 
-    let mut tip = [0u16; 128];
-    for (dst, ch) in tip.iter_mut().take(127).zip(tooltip.encode_utf16()) {
+    let mut tip = [0u16; 64];
+    for (dst, ch) in tip.iter_mut().take(63).zip(tooltip.encode_utf16()) {
         *dst = ch;
     }
 
@@ -535,7 +537,7 @@ fn win32_tray_remove_icon(hwnd: isize) {
         u_flags: 0,
         u_callback_message: 0,
         h_icon: 0,
-        sz_tip: [0u16; 128],
+        sz_tip: [0u16; 64],
     };
     // SAFETY: `data` is stack-local with exact `cb_size` matching `win32_tray_add_icon`.
     unsafe {
@@ -607,5 +609,14 @@ mod tests {
     #[test]
     fn audio_bell_off_is_zero_cost_noop() {
         play_audio_bell(&AudioBellMode::Off);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn notify_icon_data_v1_size_matches_win32_abi() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(size_of::<NotifyIconDataW>(), 168);
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(size_of::<NotifyIconDataW>(), 152);
     }
 }
