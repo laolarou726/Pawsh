@@ -4694,28 +4694,36 @@ dependencies = [
  "pawsh-config",
  "pawsh-core",
  "pawsh-motion",
+ "pawsh-plugin-ai",
  "pawsh-plugin-api",
  "pawsh-plugin-broadcast",
  "pawsh-plugin-cloud-sync",
  "pawsh-plugin-command-blocks",
  "pawsh-plugin-command-palette",
+ "pawsh-plugin-containers",
  "pawsh-plugin-env-isolation",
  "pawsh-plugin-highlighter",
  "pawsh-plugin-intellisense",
  "pawsh-plugin-minimap",
+ "pawsh-plugin-mosh",
  "pawsh-plugin-motion",
  "pawsh-plugin-notifications",
+ "pawsh-plugin-recorder",
  "pawsh-plugin-scp",
  "pawsh-plugin-search",
+ "pawsh-plugin-serial",
  "pawsh-plugin-sftp",
  "pawsh-plugin-shortcuts-hud",
+ "pawsh-plugin-snippets",
  "pawsh-plugin-split-panes",
  "pawsh-plugin-ssh",
  "pawsh-plugin-ssh-tunnels",
  "pawsh-plugin-status-bar",
  "pawsh-plugin-tabs",
  "pawsh-plugin-telemetry",
+ "pawsh-plugin-telnet",
  "pawsh-plugin-themes",
+ "pawsh-plugin-triggers",
  "pawsh-plugin-window-effects",
  "pawsh-term",
  "pawsh-ui",
@@ -4787,6 +4795,30 @@ dependencies = [
  "gpui",
  "serde",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "pawsh-plugin-ai"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "gpui",
+ "jiff",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ssh",
+ "pawsh-ui",
+ "regex",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -4881,6 +4913,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-containers"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "gpui",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
 name = "pawsh-plugin-env-isolation"
 version = "0.5.0"
 dependencies = [
@@ -4951,6 +5002,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-mosh"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "gpui",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "pawsh-plugin-motion"
 version = "0.5.0"
 dependencies = [
@@ -4974,6 +5045,27 @@ dependencies = [
  "pawsh-plugin-api",
  "pawsh-ui",
  "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-recorder"
+version = "0.5.0"
+dependencies = [
+ "dirs 7.0.0",
+ "gpui",
+ "jiff",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-term",
+ "pawsh-ui",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
@@ -5011,6 +5103,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-serial"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "gpui",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "pawsh-plugin-sftp"
 version = "0.5.0"
 dependencies = [
@@ -5041,6 +5153,24 @@ dependencies = [
  "serde",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-snippets"
+version = "0.5.0"
+dependencies = [
+ "gpui",
+ "jiff",
+ "parking_lot 0.13.0",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -5139,6 +5269,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-telnet"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "gpui",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "pawsh-plugin-themes"
 version = "0.5.0"
 dependencies = [
@@ -5153,6 +5303,27 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-triggers"
+version = "0.5.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "gpui",
+ "jiff",
+ "parking_lot 0.13.0",
+ "pawsh-config",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "regex",
+ "serde",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

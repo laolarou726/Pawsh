@@ -1,7 +1,7 @@
 //! Plugin bootstrap composition root.
 //!
 //! Core `pawsh-app` has zero compile-time coupling to any plugin crate when built with
-//! `--no-default-features`. Each of the 22 built-in workspace plugins is wired behind its
+//! `--no-default-features`. Each of the 30 built-in workspace plugins is wired behind its
 //! own Cargo feature flag so plugins can be excluded at compile time OR toggled live at
 //! runtime via Preferences -> Plugins or `--no-plugins`.
 
@@ -174,6 +174,62 @@ pub fn create_builtin_plugins(config_root: &Path) -> BuiltinPluginBundle {
     #[cfg(feature = "plugin-shortcuts-hud")]
     {
         let (p, u) = pawsh_plugin_shortcuts_hud::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-snippets")]
+    {
+        let (p, u) = pawsh_plugin_snippets::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-triggers")]
+    {
+        let (p, u) = pawsh_plugin_triggers::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-recorder")]
+    {
+        let (p, u) = pawsh_plugin_recorder::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-ai")]
+    {
+        let (p, u) = pawsh_plugin_ai::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-serial")]
+    {
+        let (p, u) = pawsh_plugin_serial::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-telnet")]
+    {
+        let (p, u) = pawsh_plugin_telnet::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-containers")]
+    {
+        let (p, u) = pawsh_plugin_containers::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
+    #[cfg(feature = "plugin-mosh")]
+    {
+        let (p, u) = pawsh_plugin_mosh::create_plugin();
         domain.push(p);
         ui.push(u);
     }

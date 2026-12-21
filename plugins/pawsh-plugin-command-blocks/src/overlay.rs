@@ -10,7 +10,7 @@ use gpui::{
     Pixels, SharedString, Styled, Task, Window, div, px,
 };
 use pawsh_core::{CommandBlockState, CommandBlockVisualSpan};
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::{CommandId, CommandRegistry, HostAction};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ControlSize, Divider, IconButton, StatusDot, Tone,
 };
@@ -21,6 +21,30 @@ use pawsh_ui::{
 };
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// Command ID exposed by the optional `pawsh.ai` plugin for diagnosing failed OSC 133 blocks.
+pub const CMD_AI_EXPLAIN_FAILED_COMMAND: &str = "pawsh.ai.explain_failed_command";
+
+/// Returns `true` when an OSC 133 command block finished with a non-zero exit code AND the
+/// optional `pawsh.ai` plugin is actively registered in [`CommandRegistry`].
+///
+/// Strictly decoupled at Layer 3: returns `false` when `pawsh.ai` is disabled by default or
+/// omitted from the build, guaranteeing zero UI clutter and zero compile-time coupling.
+#[inline]
+#[must_use]
+pub fn should_show_explain_fix_button(
+    state: CommandBlockState,
+    commands: &CommandRegistry,
+) -> bool {
+    matches!(
+        state,
+        CommandBlockState::Finished {
+            exit_code: Some(code)
+        } if code != 0
+    ) && commands
+        .get(&CommandId::from(CMD_AI_EXPLAIN_FAILED_COMMAND))
+        .is_some()
+}
 
 /// Computes the delay until 15ms past the next whole-second boundary of `elapsed_ms`.
 ///
@@ -714,6 +738,43 @@ fn render_block_action_pill(
         }
     }
 
+    // Optional AI "Explain & Fix" trigger on failed blocks (ONLY visible when `pawsh.ai` is enabled!)
+    if should_show_explain_fix_button(block.state, view.commands) {
+        let explain_label = view.t("command_blocks.action.explain_fix").into_owned();
+        let explain_id =
+            SharedString::from(format!("cmd-block-ai-explain-{pane_id_u64}-{}", block_id.0));
+        let sink_explain = Rc::clone(sink);
+        let cmd_id = CommandId::from(format!(
+            "{CMD_AI_EXPLAIN_FAILED_COMMAND}:{session_id}:{}",
+            block_id.0
+        ));
+        let on_explain = move |window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            sink_explain(HostAction::InvokeCommand(cmd_id.clone()), window, cx);
+        };
+        if show_action_labels {
+            pill = pill.child(
+                Button::new(explain_id, explain_label, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::Sparkles)
+                    .motion(motion)
+                    .on_click(on_explain),
+            );
+        } else {
+            pill = pill.child(
+                IconButton::new(explain_id, IconName::Sparkles, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(icon_btn_box)
+                    .icon_size((icon_glyph_sz - 1.0).max(9.0))
+                    .radius(ct.radius_xs)
+                    .tooltip(explain_label)
+                    .motion(motion)
+                    .on_click(on_explain),
+            );
+        }
+    }
+
     let enter_id = SharedString::from(format!("cmd-block-pill-enter-{pane_id_u64}-{}", block.id.0));
     div()
         .absolute()
@@ -990,6 +1051,48 @@ mod tests {
         assert!(right_nan.is_finite() && (right_nan - 18.0).abs() < 1e-3);
         assert!(max_w_nan.is_finite() && max_w_nan > 0.0);
         assert!((resolve_pill_right_px(-4.0, f32::NAN) - 18.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn explain_fix_button_visibility_requires_failed_block_and_active_ai_command() {
+        let mut reg = CommandRegistry::new();
+        let failed = CommandBlockState::Finished { exit_code: Some(1) };
+        let ok = CommandBlockState::Finished { exit_code: Some(0) };
+
+        // Hidden by default when `pawsh.ai` is inactive / not registered.
+        assert!(!should_show_explain_fix_button(failed, &reg));
+        assert!(!should_show_explain_fix_button(ok, &reg));
+        assert!(!should_show_explain_fix_button(
+            CommandBlockState::Running,
+            &reg
+        ));
+
+        // Appears ONLY on failed blocks once `pawsh.ai` registers `pawsh.ai.explain_failed_command`.
+        reg.register(pawsh_plugin_api::CommandSpec::new(
+            CMD_AI_EXPLAIN_FAILED_COMMAND,
+            "pawsh.ai",
+            "Explain Failed Command",
+        ));
+        assert!(should_show_explain_fix_button(failed, &reg));
+        assert!(should_show_explain_fix_button(
+            CommandBlockState::Finished {
+                exit_code: Some(127)
+            },
+            &reg
+        ));
+        assert!(!should_show_explain_fix_button(ok, &reg));
+        assert!(!should_show_explain_fix_button(
+            CommandBlockState::Finished { exit_code: None },
+            &reg
+        ));
+        assert!(!should_show_explain_fix_button(
+            CommandBlockState::Running,
+            &reg
+        ));
+        assert!(!should_show_explain_fix_button(
+            CommandBlockState::Prompting,
+            &reg
+        ));
     }
 
     struct LiveDurationHarness {

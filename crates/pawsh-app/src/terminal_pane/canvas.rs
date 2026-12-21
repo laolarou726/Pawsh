@@ -11,6 +11,9 @@
 //! - **Inline Bounds & Resize Tracking**: Updates `bounds_cell` and invokes `on_resize`
 //!   directly inside `prepaint`, eliminating any separate `bounds_tracker` element.
 
+use crate::terminal_pane::effects::{
+    CursorTrailSample, ShaderEffectsSpec, paint_cursor_trail_overlay, paint_viewport_shader_overlay,
+};
 use crate::terminal_pane::font_plan::{
     ASCII_ATLAS_END, ASCII_ATLAS_START, AsciiGlyphEntry, ResolvedFontBundle,
 };
@@ -115,6 +118,9 @@ pub struct TerminalCanvas {
     search_matches: Option<Arc<SearchMatchSnapshot>>,
     hovered_link: Option<(usize, usize, usize, bool)>,
     vi_cursor: Option<(usize, usize)>,
+    skip_base_bg: bool,
+    shader: Option<ShaderEffectsSpec>,
+    cursor_trail: Vec<CursorTrailSample>,
     on_selection_end: Option<SelectionEndCallback>,
 }
 
@@ -160,6 +166,9 @@ impl TerminalCanvas {
             search_matches: None,
             hovered_link: None,
             vi_cursor: None,
+            skip_base_bg: false,
+            shader: None,
+            cursor_trail: Vec::new(),
             on_selection_end: None,
         }
     }
@@ -258,6 +267,25 @@ impl TerminalCanvas {
 
     pub fn overscan_top_row(mut self, row: Option<Arc<TerminalRow>>) -> Self {
         self.overscan_top_row = row;
+        self
+    }
+
+    /// Skips painting the opaque `term_bg` base fill when a custom wallpaper layer is mounted
+    /// behind the canvas so default-background cells remain transparent over the wallpaper.
+    pub const fn skip_base_bg(mut self, skip: bool) -> Self {
+        self.skip_base_bg = skip;
+        self
+    }
+
+    /// Configures an optional visual shader overlay (`SubtleCrt`, `SoftBloom`, `CursorTrail`).
+    pub const fn shader(mut self, shader: Option<ShaderEffectsSpec>) -> Self {
+        self.shader = shader;
+        self
+    }
+
+    /// Provides frame-ready fading cursor trail samples when `CursorTrail` is active.
+    pub fn cursor_trail(mut self, samples: Vec<CursorTrailSample>) -> Self {
+        self.cursor_trail = samples;
         self
     }
 
@@ -574,7 +602,9 @@ impl Element for TerminalCanvas {
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             // 0) Base terminal surface quad + optional background environment watermark (behind text!)
-            window.paint_quad(fill(bounds, term_bg));
+            if !self.skip_base_bg {
+                window.paint_quad(fill(bounds, term_bg));
+            }
             if let Some(wm) = prepaint.watermark.take() {
                 let _ = wm
                     .line
@@ -682,7 +712,27 @@ impl Element for TerminalCanvas {
                     );
                 }
 
+                // 2.9) Optional decaying cursor trail layer (strictly behind live cursor; 0 ns when empty)
+                if !self.cursor_trail.is_empty()
+                    && let Some(shader) = self.shader
+                    && shader.cursor_trail_opacity > 0.001
+                {
+                    paint_cursor_trail_overlay(
+                        &self.cursor_trail,
+                        shader.cursor_trail_opacity,
+                        self.theme.cursor,
+                        grid_left,
+                        effective_grid_top,
+                        metrics.cell_width,
+                        metrics.line_height,
+                        rows.len(),
+                        self.snapshot.size.cols as usize,
+                        window,
+                    );
+                }
+
                 // 3) Separate cursor layer (never invalidates row caches)
+                let active_cursor_bounds = prepaint.cursor_quad.as_ref().map(|q| q.bounds);
                 if let Some(quad) = prepaint.cursor_quad.take() {
                     window.paint_quad(quad);
                 }
@@ -712,6 +762,18 @@ impl Element for TerminalCanvas {
                             );
                         }
                     }
+                }
+
+                // 3.5) Optional viewport shader overlay (SubtleCrt / SoftBloom; 0 ns when None)
+                if let Some(shader) = &self.shader {
+                    paint_viewport_shader_overlay(
+                        shader,
+                        bounds,
+                        active_cursor_bounds,
+                        self.theme.accent,
+                        self.theme.cursor,
+                        window,
+                    );
                 }
             });
 

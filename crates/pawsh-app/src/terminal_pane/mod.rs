@@ -3,6 +3,7 @@
 //! workbench chrome.
 
 pub mod canvas;
+pub mod effects;
 pub mod font_plan;
 pub mod hyperlinks;
 pub mod input;
@@ -12,6 +13,7 @@ pub mod prep;
 pub mod vector_glyphs;
 
 use canvas::{SelectionEndCallback, TerminalCanvas};
+use effects::{CursorTrailTracker, TerminalVisualEffects, render_wallpaper_layer};
 use font_plan::{CellMetrics, FontConfigKey, ResolvedFontBundle, pixel_to_cell};
 use gpui::{
     Bounds, ClipboardItem, Context, ElementId, ExternalPaths, FontWeight, InteractiveElement,
@@ -422,6 +424,11 @@ pub struct TerminalPaneView {
     hint_session: Option<HintSession>,
     pane_feedback_banner: Option<String>,
     feedback_clear_task: Option<Task<()>>,
+
+    // P2.5 Wallpaper & Visual Shader Effects (empty / zero-overhead by default)
+    visual_effects: TerminalVisualEffects,
+    cursor_trail: CursorTrailTracker,
+    cursor_trail_task: Option<Task<()>>,
 }
 
 impl TerminalPaneView {
@@ -520,6 +527,9 @@ impl TerminalPaneView {
             hint_session: None,
             pane_feedback_banner: None,
             feedback_clear_task: None,
+            visual_effects: TerminalVisualEffects::default(),
+            cursor_trail: CursorTrailTracker::default(),
+            cursor_trail_task: None,
         };
         view.sync_blink_timer(cx);
         view
@@ -839,6 +849,7 @@ impl TerminalPaneView {
         if let Some(worker) = &self.worker {
             let _ = worker.take_dirty();
             self.snapshot = worker.latest_snapshot();
+            self.record_cursor_trail_if_active(cx);
             self.reconcile_external_snapshot_scroll();
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
@@ -894,6 +905,7 @@ impl TerminalPaneView {
                         };
                         if worker.take_dirty() {
                             pane.snapshot = worker.latest_snapshot();
+                            pane.record_cursor_trail_if_active(cx);
                             pane.reconcile_external_snapshot_scroll();
                             pane.sync_workbench_overlays_if_changed(cx);
                             cx.notify();
@@ -1032,6 +1044,78 @@ impl TerminalPaneView {
 
     pub fn set_suppress_scroll(&mut self, suppress: bool) {
         self.suppress_scroll = suppress;
+    }
+
+    /// Updates wallpaper and visual shader effects pushed from `pawsh.window_effects`.
+    ///
+    /// Zero overhead when empty (`TerminalVisualEffects::default()`).
+    pub fn set_visual_effects(&mut self, effects: TerminalVisualEffects, cx: &mut Context<Self>) {
+        if self.visual_effects == effects {
+            return;
+        }
+        self.visual_effects = effects;
+        if self.visual_effects.cursor_trail_params().is_none() || self.reduce_motion {
+            self.cursor_trail.clear();
+            self.cursor_trail_task = None;
+        }
+        cx.notify();
+    }
+
+    /// Records the active cursor cell into [`CursorTrailTracker`] ONLY when the `CursorTrail`
+    /// shader preset is active and motion is enabled, driving a self-stopping fade loop.
+    fn record_cursor_trail_if_active(&mut self, cx: &mut Context<Self>) {
+        if self.reduce_motion
+            || !self.is_visible
+            || !self.is_focused
+            || self.snapshot.display_offset > 0
+            || !self.snapshot.cursor.visible
+        {
+            return;
+        }
+        let Some((decay_ms, _)) = self.visual_effects.cursor_trail_params() else {
+            return;
+        };
+        let moved = self.cursor_trail.record_cursor(
+            self.snapshot.cursor.col,
+            self.snapshot.cursor.row,
+            Instant::now(),
+        );
+        if moved && self.cursor_trail_task.is_none() {
+            let interval = self
+                .motion
+                .frame_interval()
+                .unwrap_or(Duration::from_millis(16))
+                .max(Duration::from_millis(16));
+            self.cursor_trail_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(interval).await;
+                    let keep_going = this
+                        .update(cx, |pane, cx| {
+                            if pane.reduce_motion
+                                || !pane.is_visible
+                                || pane.visual_effects.cursor_trail_params().is_none()
+                            {
+                                pane.cursor_trail.clear();
+                                pane.cursor_trail_task = None;
+                                return false;
+                            }
+                            let active =
+                                pane.cursor_trail.snapshot_active(Instant::now(), decay_ms);
+                            cx.notify();
+                            if active.is_empty() {
+                                pane.cursor_trail_task = None;
+                                false
+                            } else {
+                                true
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
     /// Synchronizes the active [`pawsh_core::ThemePalette`] and measured cell pixel size into
@@ -4245,6 +4329,26 @@ impl Render for TerminalPaneView {
             .as_ref()
             .and_then(|st| vi_cursor_viewport_pos(st, &self.snapshot));
 
+        let has_wallpaper = self.visual_effects.has_wallpaper();
+        let active_shader = self
+            .visual_effects
+            .shader
+            .filter(effects::ShaderEffectsSpec::is_active);
+        let cursor_trail_samples = if let Some((decay_ms, _)) =
+            self.visual_effects.cursor_trail_params()
+            && !self.reduce_motion
+            && self.is_visible
+            && self.snapshot.display_offset == 0
+        {
+            let samples = self.cursor_trail.snapshot_active(Instant::now(), decay_ms);
+            if samples.is_empty() {
+                self.cursor_trail_task = None;
+            }
+            samples
+        } else {
+            Vec::new()
+        };
+
         let canvas = TerminalCanvas::new(
             ElementId::from(("terminal-canvas", self.pane_id.as_u64())),
             Arc::clone(&self.snapshot),
@@ -4267,6 +4371,9 @@ impl Render for TerminalPaneView {
         .search_matches(search_matches)
         .hovered_link(hovered_link_span)
         .vi_cursor(vi_cursor)
+        .skip_base_bg(has_wallpaper)
+        .shader(active_shader)
+        .cursor_trail(cursor_trail_samples)
         .scrollbar_right_inset(scrollbar_right_inset)
         .scrollbar_opacity(scrollbar_alpha)
         .scrollbar_width(scrollbar_width)
@@ -4351,6 +4458,13 @@ impl Render for TerminalPaneView {
                 }),
             )
             .on_scroll(cx.listener(Self::on_scroll_wheel))
+            .when(has_wallpaper, |d| d.bg(self.theme.term_bg))
+            .when_some(
+                has_wallpaper
+                    .then_some(self.visual_effects.wallpaper.as_ref())
+                    .flatten(),
+                |d, wp| d.child(render_wallpaper_layer(wp)),
+            )
             .child(canvas);
 
         if let Some(session) = &self.hint_session {

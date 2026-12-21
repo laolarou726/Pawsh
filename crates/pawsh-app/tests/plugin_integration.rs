@@ -237,15 +237,19 @@ username = "deploy"
         Some(1)
     );
 
-    // If all 7 plugins are compiled in, verify they activate cleanly on the migrated config!
+    // Verify all compiled-in default-enabled plugins activate cleanly on the migrated config
+    // while opt-in plugins (`pawsh.ai` with `enabled_by_default == false`) stay inactive!
     let (domain, _) = create_builtin_plugins(&root);
     let mut host = PluginHost::new();
-    let total = domain.len();
+    let expected_default_active = domain
+        .iter()
+        .filter(|p| p.manifest().enabled_by_default)
+        .count();
     for p in domain {
         host.register(p).expect("register plugin");
     }
     host.activate_configured(&migrated.plugins, &root);
-    assert_eq!(host.active_count(), total);
+    assert_eq!(host.active_count(), expected_default_active);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -272,7 +276,15 @@ username = "deploy"
     feature = "plugin-minimap",
     feature = "plugin-notifications",
     feature = "plugin-cloud-sync",
-    feature = "plugin-shortcuts-hud"
+    feature = "plugin-shortcuts-hud",
+    feature = "plugin-snippets",
+    feature = "plugin-triggers",
+    feature = "plugin-recorder",
+    feature = "plugin-ai",
+    feature = "plugin-serial",
+    feature = "plugin-telnet",
+    feature = "plugin-containers",
+    feature = "plugin-mosh"
 ))]
 mod full_plugin_suite {
     use super::*;
@@ -281,22 +293,24 @@ mod full_plugin_suite {
     use pawsh_app::session_manager::create_shared_io_runtime;
     use pawsh_app::terminal_pane::prep::CachedRowVisual;
     use pawsh_app::terminal_pane::prep::bench_prep::HeadlessPanePrep;
+    use pawsh_app::workbench::actions::core_default_keybinding_entries;
     use pawsh_app::workspace_hub::WorkspaceHubState;
-    use pawsh_config::PluginsConfig;
+    use pawsh_config::{KeybindingPlatform, KeybindingsConfig, PluginsConfig};
     use pawsh_core::{
-        CompactCell, CursorBlinkStyle, CursorState, I18nRegistry, Locale, LogRotationConfig,
-        NonBlockingLogSink, PluginId, RowFlags, SurfaceStyle, TerminalModeFlags, TerminalRow,
-        TerminalSnapshot,
+        CommandBlockState, CompactCell, CursorBlinkStyle, CursorState, I18nRegistry, Locale,
+        LogRotationConfig, NonBlockingLogSink, PluginId, RowFlags, SurfaceStyle, TerminalModeFlags,
+        TerminalRow, TerminalSnapshot,
     };
     use pawsh_plugin_api::{
-        AsyncRuntimeService, HostEvent, PluginState, RemoteCommandRunner, WorkspaceHub,
+        AsyncRuntimeService, CommandId, HostEvent, PluginState, RemoteCommandRunner,
+        SnippetProvider, WorkspaceHub,
     };
-    use pawsh_term::TerminalEngine;
+    use pawsh_term::{ExportFormat, TerminalEngine};
     use rustc_hash::FxHasher;
     use std::hash::{Hash, Hasher};
     use std::sync::Arc;
 
-    const ALL_PLUGIN_IDS: [&str; 22] = [
+    const ALL_PLUGIN_IDS: [&str; 30] = [
         "pawsh.themes",
         "pawsh.window_effects",
         "pawsh.motion",
@@ -319,6 +333,14 @@ mod full_plugin_suite {
         "pawsh.notifications",
         "pawsh.cloud_sync",
         "pawsh.shortcuts_hud",
+        "pawsh.snippets",
+        "pawsh.triggers",
+        "pawsh.recorder",
+        "pawsh.ai",
+        "pawsh.serial",
+        "pawsh.telnet",
+        "pawsh.containers",
+        "pawsh.mosh",
     ];
 
     fn make_ascii_test_row(text: &str, cols: usize, generation: u64) -> Arc<TerminalRow> {
@@ -350,11 +372,11 @@ mod full_plugin_suite {
     }
 
     #[test]
-    fn all_twenty_two_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
-        let root = temp_config_dir("full-suite-22");
+    fn all_thirty_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
+        let root = temp_config_dir("full-suite-30");
         let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
-        assert_eq!(domain_plugins.len(), 22);
-        assert_eq!(ui_plugins.len(), 22);
+        assert_eq!(domain_plugins.len(), 30);
+        assert_eq!(ui_plugins.len(), 30);
 
         let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
         i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
@@ -373,7 +395,7 @@ mod full_plugin_suite {
         for plugin in domain_plugins {
             host.register(plugin).expect("register built-in plugin");
         }
-        assert_eq!(host.total_count(), 22);
+        assert_eq!(host.total_count(), 30);
         assert_eq!(host.active_count(), 0);
 
         // Verify paired UI plugins expose expected extension points.
@@ -452,6 +474,40 @@ mod full_plugin_suite {
                 && u.settings_tabs()[0].id == "shortcuts_hud"
                 && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
         }));
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.triggers"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "triggers"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+        }));
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.recorder"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "recorder"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+        }));
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.ai"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "ai"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Tools
+        }));
+        assert!(
+            ui_plugins
+                .iter()
+                .any(|u| u.id().as_str() == "pawsh.snippets")
+        );
+        for remote_id in [
+            "pawsh.serial",
+            "pawsh.telnet",
+            "pawsh.containers",
+            "pawsh.mosh",
+        ] {
+            assert!(
+                ui_plugins.iter().any(|u| u.id().as_str() == remote_id),
+                "missing Wave 3a remote UI plugin {remote_id}"
+            );
+        }
 
         // Verify CLI flags registered at init() cover all plugin switches.
         let registered_flags: Vec<&str> = host.cli_flags().iter().map(|f| f.flag).collect();
@@ -471,10 +527,35 @@ mod full_plugin_suite {
             );
         }
 
-        // 1. Activate all 22 plugins.
-        let cfg = PluginsConfig::default();
-        host.activate_configured(&cfg, &root);
-        assert_eq!(host.active_count(), 22);
+        // 1. Default activation activates 29 default-enabled plugins and keeps `pawsh.ai`
+        //    strictly INACTIVE (`enabled_by_default: false`, zero runtime overhead!).
+        let default_cfg = PluginsConfig::default();
+        host.activate_configured(&default_cfg, &root);
+        assert_eq!(host.active_count(), 29);
+        assert_eq!(
+            host.state_of(&PluginId::new("pawsh.ai")),
+            Some(PluginState::Inactive),
+            "pawsh.ai MUST remain disabled by default at runtime"
+        );
+        assert!(
+            host.services()
+                .get::<pawsh_plugin_ai::AiAssistantService>()
+                .is_none(),
+            "disabled pawsh.ai must not register AiAssistantService"
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from("pawsh.ai.explain_failed_command"))
+                .is_none(),
+            "disabled pawsh.ai must not register AI commands"
+        );
+
+        // Explicitly enable `pawsh.ai` so all 30 plugins are active for full-suite checks.
+        let mut all_cfg = default_cfg.clone();
+        all_cfg.set_enabled("pawsh.ai", true);
+        host.activate_plugin(&PluginId::new("pawsh.ai"), &all_cfg, &root)
+            .expect("activate opt-in pawsh.ai plugin");
+        assert_eq!(host.active_count(), 30);
         for id in ALL_PLUGIN_IDS {
             assert_eq!(
                 host.state_of(&PluginId::new(id)),
@@ -483,7 +564,7 @@ mod full_plugin_suite {
             );
         }
 
-        // Verify cross-plugin ServiceRegistry wiring (`WorkspaceHub`, `AsyncRuntimeService`, `RemoteCommandRunner`).
+        // Verify cross-plugin ServiceRegistry & transport wiring across all 30 plugins.
         assert!(host.services().get::<AsyncRuntimeService>().is_some());
         assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
         assert!(
@@ -491,9 +572,33 @@ mod full_plugin_suite {
                 .get::<Arc<dyn RemoteCommandRunner>>()
                 .is_some()
         );
-        assert!(host.transport_provider("ssh").is_some());
+        assert!(host.services().get::<Arc<dyn SnippetProvider>>().is_some());
+        assert!(
+            host.services()
+                .get::<pawsh_plugin_recorder::RecorderService>()
+                .is_some()
+        );
+        assert!(
+            host.services()
+                .get::<pawsh_plugin_ai::AiAssistantService>()
+                .is_some()
+        );
+        assert!(
+            host.services()
+                .get::<pawsh_plugin_window_effects::WindowEffectsDescriptorHandle>()
+                .is_some()
+        );
+        assert!(!host.output_observers().is_empty());
+        for transport_id in [
+            "ssh", "serial", "telnet", "tcp", "docker", "podman", "k8s", "mosh",
+        ] {
+            assert!(
+                host.transport_provider(transport_id).is_some(),
+                "missing registered transport provider `{transport_id}`"
+            );
+        }
         assert!(!host.quick_connect_providers().is_empty());
-        assert!(host.commands().all().len() > core_cmd_count + 20);
+        assert!(host.commands().all().len() > core_cmd_count + 35);
         assert!(!host.hook_mask().is_empty());
 
         // Verify Themes, Window Effects, and Motion UI providers return rich non-core defaults when active.
@@ -510,17 +615,16 @@ mod full_plugin_suite {
         fx_ui.decorate_surface(&mut decorated);
         assert_eq!(decorated.backdrop_mode, BackdropMode::Acrylic);
 
-        // 2. Toggle EACH of the 22 plugins OFF individually and verify exact purge + zero blast radius.
+        // 2. Toggle EACH of the 30 plugins OFF individually and verify exact purge + zero blast radius.
         for target_id in ALL_PLUGIN_IDS {
             let pid = PluginId::new(target_id);
             host.deactivate_plugin(&pid)
                 .expect("deactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Inactive));
-            assert_eq!(host.active_count(), 21);
+            assert_eq!(host.active_count(), 29);
 
             if target_id == "pawsh.ssh" {
                 assert!(host.transport_provider("ssh").is_none());
-                assert!(host.quick_connect_providers().is_empty());
                 assert!(
                     host.services()
                         .get::<Arc<dyn RemoteCommandRunner>>()
@@ -538,29 +642,45 @@ mod full_plugin_suite {
                         .is_some()
                 );
             }
+            if target_id == "pawsh.snippets" {
+                assert!(host.services().get::<Arc<dyn SnippetProvider>>().is_none());
+            }
+            if target_id == "pawsh.ai" {
+                assert!(
+                    host.services()
+                        .get::<pawsh_plugin_ai::AiAssistantService>()
+                        .is_none()
+                );
+            }
 
             assert!(
                 host.commands().all().iter().all(|c| c.owner != pid),
                 "disabled plugin {target_id} left stale commands"
             );
 
-            host.activate_plugin(&pid, &cfg, &root)
+            host.activate_plugin(&pid, &all_cfg, &root)
                 .expect("reactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Active));
-            assert_eq!(host.active_count(), 22);
+            assert_eq!(host.active_count(), 30);
         }
 
-        // 3. Disable ALL 22 plugins -> pure Core-Only Mode!
+        // 3. Disable ALL 30 plugins -> pure Core-Only Mode!
         host.deactivate_all();
         assert_eq!(host.active_count(), 0);
         assert!(host.hook_mask().is_empty());
+        assert!(host.output_observers().is_empty());
         assert!(host.transport_provider("ssh").is_none());
+        assert!(host.transport_provider("serial").is_none());
+        assert!(host.transport_provider("telnet").is_none());
+        assert!(host.transport_provider("docker").is_none());
+        assert!(host.transport_provider("mosh").is_none());
         assert!(host.quick_connect_providers().is_empty());
         assert!(
             host.services()
                 .get::<Arc<dyn RemoteCommandRunner>>()
                 .is_none()
         );
+        assert!(host.services().get::<Arc<dyn SnippetProvider>>().is_none());
         assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
         assert_eq!(host.commands().all().len(), core_cmd_count);
         for id in ALL_PLUGIN_IDS {
@@ -570,9 +690,13 @@ mod full_plugin_suite {
             );
         }
 
-        // 4. Re-enable all 22 plugins live -> full functionality returns cleanly.
-        host.activate_configured(&cfg, &root);
-        assert_eq!(host.active_count(), 22);
+        // 4. Re-enable default plugins live -> 29 active (with pawsh.ai still opt-in).
+        host.activate_configured(&default_cfg, &root);
+        assert_eq!(host.active_count(), 29);
+        assert_eq!(
+            host.state_of(&PluginId::new("pawsh.ai")),
+            Some(PluginState::Inactive)
+        );
         assert!(host.transport_provider("ssh").is_some());
         assert!(
             host.services()
@@ -584,13 +708,154 @@ mod full_plugin_suite {
         host.shutdown_all();
         assert_eq!(host.active_count(), 0);
         assert!(host.hook_mask().is_empty());
+        assert!(host.output_observers().is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
+    fn all_thirty_builtin_plugins_and_core_have_zero_default_keybinding_conflicts_on_both_platforms()
+     {
+        let root = temp_config_dir("keybinding-conflicts-30");
+        let (domain_plugins, _) = create_builtin_plugins(&root);
+        assert_eq!(domain_plugins.len(), 30);
+
+        let mut host = PluginHost::new();
+        register_core_commands(host.commands_mut());
+        let rt = create_shared_io_runtime().expect("create io runtime");
+        let hub: Arc<dyn WorkspaceHub> = Arc::new(WorkspaceHubState::new());
+        host.services()
+            .register_core(Arc::new(AsyncRuntimeService(rt.handle().clone())));
+        host.services().register_core(Arc::new(hub));
+
+        for plugin in domain_plugins {
+            host.register(plugin).expect("register built-in plugin");
+        }
+        // Enable ALL 30 plugins (including opt-in `pawsh.ai`) to test worst-case conflict surface!
+        let mut all_cfg = PluginsConfig::default();
+        all_cfg.set_enabled("pawsh.ai", true);
+        host.activate_configured(&all_cfg, &root);
+        assert_eq!(host.active_count(), 30);
+
+        let overrides = KeybindingsConfig::new();
+        for platform in [KeybindingPlatform::MacOs, KeybindingPlatform::Other] {
+            let core_entries = core_default_keybinding_entries(true, platform);
+            let conflicts =
+                host.commands()
+                    .detect_keybinding_conflicts(&overrides, &core_entries, platform);
+            assert!(
+                conflicts.is_empty(),
+                "expected ZERO default keybinding conflicts across Core + all 30 plugins on {platform:?}, got: {conflicts:#?}"
+            );
+        }
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wave3_runtime_bridges_connect_snippets_recorder_and_command_blocks_ai() {
+        let root = temp_config_dir("wave3-bridges");
+        let (domain_plugins, _) = create_builtin_plugins(&root);
+
+        let mut host = PluginHost::new();
+        register_core_commands(host.commands_mut());
+        let rt = create_shared_io_runtime().expect("create io runtime");
+        let hub: Arc<dyn WorkspaceHub> = Arc::new(WorkspaceHubState::new());
+        host.services()
+            .register_core(Arc::new(AsyncRuntimeService(rt.handle().clone())));
+        host.services().register_core(Arc::new(hub));
+
+        for plugin in domain_plugins {
+            host.register(plugin).expect("register built-in plugin");
+        }
+        let default_cfg = PluginsConfig::default();
+        host.activate_configured(&default_cfg, &root);
+
+        // 1. Snippets -> Command Palette fuzzy search bridge via `ServiceRegistry`.
+        let snippet_provider =
+            pawsh_plugin_command_palette::search::resolve_snippet_provider(host.services())
+                .expect("pawsh.snippets registers SnippetProvider");
+        let palette_items = pawsh_plugin_command_palette::search::build_palette_items_with_snippets(
+            "",
+            host.commands(),
+            host.quick_connect_providers(),
+            Some(snippet_provider.as_ref()),
+            None,
+        );
+        assert!(
+            palette_items.iter().any(|item| matches!(
+                item,
+                pawsh_plugin_command_palette::search::PaletteItem::Snippet(_)
+            )),
+            "expected seeded snippets to surface in Command Palette"
+        );
+
+        // 2. Recorder -> TerminalEngine live scrollback export bridge (TXT / ANSI / HTML).
+        let recorder = host
+            .services()
+            .get::<pawsh_plugin_recorder::RecorderService>()
+            .expect("pawsh.recorder registers RecorderService");
+        let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 500);
+        engine.process_bytes(b"hello \x1b[32mpawsh\x1b[0m export\r\nsecond line\r\n");
+        let palette = ThemePalette::core_default();
+        let target = SessionTarget::local_default();
+        for (fmt, ext) in [
+            (ExportFormat::PlainText, "txt"),
+            (ExportFormat::RawAnsi, "ans"),
+            (ExportFormat::StyledHtml, "html"),
+        ] {
+            let exported = recorder
+                .export_engine(&engine, fmt, None, &palette, &target)
+                .expect("export_engine succeeds");
+            assert!(
+                exported.is_file(),
+                "expected exported {ext} file at {}",
+                exported.display()
+            );
+            let content = std::fs::read_to_string(&exported).expect("read exported file");
+            assert!(
+                content.contains("pawsh") && content.contains("second line"),
+                "exported {ext} content missing terminal lines"
+            );
+        }
+
+        // 3. Command Blocks -> AI "Explain & Fix" visibility strictly gated on `pawsh.ai` active state!
+        let failed = CommandBlockState::Finished { exit_code: Some(2) };
+        assert!(
+            !pawsh_plugin_command_blocks::overlay::should_show_explain_fix_button(
+                failed,
+                host.commands()
+            ),
+            "Explain & Fix MUST be hidden when pawsh.ai is disabled by default"
+        );
+
+        let mut ai_cfg = default_cfg;
+        ai_cfg.set_enabled("pawsh.ai", true);
+        host.activate_plugin(&PluginId::new("pawsh.ai"), &ai_cfg, &root)
+            .expect("enable pawsh.ai");
+        assert!(
+            pawsh_plugin_command_blocks::overlay::should_show_explain_fix_button(
+                failed,
+                host.commands()
+            ),
+            "Explain & Fix MUST appear on failed OSC 133 blocks when pawsh.ai is active"
+        );
+        assert!(
+            !pawsh_plugin_command_blocks::overlay::should_show_explain_fix_button(
+                CommandBlockState::Finished { exit_code: Some(0) },
+                host.commands()
+            ),
+            "Explain & Fix MUST stay hidden on successful blocks"
+        );
+
+        host.shutdown_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn unified_i18n_en_and_zh_cn_live_switching_covers_core_and_plugins() {
-        let root = temp_config_dir("i18n-all-22");
+        let root = temp_config_dir("i18n-all-30");
         let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
         i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
         let mut host = PluginHost::with_i18n(Arc::clone(&i18n));
@@ -599,9 +864,11 @@ mod full_plugin_suite {
         for plugin in domain_plugins {
             host.register(plugin).expect("register plugin");
         }
-        host.activate_configured(&PluginsConfig::default(), &root);
+        let mut all_cfg = PluginsConfig::default();
+        all_cfg.set_enabled("pawsh.ai", true);
+        host.activate_configured(&all_cfg, &root);
 
-        // Verify representative EN keys resolve cleanly across Core + ALL 22 plugins.
+        // Verify representative EN keys resolve cleanly across Core + ALL 30 plugins.
         let probe_keys = [
             "core.preferences",
             "core.language.section",
@@ -611,6 +878,14 @@ mod full_plugin_suite {
             "core.context_menu.copy",
             "core.cursor.blink.smooth_fade",
             "core.logging.open_dir",
+            "core.plugins.meta.pawsh.snippets.name",
+            "core.plugins.meta.pawsh.triggers.name",
+            "core.plugins.meta.pawsh.recorder.name",
+            "core.plugins.meta.pawsh.ai.name",
+            "core.plugins.meta.pawsh.serial.name",
+            "core.plugins.meta.pawsh.telnet.name",
+            "core.plugins.meta.pawsh.containers.name",
+            "core.plugins.meta.pawsh.mosh.name",
             "cmd.core.new_window.title",
             "cmd.core.next_tab.title",
             "cmd.core.quit.title",
@@ -620,10 +895,12 @@ mod full_plugin_suite {
             "split_panes.zoomed",
             "status_bar.no_session",
             "palette.section.commands",
+            "palette.section.snippets",
             "ssh.settings.sec_reconnect",
             "telemetry.tab.title",
             "broadcast.titlebar.label",
             "command_blocks.tab.title",
+            "command_blocks.action.explain_fix",
             "intellisense.settings.tab_label",
             "highlighter.tab.title",
             "cmd.pawsh.highlighter.toggle.title",
@@ -638,6 +915,9 @@ mod full_plugin_suite {
             "notifications.tab.title",
             "cloud_sync.tab.label",
             "shortcuts_hud.settings.tab_label",
+            "triggers.tab.title",
+            "recorder.tab.label",
+            "ai.tab.label",
         ];
 
         let en_snap = i18n.snapshot();

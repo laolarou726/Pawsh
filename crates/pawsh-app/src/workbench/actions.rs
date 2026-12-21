@@ -3,31 +3,36 @@
 
 use crate::core_settings::{
     CoreKeybindingsAction, CoreTerminalAction, CoreUpdateAction, CoreWorkspaceAction, TAB_ABOUT,
-    TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL,
+    TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TerminalAdvancedAction,
+    apply_terminal_advanced_action,
 };
 use crate::updater::{ApplyOutcome, UpdateManager};
 use crate::workbench::PawshWorkbench;
 use crate::workbench::close_confirm::CloseConfirmIntent;
 use crate::workbench::titlebar::CORE_POPOVER_LOCAL_PROFILES;
+use crate::workbench::workspace_persistence::unix_epoch_ms;
 use crate::workspace_hub::AppSharedContext;
 use gpui::{
     App, BorrowAppContext, ClipboardItem, Context, KeyBinding, KeyBindingContextPredicate, Window,
 };
+use pawsh_components::TextEditState;
 use pawsh_config::{
     AudioBellMode, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
     TerminalSettings,
 };
 use pawsh_core::{
-    Locale, PluginId, SpatialDirection, SplitDirection, TabId, WindowId, set_global_locale,
+    CommandBlockId, Locale, PluginId, SessionId, SpatialDirection, SplitDirection, TabId, WindowId,
+    set_global_locale,
 };
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, OverlayId,
-    TerminalInputKind, WorkspaceHub,
+    SnippetProvider, TerminalInputKind, TerminalRawChunkEvent, WorkspaceHub,
 };
 use pawsh_term::LocalTerminalProfile;
 use pawsh_ui::DispatchPluginCommand;
 use pawsh_ui::icons::IconName;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 /// Synthetic owner ID for built-in Core commands exposed to Command Palette plugins.
 pub const CORE_OWNER_ID: &str = "pawsh.core";
@@ -1357,6 +1362,7 @@ impl PawshWorkbench {
             HostAction::RefreshWindowSurface => {
                 self.ui_extensions
                     .apply_window_surface(window, self.theme.palette.is_light);
+                self.refresh_visual_effects(cx);
                 cx.notify();
             }
             HostAction::RefreshHighlighter => {
@@ -1403,6 +1409,14 @@ impl PawshWorkbench {
             }
             HostAction::SendSessionInput { session_id, bytes } => {
                 if !bytes.is_empty() {
+                    if !self.plugin_host.output_observers().is_empty() {
+                        self.plugin_host.dispatch_raw_chunk(&TerminalRawChunkEvent {
+                            session_id,
+                            is_output: false,
+                            bytes: bytes.clone(),
+                            timestamp_ms: unix_epoch_ms(),
+                        });
+                    }
                     if self.sessions.get(session_id).is_some() {
                         self.sessions.write_bytes(session_id, bytes);
                     } else {
@@ -1529,6 +1543,14 @@ impl PawshWorkbench {
                 self.request_window_close(CloseConfirmIntent::CloseWindow, window, cx);
             }
             HostAction::PluginMessage { plugin_id, payload } => {
+                #[cfg(feature = "plugin-recorder")]
+                if plugin_id.as_str() == pawsh_plugin_recorder::PLUGIN_ID
+                    && let Some(pawsh_plugin_recorder::RecorderMessage::ExportActive(fmt)) =
+                        payload.downcast_ref::<pawsh_plugin_recorder::RecorderMessage>()
+                {
+                    self.export_active_session_via_recorder(*fmt, cx);
+                    return;
+                }
                 let emitted = self
                     .ui_extensions
                     .handle_message(&plugin_id, payload, window, cx);
@@ -1649,8 +1671,9 @@ impl PawshWorkbench {
         // Rebuild GPUI keybindings immediately so disabled plugins have zero active shortcuts.
         self.resync_keybindings(cx);
 
-        // Recompute appearance, motion policy, highlighter, environment styles, and OS window surface.
+        // Recompute appearance, motion policy, highlighter, environment styles, observer bridges, and OS window surface.
         self.ui_extensions.refresh_settings_tabs();
+        self.sync_all_session_observers();
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);
@@ -1903,6 +1926,37 @@ impl PawshWorkbench {
                 self.reset_font_zoom(cx);
                 return;
             }
+            // Wave 3b Recorder export bridge -> live `SessionWorkerHandle` / `TerminalEngine` scrollback
+            #[cfg(feature = "plugin-recorder")]
+            "pawsh.recorder.export_text" => {
+                self.export_active_session_via_recorder(pawsh_term::ExportFormat::PlainText, cx);
+                return;
+            }
+            #[cfg(feature = "plugin-recorder")]
+            "pawsh.recorder.export_ansi" => {
+                self.export_active_session_via_recorder(pawsh_term::ExportFormat::RawAnsi, cx);
+                return;
+            }
+            #[cfg(feature = "plugin-recorder")]
+            "pawsh.recorder.export_html" => {
+                self.export_active_session_via_recorder(pawsh_term::ExportFormat::StyledHtml, cx);
+                return;
+            }
+            // Wave 3b Command Palette -> Snippets runtime launch bridge
+            other if other.starts_with("pawsh.snippets.launch:") => {
+                self.launch_snippet_command(&other["pawsh.snippets.launch:".len()..], queue);
+                return;
+            }
+            // Wave 3b Command Blocks failed block -> AI "Explain & Fix" bridge
+            other if other.starts_with("pawsh.ai.explain_failed_command:") => {
+                self.invoke_ai_explain_failed_block(
+                    &other["pawsh.ai.explain_failed_command:".len()..],
+                    queue,
+                    window,
+                    cx,
+                );
+                return;
+            }
             _ => {}
         }
 
@@ -2095,6 +2149,321 @@ impl PawshWorkbench {
         if persist {
             self.schedule_debounced_save(cx);
         }
+        cx.notify();
+    }
+
+    /// Handles Wave 2 advanced terminal settings actions (`font_ligatures`, `font_features`,
+    /// `clipboard_read_policy`, `paste_safety`, and `audio_bell`), updating in-memory workbench
+    /// state and pushing appearance to every open terminal pane immediately.
+    pub fn handle_terminal_advanced_action(
+        &mut self,
+        action: &TerminalAdvancedAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut persist = false;
+        let mut update_panes = false;
+
+        match action {
+            TerminalAdvancedAction::SetFontFeaturesInputFocus(focused) => {
+                self.state.terminal_ui.font_features_focused = *focused;
+                if *focused {
+                    self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.audio_bell_path_focused = false;
+                } else {
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .collapse_selection();
+                }
+            }
+            TerminalAdvancedAction::SetFontFeaturesInputSelection { anchor, cursor } => {
+                self.state.terminal_ui.font_features_focused = true;
+                self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.audio_bell_path_focused = false;
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .set_selection(*anchor, *cursor);
+            }
+            TerminalAdvancedAction::ClearFontFeaturesInput => {
+                self.state.terminal_ui.font_features_input.clear();
+                if apply_terminal_advanced_action(
+                    &mut self.state.config.terminal,
+                    &TerminalAdvancedAction::SetFontFeatures(Vec::new()),
+                ) {
+                    persist = true;
+                    update_panes = true;
+                }
+            }
+            TerminalAdvancedAction::SetAudioBellPathInputFocus(focused) => {
+                self.state.terminal_ui.audio_bell_path_focused = *focused;
+                if *focused {
+                    self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.font_features_focused = false;
+                } else {
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .collapse_selection();
+                }
+            }
+            TerminalAdvancedAction::SetAudioBellPathInputSelection { anchor, cursor } => {
+                self.state.terminal_ui.audio_bell_path_focused = true;
+                self.state.terminal_ui.font_input_focused = false;
+                self.state.terminal_ui.font_features_focused = false;
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .set_selection(*anchor, *cursor);
+            }
+            TerminalAdvancedAction::ClearAudioBellPathInput => {
+                self.state.terminal_ui.audio_bell_path_input.clear();
+                if apply_terminal_advanced_action(
+                    &mut self.state.config.terminal,
+                    &TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::System),
+                ) {
+                    persist = true;
+                }
+            }
+            other => {
+                if apply_terminal_advanced_action(&mut self.state.config.terminal, other) {
+                    persist = true;
+                    update_panes = true;
+                    if matches!(other, TerminalAdvancedAction::SetFontFeatures(_)) {
+                        self.state.terminal_ui.font_features_input =
+                            TextEditState::new(self.state.config.terminal.font_features.join(", "));
+                    }
+                    if let TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(path)) =
+                        other
+                    {
+                        self.state.terminal_ui.audio_bell_path_input =
+                            TextEditState::new(path.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+
+        if update_panes {
+            self.push_appearance_to_all_panes(cx);
+        }
+        if persist {
+            self.schedule_debounced_save(cx);
+        }
+        cx.notify();
+    }
+
+    /// Exports the active session's live `TerminalEngine` scrollback/viewport via `RecorderService`
+    /// (`pawsh.recorder.export_text` / `export_ansi` / `export_html` & Settings export buttons).
+    #[cfg(feature = "plugin-recorder")]
+    fn export_active_session_via_recorder(
+        &mut self,
+        format: pawsh_term::ExportFormat,
+        cx: &mut Context<Self>,
+    ) {
+        use pawsh_core::{SessionNotice, global_i18n};
+
+        let i18n = global_i18n().snapshot();
+        let Some((_, session_id)) = self.state.active_pane_and_session() else {
+            return;
+        };
+        let Some(service) = self
+            .plugin_host
+            .services()
+            .get::<pawsh_plugin_recorder::RecorderService>()
+        else {
+            return;
+        };
+        let Some(worker) = self.sessions.get(session_id).cloned() else {
+            self.show_session_notice(
+                session_id,
+                SessionNotice::warning(
+                    i18n.t("core.recorder.export.no_session").into_owned(),
+                    4000,
+                ),
+                cx,
+            );
+            return;
+        };
+        let target = self
+            .state
+            .sessions
+            .get(&session_id)
+            .map_or_else(pawsh_core::SessionTarget::local_default, |m| {
+                m.target.clone()
+            });
+        let palette = self.theme.palette.clone();
+        let result = worker
+            .with_engine(|engine| service.export_engine(engine, format, None, &palette, &target));
+        let fmt_label = match format {
+            pawsh_term::ExportFormat::PlainText => "TXT",
+            pawsh_term::ExportFormat::RawAnsi => "ANSI",
+            pawsh_term::ExportFormat::StyledHtml => "HTML",
+        };
+        match result {
+            Ok(path) => {
+                let path_str = path.display().to_string();
+                let msg = i18n.t_args(
+                    "core.recorder.export.saved",
+                    &[("format", fmt_label), ("path", &path_str)],
+                );
+                self.show_session_notice(session_id, SessionNotice::success(msg, 4500), cx);
+            }
+            Err(err) => {
+                let err_str = err.to_string();
+                let msg = i18n.t_args("core.recorder.export.failed", &[("error", &err_str)]);
+                self.show_session_notice(session_id, SessionNotice::warning(msg, 5000), cx);
+            }
+        }
+    }
+
+    /// Launches a snippet chosen in Command Palette (`pawsh.snippets.launch:<mode>:<id>`).
+    ///
+    /// Routes through `pawsh.snippets` (`SnippetsMessage::LaunchSnippet`) when active so full
+    /// `{{host}}`/`{{cwd}}` expansion and interactive parameter prompts run natively, with a
+    /// decoupled fallback to `SnippetProvider::get_snippet` + `SendSessionInput`.
+    fn launch_snippet_command(&mut self, rest: &str, queue: &mut VecDeque<HostAction>) {
+        let Some((mode_str, snippet_id)) = rest.split_once(':') else {
+            return;
+        };
+        let snippet_id = snippet_id.trim();
+        if snippet_id.is_empty() {
+            return;
+        }
+        let execute = mode_str.eq_ignore_ascii_case("execute");
+
+        let active_session = self.state.active_pane_and_session().map(|(_, sid)| sid);
+
+        #[cfg(feature = "plugin-snippets")]
+        if self
+            .plugin_host
+            .is_active(&PluginId::from(pawsh_plugin_snippets::PLUGIN_ID))
+        {
+            let meta = active_session.and_then(|sid| self.state.sessions.get(&sid));
+            let mode = if execute {
+                pawsh_plugin_snippets::ExecutionMode::Execute
+            } else {
+                pawsh_plugin_snippets::ExecutionMode::Insert
+            };
+            let req = pawsh_plugin_snippets::LaunchSnippetRequest {
+                snippet_id: snippet_id.to_string(),
+                mode,
+                active_session,
+                target: meta.map(|m| m.target.clone()),
+                session_title: meta.map(|m| m.title.clone()),
+                cwd: meta.and_then(|m| m.cwd.clone()),
+                broadcast_targets: Vec::new(),
+            };
+            queue.push_back(HostAction::plugin_message(
+                pawsh_plugin_snippets::PLUGIN_ID,
+                pawsh_plugin_snippets::SnippetsMessage::LaunchSnippet(Box::new(req)),
+            ));
+            return;
+        }
+
+        // Decoupled fallback for any external/mock `SnippetProvider` without `pawsh.snippets`.
+        if let Some(session_id) = active_session
+            && let Some(provider_arc) = self
+                .plugin_host
+                .services()
+                .get::<Arc<dyn SnippetProvider>>()
+            && let Some(snippet) = provider_arc.get_snippet(snippet_id)
+        {
+            let mut bytes = snippet.command.into_bytes();
+            if execute && !bytes.ends_with(b"\r") && !bytes.ends_with(b"\n") {
+                bytes.push(b'\r');
+            }
+            if !bytes.is_empty() {
+                queue.push_back(HostAction::SendSessionInput { session_id, bytes });
+            }
+        }
+    }
+
+    /// Bridges a failed OSC 133 command block's "Explain & Fix" action
+    /// (`pawsh.ai.explain_failed_command:<session_id>:<block_id>`) into `pawsh.ai`.
+    fn invoke_ai_explain_failed_block(
+        &mut self,
+        rest: &str,
+        queue: &mut VecDeque<HostAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let base_cmd = CommandId::from("pawsh.ai.explain_failed_command");
+        let Some(owner) = self.plugin_host.commands().owner_of(&base_cmd).cloned() else {
+            return;
+        };
+
+        // Drain pending observer lines first so `pawsh.ai` has the freshest output tail.
+        self.drain_observer_lines(window, cx);
+
+        if let Some((sid_raw, block_raw)) = rest.split_once(':')
+            && let (Ok(session_id), Ok(block_num)) = (
+                serde_json::from_value::<SessionId>(serde_json::Value::String(sid_raw.to_string())),
+                block_raw.parse::<u64>(),
+            )
+        {
+            let block_id = CommandBlockId(block_num);
+            if let Some((tab_id, pane_id)) = self.tab_and_pane_for_session(session_id) {
+                self.select_tab_by_id(tab_id, window, cx);
+                self.focus_pane_by_id(pane_id, window, cx);
+
+                // Seed the exact failed block's command, exit code, and CWD into domain
+                // `ON_COMMAND_FINISHED` subscribers (`pawsh.ai`, not desktop notifications).
+                if let Some(worker) = self.sessions.get(session_id).cloned() {
+                    let (command, exit_code, duration_ms, cwd) = worker.with_engine(|engine| {
+                        let block = engine
+                            .command_blocks()
+                            .iter()
+                            .rev()
+                            .find(|b| b.id == block_id);
+                        let cmd = block
+                            .map(|b| b.command_text.clone())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| engine.extract_block_command(block_id))
+                            .unwrap_or_default();
+                        let exit = block.and_then(|b| match b.state {
+                            pawsh_core::CommandBlockState::Finished { exit_code } => exit_code,
+                            _ => None,
+                        });
+                        let dur = block.and_then(|b| b.duration_ms).unwrap_or(0);
+                        let cwd = block
+                            .and_then(|b| b.cwd.clone())
+                            .or_else(|| engine.cwd().map(ToOwned::to_owned));
+                        (cmd, exit, dur, cwd)
+                    });
+                    if let Some(code) = exit_code
+                        && code != 0
+                    {
+                        let session_title = self
+                            .state
+                            .sessions
+                            .get(&session_id)
+                            .map_or_default(|m| m.title.clone());
+                        let seed_ev = HostEvent::CommandFinished {
+                            window_id: self.state.window_id.as_u64(),
+                            tab_id,
+                            pane_id,
+                            session_id,
+                            block_id: block_num,
+                            command,
+                            exit_code: Some(code),
+                            duration_ms,
+                            cwd,
+                            session_title,
+                            window_focused: window.is_window_active(),
+                            pane_focused: true,
+                        };
+                        let domain_actions = self.plugin_host.dispatch_host_event(&seed_ev);
+                        queue.extend(domain_actions);
+                    }
+                }
+            }
+        }
+
+        let emitted = self.with_render_view(window, cx, |ui_ext, view, window, cx| {
+            ui_ext.handle_command(&owner, &base_cmd, view, window, cx)
+        });
+        queue.extend(emitted);
         cx.notify();
     }
 
@@ -3066,6 +3435,52 @@ mod tests {
                 "shortcuts_hud.toggle",
                 "pawsh.shortcuts_hud",
                 &[("cmd-/", "ctrl-alt-/")],
+            ),
+            // Wave 3a plugins
+            (
+                "pawsh.snippets.toggle_drawer",
+                "pawsh.snippets",
+                &[("cmd-shift-s", "ctrl-shift-s")],
+            ),
+            (
+                "pawsh.snippets.quick_run",
+                "pawsh.snippets",
+                &[("cmd-alt-k", "ctrl-alt-k")],
+            ),
+            (
+                "pawsh.triggers.open_settings",
+                "pawsh.triggers",
+                &[("cmd-alt-g", "ctrl-alt-g")],
+            ),
+            (
+                "pawsh.recorder.toggle_recording",
+                "pawsh.recorder",
+                &[("cmd-alt-r", "ctrl-alt-r")],
+            ),
+            (
+                "pawsh.recorder.open_replay",
+                "pawsh.recorder",
+                &[("cmd-alt-shift-r", "ctrl-alt-shift-r")],
+            ),
+            (
+                "pawsh.ai.generate_command",
+                "pawsh.ai",
+                &[("cmd-alt-i", "ctrl-alt-i")],
+            ),
+            (
+                "pawsh.ai.explain_failed_command",
+                "pawsh.ai",
+                &[("cmd-alt-shift-i", "ctrl-alt-shift-i")],
+            ),
+            (
+                "pawsh.containers.toggle_drawer",
+                "pawsh.containers",
+                &[("cmd-alt-d", "ctrl-alt-d")],
+            ),
+            (
+                "pawsh.mosh.open_connect",
+                "pawsh.mosh",
+                &[("cmd-alt-m", "ctrl-alt-m")],
             ),
         ];
         for (id, owner, chords) in plugin_bindings {

@@ -9,18 +9,29 @@
 //!    even with zero transport plugins enabled).
 
 use pawsh_core::I18nSnapshot;
-use pawsh_plugin_api::{CommandRegistry, CommandSpec, QuickConnectEntry, QuickConnectProvider};
+use pawsh_plugin_api::{
+    CommandId, CommandRegistry, CommandSpec, QuickConnectEntry, QuickConnectProvider,
+    ServiceRegistry, SnippetProvider, SnippetSummary,
+};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::CMD_TOGGLE_PALETTE;
 
+/// Command prefix dispatched when launching a snippet from the Command Palette.
+pub const CMD_SNIPPET_LAUNCH_PREFIX: &str = "pawsh.snippets.launch:";
+
+/// Maximum number of snippets shown in the Command Palette when the query is empty so
+/// snippets complement rather than crowd out workspace commands.
+const EMPTY_QUERY_SNIPPET_LIMIT: usize = 6;
+
 /// Grouping section displayed in the Command Palette results list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PaletteSection {
     DirectConnect,
     QuickConnect,
+    Snippets,
     Commands,
 }
 
@@ -29,6 +40,7 @@ impl PaletteSection {
         match self {
             Self::DirectConnect => "Direct Connect",
             Self::QuickConnect => "Quick Connect",
+            Self::Snippets => "Snippets",
             Self::Commands => "Commands",
         }
     }
@@ -37,9 +49,31 @@ impl PaletteSection {
         match self {
             Self::DirectConnect => "palette.section.direct_connect",
             Self::QuickConnect => "palette.section.quick_connect",
+            Self::Snippets => "palette.section.snippets",
             Self::Commands => "palette.section.commands",
         }
     }
+}
+
+/// Resolves the active [`SnippetProvider`] registered in [`ServiceRegistry`] (if any).
+pub fn resolve_snippet_provider(services: &ServiceRegistry) -> Option<Arc<dyn SnippetProvider>> {
+    services
+        .get::<Arc<dyn SnippetProvider>>()
+        .map(|boxed| Arc::clone(&*boxed))
+}
+
+/// Builds the host command ID used to launch a snippet (`execute` vs `insert` mode).
+///
+/// Holding `Shift` flips the snippet's default `auto_execute` preference.
+#[must_use]
+pub fn snippet_launch_command_id(snippet: &SnippetSummary, shift_held: bool) -> CommandId {
+    let execute = if shift_held {
+        !snippet.auto_execute
+    } else {
+        snippet.auto_execute
+    };
+    let mode = if execute { "execute" } else { "insert" };
+    CommandId::from(format!("{CMD_SNIPPET_LAUNCH_PREFIX}{mode}:{}", snippet.id))
 }
 
 /// Resolves a localized command title via `cmd.<id>.title` if registered, else `spec.title`.
@@ -90,6 +124,7 @@ pub fn localized_command_category<'a>(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteItem {
     QuickConnect(QuickConnectEntry),
+    Snippet(SnippetSummary),
     Command(CommandSpec),
     OpenLocalTab,
 }
@@ -99,6 +134,7 @@ impl PaletteItem {
         match self {
             Self::QuickConnect(entry) if entry.is_direct => PaletteSection::DirectConnect,
             Self::QuickConnect(_) => PaletteSection::QuickConnect,
+            Self::Snippet(_) => PaletteSection::Snippets,
             Self::Command(_) | Self::OpenLocalTab => PaletteSection::Commands,
         }
     }
@@ -353,6 +389,49 @@ fn score_quick_connect(entry: &QuickConnectEntry, query: &str) -> Option<i32> {
     best.map(|s| s + if entry.favorite { 40 } else { 0 })
 }
 
+fn score_snippet(snippet: &SnippetSummary, query: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+
+    let mut best: Option<i32> = None;
+    if let Some(s) = fuzzy_score(&snippet.title, query) {
+        best = Some(best.map_or(s * 2 + 120, |b| b.max(s * 2 + 120)));
+    }
+    if let Some(s) = fuzzy_score(&snippet.command, query) {
+        best = Some(best.map_or(s + 70, |b| b.max(s + 70)));
+    }
+    if !snippet.description.is_empty()
+        && let Some(s) = fuzzy_score(&snippet.description, query)
+    {
+        best = Some(best.map_or(s + 40, |b| b.max(s + 40)));
+    }
+    if let Some(folder) = &snippet.folder
+        && let Some(s) = fuzzy_score(folder, query)
+    {
+        best = Some(best.map_or(s + 25, |b| b.max(s + 25)));
+    }
+    for tag in &snippet.tags {
+        if let Some(s) = fuzzy_score(tag, query) {
+            best = Some(best.map_or(s + 30, |b| b.max(s + 30)));
+        }
+    }
+    if best.is_none() && query.contains(char::is_whitespace) {
+        let combined = format!(
+            "{} {} {} {} {}",
+            snippet.folder.as_deref().unwrap_or(""),
+            snippet.title,
+            snippet.command,
+            snippet.description,
+            snippet.tags.join(" ")
+        );
+        if let Some(s) = fuzzy_score(&combined, query) {
+            best = Some(s);
+        }
+    }
+    best
+}
+
 fn has_local_tab_command(commands: &CommandRegistry) -> bool {
     commands.all().iter().any(|c| {
         let id = c.id.as_str().to_ascii_lowercase();
@@ -384,6 +463,18 @@ pub fn build_palette_items_i18n(
     query: &str,
     commands: &CommandRegistry,
     providers: &[Arc<dyn QuickConnectProvider>],
+    i18n: Option<&I18nSnapshot>,
+) -> Vec<PaletteItem> {
+    build_palette_items_with_snippets(query, commands, providers, None, i18n)
+}
+
+/// Full palette builder integrating [`QuickConnectProvider`]s, optional [`SnippetProvider`]
+/// fuzzy search results, and localized [`CommandRegistry`] entries.
+pub fn build_palette_items_with_snippets(
+    query: &str,
+    commands: &CommandRegistry,
+    providers: &[Arc<dyn QuickConnectProvider>],
+    snippet_provider: Option<&dyn SnippetProvider>,
     i18n: Option<&I18nSnapshot>,
 ) -> Vec<PaletteItem> {
     let trimmed = query.trim();
@@ -453,6 +544,47 @@ pub fn build_palette_items_i18n(
 
         for (_, _, _, entry) in scored_entries {
             items.push(PaletteItem::QuickConnect(entry));
+        }
+    }
+
+    // 2.5. Reusable command snippets from optional `SnippetProvider` service (`pawsh.snippets`).
+    if !command_only && let Some(provider) = snippet_provider {
+        let mut candidates = provider.search_snippets(trimmed);
+        let used_fallback = candidates.is_empty() && !trimmed.is_empty();
+        if used_fallback {
+            candidates = provider.search_snippets("");
+        }
+
+        let mut seen_snippets: HashSet<String> = HashSet::new();
+        let mut scored_snippets: Vec<(i32, usize, String, SnippetSummary)> = Vec::new();
+        for (idx, snippet) in candidates.into_iter().enumerate() {
+            if !seen_snippets.insert(snippet.id.clone()) {
+                continue;
+            }
+            let score = match score_snippet(&snippet, trimmed) {
+                Some(s) => s,
+                None if !used_fallback => 0,
+                None => continue,
+            };
+            let sort_name = snippet.title.to_ascii_lowercase();
+            scored_snippets.push((score, idx, sort_name, snippet));
+        }
+
+        if !trimmed.is_empty() {
+            scored_snippets.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+        }
+
+        let limit = if trimmed.is_empty() {
+            EMPTY_QUERY_SNIPPET_LIMIT
+        } else {
+            scored_snippets.len()
+        };
+        for (_, _, _, snippet) in scored_snippets.into_iter().take(limit) {
+            items.push(PaletteItem::Snippet(snippet));
         }
     }
 
@@ -663,5 +795,85 @@ mod tests {
             item,
             PaletteItem::Command(spec) if spec.id.as_str() == "split.right"
         )));
+    }
+
+    struct FakeSnippetProvider {
+        snippets: Vec<SnippetSummary>,
+    }
+
+    impl SnippetProvider for FakeSnippetProvider {
+        fn search_snippets(&self, query: &str) -> Vec<SnippetSummary> {
+            let q = query.trim().to_ascii_lowercase();
+            self.snippets
+                .iter()
+                .filter(|s| {
+                    q.is_empty()
+                        || s.title.to_ascii_lowercase().contains(&q)
+                        || s.command.to_ascii_lowercase().contains(&q)
+                        || s.tags.iter().any(|t| t.to_ascii_lowercase().contains(&q))
+                })
+                .cloned()
+                .collect()
+        }
+    }
+
+    #[test]
+    fn snippet_provider_integrates_fuzzy_search_and_respects_command_only_mode() {
+        let sp = FakeSnippetProvider {
+            snippets: vec![
+                SnippetSummary {
+                    id: "snip-docker-logs".to_string(),
+                    title: "Tail Docker Logs".to_string(),
+                    command: "docker logs -f --tail 100 {{container}}".to_string(),
+                    description: "Stream container stdout/stderr".to_string(),
+                    tags: vec!["docker".to_string(), "ops".to_string()],
+                    folder: Some("Containers".to_string()),
+                    auto_execute: true,
+                },
+                SnippetSummary {
+                    id: "snip-git-clean".to_string(),
+                    title: "Git Status Short".to_string(),
+                    command: "git status -sb".to_string(),
+                    description: "Compact branch and working tree status".to_string(),
+                    tags: vec!["git".to_string()],
+                    folder: None,
+                    auto_execute: false,
+                },
+            ],
+        };
+        let cmds = CommandRegistry::new();
+
+        // Fuzzy acronym "tdl" finds "Tail Docker Logs" via fallback scoring.
+        let found = build_palette_items_with_snippets("tdl", &cmds, &[], Some(&sp), None);
+        assert!(found.iter().any(|item| matches!(
+            item,
+            PaletteItem::Snippet(s) if s.id == "snip-docker-logs"
+        )));
+
+        // Command-only `>` prefix excludes snippets cleanly.
+        let cmd_only = build_palette_items_with_snippets(">docker", &cmds, &[], Some(&sp), None);
+        assert!(
+            cmd_only
+                .iter()
+                .all(|item| !matches!(item, PaletteItem::Snippet(_)))
+        );
+
+        // Launch command ID respects `auto_execute` and flips on Shift.
+        assert_eq!(
+            snippet_launch_command_id(&sp.snippets[0], false).as_str(),
+            "pawsh.snippets.launch:execute:snip-docker-logs"
+        );
+        assert_eq!(
+            snippet_launch_command_id(&sp.snippets[0], true).as_str(),
+            "pawsh.snippets.launch:insert:snip-docker-logs"
+        );
+        assert_eq!(
+            snippet_launch_command_id(&sp.snippets[1], false).as_str(),
+            "pawsh.snippets.launch:insert:snip-git-clean"
+        );
+        assert_eq!(
+            snippet_launch_command_id(&sp.snippets[1], true).as_str(),
+            "pawsh.snippets.launch:execute:snip-git-clean"
+        );
     }
 }

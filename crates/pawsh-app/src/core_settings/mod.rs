@@ -39,7 +39,10 @@ use pawsh_ui::{
 use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-pub use terminal_tab::{CoreTerminalAction, CoreTerminalCallback, CoreTerminalUiState};
+pub use terminal_tab::{
+    CoreTerminalAction, CoreTerminalCallback, CoreTerminalUiState, TerminalAdvancedAction,
+    TerminalAdvancedActionHandler, apply_terminal_advanced_action,
+};
 pub use workspace_tab::{CoreWorkspaceAction, CoreWorkspaceCallback, TAB_WORKSPACE};
 
 /// Default logical width of Core's floating Preferences modal (for callers referencing it).
@@ -106,8 +109,11 @@ pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGr
     match tab.id.as_str() {
         "themes" | "colors" | "acrylic" | "motion" | "minimap" => SettingsNavGroup::Appearance,
         "highlighter" | "intellisense" | "command_blocks" | "telemetry" | "tabs" | "search"
-        | "notifications" | "cloud_sync" | "shortcuts_hud" => SettingsNavGroup::Tools,
-        "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" => SettingsNavGroup::Remote,
+        | "notifications" | "cloud_sync" | "shortcuts_hud" | "triggers" | "recorder" | "ai" => {
+            SettingsNavGroup::Tools
+        }
+        "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" | "serial" | "telnet"
+        | "containers" | "mosh" => SettingsNavGroup::Remote,
         _ => {
             if tab.priority < 40 {
                 SettingsNavGroup::Appearance
@@ -416,9 +422,10 @@ pub fn render_core_settings_modal(
             ));
         for ptab in items {
             let icon = ptab.icon_path.as_ref().map(|p| IconSource::from(p.clone()));
+            let label = i18n.t(&ptab.label);
             section = section.child(render_nav_item(
                 &ptab.id,
-                &ptab.label,
+                &label,
                 icon,
                 None,
                 effective_tab == ptab.id,
@@ -669,12 +676,32 @@ pub fn render_core_settings_modal(
 
     if !exiting {
         let blur_font_input = terminal_ui.font_input_focused;
+        let blur_font_features = terminal_ui.font_features_focused;
+        let blur_bell_path = terminal_ui.audio_bell_path_focused;
         let cb_blur = on_terminal_action.clone();
         modal_card = modal_card
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 if blur_font_input {
                     cb_blur(CoreTerminalAction::SetFontInputFocus(false), window, cx);
+                }
+                if (blur_font_features || blur_bell_path)
+                    && let Some(handler) = cx.try_global::<TerminalAdvancedActionHandler>().cloned()
+                {
+                    if blur_font_features {
+                        (handler.0)(
+                            TerminalAdvancedAction::SetFontFeaturesInputFocus(false),
+                            window,
+                            cx,
+                        );
+                    }
+                    if blur_bell_path {
+                        (handler.0)(
+                            TerminalAdvancedAction::SetAudioBellPathInputFocus(false),
+                            window,
+                            cx,
+                        );
+                    }
                 }
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -899,7 +926,35 @@ mod tests {
             SettingsNavGroup::Tools
         );
         assert_eq!(
+            classify_settings_tab_group(&sample_tab("triggers", 60)),
+            SettingsNavGroup::Tools
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("recorder", 62)),
+            SettingsNavGroup::Tools
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("ai", 70)),
+            SettingsNavGroup::Tools
+        );
+        assert_eq!(
             classify_settings_tab_group(&sample_tab("env_isolation", 45)),
+            SettingsNavGroup::Remote
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("serial", 55)),
+            SettingsNavGroup::Remote
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("telnet", 56)),
+            SettingsNavGroup::Remote
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("containers", 57)),
+            SettingsNavGroup::Remote
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("mosh", 58)),
             SettingsNavGroup::Remote
         );
         assert_eq!(

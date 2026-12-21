@@ -22,7 +22,9 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("empty.commands_only", "No matching commands found."),
         ("section.direct_connect", "Direct Connect"),
         ("section.quick_connect", "Quick Connect"),
+        ("section.snippets", "Snippets"),
         ("section.commands", "Commands"),
+        ("badge.snippet", "Snippet"),
         (
             "footer.with_providers",
             "↑↓ Navigate   ↵ Open   ⇧↵ Split   Esc Close",
@@ -56,7 +58,9 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("empty.commands_only", "未找到匹配的命令。"),
         ("section.direct_connect", "直连目标"),
         ("section.quick_connect", "快速连接"),
+        ("section.snippets", "命令片段"),
         ("section.commands", "命令"),
+        ("badge.snippet", "片段"),
         (
             "footer.with_providers",
             "↑↓ 选择   ↵ 打开   ⇧↵ 分屏   Esc 关闭",

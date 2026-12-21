@@ -11,6 +11,7 @@ pub mod backdrop_blur;
 pub mod close_confirm;
 pub mod command_guard;
 pub mod input;
+pub mod observer_bridge;
 pub mod plugin_window;
 pub mod state;
 pub mod titlebar;
@@ -21,8 +22,8 @@ use crate::bootstrap::create_builtin_plugins;
 use crate::cli::CliLaunchOptions;
 use crate::core_settings::{
     CoreKeybindingsCallback, CoreTerminalCallback, CoreUpdateCallback, CoreWorkspaceCallback,
-    SettingsModalMotion, TAB_ABOUT, ordered_settings_tabs, render_core_settings_modal,
-    resolve_active_settings_tab,
+    SettingsModalMotion, TAB_ABOUT, TerminalAdvancedActionHandler, ordered_settings_tabs,
+    render_core_settings_modal, resolve_active_settings_tab,
 };
 use crate::i18n::init_app_i18n;
 use crate::logging_init::LogRuntime;
@@ -31,6 +32,7 @@ use crate::oobe::{
 };
 use crate::power_monitor::{PowerMonitorGuard, PowerNetEvent, spawn_power_monitor};
 use crate::session_manager::SessionManager;
+use crate::terminal_pane::effects::TerminalVisualEffects;
 use crate::terminal_pane::{FileHoverCallback, OverlaySyncCallback, TerminalPaneView};
 use crate::updater::{UpdateManager, UpdateStatus};
 use crate::workspace_hub::{
@@ -56,6 +58,7 @@ use gpui::{
     IntoElement, ModifiersChangedEvent, MouseButton, MouseDownEvent, ParentElement, Render, Styled,
     Subscription, Task, Window, canvas, div, point, px, size,
 };
+use observer_bridge::{ObserverLineQueue, SessionObserverBridge};
 use parking_lot::RwLock;
 use pawsh_components::{Card, EmptyState, TextEditState, Toast, Tone};
 use pawsh_config::{
@@ -317,6 +320,80 @@ pub fn resolve_workbench_motion_policy(
     ui_extensions.resolve_motion_policy_for(effective_os_reduce)
 }
 
+/// Resolves Core's plugin-free [`TerminalVisualEffects`] from `pawsh.window_effects`'s
+/// [`WindowEffectsDescriptorHandle`] in [`ServiceRegistry`] (zero overhead when absent or inactive).
+#[cfg(feature = "plugin-window-effects")]
+pub(super) fn resolve_visual_effects_from_host(plugin_host: &PluginHost) -> TerminalVisualEffects {
+    use crate::terminal_pane::effects::{
+        ShaderEffectsSpec, ShaderPresetKind, WallpaperEffectsSpec, WallpaperFitMode,
+    };
+    use pawsh_plugin_window_effects::{
+        BackgroundFitMode, VisualShaderPreset, WindowEffectsDescriptorHandle,
+    };
+
+    let Some(handle) = plugin_host
+        .services()
+        .get::<WindowEffectsDescriptorHandle>()
+    else {
+        return TerminalVisualEffects::default();
+    };
+    let desc = handle.snapshot();
+    if !desc.active {
+        return TerminalVisualEffects::default();
+    }
+
+    let wallpaper = if desc.background.enabled
+        && desc.background.file_exists
+        && let Some(path) = desc.background.path
+    {
+        let fit = match desc.background.fit {
+            BackgroundFitMode::Cover => WallpaperFitMode::Cover,
+            BackgroundFitMode::Contain => WallpaperFitMode::Contain,
+            BackgroundFitMode::Fill => WallpaperFitMode::Fill,
+            BackgroundFitMode::Tile => WallpaperFitMode::Tile,
+            BackgroundFitMode::Center => WallpaperFitMode::Center,
+        };
+        Some(WallpaperEffectsSpec {
+            path,
+            fit,
+            opacity: desc.background.opacity,
+            blur_radius: desc.background.blur_radius,
+            tint_rgb: desc.background.tint_rgb,
+            tint_opacity: desc.background.tint_opacity,
+        })
+    } else {
+        None
+    };
+
+    let shader = if desc.shader.enabled {
+        let preset = match desc.shader.preset {
+            VisualShaderPreset::None => ShaderPresetKind::None,
+            VisualShaderPreset::SubtleCrt => ShaderPresetKind::SubtleCrt,
+            VisualShaderPreset::SoftBloom => ShaderPresetKind::SoftBloom,
+            VisualShaderPreset::CursorTrail => ShaderPresetKind::CursorTrail,
+        };
+        Some(ShaderEffectsSpec {
+            preset,
+            intensity: desc.shader.intensity,
+            scanline_opacity: desc.shader.scanline_opacity,
+            vignette_strength: desc.shader.vignette_strength,
+            bloom_radius_px: desc.shader.bloom_radius_px,
+            bloom_strength: desc.shader.bloom_strength,
+            cursor_trail_decay_ms: desc.shader.cursor_trail_decay_ms,
+            cursor_trail_opacity: desc.shader.cursor_trail_opacity,
+        })
+    } else {
+        None
+    };
+
+    TerminalVisualEffects { wallpaper, shader }
+}
+
+#[cfg(not(feature = "plugin-window-effects"))]
+pub(super) fn resolve_visual_effects_from_host(_plugin_host: &PluginHost) -> TerminalVisualEffects {
+    TerminalVisualEffects::default()
+}
+
 /// Root GPUI view assembling Core chrome and any active plugin contributions.
 pub struct PawshWorkbench {
     pub state: CoreState,
@@ -359,6 +436,9 @@ pub struct PawshWorkbench {
     last_sync_config_hash: u64,
     suppress_config_saved_event: bool,
     active_highlighter: Option<Arc<dyn RowHighlighter>>,
+    pub(super) visual_effects: TerminalVisualEffects,
+    pub(super) observer_bridge: SessionObserverBridge,
+    observer_line_queue: ObserverLineQueue,
     backdrop_blur_cache: backdrop_blur::BackdropBlurCache,
     last_seen_locale_rev: u64,
     last_seen_appearance_rev: u64,
@@ -372,6 +452,7 @@ pub struct PawshWorkbench {
     _activation_sub: Subscription,
     _global_sub: Option<Subscription>,
     _control_pump_task: Task<()>,
+    _observer_line_pump_task: Task<()>,
     _fg_cmd_poll_task: Task<()>,
     _power_monitor_task: Task<()>,
     _power_monitor_guard: PowerMonitorGuard,
@@ -382,6 +463,7 @@ pub struct PawshWorkbench {
 
 impl Drop for PawshWorkbench {
     fn drop(&mut self) {
+        self.observer_bridge.detach_all();
         self.workspace_hub.unregister_window(self.state.window_id);
         self.session_workers_map.write().clear();
         self.search_overlay_store.clear();
@@ -427,6 +509,22 @@ impl PawshWorkbench {
     ) -> Self {
         init_app_i18n(config.ui.locale);
         register_core_commands(plugin_host.commands_mut());
+
+        // Install window-routing global handler for Wave 2 advanced terminal settings (`terminal_tab.rs`)
+        // so toggles update in-memory workbench state and push appearance to all panes immediately.
+        if !cx.has_global::<TerminalAdvancedActionHandler>() {
+            cx.set_global(TerminalAdvancedActionHandler(Rc::new(
+                |action, window, cx| {
+                    if let Some(wb_handle) = window.window_handle().downcast::<PawshWorkbench>() {
+                        window.defer(cx, move |_window, cx| {
+                            let _ = wb_handle.update(cx, |wb, window, cx| {
+                                wb.handle_terminal_advanced_action(&action, window, cx);
+                            });
+                        });
+                    }
+                },
+            )));
+        }
 
         // Reuse shared process-wide Tokio runtime, WorkspaceHub, LogRuntime, and UpdateManager when present.
         let (
@@ -1138,6 +1236,29 @@ impl PawshWorkbench {
             }
         });
 
+        let initial_visual_effects = resolve_visual_effects_from_host(&plugin_host);
+        let (observer_bridge, observer_line_queue) = SessionObserverBridge::new(
+            Arc::clone(sessions.runtime()),
+            Arc::clone(plugin_host.output_observers()),
+        );
+        let observer_line_queue_pump = observer_line_queue.clone();
+        let observer_window_handle = window.window_handle();
+        let observer_line_pump_task = cx.spawn(async move |this, cx| {
+            loop {
+                observer_line_queue_pump.wait_for_items().await;
+                let still_alive = observer_window_handle
+                    .update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |wb, cx| {
+                            wb.drain_observer_lines(window, cx);
+                        });
+                    })
+                    .is_ok();
+                if !still_alive {
+                    break;
+                }
+            }
+        });
+
         let mut wb = Self {
             state,
             sessions,
@@ -1179,6 +1300,9 @@ impl PawshWorkbench {
             last_sync_config_hash: initial_sync_hash,
             suppress_config_saved_event: false,
             active_highlighter,
+            visual_effects: initial_visual_effects,
+            observer_bridge,
+            observer_line_queue,
             backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
             last_seen_locale_rev: initial_locale_rev,
             last_seen_appearance_rev: initial_appearance_rev,
@@ -1192,6 +1316,7 @@ impl PawshWorkbench {
             _activation_sub: activation_sub,
             _global_sub: global_sub,
             _control_pump_task: control_pump_task,
+            _observer_line_pump_task: observer_line_pump_task,
             _fg_cmd_poll_task: fg_cmd_poll_task,
             _power_monitor_task: power_monitor_task,
             _power_monitor_guard: power_guard,
@@ -1199,6 +1324,16 @@ impl PawshWorkbench {
             _system_accent_watcher: system_accent_watcher,
             _update_watch_task: update_watch_task,
         };
+
+        // Pre-populate Wave 2 terminal text inputs from persisted configuration.
+        if !wb.state.config.terminal.font_features.is_empty() {
+            wb.state.terminal_ui.font_features_input =
+                TextEditState::new(wb.state.config.terminal.font_features.join(", "));
+        }
+        if let pawsh_config::AudioBellMode::Custom(ref path) = wb.state.config.terminal.audio_bell {
+            wb.state.terminal_ui.audio_bell_path_input =
+                TextEditState::new(path.to_string_lossy().into_owned());
+        }
 
         // Mount startup panes according to launch mode (Fresh, Restored Workspace, or Adopted Live Tab).
         let primary_cmd_session: Option<SessionId> = match prepared_startup {
@@ -1508,6 +1643,8 @@ impl PawshWorkbench {
                             && meta.size != new_size
                         {
                             meta.size = new_size;
+                            wb.plugin_host
+                                .dispatch_output_observer_resize(sid, new_size);
                             if wb.ui_extensions.has_bottom_bar() {
                                 cx.notify();
                             }
@@ -1838,8 +1975,60 @@ impl PawshWorkbench {
         self.close_confirm_motion.sync_overlay_policy(&self.motion);
         self.ui_extensions
             .apply_window_surface(window, self.theme.palette.is_light);
+        self.visual_effects = resolve_visual_effects_from_host(&self.plugin_host);
         self.push_appearance_to_all_panes(cx);
         cx.notify();
+    }
+
+    /// Re-reads wallpaper & visual shader descriptors from `pawsh.window_effects` and pushes
+    /// updates to every open terminal pane (no-op when unchanged).
+    pub(super) fn refresh_visual_effects(&mut self, cx: &mut Context<Self>) {
+        let next = resolve_visual_effects_from_host(&self.plugin_host);
+        if self.visual_effects != next {
+            self.visual_effects = next.clone();
+            for pane in self.pane_views.values() {
+                pane.update(cx, |pane, cx| {
+                    pane.set_visual_effects(next.clone(), cx);
+                });
+            }
+            cx.notify();
+        }
+    }
+
+    /// Synchronizes [`SessionObserverBridge`] subscriptions across all open sessions after live
+    /// plugin toggles so enabling/disabling `pawsh.triggers`, `pawsh.recorder`, or `pawsh.ai`
+    /// attaches/detaches immediately with zero restart.
+    pub(super) fn sync_all_session_observers(&mut self) {
+        let pairs: Vec<(SessionId, Option<PaneId>, SessionWorkerHandle)> = self
+            .state
+            .tabs
+            .iter()
+            .flat_map(WorkspaceTab::terminal_leaves)
+            .filter_map(|(pid, sid)| {
+                self.sessions
+                    .get(sid)
+                    .cloned()
+                    .map(|worker| (sid, Some(pid), worker))
+            })
+            .collect();
+        self.observer_bridge
+            .sync_sessions(pairs.iter().map(|(sid, pid, w)| (*sid, *pid, w)));
+    }
+
+    /// Drains pending completed output lines from [`ObserverLineQueue`] and dispatches them
+    /// through `PluginHost::dispatch_line_output` (`pawsh.triggers`, `pawsh.recorder`, `pawsh.ai`).
+    pub(super) fn drain_observer_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let batch = self.observer_line_queue.drain_up_to(128);
+        if batch.is_empty() {
+            return;
+        }
+        let mut actions = Vec::new();
+        for item in batch {
+            actions.extend(self.plugin_host.dispatch_line_output(&item.event));
+        }
+        if !actions.is_empty() {
+            self.dispatch_host_actions(actions, window, cx);
+        }
     }
 
     /// Applies cross-window motion & appearance config changes published via [`AppSharedContext`]
@@ -1880,6 +2069,7 @@ impl PawshWorkbench {
         cx.set_reduce_motion(self.motion.effective_reduced_motion);
         self.settings_motion.sync_overlay_policy(&self.motion);
         self.close_confirm_motion.sync_overlay_policy(&self.motion);
+        self.visual_effects = resolve_visual_effects_from_host(&self.plugin_host);
         self.push_appearance_to_all_panes(cx);
     }
 
@@ -1914,6 +2104,8 @@ impl PawshWorkbench {
             self.settings_page_transition.snap_to(effective);
         } else {
             self.state.terminal_ui.font_input_focused = false;
+            self.state.terminal_ui.font_features_focused = false;
+            self.state.terminal_ui.audio_bell_path_focused = false;
             self.sync_pane_scroll_suppression(cx);
         }
     }
@@ -1925,6 +2117,8 @@ impl PawshWorkbench {
         let resolved_next = resolve_active_settings_tab(&slug, &self.ui_extensions).to_string();
         self.state.active_settings_tab = slug;
         self.state.terminal_ui.font_input_focused = false;
+        self.state.terminal_ui.font_features_focused = false;
+        self.state.terminal_ui.audio_bell_path_focused = false;
         self.set_active_popover(None, cx);
         self.set_active_overlay(None, cx);
 
@@ -2377,6 +2571,7 @@ impl PawshWorkbench {
         let motion = self.motion;
         let term = self.state.config.terminal.clone();
         let bold_as_bright = self.state.terminal_ui.bold_as_bright;
+        let visual_effects = self.visual_effects.clone();
         for pane in self.pane_views.values() {
             pane.update(cx, |pane, cx| {
                 pane.update_appearance(
@@ -2386,6 +2581,7 @@ impl PawshWorkbench {
                     bold_as_bright,
                     cx,
                 );
+                pane.set_visual_effects(visual_effects.clone(), cx);
             });
         }
     }
@@ -2469,6 +2665,7 @@ impl PawshWorkbench {
         let bold_as_bright = self.state.terminal_ui.bold_as_bright;
         let motion = self.motion;
         let highlighter = self.active_highlighter.clone();
+        let visual_effects = self.visual_effects.clone();
         let env_style = self.resolve_env_style_for_target(target);
         let tab_id = self
             .tab_id_for_pane(pane_id)
@@ -2518,6 +2715,9 @@ impl PawshWorkbench {
             if session_watermark.is_some() {
                 pane.set_session_watermark(session_watermark, cx);
             }
+            if !visual_effects.is_empty() {
+                pane.set_visual_effects(visual_effects, cx);
+            }
             pane
         });
 
@@ -2548,6 +2748,8 @@ impl PawshWorkbench {
                 self.session_workers_map
                     .write()
                     .insert(session_id, handle.clone());
+                self.observer_bridge
+                    .attach_session(session_id, Some(pane_id), &handle);
                 if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
                     pane.update(cx, |pane, cx| {
                         pane.bind_worker(handle, dirty_notify, cx);
@@ -2601,6 +2803,7 @@ impl PawshWorkbench {
         let bold_as_bright = self.state.terminal_ui.bold_as_bright;
         let motion = self.motion;
         let highlighter = self.active_highlighter.clone();
+        let visual_effects = self.visual_effects.clone();
         let env_style = self.resolve_env_style_for_target(&bundle.meta.target);
         let session_watermark = self
             .ui_extensions
@@ -2647,6 +2850,9 @@ impl PawshWorkbench {
             if session_watermark.is_some() {
                 pane.set_session_watermark(session_watermark, cx);
             }
+            if !visual_effects.is_empty() {
+                pane.set_visual_effects(visual_effects, cx);
+            }
             pane
         });
 
@@ -2661,6 +2867,8 @@ impl PawshWorkbench {
         self.session_workers_map
             .write()
             .insert(session_id, worker_for_pane.clone());
+        self.observer_bridge
+            .attach_session(session_id, Some(pane_id), &worker_for_pane);
         pane_entity.update(cx, |pane, cx| {
             pane.bind_worker(worker_for_pane, dirty_notify, cx);
             pane.refresh_snapshot_from_worker(cx);
@@ -2821,6 +3029,7 @@ impl PawshWorkbench {
             self.state.zoomed_pane = None;
         }
         if let Some(sid) = removed_session {
+            self.observer_bridge.cleanup_session(sid);
             self.session_workers_map.write().remove(&sid);
             self.search_overlay_store.remove(sid);
             self.sessions.close_session(sid);
@@ -2867,6 +3076,7 @@ impl PawshWorkbench {
         self.state.tab_progress.remove(&tab_id);
         let mut closed_sessions = Vec::new();
         for (pid, sid) in removed.terminal_leaves() {
+            self.observer_bridge.cleanup_session(sid);
             self.pane_views.remove(&pid);
             self.session_workers_map.write().remove(&sid);
             self.search_overlay_store.remove(sid);
@@ -3049,6 +3259,7 @@ impl PawshWorkbench {
             .replace_transport(session_id, &target, &self.plugin_host)
             .is_err()
         {
+            self.observer_bridge.detach_session(session_id);
             self.sessions.close_session(session_id);
             self.start_session_worker(pane_id, session_id, &target, size, window, cx);
         }
@@ -3310,6 +3521,7 @@ impl PawshWorkbench {
         self.state.tab_progress.remove(&tab_id);
         let mut sessions = HashMap::new();
         for (pid, sid) in tab.terminal_leaves() {
+            self.observer_bridge.detach_session(sid);
             self.pane_views.remove(&pid);
             self.session_workers_map.write().remove(&sid);
             self.search_overlay_store.remove(sid);
@@ -4150,6 +4362,7 @@ impl PawshWorkbench {
             self.workspace_hub.unregister_window(self.state.window_id);
             Self::bump_shared_ui_revision(cx);
             backdrop_blur::remove_window_backdrop_blur(window, cx);
+            self.observer_bridge.detach_all();
             self.sessions.close_all();
             return true;
         }
@@ -4546,6 +4759,9 @@ impl PawshWorkbench {
                             .is_active(HookFlags::ON_COMMAND_FINISHED)
                         && let Some((tab_id, pane_id)) = self.tab_and_pane_for_session(session_id)
                     {
+                        // Flush any completed output lines into observers (e.g. `pawsh.ai`) BEFORE
+                        // broadcasting `CommandFinished` so failed command diagnosis captures the full tail.
+                        self.drain_observer_lines(window, cx);
                         let (command, duration_ms, cwd) =
                             self.sessions.get(session_id).map_or_else(
                                 || (String::new(), 0, None),
@@ -4722,7 +4938,14 @@ impl PawshWorkbench {
                                 cx,
                             );
                         }
-                        Some(TerminalProtocolEvent::ClipboardLoad(_)) | None => {
+                        Some(TerminalProtocolEvent::ClipboardLoad(req)) => {
+                            if let Some(pane) = self.find_pane_entity_by_session(session_id) {
+                                pane.update(cx, |pane, cx| {
+                                    pane.handle_clipboard_load_request(req, cx);
+                                });
+                            }
+                        }
+                        None => {
                             self.broadcast_host_event(
                                 &HostEvent::SessionTransportEvent(plugin_ev),
                                 &mut follow,
@@ -5511,6 +5734,7 @@ impl Render for PawshWorkbench {
                 Styled::font,
             )
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_action(cx.listener(Self::act_quit))
             .on_action(cx.listener(Self::act_new_local_tab))
             .on_action(cx.listener(Self::act_toggle_local_profiles))
@@ -6194,9 +6418,14 @@ mod motion_policy_tests {
             let appearance_sub = cx.observe_window_appearance(window, |_, _, _| {});
             let activation_sub = cx.observe_window_activation(window, |_, _, _| {});
             let control_pump_task = cx.spawn(async move |_, _| {});
+            let observer_line_pump_task = cx.spawn(async move |_, _| {});
             let fg_cmd_poll_task = cx.spawn(async move |_, _| {});
             let power_monitor_task = cx.spawn(async move |_, _| {});
             let system_accent_task = cx.spawn(async move |_, _| {});
+            let (observer_bridge, observer_line_queue) = SessionObserverBridge::new(
+                Arc::clone(sessions.runtime()),
+                Arc::clone(plugin_host.output_observers()),
+            );
 
             let mut wb = Self {
                 state,
@@ -6242,6 +6471,9 @@ mod motion_policy_tests {
                 last_sync_config_hash: 0,
                 suppress_config_saved_event: false,
                 active_highlighter: None,
+                visual_effects: TerminalVisualEffects::default(),
+                observer_bridge,
+                observer_line_queue,
                 backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
                 last_seen_locale_rev: 0,
                 last_seen_appearance_rev: 0,
@@ -6255,6 +6487,7 @@ mod motion_policy_tests {
                 _activation_sub: activation_sub,
                 _global_sub: None,
                 _control_pump_task: control_pump_task,
+                _observer_line_pump_task: observer_line_pump_task,
                 _fg_cmd_poll_task: fg_cmd_poll_task,
                 _power_monitor_task: power_monitor_task,
                 _power_monitor_guard: power_guard,

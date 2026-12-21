@@ -38,6 +38,14 @@ default = [
     "plugin-notifications",
     "plugin-cloud-sync",
     "plugin-shortcuts-hud",
+    "plugin-snippets",
+    "plugin-triggers",
+    "plugin-recorder",
+    "plugin-ai",
+    "plugin-serial",
+    "plugin-telnet",
+    "plugin-containers",
+    "plugin-mosh",
 ]
 plugin-ssh = ["dep:pawsh-plugin-ssh"]
 plugin-split-panes = ["dep:pawsh-plugin-split-panes"]
@@ -61,6 +69,14 @@ plugin-minimap = ["dep:pawsh-plugin-minimap"]
 plugin-notifications = ["dep:pawsh-plugin-notifications"]
 plugin-cloud-sync = ["dep:pawsh-plugin-cloud-sync"]
 plugin-shortcuts-hud = ["dep:pawsh-plugin-shortcuts-hud"]
+plugin-snippets = ["dep:pawsh-plugin-snippets"]
+plugin-triggers = ["dep:pawsh-plugin-triggers"]
+plugin-recorder = ["dep:pawsh-plugin-recorder"]
+plugin-ai = ["dep:pawsh-plugin-ai"]
+plugin-serial = ["dep:pawsh-plugin-serial"]
+plugin-telnet = ["dep:pawsh-plugin-telnet"]
+plugin-containers = ["dep:pawsh-plugin-containers"]
+plugin-mosh = ["dep:pawsh-plugin-mosh"]
 
 [dependencies]
 anyhow.workspace = true
@@ -117,6 +133,14 @@ pawsh-plugin-minimap = { workspace = true, optional = true }
 pawsh-plugin-notifications = { workspace = true, optional = true }
 pawsh-plugin-cloud-sync = { workspace = true, optional = true }
 pawsh-plugin-shortcuts-hud = { workspace = true, optional = true }
+pawsh-plugin-snippets = { workspace = true, optional = true }
+pawsh-plugin-triggers = { workspace = true, optional = true }
+pawsh-plugin-recorder = { workspace = true, optional = true }
+pawsh-plugin-ai = { workspace = true, optional = true }
+pawsh-plugin-serial = { workspace = true, optional = true }
+pawsh-plugin-telnet = { workspace = true, optional = true }
+pawsh-plugin-containers = { workspace = true, optional = true }
+pawsh-plugin-mosh = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true

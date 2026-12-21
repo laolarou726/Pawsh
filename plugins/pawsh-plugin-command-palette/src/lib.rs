@@ -14,11 +14,14 @@ use pawsh_core::{I18nSnapshot, PluginId, SessionTarget, SplitDirection};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory, PluginInitContext,
-    PluginManifest, PluginResult, QuickConnectProvider, TitlebarSlot,
+    PluginManifest, PluginResult, QuickConnectProvider, SnippetProvider, TitlebarSlot,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
-use search::{PaletteItem, build_palette_items_i18n};
+use search::{
+    CMD_SNIPPET_LAUNCH_PREFIX, PaletteItem, build_palette_items_with_snippets,
+    resolve_snippet_provider, snippet_launch_command_id,
+};
 use std::any::Any;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -47,6 +50,10 @@ pub(crate) enum PaletteMsg {
     ExecuteOpenTab(SessionTarget),
     ExecuteSplit(SessionTarget),
     ExecuteCommand(CommandId),
+    ExecuteSnippet {
+        id: String,
+        execute: bool,
+    },
     ExecuteLocalTab {
         split: bool,
     },
@@ -208,6 +215,26 @@ impl CommandPaletteUiPlugin {
         providers: &[Arc<dyn QuickConnectProvider>],
         i18n: Option<&I18nSnapshot>,
     ) -> Option<Vec<HostAction>> {
+        self.process_key_down_with_snippets(
+            keystroke,
+            active_overlay,
+            commands,
+            providers,
+            None,
+            i18n,
+        )
+    }
+
+    /// Full keyboard handler including optional [`SnippetProvider`] fuzzy search results.
+    pub fn process_key_down_with_snippets(
+        &mut self,
+        keystroke: &Keystroke,
+        active_overlay: Option<&OverlayId>,
+        commands: &CommandRegistry,
+        providers: &[Arc<dyn QuickConnectProvider>],
+        snippet_provider: Option<&dyn SnippetProvider>,
+        i18n: Option<&I18nSnapshot>,
+    ) -> Option<Vec<HostAction>> {
         if !Self::overlay_matches(active_overlay) {
             return None;
         }
@@ -220,7 +247,13 @@ impl CommandPaletteUiPlugin {
             return Some(vec![HostAction::CloseOverlay]);
         }
 
-        let items = build_palette_items_i18n(self.query.text(), commands, providers, i18n);
+        let items = build_palette_items_with_snippets(
+            self.query.text(),
+            commands,
+            providers,
+            snippet_provider,
+            i18n,
+        );
 
         // Downward navigation (`↓`, `Ctrl+N`, `Tab`)
         if key == "down"
@@ -477,6 +510,12 @@ impl CommandPaletteUiPlugin {
                     HostAction::InvokeCommand(spec.id.clone()),
                 ]
             }
+            PaletteItem::Snippet(snippet) => {
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::InvokeCommand(snippet_launch_command_id(snippet, in_split)),
+                ]
+            }
             PaletteItem::OpenLocalTab => {
                 let open_action = if in_split {
                     HostAction::SplitActive {
@@ -582,6 +621,16 @@ impl UiPlugin for CommandPaletteUiPlugin {
                 self.reset_closed();
                 vec![HostAction::CloseOverlay, HostAction::InvokeCommand(cmd_id)]
             }
+            PaletteMsg::ExecuteSnippet { id, execute } => {
+                self.reset_closed();
+                let mode = if execute { "execute" } else { "insert" };
+                vec![
+                    HostAction::CloseOverlay,
+                    HostAction::InvokeCommand(CommandId::from(format!(
+                        "{CMD_SNIPPET_LAUNCH_PREFIX}{mode}:{id}"
+                    ))),
+                ]
+            }
             PaletteMsg::ExecuteLocalTab { split } => {
                 self.reset_closed();
                 let open_action = if split {
@@ -648,11 +697,13 @@ impl UiPlugin for CommandPaletteUiPlugin {
             TextEditOutcome::Ignored => {}
         }
 
-        self.process_key_down_i18n(
+        let snippet_provider = resolve_snippet_provider(view.services);
+        self.process_key_down_with_snippets(
             keystroke,
             view.active_overlay,
             view.commands,
             view.quick_connect,
+            snippet_provider.as_deref(),
             Some(view.i18n.as_ref()),
         )
     }
@@ -715,6 +766,7 @@ impl UiPlugin for CommandPaletteUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::build_palette_items_i18n;
     use gpui::Modifiers;
     use pawsh_plugin_api::{PluginHost, QuickConnectEntry};
     use std::path::PathBuf;

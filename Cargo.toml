@@ -32,6 +32,14 @@ members = [
     "plugins/pawsh-plugin-notifications",
     "plugins/pawsh-plugin-cloud-sync",
     "plugins/pawsh-plugin-shortcuts-hud",
+    "plugins/pawsh-plugin-snippets",
+    "plugins/pawsh-plugin-triggers",
+    "plugins/pawsh-plugin-recorder",
+    "plugins/pawsh-plugin-ai",
+    "plugins/pawsh-plugin-serial",
+    "plugins/pawsh-plugin-telnet",
+    "plugins/pawsh-plugin-containers",
+    "plugins/pawsh-plugin-mosh",
 ]
 
 [workspace.package]
@@ -74,6 +82,14 @@ pawsh-plugin-minimap = { path = "plugins/pawsh-plugin-minimap" }
 pawsh-plugin-notifications = { path = "plugins/pawsh-plugin-notifications" }
 pawsh-plugin-cloud-sync = { path = "plugins/pawsh-plugin-cloud-sync" }
 pawsh-plugin-shortcuts-hud = { path = "plugins/pawsh-plugin-shortcuts-hud" }
+pawsh-plugin-snippets = { path = "plugins/pawsh-plugin-snippets" }
+pawsh-plugin-triggers = { path = "plugins/pawsh-plugin-triggers" }
+pawsh-plugin-recorder = { path = "plugins/pawsh-plugin-recorder" }
+pawsh-plugin-ai = { path = "plugins/pawsh-plugin-ai" }
+pawsh-plugin-serial = { path = "plugins/pawsh-plugin-serial" }
+pawsh-plugin-telnet = { path = "plugins/pawsh-plugin-telnet" }
+pawsh-plugin-containers = { path = "plugins/pawsh-plugin-containers" }
+pawsh-plugin-mosh = { path = "plugins/pawsh-plugin-mosh" }
 
 # UI framework (GPUI 0.3 + cross-platform backend; font-kit enables macOS CoreText text rendering,
 # runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)

@@ -6,17 +6,19 @@
 
 use crate::core_settings::{
     CoreKeybindingsAction, CoreTerminalAction, TAB_KEYBINDINGS, TAB_TERMINAL,
-    keybindings_tab::format_gpui_keystroke_as_chord,
+    TerminalAdvancedAction, keybindings_tab::format_gpui_keystroke_as_chord,
 };
-use crate::terminal_pane::input::keystroke_to_terminal_input;
+use crate::terminal_pane::font_plan::parse_font_features_list;
+use crate::terminal_pane::input::key_down_to_terminal_input;
 use crate::workbench::PawshWorkbench;
 use crate::workbench::command_guard::{CommandGuardAction, SessionCommandLineTracker};
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, EntityInputHandler, IntoElement, KeyDownEvent,
-    Keystroke, ParentElement, Pixels, Point, Size, Styled, UTF16Selection, Window, div, point, px,
-    size,
+    KeyUpEvent, Keystroke, ParentElement, Pixels, Point, Size, Styled, UTF16Selection, Window, div,
+    point, px, size,
 };
 use pawsh_components::TextEditOutcome;
+use pawsh_config::AudioBellMode;
 use pawsh_core::{
     KeyCode, KeyEventKind, Modifiers as TermModifiers, SessionId, TerminalInputEvent,
 };
@@ -400,11 +402,27 @@ impl PawshWorkbench {
             return;
         }
 
-        // 1. Core Preferences -> Terminal custom font input & Keybindings search input
+        // 1. Core Preferences -> Terminal inputs & Keybindings search input
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
             && self.handle_core_font_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.font_features_focused
+            && self.handle_core_font_features_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.audio_bell_path_focused
+            && self.handle_core_audio_bell_path_input_key(ks, window, cx)
         {
             cx.stop_propagation();
             return;
@@ -553,17 +571,28 @@ impl PawshWorkbench {
             }
         }
 
-        // 4. Direct passthrough to focused terminal pane (does NOT call workbench `cx.notify()`
-        //    unless an IntelliSense plugin is actively subscribed or a command guard triggers!).
-        if let Some(input_ev) = keystroke_to_terminal_input(ks)
-            && let Some((pane_id, session_id)) = self.state.active_pane_and_session()
+        // 4. Direct passthrough to focused terminal pane via `send_key_down` (preserves Kitty
+        //    `is_held` repeat events and macOS `Cmd+Shift+Space` / `Cmd+Shift+O` Vi/Hints toggles,
+        //    and does NOT call workbench `cx.notify()` unless IntelliSense or Command Guard triggers!).
+        if let Some((pane_id, session_id)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
         {
+            let input_ev = key_down_to_terminal_input(event);
+            let (pane_in_mode, in_alt_screen) = {
+                let p = pane.read(cx);
+                (
+                    p.has_pending_paste() || p.is_hints_mode() || p.is_vi_mode(),
+                    p.in_alt_screen(),
+                )
+            };
+
             // P0.5 Production Dangerous-Command Protection: intercept Enter on primary screen
-            // whenever an active plugin subscribes to `HookFlags::ON_COMMAND_INTERCEPT`.
-            let is_plain_enter = is_plain_enter_input(&input_ev);
-            if is_plain_enter
-                && !pane.read(cx).in_alt_screen()
+            // whenever an active plugin subscribes to `HookFlags::ON_COMMAND_INTERCEPT` and no
+            // in-pane interactive modal/mode owns the Enter key.
+            if !pane_in_mode
+                && !in_alt_screen
+                && let Some(ref ev) = input_ev
+                && is_plain_enter_input(ev)
                 && self
                     .plugin_host
                     .hook_mask()
@@ -607,7 +636,7 @@ impl PawshWorkbench {
                             env_style.as_ref(),
                             meta.target.env_tag,
                             decision,
-                            input_ev,
+                            ev.clone(),
                             window,
                             cx,
                         );
@@ -616,25 +645,51 @@ impl PawshWorkbench {
                 }
             }
 
-            // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
-            sync_command_line_tracker_for_input(
-                &mut self.command_line_tracker,
-                session_id,
-                &input_ev,
-            );
+            let handled = pane.update(cx, |pane, cx| pane.send_key_down(event, cx));
+            if handled {
+                cx.stop_propagation();
+                let pane_still_in_mode = {
+                    let p = pane.read(cx);
+                    p.has_pending_paste() || p.is_hints_mode() || p.is_vi_mode()
+                };
+                if !pane_in_mode
+                    && !pane_still_in_mode
+                    && let Some(ref ev) = input_ev
+                {
+                    // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
+                    sync_command_line_tracker_for_input(
+                        &mut self.command_line_tracker,
+                        session_id,
+                        ev,
+                    );
+                    self.notify_intellisense_input(
+                        session_id,
+                        pane_id,
+                        classify_terminal_input(ev),
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
+    }
 
+    /// Routes root-level [`KeyUpEvent`]s to the active terminal pane so Kitty keyboard protocol
+    /// `REPORT_EVENT_TYPES` receives release events cleanly (zero overhead when disabled).
+    pub fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_guard_pending.is_some()
+            || self.close_confirm_open
+            || self.state.settings_open
+            || self.state.active_overlay.is_some()
+            || self.state.active_popover.is_some()
+        {
+            return;
+        }
+        if let Some((pane_id, _)) = self.state.active_pane_and_session()
+            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && pane.update(cx, |p, cx| p.send_key_up(event, cx))
+        {
             cx.stop_propagation();
-            pane.update(cx, |pane, cx| {
-                pane.send_input(&input_ev, cx);
-            });
-
-            self.notify_intellisense_input(
-                session_id,
-                pane_id,
-                classify_terminal_input(&input_ev),
-                window,
-                cx,
-            );
         }
     }
 
@@ -694,12 +749,40 @@ impl PawshWorkbench {
             return;
         }
 
-        // 1. Core Preferences -> Terminal custom font input & Keybindings search input
+        // 1. Core Preferences -> Terminal inputs & Keybindings search input
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.font_input_focused
         {
             if self.state.terminal_ui.font_input.insert_single_line(text) {
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.font_features_focused
+        {
+            if self
+                .state
+                .terminal_ui
+                .font_features_input
+                .insert_single_line(text)
+            {
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.audio_bell_path_focused
+        {
+            if self
+                .state
+                .terminal_ui
+                .audio_bell_path_input
+                .insert_single_line(text)
+            {
                 cx.notify();
             }
             return;
@@ -810,6 +893,116 @@ impl PawshWorkbench {
                         cx,
                     );
                 }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_core_font_features_input_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .terminal_ui
+            .font_features_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.state.terminal_ui.font_features_focused = false;
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .collapse_selection();
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let parsed =
+                    parse_font_features_list(self.state.terminal_ui.font_features_input.text());
+                self.state.terminal_ui.font_features_focused = false;
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .collapse_selection();
+                self.handle_terminal_advanced_action(
+                    &TerminalAdvancedAction::SetFontFeatures(parsed),
+                    window,
+                    cx,
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_core_audio_bell_path_input_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .terminal_ui
+            .audio_bell_path_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.state.terminal_ui.audio_bell_path_focused = false;
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .collapse_selection();
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let raw = self
+                    .state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .text()
+                    .trim()
+                    .to_string();
+                self.state.terminal_ui.audio_bell_path_focused = false;
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .collapse_selection();
+                let mode = if raw.is_empty() {
+                    AudioBellMode::System
+                } else {
+                    AudioBellMode::Custom(std::path::PathBuf::from(raw))
+                };
+                self.handle_terminal_advanced_action(
+                    &TerminalAdvancedAction::SetAudioBellMode(mode),
+                    window,
+                    cx,
+                );
                 true
             }
             _ => false,

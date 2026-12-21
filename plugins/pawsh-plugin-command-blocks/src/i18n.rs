@@ -36,6 +36,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("action.expand", "Expand"),
         ("action.copy_cmd", "Cmd"),
         ("action.copy_output", "Output"),
+        ("action.explain_fix", "Explain & Fix"),
         ("settings.section.general", "COMMAND BLOCK DISPLAY"),
         ("settings.enabled.title", "Enable Command Blocks"),
         (
@@ -171,6 +172,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("action.expand", "展开"),
         ("action.copy_cmd", "复制命令"),
         ("action.copy_output", "复制输出"),
+        ("action.explain_fix", "AI 诊断修复"),
         ("settings.section.general", "命令块显示"),
         ("settings.enabled.title", "启用命令块"),
         (

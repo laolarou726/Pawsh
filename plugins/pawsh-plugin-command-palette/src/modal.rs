@@ -6,8 +6,9 @@
 //! [`pawsh_plugin_api::CommandRegistry`].
 
 use crate::search::{
-    PaletteItem, PaletteSection, build_palette_items_i18n, has_direct_target,
+    PaletteItem, PaletteSection, build_palette_items_with_snippets, has_direct_target,
     localized_command_category, localized_command_description, localized_command_title,
+    resolve_snippet_provider,
 };
 use crate::{CMD_TOGGLE_PALETTE, OVERLAY_ID, PLUGIN_ID, PaletteMsg};
 use gpui::{
@@ -15,7 +16,7 @@ use gpui::{
     ScrollHandle, StatefulInteractiveElement, Styled, div, point, px,
 };
 use pawsh_core::I18nSnapshot;
-use pawsh_plugin_api::{CommandId, CommandSpec, HostAction, QuickConnectEntry};
+use pawsh_plugin_api::{CommandId, CommandSpec, HostAction, QuickConnectEntry, SnippetSummary};
 use pawsh_ui::components::{
     Badge, ButtonVariant, ControlSize, EmptyState, Icon, IconButton, IconSource, ListRow,
     SearchInput, SectionHeader, TextEditState, Tone,
@@ -114,7 +115,14 @@ pub fn render_command_palette_modal_with_scroll(
     let query = query_state.text();
     let trimmed = query.trim();
     let has_providers = !view.quick_connect.is_empty();
-    let items = build_palette_items_i18n(trimmed, view.commands, view.quick_connect, Some(i18n));
+    let snippet_provider = resolve_snippet_provider(view.services);
+    let items = build_palette_items_with_snippets(
+        trimmed,
+        view.commands,
+        view.quick_connect,
+        snippet_provider.as_deref(),
+        Some(i18n),
+    );
     let selected_idx = if items.is_empty() {
         0
     } else {
@@ -496,6 +504,10 @@ fn render_palette_item(
             render_quick_connect_row(idx, entry, is_selected, i18n, theme, policy, sink)
                 .into_any_element()
         }
+        PaletteItem::Snippet(snippet) => {
+            render_snippet_row(idx, snippet, is_selected, i18n, theme, policy, sink)
+                .into_any_element()
+        }
         PaletteItem::Command(spec) => {
             render_command_row(idx, spec, is_selected, i18n, theme, policy, sink).into_any_element()
         }
@@ -535,6 +547,60 @@ fn render_split_action_button(
             }),
         )
         .into_any_element()
+}
+
+fn render_snippet_row(
+    idx: usize,
+    snippet: &SnippetSummary,
+    is_selected: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    policy: MotionPolicy,
+    sink: &HostActionSink,
+) -> Div {
+    let act = sink.clone();
+    let snippet_id = snippet.id.clone();
+    let auto_execute = snippet.auto_execute;
+
+    let subtitle = if snippet.description.is_empty() {
+        snippet.command.clone()
+    } else {
+        format!("{} · {}", snippet.command, snippet.description)
+    };
+    let badge_text = snippet
+        .folder
+        .clone()
+        .filter(|f| !f.trim().is_empty())
+        .unwrap_or_else(|| i18n.t("palette.badge.snippet").into_owned());
+
+    let row = ListRow::new(("cp-item", idx), snippet.title.clone(), &theme.components)
+        .icon(IconName::Terminal)
+        .subtitle(subtitle)
+        .selected(is_selected)
+        .compact(true)
+        .trailing(
+            Badge::new(badge_text, &theme.components)
+                .tone(Tone::Accent)
+                .bordered(false)
+                .max_width(130.0)
+                .size(ControlSize::Xs),
+        )
+        .motion(policy)
+        .on_click(move |window, cx| {
+            act(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    PaletteMsg::ExecuteSnippet {
+                        id: snippet_id.clone(),
+                        execute: auto_execute,
+                    },
+                ),
+                window,
+                cx,
+            );
+        });
+
+    div().w_full().flex_shrink_0().px(px(8.0)).child(row)
 }
 
 fn render_command_row(

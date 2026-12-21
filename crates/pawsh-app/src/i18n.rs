@@ -470,6 +470,55 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.shortcuts_hud.desc",
             "Hold a modifier key to preview all active Pawsh and plugin keyboard shortcuts in an interactive frosted overlay.",
         ),
+        ("plugins.meta.pawsh.snippets.name", "Command Snippets"),
+        (
+            "plugins.meta.pawsh.snippets.desc",
+            "Reusable parameterized shell command templates with {{var}} expansion, variables, and quick launcher.",
+        ),
+        (
+            "plugins.meta.pawsh.triggers.name",
+            "Output Triggers & Automation",
+        ),
+        (
+            "plugins.meta.pawsh.triggers.desc",
+            "Real-time regex output triggers for custom highlights, notifications, sounds, and auto-responses.",
+        ),
+        (
+            "plugins.meta.pawsh.recorder.name",
+            "Session Recorder & Logging",
+        ),
+        (
+            "plugins.meta.pawsh.recorder.desc",
+            "Automatic rotating session disk logging, asciinema v2 (.cast) playback/recording, and Text/ANSI/HTML export.",
+        ),
+        ("plugins.meta.pawsh.ai.name", "AI Terminal Assistant (BYOK)"),
+        (
+            "plugins.meta.pawsh.ai.desc",
+            "Optional BYOK AI assistant (OpenAI, Anthropic, Gemini, Ollama) with OS Keychain keys and never-auto-execute safety.",
+        ),
+        ("plugins.meta.pawsh.serial.name", "Serial Console"),
+        (
+            "plugins.meta.pawsh.serial.desc",
+            "Native serial port console (COM / ttyUSB / ttyACM) with configurable baud rate, framing, flow control, and hex view.",
+        ),
+        ("plugins.meta.pawsh.telnet.name", "Telnet & Raw TCP"),
+        (
+            "plugins.meta.pawsh.telnet.desc",
+            "RFC 854 Telnet negotiation (NAWS/TTYPE/SGA) and Raw TCP socket terminal sessions for network devices.",
+        ),
+        (
+            "plugins.meta.pawsh.containers.name",
+            "Docker / Podman / Kubernetes",
+        ),
+        (
+            "plugins.meta.pawsh.containers.desc",
+            "Discover running Docker, Podman, and Kubernetes pods and attach interactive exec shells with one click.",
+        ),
+        ("plugins.meta.pawsh.mosh.name", "Mosh Roaming Sessions"),
+        (
+            "plugins.meta.pawsh.mosh.desc",
+            "Mobile Shell (Mosh) roaming UDP sessions with automatic SSH bootstrap and resilient reconnection.",
+        ),
         // Plugin tabs & standalone windows
         (
             "plugin_view.unavailable",
@@ -598,6 +647,16 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "config_reload.failed",
             "Config reload failed ({file}): {error}",
         ),
+        // Session recorder export feedback
+        (
+            "recorder.export.saved",
+            "Exported terminal session ({format}) to {path}",
+        ),
+        (
+            "recorder.export.no_session",
+            "No active terminal session to export",
+        ),
+        ("recorder.export.failed", "Session export failed: {error}"),
     ],
 );
 
@@ -1015,6 +1074,49 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.shortcuts_hud.desc",
             "长按修饰键即可在毛玻璃交互浮层中实时预览所有 Pawsh 核心与已启用插件的快捷键。",
         ),
+        ("plugins.meta.pawsh.snippets.name", "命令片段库"),
+        (
+            "plugins.meta.pawsh.snippets.desc",
+            "可复用的参数化 Shell 命令模板，支持 {{变量}} 展开、分组管理与快捷执行。",
+        ),
+        ("plugins.meta.pawsh.triggers.name", "输出触发器与自动化"),
+        (
+            "plugins.meta.pawsh.triggers.desc",
+            "基于实时正则匹配的终端输出触发器，支持高亮、桌面通知、提示音与自动响应。",
+        ),
+        ("plugins.meta.pawsh.recorder.name", "会话录制与日志"),
+        (
+            "plugins.meta.pawsh.recorder.desc",
+            "自动轮转的终端会话磁盘日志、asciinema v2 (.cast) 录屏回放与纯文本/ANSI/HTML 导出。",
+        ),
+        ("plugins.meta.pawsh.ai.name", "AI 终端助手 (BYOK)"),
+        (
+            "plugins.meta.pawsh.ai.desc",
+            "可选的自备密钥 AI 助手（OpenAI/Anthropic/Gemini/Ollama），密钥存系统钥匙串，严守永不自动执行原则。",
+        ),
+        ("plugins.meta.pawsh.serial.name", "串口终端"),
+        (
+            "plugins.meta.pawsh.serial.desc",
+            "原生串口控制台（COM / ttyUSB / ttyACM），支持波特率、数据位、流控配置与十六进制视图。",
+        ),
+        ("plugins.meta.pawsh.telnet.name", "Telnet 与原始 TCP"),
+        (
+            "plugins.meta.pawsh.telnet.desc",
+            "支持 RFC 854 选项协商（NAWS/TTYPE/SGA）的 Telnet 与原始 TCP 终端会话，适用于网络设备调试。",
+        ),
+        (
+            "plugins.meta.pawsh.containers.name",
+            "Docker / Podman / Kubernetes 容器",
+        ),
+        (
+            "plugins.meta.pawsh.containers.desc",
+            "自动发现运行中的 Docker、Podman 容器与 Kubernetes Pod，一键附着交互式终端。",
+        ),
+        ("plugins.meta.pawsh.mosh.name", "Mosh 漫游会话"),
+        (
+            "plugins.meta.pawsh.mosh.desc",
+            "支持自动 SSH 引导与断网无缝重连的 Mosh (Mobile Shell) UDP 漫游终端会话。",
+        ),
         // Plugin tabs & standalone windows
         ("plugin_view.unavailable", "该插件视图已停用或不可用。"),
         ("notice.dismiss", "关闭"),
@@ -1122,6 +1224,13 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         // 外部配置热重载提示 (P0.7)
         ("config_reload.reloaded", "已热重载外部配置文件变更"),
         ("config_reload.failed", "配置热重载失败（{file}）：{error}"),
+        // 会话录制导出反馈
+        (
+            "recorder.export.saved",
+            "已将终端会话（{format}）导出至 {path}",
+        ),
+        ("recorder.export.no_session", "当前没有可导出的活动终端会话"),
+        ("recorder.export.failed", "终端会话导出失败：{error}"),
     ],
 );
 
