@@ -1,0 +1,476 @@
+//! Cross-platform `portable-pty`-backed [`SessionTransport`] & [`TransportProvider`] for
+//! Docker, Podman, and Kubernetes interactive `exec` and streaming `logs` sessions.
+
+use crate::argv::{ContainerCommandSpec, build_container_command};
+use crate::discovery::detect_binary_on_path;
+use crate::model::ContainerTargetSpec;
+use crate::plugin::ContainersSharedState;
+use async_trait::async_trait;
+use bytes::{Bytes, BytesMut};
+use parking_lot::{Mutex, RwLock};
+use pawsh_core::{
+    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId,
+    SessionTarget, SessionTransport, TerminalSize, TransportError, TransportStreams,
+};
+use pawsh_plugin_api::TransportProvider;
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc as std_mpsc;
+use tokio::sync::mpsc;
+
+const PTY_READ_BUF_BYTES: usize = 64 * 1024;
+const PTY_READ_SLAB_BYTES: usize = PTY_READ_BUF_BYTES * 4;
+const PTY_WRITE_QUEUE_CAPACITY: usize = 256;
+const PTY_WRITE_COALESCE_MAX: usize = 64 * 1024;
+
+/// PTY-backed [`SessionTransport`] spawning a direct-argv `docker` / `podman` / `kubectl`
+/// subprocess so interactive TUIs, ANSI colors, and terminal resizes work natively.
+pub struct ContainerPtyTransport {
+    session_id: SessionId,
+    target: SessionTarget,
+    command: ContainerCommandSpec,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    write_tx: Mutex<Option<std_mpsc::SyncSender<Vec<u8>>>>,
+    child: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
+    started: AtomicBool,
+    closed: Arc<AtomicBool>,
+}
+
+impl ContainerPtyTransport {
+    pub fn new(
+        session_id: SessionId,
+        target: SessionTarget,
+        command: ContainerCommandSpec,
+    ) -> Self {
+        Self {
+            session_id,
+            target,
+            command,
+            master: Mutex::new(None),
+            write_tx: Mutex::new(None),
+            child: Arc::new(Mutex::new(None)),
+            started: AtomicBool::new(false),
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Returns the validated direct-argv command specification to be spawned.
+    pub fn command_spec(&self) -> &ContainerCommandSpec {
+        &self.command
+    }
+
+    fn build_pty_command(&self) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new(&self.command.program);
+        cmd.args(&self.command.args);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        cmd.env("TERM_PROGRAM", "Pawsh");
+        cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        cmd
+    }
+}
+
+#[async_trait]
+impl SessionTransport for ContainerPtyTransport {
+    fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    fn target(&self) -> &SessionTarget {
+        &self.target
+    }
+
+    async fn start(
+        &mut self,
+        initial_size: TerminalSize,
+    ) -> Result<TransportStreams, TransportError> {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return Err(TransportError::Other(
+                "container PTY transport already started".to_string(),
+            ));
+        }
+
+        if detect_binary_on_path(&self.command.program).is_none() {
+            self.started.store(false, Ordering::Release);
+            return Err(TransportError::ConnectionFailed(format!(
+                "container CLI '{}' was not found on PATH; install it or configure its path in Preferences -> Containers",
+                self.command.program
+            )));
+        }
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(to_pty_size(initial_size))
+            .map_err(|err| {
+                self.started.store(false, Ordering::Release);
+                TransportError::Other(format!("failed to open container PTY: {err}"))
+            })?;
+
+        let cmd = self.build_pty_command();
+        let child = pair.slave.spawn_command(cmd).map_err(|err| {
+            self.started.store(false, Ordering::Release);
+            TransportError::ConnectionFailed(format!(
+                "failed to spawn '{}': {err}",
+                self.command.program
+            ))
+        })?;
+        drop(pair.slave);
+
+        let reader = match pair.master.try_clone_reader() {
+            Ok(reader) => reader,
+            Err(err) => {
+                terminate_and_reap(Some(child));
+                self.started.store(false, Ordering::Release);
+                return Err(TransportError::Other(format!(
+                    "failed to clone container PTY reader: {err}"
+                )));
+            }
+        };
+        let writer = match pair.master.take_writer() {
+            Ok(writer) => writer,
+            Err(err) => {
+                terminate_and_reap(Some(child));
+                self.started.store(false, Ordering::Release);
+                return Err(TransportError::Other(format!(
+                    "failed to acquire container PTY writer: {err}"
+                )));
+            }
+        };
+
+        let (write_tx, write_rx) = std_mpsc::sync_channel::<Vec<u8>>(PTY_WRITE_QUEUE_CAPACITY);
+        let session_id = self.session_id;
+        let writer_closed = Arc::clone(&self.closed);
+        if let Err(err) = std::thread::Builder::new()
+            .name(format!("pawsh-ctr-wr-{session_id}"))
+            .spawn(move || {
+                run_pty_writer_loop(session_id, writer, write_rx, writer_closed);
+            })
+        {
+            terminate_and_reap(Some(child));
+            self.started.store(false, Ordering::Release);
+            return Err(TransportError::Other(format!(
+                "failed to spawn container PTY writer thread: {err}"
+            )));
+        }
+
+        *self.master.lock() = Some(pair.master);
+        *self.write_tx.lock() = Some(write_tx);
+        *self.child.lock() = Some(child);
+        self.closed.store(false, Ordering::Release);
+
+        let (output_tx, output_rx) = mpsc::channel::<Bytes>(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
+        let (control_tx, control_rx) = mpsc::unbounded_channel::<SessionControlEvent>();
+        let _ = control_tx.send(SessionControlEvent::StateChanged(
+            ConnectionState::Connected,
+        ));
+
+        let child_arc = Arc::clone(&self.child);
+        let closed_flag = Arc::clone(&self.closed);
+        if let Err(err) = std::thread::Builder::new()
+            .name(format!("pawsh-ctr-rd-{session_id}"))
+            .spawn(move || {
+                run_pty_reader_loop(
+                    session_id,
+                    reader,
+                    child_arc,
+                    closed_flag,
+                    output_tx,
+                    control_tx,
+                );
+            })
+        {
+            self.closed.store(true, Ordering::Release);
+            let child = self.child.lock().take();
+            let write_tx = self.write_tx.lock().take();
+            let master = self.master.lock().take();
+            drop(write_tx);
+            terminate_and_reap(child);
+            drop(master);
+            self.started.store(false, Ordering::Release);
+            return Err(TransportError::Other(format!(
+                "failed to spawn container PTY reader thread: {err}"
+            )));
+        }
+
+        Ok(TransportStreams {
+            output_rx,
+            control_rx,
+        })
+    }
+
+    async fn write(&self, data: &[u8]) -> Result<(), TransportError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if self.closed.load(Ordering::Acquire) {
+            return Err(TransportError::Closed);
+        }
+        let tx = {
+            let guard = self.write_tx.lock();
+            guard.clone().ok_or(TransportError::Closed)?
+        };
+        match tx.try_send(data.to_vec()) {
+            Ok(()) => Ok(()),
+            Err(std_mpsc::TrySendError::Disconnected(_)) => Err(TransportError::Closed),
+            Err(std_mpsc::TrySendError::Full(payload)) => tokio::task::spawn_blocking(move || {
+                tx.send(payload).map_err(|_| TransportError::Closed)
+            })
+            .await
+            .map_err(|err| TransportError::Other(format!("container PTY write failed: {err}")))?,
+        }
+    }
+
+    async fn resize(&self, size: TerminalSize) -> Result<(), TransportError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(TransportError::Closed);
+        }
+        let guard = self.master.lock();
+        let Some(master) = guard.as_ref() else {
+            return Err(TransportError::Closed);
+        };
+        master
+            .resize(to_pty_size(size))
+            .map_err(|err| TransportError::Other(format!("container PTY resize failed: {err}")))
+    }
+
+    async fn close(&self) -> Result<(), TransportError> {
+        self.closed.store(true, Ordering::Release);
+        let write_tx = self.write_tx.lock().take();
+        let child = self.child.lock().take();
+        let master = self.master.lock().take();
+        tokio::task::spawn_blocking(move || {
+            drop(write_tx);
+            drop(master);
+            terminate_and_reap(child);
+        })
+        .await
+        .map_err(|err| TransportError::Other(format!("container PTY close failed: {err}")))?;
+        Ok(())
+    }
+}
+
+impl Drop for ContainerPtyTransport {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        let write_tx = self.write_tx.lock().take();
+        let child = self.child.lock().take();
+        let master = self.master.lock().take();
+        drop(write_tx);
+        drop(master);
+        terminate_and_reap(child);
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn run_pty_writer_loop(
+    session_id: SessionId,
+    mut writer: Box<dyn Write + Send>,
+    rx: std_mpsc::Receiver<Vec<u8>>,
+    closed_flag: Arc<AtomicBool>,
+) {
+    let mut batch = Vec::with_capacity(1024);
+    while let Ok(first) = rx.recv() {
+        batch.clear();
+        batch.extend_from_slice(&first);
+        while batch.len() < PTY_WRITE_COALESCE_MAX {
+            match rx.try_recv() {
+                Ok(more) => batch.extend_from_slice(&more),
+                Err(_) => break,
+            }
+        }
+        if let Err(err) = writer.write_all(&batch).and_then(|()| writer.flush()) {
+            if !closed_flag.load(Ordering::Acquire) {
+                tracing::debug!(%session_id, error = %err, "container PTY writer loop exited");
+            }
+            break;
+        }
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn run_pty_reader_loop(
+    session_id: SessionId,
+    mut reader: Box<dyn Read + Send>,
+    child_arc: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
+    closed_flag: Arc<AtomicBool>,
+    output_tx: mpsc::Sender<Bytes>,
+    control_tx: mpsc::UnboundedSender<SessionControlEvent>,
+) {
+    let mut slab = BytesMut::with_capacity(PTY_READ_SLAB_BYTES);
+    loop {
+        if slab.len() < PTY_READ_BUF_BYTES {
+            if slab.capacity() < PTY_READ_BUF_BYTES {
+                slab = BytesMut::with_capacity(PTY_READ_SLAB_BYTES);
+            }
+            slab.resize(PTY_READ_BUF_BYTES, 0);
+        }
+        match reader.read(&mut slab[..PTY_READ_BUF_BYTES]) {
+            Ok(0) => break,
+            Ok(n) => {
+                let chunk = slab.split_to(n).freeze();
+                if output_tx.blocking_send(chunk).is_err() {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => {
+                if !closed_flag.load(Ordering::Acquire) {
+                    tracing::debug!(%session_id, error = %err, "container PTY reader loop exited");
+                }
+                break;
+            }
+        }
+    }
+
+    drop(output_tx);
+    drop(reader);
+
+    let maybe_child = child_arc.lock().take();
+    let (exit_code, reason) = if let Some(mut child) = maybe_child {
+        match child.wait() {
+            Ok(status) => {
+                let code = if status.signal().is_some() {
+                    None
+                } else {
+                    Some(status.exit_code() as i32)
+                };
+                let reason = if status.success() {
+                    None
+                } else {
+                    Some(status.to_string())
+                };
+                (code, reason)
+            }
+            Err(err) => (None, Some(format!("container process wait failed: {err}"))),
+        }
+    } else {
+        (None, Some("session closed".to_string()))
+    };
+
+    closed_flag.store(true, Ordering::Release);
+    let _ = control_tx.send(SessionControlEvent::Exited { code: exit_code });
+    let _ = control_tx.send(SessionControlEvent::StateChanged(
+        ConnectionState::Disconnected { reason },
+    ));
+}
+
+fn terminate_and_reap(child: Option<Box<dyn Child + Send + Sync>>) {
+    if let Some(mut child) = child
+        && !matches!(child.try_wait(), Ok(Some(_)))
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn to_pty_size(size: TerminalSize) -> PtySize {
+    PtySize {
+        rows: size.rows.max(1),
+        cols: size.cols.max(2),
+        pixel_width: size.pixel_width(),
+        pixel_height: size.pixel_height(),
+    }
+}
+
+/// [`TransportProvider`] registered once per supported scheme (`"docker"`, `"podman"`, `"k8s"`).
+pub struct ContainerTransportProvider {
+    scheme: &'static str,
+    shared: Arc<RwLock<ContainersSharedState>>,
+}
+
+impl ContainerTransportProvider {
+    pub fn new(scheme: &'static str, shared: Arc<RwLock<ContainersSharedState>>) -> Self {
+        Self { scheme, shared }
+    }
+}
+
+#[async_trait]
+impl TransportProvider for ContainerTransportProvider {
+    fn scheme(&self) -> &'static str {
+        self.scheme
+    }
+
+    fn create_transport(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+    ) -> Result<Box<dyn SessionTransport>, TransportError> {
+        let spec = ContainerTargetSpec::from_session_target(target)?;
+        if spec.scheme() != self.scheme {
+            return Err(TransportError::Unsupported(format!(
+                "container transport provider '{}' cannot handle scheme '{}'",
+                self.scheme,
+                spec.scheme()
+            )));
+        }
+        let config = self.shared.read().config.clone();
+        let command = build_container_command(&spec, &config)?;
+        Ok(Box::new(ContainerPtyTransport::new(
+            session_id,
+            target.clone(),
+            command,
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ContainerRuntime, ContainerSessionMode};
+    use crate::{SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
+
+    #[tokio::test]
+    async fn provider_builds_transports_rejects_mismatch_and_reports_missing_cli() {
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        {
+            let mut st = shared.write();
+            st.config.docker_binary = "pawsh-missing-docker-cli-9999".to_string();
+        }
+        let docker_provider = ContainerTransportProvider::new(SCHEME_DOCKER, Arc::clone(&shared));
+        let k8s_provider = ContainerTransportProvider::new(SCHEME_K8S, Arc::clone(&shared));
+        let podman_provider = ContainerTransportProvider::new(SCHEME_PODMAN, Arc::clone(&shared));
+
+        let docker_target = ContainerTargetSpec::Container {
+            runtime: ContainerRuntime::Docker,
+            container_id: "web-1".to_string(),
+            container_name: "web-1".to_string(),
+            mode: ContainerSessionMode::Exec,
+            shell: Some("/bin/sh".to_string()),
+            fallback_shell: None,
+            user: None,
+            tail_lines: 200,
+            follow: true,
+            timestamps: false,
+        }
+        .to_session_target();
+
+        let mut transport = docker_provider
+            .create_transport(SessionId::new(), &docker_target)
+            .expect("docker transport constructed");
+        // Mismatched provider scheme is cleanly rejected
+        assert!(
+            k8s_provider
+                .create_transport(SessionId::new(), &docker_target)
+                .is_err()
+        );
+        assert!(
+            podman_provider
+                .create_transport(SessionId::new(), &docker_target)
+                .is_err()
+        );
+
+        // Missing binary surfaces clear ConnectionFailed rather than panicking
+        let start_err = transport
+            .start(TerminalSize::new(80, 24))
+            .await
+            .err()
+            .expect("missing CLI should fail cleanly");
+        assert!(
+            start_err
+                .to_string()
+                .contains("pawsh-missing-docker-cli-9999")
+        );
+    }
+}

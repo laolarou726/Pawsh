@@ -1,0 +1,817 @@
+//! Structured models, URI parsing, `SessionTarget` codecs, and configuration for
+//! `pawsh.containers` (Docker, Podman, and Kubernetes).
+
+use crate::{SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
+use pawsh_core::{SessionTarget, TransportError};
+use pawsh_ui::IconName;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Supported local/OCI container runtimes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerRuntime {
+    Docker,
+    Podman,
+}
+
+impl ContainerRuntime {
+    /// Transport scheme identifier registered with `PluginHost`.
+    #[inline]
+    pub const fn scheme(self) -> &'static str {
+        match self {
+            Self::Docker => SCHEME_DOCKER,
+            Self::Podman => SCHEME_PODMAN,
+        }
+    }
+
+    /// Default CLI executable name for this runtime.
+    #[inline]
+    pub const fn default_binary(self) -> &'static str {
+        match self {
+            Self::Docker => "docker",
+            Self::Podman => "podman",
+        }
+    }
+
+    /// Human-readable display label.
+    #[inline]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Docker => "Docker",
+            Self::Podman => "Podman",
+        }
+    }
+}
+
+impl fmt::Display for ContainerRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.display_name())
+    }
+}
+
+/// Lifecycle state of a Docker or Podman container.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerState {
+    Running,
+    Paused,
+    Restarting,
+    Created,
+    Exited,
+    Dead,
+    #[default]
+    Unknown,
+}
+
+impl ContainerState {
+    /// Normalizes a raw Docker/Podman `State` or `Status` string into a [`ContainerState`].
+    pub fn from_raw(raw: &str) -> Self {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower == "running" || lower.starts_with("up ") || lower == "up" {
+            Self::Running
+        } else if lower == "paused" || lower.contains("(paused)") {
+            Self::Paused
+        } else if lower == "restarting" || lower.starts_with("restarting") {
+            Self::Restarting
+        } else if lower == "created" || lower == "configured" {
+            Self::Created
+        } else if lower == "exited" || lower.starts_with("exited") || lower == "stopped" {
+            Self::Exited
+        } else if lower == "dead" || lower == "removing" {
+            Self::Dead
+        } else {
+            Self::Unknown
+        }
+    }
+
+    #[inline]
+    pub const fn is_running(self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    /// Returns the translation key for this state's status badge.
+    #[inline]
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Running => "containers.state.running",
+            Self::Paused => "containers.state.paused",
+            Self::Restarting => "containers.state.restarting",
+            Self::Created => "containers.state.created",
+            Self::Exited => "containers.state.exited",
+            Self::Dead => "containers.state.dead",
+            Self::Unknown => "containers.state.unknown",
+        }
+    }
+}
+
+/// Structured metadata for a discovered Docker or Podman container.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerInfo {
+    pub runtime: ContainerRuntime,
+    pub id: String,
+    pub short_id: String,
+    pub name: String,
+    pub image: String,
+    pub status: String,
+    pub state: ContainerState,
+    pub ports: Vec<String>,
+    pub compose_project: Option<String>,
+}
+
+impl ContainerInfo {
+    /// Best human-readable display name (falls back to `short_id` when unnamed).
+    pub fn display_name(&self) -> &str {
+        if !self.name.trim().is_empty() {
+            &self.name
+        } else if !self.short_id.trim().is_empty() {
+            &self.short_id
+        } else {
+            &self.id
+        }
+    }
+
+    /// Builds a [`ContainerTargetSpec`] targeting this container in `mode`.
+    pub fn to_target_spec(
+        &self,
+        mode: ContainerSessionMode,
+        config: &ContainersPluginConfig,
+    ) -> ContainerTargetSpec {
+        let target_id = if self.id.trim().is_empty() {
+            self.name.clone()
+        } else {
+            self.id.clone()
+        };
+        ContainerTargetSpec::Container {
+            runtime: self.runtime,
+            container_id: target_id,
+            container_name: self.display_name().to_string(),
+            mode,
+            shell: Some(config.default_shell.clone()),
+            fallback_shell: Some(config.fallback_shell.clone()),
+            user: None,
+            tail_lines: config.default_log_tail,
+            follow: true,
+            timestamps: config.log_timestamps,
+        }
+    }
+}
+
+/// Structured Kubernetes kubeconfig context entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KubeContext {
+    pub name: String,
+    pub cluster: String,
+    pub auth_info: String,
+    pub namespace: Option<String>,
+    pub is_current: bool,
+}
+
+impl KubeContext {
+    /// Returns the effective default namespace for this context (`"default"` if unspecified).
+    pub fn effective_namespace(&self) -> &str {
+        self.namespace
+            .as_deref()
+            .map(str::trim)
+            .filter(|ns| !ns.is_empty())
+            .unwrap_or("default")
+    }
+}
+
+/// Lifecycle phase of a Kubernetes pod.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KubePodPhase {
+    Running,
+    Pending,
+    Succeeded,
+    Failed,
+    #[default]
+    Unknown,
+}
+
+impl KubePodPhase {
+    pub fn from_raw(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "running" => Self::Running,
+            "pending" => Self::Pending,
+            "succeeded" | "completed" => Self::Succeeded,
+            "failed" | "error" | "crashloopbackoff" => Self::Failed,
+            _ => Self::Unknown,
+        }
+    }
+
+    #[inline]
+    pub const fn is_running(self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    #[inline]
+    pub const fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Running => "containers.state.running",
+            Self::Pending => "containers.state.pending",
+            Self::Succeeded => "containers.state.succeeded",
+            Self::Failed => "containers.state.failed",
+            Self::Unknown => "containers.state.unknown",
+        }
+    }
+}
+
+/// Per-container readiness & state inside a Kubernetes pod.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KubeContainerStatus {
+    pub name: String,
+    pub ready: bool,
+    pub state: String,
+}
+
+/// Structured metadata for a discovered Kubernetes pod.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KubePodInfo {
+    pub context: String,
+    pub namespace: String,
+    pub pod: String,
+    pub containers: Vec<String>,
+    pub container_statuses: Vec<KubeContainerStatus>,
+    pub phase: KubePodPhase,
+    pub ready: String,
+    pub node: Option<String>,
+}
+
+impl KubePodInfo {
+    /// Builds a [`ContainerTargetSpec`] targeting `container` (or the pod's default container).
+    pub fn to_target_spec(
+        &self,
+        container: Option<String>,
+        mode: ContainerSessionMode,
+        config: &ContainersPluginConfig,
+    ) -> ContainerTargetSpec {
+        let resolved_container = container.or_else(|| {
+            if self.containers.len() == 1 {
+                self.containers.first().cloned()
+            } else {
+                None
+            }
+        });
+        ContainerTargetSpec::Kubernetes {
+            context: (!self.context.trim().is_empty()).then(|| self.context.clone()),
+            namespace: if self.namespace.trim().is_empty() {
+                "default".to_string()
+            } else {
+                self.namespace.clone()
+            },
+            pod: self.pod.clone(),
+            container: resolved_container,
+            mode,
+            shell: Some(config.default_shell.clone()),
+            fallback_shell: Some(config.fallback_shell.clone()),
+            tail_lines: config.default_log_tail,
+            follow: true,
+            timestamps: config.log_timestamps,
+        }
+    }
+}
+
+/// Session operation mode launched over the container PTY transport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerSessionMode {
+    /// Interactive PTY shell (`exec -it`).
+    #[default]
+    Exec,
+    /// Streaming log tail (`logs -f --tail <N>`).
+    Logs,
+}
+
+impl ContainerSessionMode {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exec => "exec",
+            Self::Logs => "logs",
+        }
+    }
+}
+
+/// Default number of historical lines requested for container/pod `logs` streams.
+pub const DEFAULT_LOG_TAIL_LINES: u32 = 200;
+
+/// Serialized session target specification stored inside [`SessionTarget::payload`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ContainerTargetSpec {
+    Container {
+        runtime: ContainerRuntime,
+        container_id: String,
+        #[serde(default)]
+        container_name: String,
+        #[serde(default)]
+        mode: ContainerSessionMode,
+        #[serde(default)]
+        shell: Option<String>,
+        #[serde(default)]
+        fallback_shell: Option<String>,
+        #[serde(default)]
+        user: Option<String>,
+        #[serde(default = "default_tail_lines")]
+        tail_lines: u32,
+        #[serde(default = "default_true")]
+        follow: bool,
+        #[serde(default)]
+        timestamps: bool,
+    },
+    Kubernetes {
+        #[serde(default)]
+        context: Option<String>,
+        namespace: String,
+        pod: String,
+        #[serde(default)]
+        container: Option<String>,
+        #[serde(default)]
+        mode: ContainerSessionMode,
+        #[serde(default)]
+        shell: Option<String>,
+        #[serde(default)]
+        fallback_shell: Option<String>,
+        #[serde(default = "default_tail_lines")]
+        tail_lines: u32,
+        #[serde(default = "default_true")]
+        follow: bool,
+        #[serde(default)]
+        timestamps: bool,
+    },
+}
+
+const fn default_tail_lines() -> u32 {
+    DEFAULT_LOG_TAIL_LINES
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl ContainerTargetSpec {
+    /// Returns the transport scheme handled by this target (`"docker"`, `"podman"`, or `"k8s"`).
+    #[inline]
+    pub const fn scheme(&self) -> &'static str {
+        match self {
+            Self::Container { runtime, .. } => runtime.scheme(),
+            Self::Kubernetes { .. } => SCHEME_K8S,
+        }
+    }
+
+    #[inline]
+    pub const fn mode(&self) -> ContainerSessionMode {
+        match self {
+            Self::Container { mode, .. } | Self::Kubernetes { mode, .. } => *mode,
+        }
+    }
+
+    /// Formats a concise tab/title label for this container session.
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Container {
+                container_id,
+                container_name,
+                mode,
+                ..
+            } => {
+                let name = if container_name.trim().is_empty() {
+                    container_id.as_str()
+                } else {
+                    container_name.as_str()
+                };
+                match mode {
+                    ContainerSessionMode::Exec => name.to_string(),
+                    ContainerSessionMode::Logs => format!("{name} (logs)"),
+                }
+            }
+            Self::Kubernetes {
+                pod,
+                container,
+                mode,
+                ..
+            } => {
+                let base = match container.as_deref().filter(|c| !c.trim().is_empty()) {
+                    Some(c) => format!("{pod}/{c}"),
+                    None => pod.clone(),
+                };
+                match mode {
+                    ContainerSessionMode::Exec => base,
+                    ContainerSessionMode::Logs => format!("{base} (logs)"),
+                }
+            }
+        }
+    }
+
+    /// Formats a secondary subtitle showing runtime / namespace / context.
+    pub fn display_subtitle(&self) -> String {
+        match self {
+            Self::Container {
+                runtime,
+                container_id,
+                mode,
+                ..
+            } => {
+                let short: String = container_id.chars().take(12).collect();
+                format!("{} {} · {short}", runtime.display_name(), mode.as_str())
+            }
+            Self::Kubernetes {
+                context,
+                namespace,
+                mode,
+                ..
+            } => match context.as_deref().filter(|c| !c.trim().is_empty()) {
+                Some(ctx) => format!("k8s {} · {ctx}/{namespace}", mode.as_str()),
+                None => format!("k8s {} · {namespace}", mode.as_str()),
+            },
+        }
+    }
+
+    /// Converts this target spec into a Core [`SessionTarget`].
+    pub fn to_session_target(&self) -> SessionTarget {
+        let mut target = SessionTarget::custom(self.scheme(), self.display_label(), self)
+            .unwrap_or_else(|_| SessionTarget {
+                transport_id: self.scheme().to_string(),
+                label: self.display_label(),
+                subtitle: None,
+                icon_path: None,
+                color_tag: None,
+                env_tag: None,
+                payload: serde_json::Value::Null,
+            });
+        target.subtitle = Some(self.display_subtitle());
+        target.icon_path = Some(IconName::Layers.asset_path().to_string());
+        target
+    }
+
+    /// Decodes a [`ContainerTargetSpec`] from a [`SessionTarget`], supporting both structured
+    /// JSON payloads and URI fallback payloads (`"docker://..."` or `{"uri": "k8s://..."}`).
+    pub fn from_session_target(target: &SessionTarget) -> Result<Self, TransportError> {
+        if let Ok(spec) = target.decode_payload::<Self>() {
+            return Ok(spec);
+        }
+
+        if let Some(uri) = target.payload.as_str() {
+            return parse_container_uri(uri).map_err(TransportError::ConnectionFailed);
+        }
+
+        if let Some(uri) = target
+            .payload
+            .get("uri")
+            .and_then(serde_json::Value::as_str)
+        {
+            return parse_container_uri(uri).map_err(TransportError::ConnectionFailed);
+        }
+
+        // Fall back to constructing a URI from `transport_id` + `label` if payload is empty.
+        let fallback_uri = format!("{}://{}", target.transport_id, target.label.trim());
+        parse_container_uri(&fallback_uri).map_err(TransportError::ConnectionFailed)
+    }
+}
+
+/// Parses a container transport URI into a [`ContainerTargetSpec`].
+///
+/// Supported forms:
+/// - `docker://[user@]<container>[/exec|/logs][?shell=/bin/bash&fallback=/bin/sh&tail=200&follow=true&timestamps=false]`
+/// - `podman://[user@]<container>[/exec|/logs][?...]`
+/// - `k8s://[context@]<namespace>/<pod>[/<container>][?mode=exec|logs&shell=/bin/sh&tail=200]`
+/// - `k8s://[context@]<pod>[?mode=exec|logs]` (defaults namespace to `"default"`)
+pub fn parse_container_uri(raw: &str) -> Result<ContainerTargetSpec, String> {
+    let trimmed = raw.trim();
+    let (scheme_raw, rest) = trimmed.split_once("://").ok_or_else(|| {
+        "container URI must include a scheme (docker://, podman://, or k8s://)".to_string()
+    })?;
+    let scheme = scheme_raw.trim().to_ascii_lowercase();
+
+    let (path_part, query_part) = match rest.split_once('?') {
+        Some((p, q)) => (p.trim(), Some(q)),
+        None => (rest.trim(), None),
+    };
+    if path_part.is_empty() {
+        return Err(format!("missing target after {scheme}://"));
+    }
+
+    let mut mode_override: Option<ContainerSessionMode> = None;
+    let mut shell: Option<String> = None;
+    let mut fallback_shell: Option<String> = None;
+    let mut user_query: Option<String> = None;
+    let mut container_query: Option<String> = None;
+    let mut tail_lines = DEFAULT_LOG_TAIL_LINES;
+    let mut follow = true;
+    let mut timestamps = false;
+
+    if let Some(query) = query_part {
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = match pair.split_once('=') {
+                Some((k, v)) => (k.trim().to_ascii_lowercase(), percent_decode(v.trim())),
+                None => (pair.trim().to_ascii_lowercase(), String::new()),
+            };
+            match k.as_str() {
+                "mode" => {
+                    mode_override = match v.to_ascii_lowercase().as_str() {
+                        "exec" | "shell" => Some(ContainerSessionMode::Exec),
+                        "logs" | "log" => Some(ContainerSessionMode::Logs),
+                        other => {
+                            return Err(format!("invalid mode '{other}' (expected exec or logs)"));
+                        }
+                    };
+                }
+                "shell" if !v.is_empty() => shell = Some(v),
+                "fallback" | "fallback_shell" if !v.is_empty() => fallback_shell = Some(v),
+                "user" | "u" if !v.is_empty() => user_query = Some(v),
+                "container" | "c" if !v.is_empty() => container_query = Some(v),
+                "tail" if !v.is_empty() => {
+                    tail_lines = v
+                        .parse::<u32>()
+                        .map_err(|_| format!("invalid tail line count '{v}'"))?
+                        .clamp(1, 50_000);
+                }
+                "follow" => {
+                    follow = !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no");
+                }
+                "timestamps" | "ts" => {
+                    timestamps =
+                        matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    match scheme.as_str() {
+        SCHEME_DOCKER | SCHEME_PODMAN => {
+            let runtime = if scheme == SCHEME_DOCKER {
+                ContainerRuntime::Docker
+            } else {
+                ContainerRuntime::Podman
+            };
+            let (user_prefix, after_user) = match path_part.split_once('@') {
+                Some((u, r)) if !u.trim().is_empty() => (Some(percent_decode(u.trim())), r),
+                Some((_, _)) => return Err("empty user before '@' in container URI".to_string()),
+                None => (None, path_part),
+            };
+            let segments: Vec<&str> = after_user.split('/').filter(|s| !s.is_empty()).collect();
+            if segments.is_empty() {
+                return Err(format!("missing container name/ID in {scheme}:// URI"));
+            }
+            let container_name = percent_decode(segments[0]);
+            let path_mode = match segments.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("logs" | "log") => Some(ContainerSessionMode::Logs),
+                Some("exec" | "shell") => Some(ContainerSessionMode::Exec),
+                Some(other) => {
+                    return Err(format!(
+                        "unknown container action '/{other}' (expected /exec or /logs)"
+                    ));
+                }
+                None => None,
+            };
+            let mode = mode_override
+                .or(path_mode)
+                .unwrap_or(ContainerSessionMode::Exec);
+            Ok(ContainerTargetSpec::Container {
+                runtime,
+                container_id: container_name.clone(),
+                container_name,
+                mode,
+                shell,
+                fallback_shell,
+                user: user_query.or(user_prefix),
+                tail_lines,
+                follow,
+                timestamps,
+            })
+        }
+        SCHEME_K8S | "kubernetes" | "kube" => {
+            let (context, after_ctx) = match path_part.split_once('@') {
+                Some((ctx, r)) if !ctx.trim().is_empty() => (Some(percent_decode(ctx.trim())), r),
+                Some((_, _)) => return Err("empty kube context before '@'".to_string()),
+                None => (None, path_part),
+            };
+            let segments: Vec<&str> = after_ctx.split('/').filter(|s| !s.is_empty()).collect();
+            let (namespace, pod, container_path) = match segments.as_slice() {
+                [] => return Err("missing Kubernetes pod name in k8s:// URI".to_string()),
+                [pod] => ("default".to_string(), percent_decode(pod), None),
+                [ns, pod] => (percent_decode(ns), percent_decode(pod), None),
+                [ns, pod, container, ..] => (
+                    percent_decode(ns),
+                    percent_decode(pod),
+                    Some(percent_decode(container)),
+                ),
+            };
+            let mode = mode_override.unwrap_or(ContainerSessionMode::Exec);
+            Ok(ContainerTargetSpec::Kubernetes {
+                context,
+                namespace,
+                pod,
+                container: container_query.or(container_path),
+                mode,
+                shell,
+                fallback_shell,
+                tail_lines,
+                follow,
+                timestamps,
+            })
+        }
+        _ => Err(format!("unsupported container URI scheme '{scheme}'")),
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Persisted TOML settings under `[plugins.settings."pawsh.containers"]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContainersPluginConfig {
+    pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub docker_binary: String,
+    pub podman_binary: String,
+    pub kubectl_binary: String,
+    pub default_shell: String,
+    pub fallback_shell: String,
+    pub default_log_tail: u32,
+    pub log_timestamps: bool,
+    /// Background auto-refresh interval in seconds (`0` disables periodic polling).
+    pub auto_refresh_secs: u64,
+    pub show_stopped_containers: bool,
+    pub selected_kube_context: Option<String>,
+    pub selected_kube_namespace: Option<String>,
+    pub all_namespaces: bool,
+}
+
+impl Default for ContainersPluginConfig {
+    fn default() -> Self {
+        Self {
+            sidebar_open: false,
+            sidebar_width: 280.0,
+            docker_binary: "docker".to_string(),
+            podman_binary: "podman".to_string(),
+            kubectl_binary: "kubectl".to_string(),
+            default_shell: "/bin/bash".to_string(),
+            fallback_shell: "/bin/sh".to_string(),
+            default_log_tail: DEFAULT_LOG_TAIL_LINES,
+            log_timestamps: false,
+            auto_refresh_secs: 15,
+            show_stopped_containers: true,
+            selected_kube_context: None,
+            selected_kube_namespace: None,
+            all_namespaces: false,
+        }
+    }
+}
+
+impl ContainersPluginConfig {
+    pub fn from_toml(value: Option<&toml::Value>) -> Self {
+        let mut cfg = value
+            .cloned()
+            .and_then(|v| v.try_into::<Self>().ok())
+            .unwrap_or_default();
+        cfg.normalize();
+        cfg
+    }
+
+    pub fn normalize(&mut self) {
+        self.sidebar_width = self.sidebar_width.clamp(220.0, 420.0);
+        if self.docker_binary.trim().is_empty() {
+            self.docker_binary = "docker".to_string();
+        }
+        if self.podman_binary.trim().is_empty() {
+            self.podman_binary = "podman".to_string();
+        }
+        if self.kubectl_binary.trim().is_empty() {
+            self.kubectl_binary = "kubectl".to_string();
+        }
+        if self.default_shell.trim().is_empty() {
+            self.default_shell = "/bin/bash".to_string();
+        }
+        if self.fallback_shell.trim().is_empty() {
+            self.fallback_shell = "/bin/sh".to_string();
+        }
+        self.default_log_tail = self.default_log_tail.clamp(10, 50_000);
+        if self.auto_refresh_secs > 3600 {
+            self.auto_refresh_secs = 3600;
+        }
+    }
+
+    pub fn to_toml(&self) -> toml::Value {
+        toml::Value::try_from(self).unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
+    }
+
+    /// Returns the configured binary executable for `runtime`.
+    pub fn binary_for_runtime(&self, runtime: ContainerRuntime) -> &str {
+        match runtime {
+            ContainerRuntime::Docker => self.docker_binary.trim(),
+            ContainerRuntime::Podman => self.podman_binary.trim(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_docker_podman_and_k8s_uris_and_roundtrips_session_target() {
+        let docker = parse_container_uri("docker://root@web-app/exec?shell=%2Fbin%2Fzsh").unwrap();
+        assert_eq!(docker.scheme(), "docker");
+        assert_eq!(docker.mode(), ContainerSessionMode::Exec);
+        assert_eq!(docker.display_label(), "web-app");
+        let st = docker.to_session_target();
+        assert_eq!(st.transport_id, "docker");
+        assert_eq!(
+            ContainerTargetSpec::from_session_target(&st).unwrap(),
+            docker
+        );
+
+        let podman =
+            parse_container_uri("podman://db-1/logs?tail=500&timestamps=true&follow=false")
+                .unwrap();
+        assert_eq!(podman.scheme(), "podman");
+        assert_eq!(podman.mode(), ContainerSessionMode::Logs);
+        assert_eq!(podman.display_label(), "db-1 (logs)");
+        match &podman {
+            ContainerTargetSpec::Container {
+                tail_lines,
+                timestamps,
+                follow,
+                ..
+            } => {
+                assert_eq!(*tail_lines, 500);
+                assert!(*timestamps);
+                assert!(!*follow);
+            }
+            ContainerTargetSpec::Kubernetes { .. } => panic!("expected Container variant"),
+        }
+
+        let k8s =
+            parse_container_uri("k8s://prod-eks@payments/api-7d9f/app?mode=logs&tail=100").unwrap();
+        assert_eq!(k8s.scheme(), "k8s");
+        assert_eq!(k8s.display_label(), "api-7d9f/app (logs)");
+        match &k8s {
+            ContainerTargetSpec::Kubernetes {
+                context,
+                namespace,
+                pod,
+                container,
+                mode,
+                tail_lines,
+                ..
+            } => {
+                assert_eq!(context.as_deref(), Some("prod-eks"));
+                assert_eq!(namespace, "payments");
+                assert_eq!(pod, "api-7d9f");
+                assert_eq!(container.as_deref(), Some("app"));
+                assert_eq!(*mode, ContainerSessionMode::Logs);
+                assert_eq!(*tail_lines, 100);
+            }
+            ContainerTargetSpec::Container { .. } => panic!("expected Kubernetes variant"),
+        }
+
+        let k8s_short = parse_container_uri("k8s://redis-0").unwrap();
+        match k8s_short {
+            ContainerTargetSpec::Kubernetes { namespace, pod, .. } => {
+                assert_eq!(namespace, "default");
+                assert_eq!(pod, "redis-0");
+            }
+            ContainerTargetSpec::Container { .. } => panic!("expected Kubernetes variant"),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_container_uris() {
+        assert!(parse_container_uri("not-a-uri").is_err());
+        assert!(parse_container_uri("docker://").is_err());
+        assert!(parse_container_uri("docker://@web").is_err());
+        assert!(parse_container_uri("docker://web/invalid").is_err());
+        assert!(parse_container_uri("k8s://prod/pod?mode=bogus").is_err());
+        assert!(parse_container_uri("ssh://host").is_err());
+    }
+}

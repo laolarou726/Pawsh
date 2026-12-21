@@ -1,0 +1,818 @@
+//! GPUI 0.3 [`UiPlugin`] implementation for `"pawsh.mosh"`.
+
+use crate::modal::render_mosh_connect_modal;
+use crate::model::{MoshPluginConfig, MoshPredictMode, MoshProfile, MoshUdpPortRange};
+use crate::plugin::{MoshSharedState, mosh_capabilities};
+use crate::prediction::RoamingState;
+use crate::settings_tab::render_mosh_settings_tab;
+use crate::{CMD_CONNECT, CMD_SETTINGS, OVERLAY_MOSH_CONNECT, PLUGIN_ID, SCHEME_MOSH, TAB_MOSH};
+use gpui::{
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement, Styled,
+    Window, div, px,
+};
+use parking_lot::RwLock;
+use pawsh_core::PluginId;
+use pawsh_plugin_api::{
+    CommandId, HostAction, OverlayId, PluginCapabilities, SettingsTabDescriptor, StatusAlign,
+};
+use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
+use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use std::any::Any;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Focusable text input fields inside the Mosh Quick Connect / Profile Editor modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MoshDraftField {
+    Name,
+    Host,
+    Username,
+    SshPort,
+    UdpRange,
+    ServerPath,
+    IdentityFile,
+    ProxyJump,
+    WslDistro,
+}
+
+impl MoshDraftField {
+    pub const fn element_id(self) -> &'static str {
+        match self {
+            Self::Name => "mosh-field-name",
+            Self::Host => "mosh-field-host",
+            Self::Username => "mosh-field-username",
+            Self::SshPort => "mosh-field-ssh-port",
+            Self::UdpRange => "mosh-field-udp-range",
+            Self::ServerPath => "mosh-field-server-path",
+            Self::IdentityFile => "mosh-field-identity",
+            Self::ProxyJump => "mosh-field-proxy-jump",
+            Self::WslDistro => "mosh-field-wsl-distro",
+        }
+    }
+
+    pub const fn next(self, include_wsl: bool) -> Self {
+        match self {
+            Self::Name => Self::Host,
+            Self::Host => Self::Username,
+            Self::Username => Self::SshPort,
+            Self::SshPort => Self::UdpRange,
+            Self::UdpRange => Self::ServerPath,
+            Self::ServerPath => Self::IdentityFile,
+            Self::IdentityFile => Self::ProxyJump,
+            Self::ProxyJump => {
+                if include_wsl {
+                    Self::WslDistro
+                } else {
+                    Self::Name
+                }
+            }
+            Self::WslDistro => Self::Name,
+        }
+    }
+
+    pub const fn prev(self, include_wsl: bool) -> Self {
+        match self {
+            Self::Name => {
+                if include_wsl {
+                    Self::WslDistro
+                } else {
+                    Self::ProxyJump
+                }
+            }
+            Self::Host => Self::Name,
+            Self::Username => Self::Host,
+            Self::SshPort => Self::Username,
+            Self::UdpRange => Self::SshPort,
+            Self::ServerPath => Self::UdpRange,
+            Self::IdentityFile => Self::ServerPath,
+            Self::ProxyJump => Self::IdentityFile,
+            Self::WslDistro => Self::ProxyJump,
+        }
+    }
+}
+
+/// Editable modal form draft for creating/editing/launching a Mosh profile.
+#[derive(Clone, Debug)]
+pub struct MoshProfileDraft {
+    pub editing_id: Option<String>,
+    pub name: TextEditState,
+    pub host: TextEditState,
+    pub username: TextEditState,
+    pub ssh_port: TextEditState,
+    pub udp_range: TextEditState,
+    pub server_path: TextEditState,
+    pub predict: MoshPredictMode,
+    pub identity_file: TextEditState,
+    pub proxy_jump: TextEditState,
+    pub use_wsl: bool,
+    pub wsl_distro: TextEditState,
+    pub favorite: bool,
+    pub validation_error: Option<String>,
+}
+
+impl Default for MoshProfileDraft {
+    fn default() -> Self {
+        Self::from_defaults(&MoshPluginConfig::default())
+    }
+}
+
+impl MoshProfileDraft {
+    pub fn from_defaults(cfg: &MoshPluginConfig) -> Self {
+        let mut ssh_port = TextEditState::default();
+        ssh_port.set_text("22");
+        let mut udp_range = TextEditState::default();
+        udp_range.set_text(cfg.default_udp_range.to_cli_arg());
+        let mut server_path = TextEditState::default();
+        if let Some(ref srv) = cfg.default_server_path {
+            server_path.set_text(srv.clone());
+        }
+        let mut wsl_distro = TextEditState::default();
+        if let Some(ref d) = cfg.default_wsl_distro {
+            wsl_distro.set_text(d.clone());
+        }
+        Self {
+            editing_id: None,
+            name: TextEditState::default(),
+            host: TextEditState::default(),
+            username: TextEditState::default(),
+            ssh_port,
+            udp_range,
+            server_path,
+            predict: cfg.default_predict,
+            identity_file: TextEditState::default(),
+            proxy_jump: TextEditState::default(),
+            use_wsl: false,
+            wsl_distro,
+            favorite: false,
+            validation_error: None,
+        }
+    }
+
+    pub fn from_profile(profile: &MoshProfile) -> Self {
+        let mut name = TextEditState::default();
+        name.set_text(profile.name.clone());
+        let mut host = TextEditState::default();
+        host.set_text(profile.host.clone());
+        let mut username = TextEditState::default();
+        if let Some(ref u) = profile.username {
+            username.set_text(u.clone());
+        }
+        let mut ssh_port = TextEditState::default();
+        ssh_port.set_text(profile.ssh_port.to_string());
+        let mut udp_range = TextEditState::default();
+        udp_range.set_text(profile.udp_port_range.to_cli_arg());
+        let mut server_path = TextEditState::default();
+        if let Some(ref srv) = profile.server_path {
+            server_path.set_text(srv.clone());
+        }
+        let mut identity_file = TextEditState::default();
+        if let Some(ref id) = profile.identity_file {
+            identity_file.set_text(id.clone());
+        }
+        let mut proxy_jump = TextEditState::default();
+        if let Some(ref j) = profile.proxy_jump {
+            proxy_jump.set_text(j.clone());
+        }
+        let mut wsl_distro = TextEditState::default();
+        if let Some(ref d) = profile.wsl_distro {
+            wsl_distro.set_text(d.clone());
+        }
+        Self {
+            editing_id: Some(profile.id.clone()),
+            name,
+            host,
+            username,
+            ssh_port,
+            udp_range,
+            server_path,
+            predict: profile.predict,
+            identity_file,
+            proxy_jump,
+            use_wsl: profile.use_wsl,
+            wsl_distro,
+            favorite: profile.favorite,
+            validation_error: None,
+        }
+    }
+
+    pub fn field_state(&self, field: MoshDraftField) -> &TextEditState {
+        match field {
+            MoshDraftField::Name => &self.name,
+            MoshDraftField::Host => &self.host,
+            MoshDraftField::Username => &self.username,
+            MoshDraftField::SshPort => &self.ssh_port,
+            MoshDraftField::UdpRange => &self.udp_range,
+            MoshDraftField::ServerPath => &self.server_path,
+            MoshDraftField::IdentityFile => &self.identity_file,
+            MoshDraftField::ProxyJump => &self.proxy_jump,
+            MoshDraftField::WslDistro => &self.wsl_distro,
+        }
+    }
+
+    pub fn field_state_mut(&mut self, field: MoshDraftField) -> &mut TextEditState {
+        match field {
+            MoshDraftField::Name => &mut self.name,
+            MoshDraftField::Host => &mut self.host,
+            MoshDraftField::Username => &mut self.username,
+            MoshDraftField::SshPort => &mut self.ssh_port,
+            MoshDraftField::UdpRange => &mut self.udp_range,
+            MoshDraftField::ServerPath => &mut self.server_path,
+            MoshDraftField::IdentityFile => &mut self.identity_file,
+            MoshDraftField::ProxyJump => &mut self.proxy_jump,
+            MoshDraftField::WslDistro => &mut self.wsl_distro,
+        }
+    }
+
+    /// Validates all fields and builds a ready-to-launch [`MoshProfile`].
+    pub fn build_profile(&self) -> Result<MoshProfile, String> {
+        let host = self.host.text().trim();
+        if host.is_empty() {
+            return Err("mosh.error.host_required".to_string());
+        }
+        if host.starts_with('-') || host.chars().any(char::is_whitespace) {
+            return Err("mosh.error.host_invalid".to_string());
+        }
+
+        let port_raw = self.ssh_port.text().trim();
+        let ssh_port = if port_raw.is_empty() {
+            22
+        } else {
+            let parsed = port_raw
+                .parse::<u16>()
+                .map_err(|_| "mosh.error.ssh_port_range".to_string())?;
+            if parsed == 0 {
+                return Err("mosh.error.ssh_port_range".to_string());
+            }
+            parsed
+        };
+
+        let udp_port_range = MoshUdpPortRange::parse(self.udp_range.text())
+            .map_err(|_| "mosh.error.udp_range_invalid".to_string())?;
+
+        let opt_trimmed = |s: &TextEditState| -> Option<String> {
+            let t = s.text().trim();
+            (!t.is_empty()).then(|| t.to_string())
+        };
+
+        let mut profile = MoshProfile {
+            id: self
+                .editing_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            name: self.name.text().trim().to_string(),
+            host: host.to_string(),
+            username: opt_trimmed(&self.username),
+            ssh_port,
+            udp_port_range,
+            server_path: opt_trimmed(&self.server_path),
+            predict: self.predict,
+            identity_file: opt_trimmed(&self.identity_file),
+            proxy_jump: opt_trimmed(&self.proxy_jump),
+            ssh_extra_options: Vec::new(),
+            use_wsl: self.use_wsl,
+            wsl_distro: opt_trimmed(&self.wsl_distro),
+            color_tag: None,
+            env_tag: None,
+            favorite: self.favorite,
+        };
+        if profile.name.is_empty() {
+            profile.name = profile.display_address();
+        }
+        Ok(profile)
+    }
+}
+
+/// Plugin-private UI mutation messages routed via [`HostAction::PluginMessage`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MoshUiMsg {
+    OpenModal,
+    CloseModal,
+    ResetDraft,
+    EditProfile(String),
+    DeleteProfile(String),
+    ToggleFavorite(String),
+    FocusField(MoshDraftField),
+    SetFieldSelection {
+        field: MoshDraftField,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    SetDraftPredict(MoshPredictMode),
+    ToggleDraftUseWsl,
+    ConnectDraft,
+    SaveDraft {
+        connect: bool,
+    },
+    RefreshEnvironment,
+    SetDefaultPredict(MoshPredictMode),
+    ToggleWslFallback,
+    SetAdaptiveThresholdMs(u32),
+    SetUnderlineThresholdMs(u32),
+}
+
+/// Foreground GPUI modal state for `pawsh.mosh`.
+#[derive(Clone, Debug, Default)]
+pub struct MoshUiState {
+    pub draft: MoshProfileDraft,
+    pub focused_field: Option<MoshDraftField>,
+}
+
+/// GPUI 0.3 [`UiPlugin`] companion to [`crate::MoshPlugin`].
+pub struct MoshUiPlugin {
+    shared: Arc<RwLock<MoshSharedState>>,
+    ui_state: MoshUiState,
+}
+
+impl MoshUiPlugin {
+    pub fn new(shared: Arc<RwLock<MoshSharedState>>) -> Self {
+        let draft = MoshProfileDraft::from_defaults(&shared.read().config);
+        Self {
+            shared,
+            ui_state: MoshUiState {
+                draft,
+                focused_field: Some(MoshDraftField::Host),
+            },
+        }
+    }
+
+    pub fn ui_state(&self) -> &MoshUiState {
+        &self.ui_state
+    }
+
+    fn save_config_action(&self) -> HostAction {
+        let cfg = self.shared.read().config.to_toml();
+        HostAction::SavePluginConfig {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            config: cfg,
+        }
+    }
+
+    /// Pure message processor callable from both GPUI `handle_message` and headless unit tests.
+    pub fn process_message(&mut self, msg: MoshUiMsg) -> Vec<HostAction> {
+        match msg {
+            MoshUiMsg::OpenModal => {
+                let cfg = {
+                    let mut st = self.shared.write();
+                    st.refresh_environment();
+                    st.config.clone()
+                };
+                self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
+                self.ui_state.focused_field = Some(MoshDraftField::Host);
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_MOSH_CONNECT)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            MoshUiMsg::CloseModal => {
+                self.ui_state.focused_field = None;
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::ResetDraft => {
+                let cfg = self.shared.read().config.clone();
+                self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
+                self.ui_state.focused_field = Some(MoshDraftField::Host);
+                vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::EditProfile(id) => {
+                if let Some(profile) = self
+                    .shared
+                    .read()
+                    .config
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == id)
+                    .cloned()
+                {
+                    self.ui_state.draft = MoshProfileDraft::from_profile(&profile);
+                    self.ui_state.focused_field = Some(MoshDraftField::Host);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::DeleteProfile(id) => {
+                let removed = self.shared.write().delete_profile(&id);
+                if self.ui_state.draft.editing_id.as_deref() == Some(id.as_str()) {
+                    let cfg = self.shared.read().config.clone();
+                    self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
+                }
+                if removed {
+                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                } else {
+                    vec![HostAction::NotifyPluginUi]
+                }
+            }
+            MoshUiMsg::ToggleFavorite(id) => {
+                if self.shared.write().toggle_favorite(&id) {
+                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            MoshUiMsg::FocusField(field) => {
+                self.ui_state.focused_field = Some(field);
+                vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::SetFieldSelection {
+                field,
+                anchor,
+                cursor,
+            } => {
+                self.ui_state
+                    .draft
+                    .field_state_mut(field)
+                    .set_selection(anchor, cursor);
+                self.ui_state.focused_field = Some(field);
+                vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::SetDraftPredict(mode) => {
+                self.ui_state.draft.predict = mode;
+                vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::ToggleDraftUseWsl => {
+                self.ui_state.draft.use_wsl = !self.ui_state.draft.use_wsl;
+                vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::ConnectDraft => match self.ui_state.draft.build_profile() {
+                Ok(profile) => {
+                    self.ui_state.draft.validation_error = None;
+                    self.ui_state.focused_field = None;
+                    vec![
+                        HostAction::CloseOverlay,
+                        HostAction::OpenTab(profile.to_session_target()),
+                        HostAction::NotifyPluginUi,
+                    ]
+                }
+                Err(err) => {
+                    self.ui_state.draft.validation_error = Some(err);
+                    vec![HostAction::NotifyPluginUi]
+                }
+            },
+            MoshUiMsg::SaveDraft { connect } => match self.ui_state.draft.build_profile() {
+                Ok(profile) => {
+                    let target = profile.to_session_target();
+                    self.shared.write().upsert_profile(profile);
+                    let cfg = self.shared.read().config.clone();
+                    self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
+                    let mut actions = vec![self.save_config_action()];
+                    if connect {
+                        self.ui_state.focused_field = None;
+                        actions.push(HostAction::CloseOverlay);
+                        actions.push(HostAction::OpenTab(target));
+                    }
+                    actions.push(HostAction::NotifyPluginUi);
+                    actions
+                }
+                Err(err) => {
+                    self.ui_state.draft.validation_error = Some(err);
+                    vec![HostAction::NotifyPluginUi]
+                }
+            },
+            MoshUiMsg::RefreshEnvironment => {
+                self.shared.write().refresh_environment();
+                vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::SetDefaultPredict(mode) => {
+                {
+                    let mut st = self.shared.write();
+                    st.config.default_predict = mode;
+                    st.bump_revision();
+                }
+                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::ToggleWslFallback => {
+                {
+                    let mut st = self.shared.write();
+                    st.config.use_wsl_fallback = !st.config.use_wsl_fallback;
+                    st.bump_revision();
+                }
+                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::SetAdaptiveThresholdMs(ms) => {
+                {
+                    let mut st = self.shared.write();
+                    st.config.adaptive_prediction_threshold_ms = ms;
+                    st.config.normalize();
+                    st.bump_revision();
+                }
+                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::SetUnderlineThresholdMs(ms) => {
+                {
+                    let mut st = self.shared.write();
+                    st.config.adaptive_underline_threshold_ms = ms;
+                    st.config.normalize();
+                    st.bump_revision();
+                }
+                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+            }
+        }
+    }
+}
+
+impl UiPlugin for MoshUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        mosh_capabilities()
+    }
+
+    fn priority(&self) -> i32 {
+        115
+    }
+
+    fn handle_message(
+        &mut self,
+        msg: Box<dyn Any>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        let Ok(msg) = msg.downcast::<MoshUiMsg>() else {
+            return Vec::new();
+        };
+        self.process_message(*msg)
+    }
+
+    fn handle_command(
+        &mut self,
+        command_id: &CommandId,
+        _view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        match command_id.as_str() {
+            CMD_CONNECT => self.process_message(MoshUiMsg::OpenModal),
+            CMD_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_MOSH.to_string())],
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Vec<HostAction>> {
+        if view.active_overlay.map(OverlayId::as_str) != Some(OVERLAY_MOSH_CONNECT) {
+            return None;
+        }
+        match keystroke.key.as_str() {
+            "escape" => return Some(self.process_message(MoshUiMsg::CloseModal)),
+            "enter" => return Some(self.process_message(MoshUiMsg::ConnectDraft)),
+            "tab" => {
+                let current = self.ui_state.focused_field.unwrap_or(MoshDraftField::Host);
+                let next = if keystroke.modifiers.shift {
+                    current.prev(self.ui_state.draft.use_wsl)
+                } else {
+                    current.next(self.ui_state.draft.use_wsl)
+                };
+                self.ui_state.focused_field = Some(next);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            _ => {}
+        }
+
+        let field = self.ui_state.focused_field?;
+        let state = self.ui_state.draft.field_state_mut(field);
+        match state.handle_keystroke(keystroke, cx, false) {
+            TextEditOutcome::Ignored => Some(Vec::new()),
+            TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged => {
+                self.ui_state.draft.validation_error = None;
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+        }
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if view.active_overlay.map(OverlayId::as_str) != Some(OVERLAY_MOSH_CONNECT) {
+            return None;
+        }
+        let field = self.ui_state.focused_field?;
+        Some(
+            self.ui_state
+                .draft
+                .field_state(field)
+                .selected_text()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if view.active_overlay.map(OverlayId::as_str) != Some(OVERLAY_MOSH_CONNECT) {
+            return None;
+        }
+        let field = self.ui_state.focused_field?;
+        self.ui_state
+            .draft
+            .field_state_mut(field)
+            .insert_single_line(text);
+        self.ui_state.draft.validation_error = None;
+        Some(vec![HostAction::NotifyPluginUi])
+    }
+
+    fn render_overlay(
+        &self,
+        overlay_id: &OverlayId,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if overlay_id.as_str() != OVERLAY_MOSH_CONNECT {
+            return None;
+        }
+        let (config, env) = {
+            let st = self.shared.read();
+            (st.config.clone(), st.environment.clone())
+        };
+        Some(render_mosh_connect_modal(
+            &config,
+            &env,
+            &self.ui_state,
+            view,
+            sink,
+        ))
+    }
+
+    fn render_status_segments(
+        &self,
+        align: StatusAlign,
+        view: &WorkspaceRenderView<'_>,
+        _sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if align != StatusAlign::Left {
+            return Vec::new();
+        }
+        let Some(session) = view.active_session else {
+            return Vec::new();
+        };
+        if session.target.transport_id != SCHEME_MOSH {
+            return Vec::new();
+        }
+
+        let metrics = self
+            .shared
+            .read()
+            .session_telemetry
+            .get(&session.id)
+            .copied()
+            .unwrap_or_default();
+
+        let theme = view.theme;
+        let ct = &theme.components;
+        let glass = GlassTokens::from_theme(theme);
+        let motion = view.effective_motion();
+
+        let (tone, pulsing, text_color, bg_tint) = match metrics.roaming_state {
+            RoamingState::Connected => (Tone::Success, false, theme.text, glass.control_bg),
+            RoamingState::Roaming | RoamingState::Reconnecting => {
+                (Tone::Warning, true, theme.warning, glass.warning_tint)
+            }
+            RoamingState::Disconnected | RoamingState::Unavailable => {
+                (Tone::Danger, false, theme.danger, glass.control_bg)
+            }
+        };
+
+        let state_label = view.t(metrics.roaming_state.i18n_key()).into_owned();
+        let pill_text = if let Some(rtt) = metrics.rtt_ms {
+            let rtt_str = rtt.to_string();
+            view.t_args(
+                "mosh.status.badge_rtt",
+                &[("state", &state_label), ("rtt", &rtt_str)],
+            )
+        } else {
+            view.t_args("mosh.status.badge_no_rtt", &[("state", &state_label)])
+        };
+
+        let mut pill = div()
+            .id("mosh-status-health-pill")
+            .h(px(22.0))
+            .px(px(7.0))
+            .rounded(px(ct.radius_sm))
+            .bg(bg_tint)
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .whitespace_nowrap()
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text_color)
+            .child(
+                StatusDot::from_tone(tone, ct)
+                    .size(6.0)
+                    .pulsing("mosh-status-roaming-dot", pulsing)
+                    .motion(motion),
+            )
+            .child(pill_text);
+
+        if metrics.pending_predictions > 0 {
+            let count_str = metrics.pending_predictions.to_string();
+            pill = pill.child(
+                Badge::new(
+                    view.t_args("mosh.status.pending", &[("count", &count_str)]),
+                    ct,
+                )
+                .tone(Tone::Accent),
+            );
+        }
+
+        vec![pill.into_any_element()]
+    }
+
+    fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+        let label = {
+            let localized = pawsh_core::t("mosh.settings.tab_label");
+            if localized.as_ref() == "mosh.settings.tab_label" {
+                "Mosh".to_string()
+            } else {
+                localized.into_owned()
+            }
+        };
+        vec![SettingsTabDescriptor {
+            id: TAB_MOSH.to_string(),
+            owner: PluginId::from(PLUGIN_ID),
+            label,
+            icon_path: Some(IconName::Wifi.asset_path().to_string()),
+            priority: 46,
+        }]
+    }
+
+    fn render_settings_tab(
+        &self,
+        tab_id: &str,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        if tab_id != TAB_MOSH {
+            return None;
+        }
+        let (config, env) = {
+            let st = self.shared.read();
+            (st.config.clone(), st.environment.clone())
+        };
+        Some(render_mosh_settings_tab(&config, &env, view, sink))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_plugin_draft_validation_and_profile_crud_lifecycle() {
+        let shared = Arc::new(RwLock::new(MoshSharedState::default()));
+        let mut ui = MoshUiPlugin::new(Arc::clone(&shared));
+
+        // Empty host fails validation cleanly
+        ui.process_message(MoshUiMsg::ConnectDraft);
+        assert_eq!(
+            ui.ui_state().draft.validation_error.as_deref(),
+            Some("mosh.error.host_required")
+        );
+
+        // Fill valid host and save + connect
+        ui.ui_state.draft.name.set_text("Edge Box");
+        ui.ui_state.draft.host.set_text("edge.example.com");
+        ui.ui_state.draft.username.set_text("ops");
+        ui.ui_state.draft.ssh_port.set_text("2222");
+        ui.ui_state.draft.udp_range.set_text("60100:60150");
+        ui.process_message(MoshUiMsg::SetDraftPredict(MoshPredictMode::Always));
+
+        let actions = ui.process_message(MoshUiMsg::SaveDraft { connect: true });
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::OpenTab(t) if t.transport_id == SCHEME_MOSH))
+        );
+        assert_eq!(shared.read().config.profiles.len(), 1);
+        let saved_id = shared.read().config.profiles[0].id.clone();
+
+        // Favorite toggle & edit & delete
+        ui.process_message(MoshUiMsg::ToggleFavorite(saved_id.clone()));
+        assert!(shared.read().config.profiles[0].favorite);
+
+        ui.process_message(MoshUiMsg::EditProfile(saved_id.clone()));
+        assert_eq!(
+            ui.ui_state().draft.editing_id.as_deref(),
+            Some(saved_id.as_str())
+        );
+
+        ui.process_message(MoshUiMsg::DeleteProfile(saved_id));
+        assert_eq!(shared.read().config.profiles, Vec::new());
+
+        let tabs = ui.settings_tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].id, TAB_MOSH);
+    }
+}

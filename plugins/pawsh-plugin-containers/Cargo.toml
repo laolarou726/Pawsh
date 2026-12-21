@@ -1,0 +1,25 @@
+[package]
+name = "pawsh-plugin-containers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Toggleable Docker, Podman, and Kubernetes container discovery, interactive exec, and log streaming transport plugin for Pawsh"
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+gpui.workspace = true
+parking_lot.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
