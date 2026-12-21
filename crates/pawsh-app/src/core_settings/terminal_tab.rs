@@ -11,8 +11,9 @@ use gpui::{
     ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pawsh_components::{
-    Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, IconButton, NumericStepper,
-    SectionHeader, SegmentedControl, SegmentedItem, TextEditState, TextInput, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, Chip, ControlSize, IconButton, NumericStepper, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput,
+    ToggleRow, Tone,
 };
 use pawsh_config::{
     AudioBellMode, ClipboardReadPolicy, LogConfig, PasteSafetySettings, RightClickAction,
@@ -274,49 +275,8 @@ pub fn render_terminal_tab(
 
     let cb_bright = on_action.clone();
     let next_bright = !ui.bold_as_bright;
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .child(render_language_section(
-            ui_settings,
-            i18n,
-            theme,
-            motion,
-            on_action,
-        ))
-        .child(Divider::horizontal(comp))
-        .child(render_default_profile_section(
-            terminal,
-            local_profiles,
-            i18n,
-            theme,
-            motion,
-            on_action,
-        ))
-        .child(Divider::horizontal(comp))
-        .child(render_font_fallback_section(
-            ui,
-            &font_chain,
-            terminal,
-            i18n,
-            theme,
-            motion,
-            on_action,
-        ))
-        .child(Divider::horizontal(comp))
-        .child(render_font_size_section(
-            terminal, i18n, theme, motion, on_action,
-        ))
-        .child(render_line_height_section(
-            terminal, i18n, theme, motion, on_action,
-        ))
-        .child(render_font_ligatures_section(
-            ui, terminal, i18n, theme, motion,
-        ))
-        .child(Divider::horizontal(comp))
+    let cursor_group = SettingsGroup::new(comp)
+        .motion(*motion)
         .child(render_cursor_style_section(
             terminal, i18n, theme, motion, on_action,
         ))
@@ -330,21 +290,71 @@ pub fn render_terminal_tab(
                 ui.bold_as_bright,
                 comp,
             )
-            .subtitle(i18n.t("core.toggle.bold_as_bright_desc").into_owned())
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 cb_bright(CoreTerminalAction::SetBoldAsBright(next_bright), window, cx);
             }),
+        );
+
+    let typography_group = SettingsGroup::new(comp)
+        .motion(*motion)
+        .child(render_font_size_section(
+            terminal, i18n, theme, motion, on_action,
+        ))
+        .child(render_line_height_section(
+            terminal, i18n, theme, motion, on_action,
+        ))
+        .child(render_font_ligatures_section(
+            ui, terminal, i18n, theme, motion,
+        ));
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .child(render_language_section(
+            ui_settings,
+            i18n,
+            theme,
+            motion,
+            on_action,
+        ))
+        .child(render_default_profile_section(
+            terminal,
+            local_profiles,
+            i18n,
+            theme,
+            motion,
+            on_action,
+        ))
+        .child(render_font_fallback_section(
+            ui,
+            &font_chain,
+            terminal,
+            i18n,
+            theme,
+            motion,
+            on_action,
+        ))
+        .child(typography_group)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(SectionHeader::new(
+                    i18n.t("core.cursor.style_section").into_owned(),
+                    comp,
+                ))
+                .child(cursor_group),
         )
-        .child(Divider::horizontal(comp))
         .child(render_clipboard_section(
             terminal, i18n, theme, motion, on_action,
         ))
-        .child(Divider::horizontal(comp))
         .child(render_paste_safety_section(terminal, i18n, theme, motion))
-        .child(Divider::horizontal(comp))
         .child(render_audio_bell_section(ui, terminal, i18n, theme, motion))
-        .child(Divider::horizontal(comp))
         .child(render_window_and_title_section(
             terminal,
             ui_settings,
@@ -353,15 +363,12 @@ pub fn render_terminal_tab(
             motion,
             on_action,
         ))
-        .child(Divider::horizontal(comp))
         .child(render_scrollback_section(
             terminal, i18n, theme, motion, on_action,
         ))
-        .child(Divider::horizontal(comp))
         .child(render_logging_section(
             log_config, log_dir, i18n, theme, motion, on_action,
         ))
-        .child(Divider::horizontal(comp))
         .child(render_setup_wizard_section(i18n, theme, motion, on_action))
         .into_any_element()
 }
@@ -417,14 +424,24 @@ fn render_clipboard_section(
                 }
             });
 
-    let mut toggles = div().w_full().flex().flex_col().gap(px(2.0)).child(
+    let mut group = SettingsGroup::new(comp).motion(*motion).child(
+        SettingRow::new(
+            "term-right-click-row",
+            i18n.t("core.clipboard.right_click_label").into_owned(),
+            comp,
+        )
+        .stacked(true)
+        .control(right_click_segmented)
+        .motion(*motion),
+    );
+
+    group = group.child(
         ToggleRow::new(
             "toggle-copy-on-select",
             i18n.t("core.toggle.copy_on_select").into_owned(),
             terminal.copy_on_select,
             comp,
         )
-        .subtitle(i18n.t("core.toggle.copy_on_select_desc").into_owned())
         .motion(*motion)
         .on_toggle(move |window, cx| {
             cb_copy(CoreTerminalAction::SetCopyOnSelect(next_copy), window, cx);
@@ -433,7 +450,7 @@ fn render_clipboard_section(
 
     #[cfg(not(target_os = "macos"))]
     {
-        toggles = toggles
+        group = group
             .child(
                 ToggleRow::new(
                     "toggle-smart-ctrl-c",
@@ -454,7 +471,6 @@ fn render_clipboard_section(
                     terminal.ctrl_v_paste,
                     comp,
                 )
-                .subtitle(i18n.t("core.toggle.ctrl_v_paste_desc").into_owned())
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     cb_ctrl_v(CoreTerminalAction::SetCtrlVPaste(next_ctrl_v), window, cx);
@@ -465,7 +481,7 @@ fn render_clipboard_section(
     #[cfg(target_os = "macos")]
     let _ = (cb_smart_c, next_smart_c, cb_ctrl_v, next_ctrl_v);
 
-    toggles = toggles
+    group = group
         .child(
             ToggleRow::new(
                 "toggle-middle-click-paste",
@@ -473,7 +489,6 @@ fn render_clipboard_section(
                 terminal.middle_click_paste,
                 comp,
             )
-            .subtitle(i18n.t("core.toggle.middle_click_paste_desc").into_owned())
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 cb_middle(
@@ -490,7 +505,6 @@ fn render_clipboard_section(
                 terminal.osc52_clipboard,
                 comp,
             )
-            .subtitle(i18n.t("core.toggle.osc52_clipboard_desc").into_owned())
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 cb_osc52(
@@ -522,7 +536,8 @@ fn render_clipboard_section(
         policy_idx,
         comp,
     )
-    .size(ControlSize::Sm)
+    .size(ControlSize::Xs)
+    .compact()
     .motion(*motion)
     .on_change(move |idx, window, cx| {
         if let Some(&choice) = policy_choices.get(idx) {
@@ -534,61 +549,26 @@ fn render_clipboard_section(
         }
     });
 
+    group = group.child(
+        SettingRow::new(
+            "term-osc52-read-policy-row",
+            bilingual(locale, "OSC 52 Clipboard Read Policy", "OSC 52 剪贴板读取策略"),
+            comp,
+        )
+        .control(osc52_read_segmented)
+        .motion(*motion),
+    );
+
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(SectionHeader::new(
             i18n.t("core.clipboard.section").into_owned(),
             comp,
         ))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(i18n.t("core.clipboard.right_click_label").into_owned()),
-                )
-                .child(right_click_segmented),
-        )
-        .child(toggles)
-        .child(
-            div()
-                .w_full()
-                .pt(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(bilingual(
-                            locale,
-                            "OSC 52 Clipboard Read Policy",
-                            "OSC 52 剪贴板读取策略",
-                        )),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(theme.text_muted)
-                        .child(bilingual(
-                            locale,
-                            "Controls whether terminal programs may read your system clipboard via OSC 52 queries (Disabled by default for security).",
-                            "控制终端应用是否允许通过 OSC 52 读取系统剪贴板（出于安全考虑默认禁用）。",
-                        )),
-                )
-                .child(osc52_read_segmented),
-        )
+        .child(group)
         .into_any_element()
 }
 
@@ -688,11 +668,26 @@ fn render_font_ligatures_section(
         dispatch_advanced_action(TerminalAdvancedAction::SetFontFeatures(parsed), window, cx);
     });
 
+    let features_control = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_stretch()
+                .gap(px(6.0))
+                .child(div().flex_1().min_w(px(0.0)).child(features_input))
+                .child(div().flex_shrink_0().child(apply_features_btn)),
+        )
+        .child(feature_chips);
+
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
         .child(
             ToggleRow::new(
                 "toggle-font-ligatures",
@@ -700,11 +695,6 @@ fn render_font_ligatures_section(
                 terminal.font_ligatures,
                 comp,
             )
-            .subtitle(bilingual(
-                locale,
-                "Render OpenType ligatures (e.g. ->, !==, >=) via shaped rendering; keeps zero-shaping fast path when disabled.",
-                "启用 OpenType 连字渲染（如 ->、!==、>=）；关闭时保持零塑形高速渲染通道。",
-            ))
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -717,30 +707,20 @@ fn render_font_ligatures_section(
         .child(
             div()
                 .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
+                .border_t_1()
+                .border_color(theme.divider_hairline)
                 .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(bilingual(
-                            locale,
-                            "OpenType Font Features (calt, liga, ss01)",
-                            "OpenType 字体特性（calt, liga, ss01）",
-                        )),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_stretch()
-                        .gap(px(6.0))
-                        .child(div().flex_1().min_w(px(0.0)).child(features_input))
-                        .child(apply_features_btn),
-                )
-                .child(feature_chips),
+                    SettingRow::new(
+                        "font-features-row",
+                        bilingual(locale, "OpenType Features", "OpenType 特性"),
+                        comp,
+                    )
+                    .indent(true)
+                    .disabled(!terminal.font_ligatures)
+                    .stacked(true)
+                    .control(features_control)
+                    .motion(*motion),
+                ),
         )
         .into_any_element()
 }
@@ -770,6 +750,7 @@ fn render_paste_safety_section(
         .saturating_add(1)
         .min(PasteSafetySettings::MAX_MULTILINE_THRESHOLD);
 
+    let threshold_disabled = !safety.confirm_multiline;
     let threshold_presets: [usize; 4] = [2, 3, 5, 10];
     let mut preset_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
     for (idx, lines) in threshold_presets.into_iter().enumerate() {
@@ -780,7 +761,8 @@ fn render_paste_safety_section(
         preset_chips = preset_chips.child(
             Chip::new(("paste-threshold-preset", idx), label, comp)
                 .size(ControlSize::Sm)
-                .active(threshold == lines)
+                .active(threshold == lines && !threshold_disabled)
+                .disabled(threshold_disabled)
                 .motion(*motion)
                 .on_click(move |window, cx| {
                     dispatch_advanced_action(
@@ -797,15 +779,8 @@ fn render_paste_safety_section(
         Locale::En => format!("{threshold} lines"),
     };
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(SectionHeader::new(
-            bilingual(locale, "Multi-Line Paste Safety", "多行粘贴安全防护"),
-            comp,
-        ))
+    let group = SettingsGroup::new(comp)
+        .motion(*motion)
         .child(
             ToggleRow::new(
                 "toggle-paste-confirm-multiline",
@@ -813,11 +788,6 @@ fn render_paste_safety_section(
                 safety.confirm_multiline,
                 comp,
             )
-            .subtitle(bilingual(
-                locale,
-                "Show a preview dialog with Paste / Paste Single Line / Cancel before sending multi-line clipboard content.",
-                "粘贴多行文本前显示预览弹窗，支持直接粘贴、合并单行粘贴或取消。",
-            ))
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -830,21 +800,32 @@ fn render_paste_safety_section(
         .child(
             div()
                 .w_full()
+                .min_w(px(0.0))
+                .pl(px(26.0))
+                .pr(px(12.0))
+                .py(px(9.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(7.0))
                 .child(
                     div()
                         .w_full()
+                        .min_w(px(0.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(px(12.0))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
+                                .text_color(if threshold_disabled {
+                                    comp.disabled_text()
+                                } else {
+                                    theme.text
+                                })
                                 .child(bilingual(
                                     locale,
                                     "Minimum Line Count Threshold",
@@ -852,36 +833,43 @@ fn render_paste_safety_section(
                                 )),
                         )
                         .child(
-                            NumericStepper::new(
-                                "paste-threshold-stepper",
-                                threshold_display,
-                                IconName::Minimize,
-                                IconName::Plus,
-                                comp,
-                            )
-                            .tooltips(
-                                i18n.t("core.tooltip.decrease").into_owned(),
-                                i18n.t("core.tooltip.increase").into_owned(),
-                            )
-                            .size(ControlSize::Sm)
-                            .min_value_width(58.0)
-                            .can_decrement(threshold > PasteSafetySettings::MIN_MULTILINE_THRESHOLD)
-                            .can_increment(threshold < PasteSafetySettings::MAX_MULTILINE_THRESHOLD)
-                            .motion(*motion)
-                            .on_decrement(move |window, cx| {
-                                dispatch_advanced_action(
-                                    TerminalAdvancedAction::SetPasteMultilineThreshold(dec_val),
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .on_increment(move |window, cx| {
-                                dispatch_advanced_action(
-                                    TerminalAdvancedAction::SetPasteMultilineThreshold(inc_val),
-                                    window,
-                                    cx,
-                                );
-                            }),
+                            div().flex_shrink_0().child(
+                                NumericStepper::new(
+                                    "paste-threshold-stepper",
+                                    threshold_display,
+                                    IconName::Minimize,
+                                    IconName::Plus,
+                                    comp,
+                                )
+                                .tooltips(
+                                    i18n.t("core.tooltip.decrease").into_owned(),
+                                    i18n.t("core.tooltip.increase").into_owned(),
+                                )
+                                .size(ControlSize::Sm)
+                                .min_value_width(58.0)
+                                .disabled(threshold_disabled)
+                                .can_decrement(
+                                    threshold > PasteSafetySettings::MIN_MULTILINE_THRESHOLD,
+                                )
+                                .can_increment(
+                                    threshold < PasteSafetySettings::MAX_MULTILINE_THRESHOLD,
+                                )
+                                .motion(*motion)
+                                .on_decrement(move |window, cx| {
+                                    dispatch_advanced_action(
+                                        TerminalAdvancedAction::SetPasteMultilineThreshold(dec_val),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .on_increment(move |window, cx| {
+                                    dispatch_advanced_action(
+                                        TerminalAdvancedAction::SetPasteMultilineThreshold(inc_val),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
                         ),
                 )
                 .child(preset_chips),
@@ -897,11 +885,8 @@ fn render_paste_safety_section(
                 safety.skip_when_bracketed_paste,
                 comp,
             )
-            .subtitle(bilingual(
-                locale,
-                "Bypass confirmation when the active shell or editor enables DECSET 2004 bracketed paste.",
-                "当当前 Shell 或编辑器启用 DECSET 2004 括号粘贴保护时自动跳过弹窗。",
-            ))
+            .indent(true)
+            .disabled(threshold_disabled)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -922,11 +907,8 @@ fn render_paste_safety_section(
                 safety.always_confirm_in_protected_env,
                 comp,
             )
-            .subtitle(bilingual(
-                locale,
-                "Require confirmation for multi-line pastes in PROD/STAGING sessions even when bracketed paste is active.",
-                "在 PROD/STAGING 生产或预发会话中，即使启用了括号粘贴仍强制确认。",
-            ))
+            .indent(true)
+            .disabled(threshold_disabled)
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 dispatch_advanced_action(
@@ -937,7 +919,18 @@ fn render_paste_safety_section(
                     cx,
                 );
             }),
-        )
+        );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(SectionHeader::new(
+            bilingual(locale, "Multi-Line Paste Safety", "多行粘贴安全防护"),
+            comp,
+        ))
+        .child(group)
         .into_any_element()
 }
 
@@ -973,7 +966,8 @@ fn render_audio_bell_section(
 
     let bell_segmented =
         SegmentedControl::new("term-audio-bell-segmented", bell_items, active_idx, comp)
-            .size(ControlSize::Sm)
+            .size(ControlSize::Xs)
+            .compact()
             .motion(*motion)
             .on_change(move |idx, window, cx| {
                 let next_mode = match idx {
@@ -988,26 +982,15 @@ fn render_audio_bell_section(
                 );
             });
 
-    let mut section = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(SectionHeader::new(
+    let mut group = SettingsGroup::new(comp).motion(*motion).child(
+        SettingRow::new(
+            "term-audio-bell-row",
             bilingual(locale, "Audio Bell", "声音响铃 (BEL)"),
             comp,
-        ))
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .child(bilingual(
-                    locale,
-                    "Choose audible feedback played when a terminal emits BEL (0x07).",
-                    "选择终端触发 BEL (0x07) 响铃信号时的声音提示方式。",
-                )),
         )
-        .child(bell_segmented);
+        .control(bell_segmented)
+        .motion(*motion),
+    );
 
     if matches!(terminal.audio_bell, AudioBellMode::Custom(_)) {
         let display_path = if ui.audio_bell_path_focused || !ui.audio_bell_path_input.is_empty() {
@@ -1073,18 +1056,38 @@ fn render_audio_bell_section(
             }
         });
 
-        section = section.child(
-            div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(6.0))
-                .child(div().flex_1().min_w(px(0.0)).child(path_input))
-                .child(apply_path_btn),
+        group = group.child(
+            SettingRow::new(
+                "audio-bell-path-row",
+                bilingual(locale, "Custom Sound File", "自定义音频文件"),
+                comp,
+            )
+            .indent(true)
+            .stacked(true)
+            .control(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_stretch()
+                    .gap(px(6.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(path_input))
+                    .child(div().flex_shrink_0().child(apply_path_btn)),
+            )
+            .motion(*motion),
         );
     }
 
-    section.into_any_element()
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(SectionHeader::new(
+            bilingual(locale, "Audio Bell", "声音响铃 (BEL)"),
+            comp,
+        ))
+        .child(group)
+        .into_any_element()
 }
 
 fn render_window_and_title_section(
@@ -1127,35 +1130,17 @@ fn render_window_and_title_section(
     let cb_show_cmd = on_action.clone();
     let next_show_cmd = !terminal.show_running_command_in_title;
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(SectionHeader::new(
-            i18n.t("core.window.section").into_owned(),
-            comp,
-        ))
+    let group = SettingsGroup::new(comp)
+        .motion(*motion)
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(i18n.t("core.window.close_behavior_label").into_owned()),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(i18n.t("core.window.close_behavior_desc").into_owned()),
-                )
-                .child(close_segmented),
+            SettingRow::new(
+                "term-window-close-row",
+                i18n.t("core.window.close_behavior_label").into_owned(),
+                comp,
+            )
+            .stacked(true)
+            .control(close_segmented)
+            .motion(*motion),
         )
         .child(
             ToggleRow::new(
@@ -1165,10 +1150,6 @@ fn render_window_and_title_section(
                 terminal.show_running_command_in_title,
                 comp,
             )
-            .subtitle(
-                i18n.t("core.toggle.show_running_command_in_title_desc")
-                    .into_owned(),
-            )
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 cb_show_cmd(
@@ -1177,7 +1158,18 @@ fn render_window_and_title_section(
                     cx,
                 );
             }),
-        )
+        );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(SectionHeader::new(
+            i18n.t("core.window.section").into_owned(),
+            comp,
+        ))
+        .child(group)
         .into_any_element()
 }
 
@@ -1228,12 +1220,10 @@ fn render_language_section(
             SectionHeader::new(i18n.t("core.language.section").into_owned(), comp).trailing(badge),
         )
         .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(i18n.t("core.language.caption").into_owned()),
+            SettingsGroup::new(comp)
+                .motion(*motion)
+                .child(div().w_full().px(px(12.0)).py(px(10.0)).child(segmented)),
         )
-        .child(segmented)
         .into_any_element()
 }
 
@@ -1458,7 +1448,11 @@ fn render_default_profile_section(
                                         .truncate()
                                         .child(profile_name),
                                 )
-                                .child(Badge::new(kind_label, &comp_copy)),
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(Badge::new(kind_label, &comp_copy)),
+                                ),
                         )
                         .child(if selected {
                             render_icon(IconName::Check, ICON_SM, row_accent).into_any_element()
@@ -1480,12 +1474,6 @@ fn render_default_profile_section(
         .flex_col()
         .gap(px(6.0))
         .child(header)
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(i18n.t("core.profiles.caption").into_owned()),
-        )
         .child(list.smooth_scroll())
         .into_any_element()
 }
@@ -1518,12 +1506,6 @@ fn render_font_fallback_section(
                 cb_reset(CoreTerminalAction::ResetFontChain, window, cx);
             }),
         );
-
-    let caption = div()
-        .w_full()
-        .text_size(px(11.0))
-        .text_color(theme.text_muted)
-        .child(i18n.t("core.font.caption").into_owned());
 
     let chain_len = chain.len();
     let mut chain_list = div()
@@ -1630,13 +1612,17 @@ fn render_font_fallback_section(
                                             .truncate()
                                             .child(family_label),
                                     )
-                                    .child(Badge::new(role_label, &comp_copy).tone(
-                                        if is_primary {
-                                            Tone::Accent
-                                        } else {
-                                            Tone::Neutral
-                                        },
-                                    )),
+                                    .child(
+                                        div().flex_shrink_0().child(
+                                            Badge::new(role_label, &comp_copy).tone(
+                                                if is_primary {
+                                                    Tone::Accent
+                                                } else {
+                                                    Tone::Neutral
+                                                },
+                                            ),
+                                        ),
+                                    ),
                             ),
                     )
                     .child(
@@ -1773,7 +1759,7 @@ fn render_font_fallback_section(
         .items_stretch()
         .gap(px(6.0))
         .child(div().flex_1().min_w(px(0.0)).child(font_input_field))
-        .child(add_btn);
+        .child(div().flex_shrink_0().child(add_btn));
 
     let preset_groups = div()
         .w_full()
@@ -1816,7 +1802,6 @@ fn render_font_fallback_section(
         .flex_col()
         .gap(px(8.0))
         .child(header)
-        .child(caption)
         .child(chain_list)
         .child(add_row)
         .child(preset_groups)
@@ -2095,34 +2080,54 @@ fn render_font_size_section(
 
     div()
         .w_full()
+        .min_w(px(0.0))
+        .px(px(12.0))
+        .py(px(9.0))
         .flex()
         .flex_col()
         .gap(px(7.0))
         .child(
-            SectionHeader::new(i18n.t("core.font.size_section").into_owned(), comp)
-                .trailing_element(
-                    NumericStepper::new(
-                        "font-size-stepper",
-                        format!("{:.1} px", terminal.font_size),
-                        IconName::Minimize,
-                        IconName::Plus,
-                        comp,
-                    )
-                    .tooltips(
-                        i18n.t("core.tooltip.decrease").into_owned(),
-                        i18n.t("core.tooltip.increase").into_owned(),
-                    )
-                    .size(ControlSize::Sm)
-                    .min_value_width(52.0)
-                    .can_decrement(terminal.font_size > 10.0)
-                    .can_increment(terminal.font_size < 24.0)
-                    .motion(*motion)
-                    .on_decrement(move |window, cx| {
-                        cb_dec(CoreTerminalAction::SetFontSize(dec_val), window, cx);
-                    })
-                    .on_increment(move |window, cx| {
-                        cb_inc(CoreTerminalAction::SetFontSize(inc_val), window, cx);
-                    }),
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(i18n.t("core.font.size_section").into_owned()),
+                )
+                .child(
+                    div().flex_shrink_0().child(
+                        NumericStepper::new(
+                            "font-size-stepper",
+                            format!("{:.1} px", terminal.font_size),
+                            IconName::Minimize,
+                            IconName::Plus,
+                            comp,
+                        )
+                        .tooltips(
+                            i18n.t("core.tooltip.decrease").into_owned(),
+                            i18n.t("core.tooltip.increase").into_owned(),
+                        )
+                        .size(ControlSize::Sm)
+                        .min_value_width(52.0)
+                        .can_decrement(terminal.font_size > 10.0)
+                        .can_increment(terminal.font_size < 24.0)
+                        .motion(*motion)
+                        .on_decrement(move |window, cx| {
+                            cb_dec(CoreTerminalAction::SetFontSize(dec_val), window, cx);
+                        })
+                        .on_increment(move |window, cx| {
+                            cb_inc(CoreTerminalAction::SetFontSize(inc_val), window, cx);
+                        }),
+                    ),
                 ),
         )
         .child(chips)
@@ -2158,34 +2163,54 @@ fn render_line_height_section(
 
     div()
         .w_full()
+        .min_w(px(0.0))
+        .px(px(12.0))
+        .py(px(9.0))
         .flex()
         .flex_col()
         .gap(px(7.0))
         .child(
-            SectionHeader::new(i18n.t("core.font.line_height_section").into_owned(), comp)
-                .trailing_element(
-                    NumericStepper::new(
-                        "line-height-stepper",
-                        format!("{:.2}×", terminal.line_height),
-                        IconName::Minimize,
-                        IconName::Plus,
-                        comp,
-                    )
-                    .tooltips(
-                        i18n.t("core.tooltip.decrease").into_owned(),
-                        i18n.t("core.tooltip.increase").into_owned(),
-                    )
-                    .size(ControlSize::Sm)
-                    .min_value_width(52.0)
-                    .can_decrement(terminal.line_height > 1.10)
-                    .can_increment(terminal.line_height < 1.80)
-                    .motion(*motion)
-                    .on_decrement(move |window, cx| {
-                        cb_dec(CoreTerminalAction::SetLineHeight(dec_val), window, cx);
-                    })
-                    .on_increment(move |window, cx| {
-                        cb_inc(CoreTerminalAction::SetLineHeight(inc_val), window, cx);
-                    }),
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(i18n.t("core.font.line_height_section").into_owned()),
+                )
+                .child(
+                    div().flex_shrink_0().child(
+                        NumericStepper::new(
+                            "line-height-stepper",
+                            format!("{:.2}×", terminal.line_height),
+                            IconName::Minimize,
+                            IconName::Plus,
+                            comp,
+                        )
+                        .tooltips(
+                            i18n.t("core.tooltip.decrease").into_owned(),
+                            i18n.t("core.tooltip.increase").into_owned(),
+                        )
+                        .size(ControlSize::Sm)
+                        .min_value_width(52.0)
+                        .can_decrement(terminal.line_height > 1.10)
+                        .can_increment(terminal.line_height < 1.80)
+                        .motion(*motion)
+                        .on_decrement(move |window, cx| {
+                            cb_dec(CoreTerminalAction::SetLineHeight(dec_val), window, cx);
+                        })
+                        .on_increment(move |window, cx| {
+                            cb_inc(CoreTerminalAction::SetLineHeight(inc_val), window, cx);
+                        }),
+                    ),
                 ),
         )
         .child(chips)
@@ -2263,17 +2288,15 @@ fn render_cursor_style_section(
             }
         });
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(7.0))
-        .child(SectionHeader::new(
-            i18n.t("core.cursor.style_section").into_owned(),
-            comp,
-        ))
-        .child(track)
-        .into_any_element()
+    SettingRow::new(
+        "cursor-style-row",
+        i18n.t("core.cursor.style_section").into_owned(),
+        comp,
+    )
+    .stacked(true)
+    .control(track)
+    .motion(*motion)
+    .into_any_element()
 }
 
 fn render_cursor_blink_section(
@@ -2339,33 +2362,38 @@ fn render_cursor_blink_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(7.0))
-        .child(SectionHeader::new(
-            i18n.t("core.cursor.blink_section").into_owned(),
-            comp,
-        ))
-        .child(track)
         .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .child(i18n.t("core.cursor.blink_caption").into_owned()),
+            SettingRow::new(
+                "cursor-blink-row",
+                i18n.t("core.cursor.blink_section").into_owned(),
+                comp,
+            )
+            .stacked(true)
+            .control(track)
+            .motion(*motion),
         )
         .child(
             div()
                 .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
+                .border_t_1()
+                .border_color(theme.divider_hairline)
                 .child(
-                    SectionHeader::new(i18n.t("core.cursor.blink_rate_section").into_owned(), comp)
-                        .trailing(if rate_disabled {
-                            "—".to_string()
-                        } else {
-                            format!("{} ms", terminal.cursor_blink_rate_ms)
-                        }),
-                )
-                .child(rate_chips),
+                    SettingRow::new(
+                        "cursor-blink-rate-row",
+                        i18n.t("core.cursor.blink_rate_section").into_owned(),
+                        comp,
+                    )
+                    .badge(if rate_disabled {
+                        "—".to_string()
+                    } else {
+                        format!("{} ms", terminal.cursor_blink_rate_ms)
+                    })
+                    .indent(true)
+                    .disabled(rate_disabled)
+                    .stacked(true)
+                    .control(rate_chips)
+                    .motion(*motion),
+                ),
         )
         .into_any_element()
 }
@@ -2408,12 +2436,16 @@ fn render_scrollback_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(7.0))
+        .gap(px(6.0))
         .child(
             SectionHeader::new(i18n.t("core.scrollback.section").into_owned(), comp)
                 .trailing(i18n.t_args("core.scrollback.lines", &[("count", &count_str)])),
         )
-        .child(chips)
+        .child(
+            SettingsGroup::new(comp)
+                .motion(*motion)
+                .child(div().w_full().px(px(12.0)).py(px(10.0)).child(chips)),
+        )
         .into_any_element()
 }
 
@@ -2458,15 +2490,8 @@ fn render_logging_section(
     let cb_open = on_action.clone();
     let dir_display = log_dir.display().to_string();
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            SectionHeader::new(i18n.t("core.logging.section").into_owned(), comp)
-                .trailing(log_config.level.as_filter_str().to_uppercase()),
-        )
+    let group = SettingsGroup::new(comp)
+        .motion(*motion)
         .child(
             ToggleRow::new(
                 "toggle-file-logging",
@@ -2474,7 +2499,6 @@ fn render_logging_section(
                 log_config.enabled,
                 comp,
             )
-            .subtitle(i18n.t("core.logging.enabled_desc").into_owned())
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 cb_toggle(
@@ -2485,68 +2509,51 @@ fn render_logging_section(
             }),
         )
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text_muted)
-                        .child(i18n.t("core.logging.level").into_owned()),
-                )
-                .child(level_chips),
+            SettingRow::new(
+                "log-level-row",
+                i18n.t("core.logging.level").into_owned(),
+                comp,
+            )
+            .indent(true)
+            .disabled(!log_config.enabled)
+            .stacked(true)
+            .control(level_chips)
+            .motion(*motion),
         )
         .child(
-            Card::new(comp).padding(10.0).motion(*motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(theme.text_muted)
-                                    .child(i18n.t("core.logging.dir_label").into_owned()),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .text_size(px(10.5))
-                                    .text_color(theme.text)
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .child(dir_display),
-                            ),
-                    )
-                    .child(
-                        Button::new(
-                            "open-logs-dir-btn",
-                            i18n.t("core.logging.open_dir").into_owned(),
-                            comp,
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::Folder)
-                        .motion(*motion)
-                        .on_click(move |window, cx| {
-                            cb_open(CoreTerminalAction::OpenLogsDirectory, window, cx);
-                        }),
-                    ),
-            ),
+            SettingRow::new(
+                "log-dir-row",
+                i18n.t("core.logging.dir_label").into_owned(),
+                comp,
+            )
+            .subtitle(dir_display)
+            .control(
+                Button::new(
+                    "open-logs-dir-btn",
+                    i18n.t("core.logging.open_dir").into_owned(),
+                    comp,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Folder)
+                .motion(*motion)
+                .on_click(move |window, cx| {
+                    cb_open(CoreTerminalAction::OpenLogsDirectory, window, cx);
+                }),
+            )
+            .motion(*motion),
+        );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            SectionHeader::new(i18n.t("core.logging.section").into_owned(), comp)
+                .trailing(log_config.level.as_filter_str().to_uppercase()),
         )
+        .child(group)
         .into_any_element()
 }
 
@@ -2562,41 +2569,21 @@ fn render_setup_wizard_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(SectionHeader::new(
-            i18n.t("core.oobe.section").into_owned(),
-            comp,
-        ))
+        .gap(px(6.0))
         .child(
-            Card::new(comp).padding(10.0).motion(*motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child(i18n.t("core.oobe.desc").into_owned()),
-                    )
-                    .child(
-                        Button::new(
-                            "open-setup-wizard-btn",
-                            i18n.t("core.oobe.run_btn").into_owned(),
-                            comp,
-                        )
-                        .variant(ButtonVariant::Subtle)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::Sparkles)
-                        .motion(*motion)
-                        .on_click(move |window, cx| {
-                            cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
-                        }),
-                    ),
+            SectionHeader::new(i18n.t("core.oobe.section").into_owned(), comp).trailing_element(
+                Button::new(
+                    "open-setup-wizard-btn",
+                    i18n.t("core.oobe.run_btn").into_owned(),
+                    comp,
+                )
+                .variant(ButtonVariant::Subtle)
+                .size(ControlSize::Sm)
+                .icon(IconName::Sliders)
+                .motion(*motion)
+                .on_click(move |window, cx| {
+                    cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
+                }),
             ),
         )
         .into_any_element()

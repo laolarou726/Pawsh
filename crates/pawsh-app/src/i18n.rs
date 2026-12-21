@@ -27,17 +27,9 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("prefs.group.extensions", "EXTENSIONS"),
         // Language section
         ("language.section", "INTERFACE LANGUAGE"),
-        (
-            "language.caption",
-            "Switch UI language across Pawsh Core and all active plugins live",
-        ),
         ("language.auto_hint", "Auto ({locale})"),
         // Default local terminal profile & profile switcher popover
         ("profiles.section", "DEFAULT TERMINAL PROFILE"),
-        (
-            "profiles.caption",
-            "Profiles discovered from Windows Terminal and installed shells",
-        ),
         ("profiles.popover_title", "TERMINAL PROFILES"),
         ("profiles.auto_default", "Auto (System / WT Default)"),
         ("profiles.source.wt", "Windows Terminal · {count}"),
@@ -47,10 +39,6 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("profiles.empty", "No local profiles detected"),
         // Font fallback chain
         ("font.section", "FONT FALLBACK CHAIN"),
-        (
-            "font.caption",
-            "Checked top to bottom — e.g. Icon font → English → CJK",
-        ),
         ("font.input_placeholder", "Add custom font family…"),
         ("font.add", "Add"),
         ("font.group.icon", "Icons (Nerd Font)"),
@@ -71,22 +59,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("cursor.shape.beam", "Beam"),
         ("cursor.shape.underline", "Underline"),
         ("cursor.blink_section", "CURSOR BLINK STYLE"),
-        (
-            "cursor.blink_caption",
-            "Solid disables background blink timers completely (0 idle wakeups)",
-        ),
         ("cursor.blink_rate_section", "BLINK RATE"),
         // Terminal behavior toggles
         ("toggle.bold_as_bright", "Bold as Bright"),
-        (
-            "toggle.bold_as_bright_desc",
-            "Render bold standard ANSI colors using bright palette slots",
-        ),
         ("toggle.copy_on_select", "Copy on Select"),
-        (
-            "toggle.copy_on_select_desc",
-            "Automatically copy highlighted terminal text to the clipboard",
-        ),
         // Clipboard & mouse
         ("clipboard.section", "CLIPBOARD & MOUSE"),
         ("clipboard.right_click_label", "Right-Click Behavior"),
@@ -99,23 +75,11 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("toggle.smart_ctrl_c", "Smart Ctrl+C"),
         (
             "toggle.smart_ctrl_c_desc",
-            "Copy and clear selection when text is selected; send SIGINT otherwise",
+            "Copy when selected, otherwise send SIGINT",
         ),
         ("toggle.ctrl_v_paste", "Paste with Ctrl+V"),
-        (
-            "toggle.ctrl_v_paste_desc",
-            "Paste clipboard text on Ctrl+V in the primary terminal screen",
-        ),
         ("toggle.middle_click_paste", "Middle-Click Paste"),
-        (
-            "toggle.middle_click_paste_desc",
-            "Paste clipboard text when clicking the middle mouse button",
-        ),
         ("toggle.osc52_clipboard", "OSC 52 Clipboard Sync"),
-        (
-            "toggle.osc52_clipboard_desc",
-            "Allow terminal applications and remote SSH tools to copy text via OSC 52",
-        ),
         // Terminal right-click context menu
         ("context_menu.copy", "Copy"),
         ("context_menu.paste", "Paste"),
@@ -128,19 +92,11 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "window.close_behavior_label",
             "When Closing Window with Active Sessions",
         ),
-        (
-            "window.close_behavior_desc",
-            "Choose whether to ask for confirmation before terminating running terminal sessions",
-        ),
         ("window.close_behavior.confirm", "Ask for Confirmation"),
         ("window.close_behavior.exit_now", "Exit Immediately"),
         (
             "toggle.show_running_command_in_title",
             "Show Running Command in Title",
-        ),
-        (
-            "toggle.show_running_command_in_title_desc",
-            "Display the currently executing command in tab titles, session list, and window title",
         ),
         ("close_confirm.title_window", "Close Window?"),
         ("close_confirm.title_quit", "Quit Pawsh?"),
@@ -151,10 +107,6 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         (
             "close_confirm.subtitle_many",
             "{count} active terminal sessions are still running",
-        ),
-        (
-            "close_confirm.body",
-            "Closing now will terminate the following active sessions:",
         ),
         ("close_confirm.badge_ssh", "SSH"),
         (
@@ -174,10 +126,6 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         // Application logging
         ("logging.section", "APPLICATION LOGGING"),
         ("logging.enabled", "File Logging"),
-        (
-            "logging.enabled_desc",
-            "Write non-blocking rotating application logs to disk",
-        ),
         ("logging.level.error", "Error"),
         ("logging.level.warn", "Warn"),
         ("logging.level.info", "Info"),
@@ -186,17 +134,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("logging.dir_label", "Log directory"),
         // Setup wizard (OOBE)
         ("oobe.section", "SETUP WIZARD"),
-        (
-            "oobe.desc",
-            "Re-run the guided setup wizard to configure language, theme, colors, and plugins",
-        ),
         ("oobe.run_btn", "Run Setup Wizard"),
         // About & Updates tab and notifications
         ("tab.about", "About"),
-        (
-            "about.tagline",
-            "GPU-accelerated cross-platform terminal emulator & pure-Rust SSH client",
-        ),
+        ("about.tagline", "Terminal emulator and SSH client"),
         ("about.info_section", "BUILD & ENVIRONMENT"),
         ("about.whats_new_section", "WHAT'S NEW"),
         ("about.full_changelog", "Full Changelog"),
@@ -220,10 +161,7 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("updates.badge_available", "v{version} available"),
         ("updates.badge_ready", "Ready to install"),
         ("updates.badge_installing", "Installing…"),
-        (
-            "updates.idle_desc",
-            "Ready to check GitHub Releases for updates",
-        ),
+        ("updates.idle_desc", "Check GitHub Releases for updates"),
         ("updates.checking", "Checking GitHub Releases…"),
         ("updates.up_to_date", "You're up to date"),
         ("updates.last_checked", "Last checked: {time}"),
@@ -256,10 +194,6 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("updates.open_releases", "Open GitHub Releases"),
         ("updates.repo_label", "Source: github.com/{repo}"),
         ("updates.auto_check", "Automatic Update Checks"),
-        (
-            "updates.auto_check_desc",
-            "Periodically check GitHub Releases in the background without blocking startup",
-        ),
         ("updates.channel.section", "RELEASE CHANNEL"),
         ("updates.channel.stable", "Stable"),
         ("updates.channel.prerelease", "Prerelease (Beta)"),
@@ -289,19 +223,12 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         // Plugins tab
         ("plugins.section", "INSTALLED PLUGINS"),
         (
-            "plugins.caption",
-            "Toggle any plugin live. Disabled plugins unload immediately with zero runtime overhead.",
-        ),
-        (
             "plugins.summary.core_only",
             "Core-only mode · 0 of {total} active",
         ),
         ("plugins.summary.active", "{active} of {total} active"),
         ("plugins.pure_core.title", "Pure Core Mode"),
-        (
-            "plugins.pure_core.desc",
-            "No optional plugins are compiled into this build. Only core local PTY terminal, tabs, rendering, and preferences are active.",
-        ),
+        ("plugins.pure_core.desc", "No optional plugins in this build."),
         ("plugins.error_prefix", "Error: {reason}"),
         ("plugins.cap.transport", "Transport"),
         ("plugins.cap.layout", "Layout"),
@@ -348,22 +275,19 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("plugins.meta.pawsh.ssh.name", "SSH Client"),
         (
             "plugins.meta.pawsh.ssh.desc",
-            "Pure-Rust SSH transport, ~/.ssh/config importer, saved hosts sidebar, host editor, and host-key/auth prompts",
+            "SSH client, host sidebar, and config import",
         ),
         ("plugins.meta.pawsh.split_panes.name", "Split Panes"),
         (
             "plugins.meta.pawsh.split_panes.desc",
-            "Recursive split-pane layouts, drag-resizable dividers, pane headers, and pane zoom",
+            "Split panes, resizing, and pane zoom",
         ),
         ("plugins.meta.pawsh.status_bar.name", "Status Bar"),
-        (
-            "plugins.meta.pawsh.status_bar.desc",
-            "Compact 26px bottom workspace status bar and plugin segment host",
-        ),
+        ("plugins.meta.pawsh.status_bar.desc", "Bottom status bar"),
         ("plugins.meta.pawsh.themes.name", "Themes & Color Studio"),
         (
             "plugins.meta.pawsh.themes.desc",
-            "10 curated built-in themes, custom themes/*.toml persistence, Quick Theme Switcher, and 32-slot live color editor.",
+            "Built-in themes, custom TOML, and color editor",
         ),
         (
             "plugins.meta.pawsh.window_effects.name",
@@ -371,27 +295,27 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.window_effects.desc",
-            "OS-native acrylic vibrancy blur, translucent glass surfaces, opacity, padding, and pane focus effects.",
+            "Blur, translucency, opacity, and pane focus",
         ),
         ("plugins.meta.pawsh.command_palette.name", "Command Palette"),
         (
             "plugins.meta.pawsh.command_palette.desc",
-            "Raycast-style Command Palette & Quick Connect omni-search modal",
+            "Quick command and host launcher",
         ),
         ("plugins.meta.pawsh.motion.name", "Smooth Motion"),
         (
             "plugins.meta.pawsh.motion.desc",
-            "GPU-frame-paced drawer/modal easing curves and sine-breathing cursor animations.",
+            "UI transitions and cursor animations",
         ),
         ("plugins.meta.pawsh.telemetry.name", "System Info Telemetry"),
         (
             "plugins.meta.pawsh.telemetry.desc",
-            "Real-time CPU, memory, network RX/TX, CPU model, load & uptime bar for local and SSH sessions",
+            "CPU, memory, network, and uptime bar",
         ),
         ("plugins.meta.pawsh.broadcast.name", "Command Broadcast"),
         (
             "plugins.meta.pawsh.broadcast.desc",
-            "Multi-select terminal panes across tabs and windows and broadcast commands from a single input bar.",
+            "Send input to multiple panes at once",
         ),
         (
             "plugins.meta.pawsh.command_blocks.name",
@@ -399,32 +323,32 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.command_blocks.desc",
-            "Semantic shell command block gutters, exit codes, duration, collapse/expand, and quick copy actions.",
+            "Shell command blocks, exit codes, and durations",
         ),
         ("plugins.meta.pawsh.intellisense.name", "IntelliSense"),
         (
             "plugins.meta.pawsh.intellisense.desc",
-            "VSCode-like cursor-anchored command, flag, history, and path completion popup",
+            "Command, flag, history, and path completions",
         ),
         ("plugins.meta.pawsh.highlighter.name", "Output Highlighting"),
         (
             "plugins.meta.pawsh.highlighter.desc",
-            "High-performance keyword and regex output highlighting with Aho-Corasick and RegexSet.",
+            "Keyword and regex output highlighting",
         ),
         ("plugins.meta.pawsh.ssh_tunnels.name", "SSH Tunnels"),
         (
             "plugins.meta.pawsh.ssh_tunnels.desc",
-            "Manage Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) SSH port forwards with live traffic counters and port conflict hints",
+            "Local, remote, and SOCKS5 SSH port forwards",
         ),
         ("plugins.meta.pawsh.sftp.name", "SFTP File Transfer"),
         (
             "plugins.meta.pawsh.sftp.desc",
-            "Dual-pane SFTP file manager and transfer queue supporting both live SSH session binding and standalone tabs/windows.",
+            "Dual-pane SFTP browser and transfer queue",
         ),
         ("plugins.meta.pawsh.scp.name", "Drag-and-Drop SFTP Transfer"),
         (
             "plugins.meta.pawsh.scp.desc",
-            "Drop local files and folders directly onto SSH terminal panes to upload via pipelined SFTP.",
+            "Drop files onto SSH panes to upload",
         ),
         (
             "plugins.meta.pawsh.env_isolation.name",
@@ -432,22 +356,22 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.env_isolation.desc",
-            "Custom window top-bar colors, highlighted borders, subtle watermarks, and per-pane badges for Prod, Staging, Dev, and custom environments.",
+            "Color-coded window borders and badges by environment",
         ),
         ("plugins.meta.pawsh.tabs.name", "Tab Groups & Tree Sidebar"),
         (
             "plugins.meta.pawsh.tabs.desc",
-            "Chrome-like collapsible tab groups, pinned tabs, drag-and-drop reordering, right-click tab menus, session watermarks, unread hints, and a left tab tree sidebar.",
+            "Tab groups, pinned tabs, and tree sidebar",
         ),
         ("plugins.meta.pawsh.search.name", "Console Search"),
         (
             "plugins.meta.pawsh.search.desc",
-            "High-performance SIMD console scrollback search with viewport highlights, regex, whole-word, and match navigation.",
+            "Scrollback search with regex and whole-word",
         ),
         ("plugins.meta.pawsh.minimap.name", "Scrollbar & Minimap"),
         (
             "plugins.meta.pawsh.minimap.desc",
-            "Switch terminal scrollbars between standard overlay mode and a GPU-painted scrollback minimap with search match markers.",
+            "Scrollback minimap with search markers",
         ),
         (
             "plugins.meta.pawsh.notifications.name",
@@ -455,12 +379,12 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.notifications.desc",
-            "Native OS desktop notifications when long-running terminal commands finish, with duration thresholds, exit filters, and click-to-focus.",
+            "Desktop alerts when commands finish",
         ),
         ("plugins.meta.pawsh.cloud_sync.name", "Settings Cloud Sync"),
         (
             "plugins.meta.pawsh.cloud_sync.desc",
-            "Zero-knowledge end-to-end encrypted configuration sync via GitHub Gist, WebDAV, S3-compatible storage, or a local synced folder.",
+            "Encrypted sync via Gist, WebDAV, S3, or folder",
         ),
         (
             "plugins.meta.pawsh.shortcuts_hud.name",
@@ -468,12 +392,12 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.shortcuts_hud.desc",
-            "Hold a modifier key to preview all active Pawsh and plugin keyboard shortcuts in an interactive frosted overlay.",
+            "Hold modifier to view active shortcuts",
         ),
         ("plugins.meta.pawsh.snippets.name", "Command Snippets"),
         (
             "plugins.meta.pawsh.snippets.desc",
-            "Reusable parameterized shell command templates with {{var}} expansion, variables, and quick launcher.",
+            "Reusable command templates with {{var}} placeholders",
         ),
         (
             "plugins.meta.pawsh.triggers.name",
@@ -481,7 +405,7 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.triggers.desc",
-            "Real-time regex output triggers for custom highlights, notifications, sounds, and auto-responses.",
+            "Regex triggers for highlights, alerts, and replies",
         ),
         (
             "plugins.meta.pawsh.recorder.name",
@@ -489,22 +413,22 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.recorder.desc",
-            "Automatic rotating session disk logging, asciinema v2 (.cast) playback/recording, and Text/ANSI/HTML export.",
+            "Session logs, asciinema playback, and exports",
         ),
         ("plugins.meta.pawsh.ai.name", "AI Terminal Assistant (BYOK)"),
         (
             "plugins.meta.pawsh.ai.desc",
-            "Optional BYOK AI assistant (OpenAI, Anthropic, Gemini, Ollama) with OS Keychain keys and never-auto-execute safety.",
+            "BYOK assistant using OpenAI, Anthropic, Gemini, or Ollama",
         ),
         ("plugins.meta.pawsh.serial.name", "Serial Console"),
         (
             "plugins.meta.pawsh.serial.desc",
-            "Native serial port console (COM / ttyUSB / ttyACM) with configurable baud rate, framing, flow control, and hex view.",
+            "Serial port terminal with hex view",
         ),
         ("plugins.meta.pawsh.telnet.name", "Telnet & Raw TCP"),
         (
             "plugins.meta.pawsh.telnet.desc",
-            "RFC 854 Telnet negotiation (NAWS/TTYPE/SGA) and Raw TCP socket terminal sessions for network devices.",
+            "Telnet and raw TCP socket sessions",
         ),
         (
             "plugins.meta.pawsh.containers.name",
@@ -512,12 +436,12 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.containers.desc",
-            "Discover running Docker, Podman, and Kubernetes pods and attach interactive exec shells with one click.",
+            "Attach to Docker, Podman, and Kubernetes shells",
         ),
         ("plugins.meta.pawsh.mosh.name", "Mosh Roaming Sessions"),
         (
             "plugins.meta.pawsh.mosh.desc",
-            "Mobile Shell (Mosh) roaming UDP sessions with automatic SSH bootstrap and resilient reconnection.",
+            "Roaming UDP sessions with SSH bootstrap",
         ),
         (
             "plugins.meta.pawsh.mux.name",
@@ -525,7 +449,7 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.mux.desc",
-            "iTerm2-style tmux -CC control mode integration and persistent headless pawsh-mux-server client/server sessions.",
+            "tmux -CC control mode and Pawsh Mux sessions",
         ),
         (
             "plugins.meta.pawsh.external_runtime.name",
@@ -533,7 +457,7 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.external_runtime.desc",
-            "Sandboxed pure-Rust WebAssembly & Lua third-party plugin host with live hot-reload from plugins/external/.",
+            "Sandboxed WASM and Lua plugins from plugins/external/",
         ),
         // Plugin tabs & standalone windows
         (
@@ -582,45 +506,18 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         // Workspace & Window settings tab
         ("workspace.section.session", "WORKSPACE RESTORATION"),
         ("workspace.restore.title", "Restore Workspace on Startup"),
-        (
-            "workspace.restore.subtitle",
-            "Automatically reopen tabs, split-pane layouts, local directories, and SSH targets",
-        ),
         ("workspace.restore_bounds.title", "Restore Window Bounds"),
-        (
-            "workspace.restore_bounds.subtitle",
-            "Restore previous window size, position, and maximized state",
-        ),
         ("workspace.closed_history.title", "Closed Tab History"),
-        (
-            "workspace.closed_history.subtitle",
-            "Maximum recently closed tabs available for Reopen Closed Tab",
-        ),
         ("workspace.section.window", "WINDOW MODES & AUDIO"),
         ("workspace.always_on_top.title", "Always on Top"),
-        (
-            "workspace.always_on_top.subtitle",
-            "Keep Pawsh windows pinned above regular desktop windows",
-        ),
         (
             "workspace.minimize_to_tray.title",
             "Minimize to System Tray",
         ),
-        (
-            "workspace.minimize_to_tray.subtitle",
-            "Place a tray icon when minimizing the Pawsh window",
-        ),
         ("workspace.audio_bell.title", "Terminal Audio Bell"),
-        (
-            "workspace.audio_bell.subtitle",
-            "Play an OS alert sound when a terminal program emits BEL (0x07)",
-        ),
         ("workspace.section.quake", "QUAKE DROP-DOWN VISOR"),
         ("workspace.quake.enabled.title", "Enable Quake Visor Mode"),
-        (
-            "workspace.quake.enabled.subtitle",
-            "Dock Pawsh to a screen edge and toggle visibility with Ctrl+`",
-        ),
+        ("workspace.quake.enabled.subtitle", "Toggle with Ctrl+`"),
         ("workspace.quake.edge.label", "Screen Edge"),
         ("workspace.quake.edge.top", "Top"),
         ("workspace.quake.edge.bottom", "Bottom"),
@@ -628,10 +525,6 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ("workspace.quake.edge.right", "Right"),
         ("workspace.quake.height.label", "Visor Span"),
         ("workspace.quake.hide_on_blur.title", "Hide on Focus Loss"),
-        (
-            "workspace.quake.hide_on_blur.subtitle",
-            "Automatically hide the Quake visor window when clicking outside",
-        ),
         // Production dangerous command guard modal (P0.5)
         ("cmd_guard.title", "Confirm High-Risk Command"),
         ("cmd_guard.title_blocked", "Command Blocked by Policy"),
@@ -692,17 +585,9 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("prefs.group.extensions", "扩展插件"),
         // Language section
         ("language.section", "界面语言"),
-        (
-            "language.caption",
-            "实时切换 Pawsh 核心与所有已启用插件的界面语言",
-        ),
         ("language.auto_hint", "自动 ({locale})"),
         // Default local terminal profile & profile switcher popover
         ("profiles.section", "默认终端配置文件"),
-        (
-            "profiles.caption",
-            "自动从 Windows Terminal 与系统已安装的 Shell 中发现",
-        ),
         ("profiles.popover_title", "终端配置文件"),
         ("profiles.auto_default", "自动（系统 / WT 默认）"),
         ("profiles.source.wt", "Windows Terminal · {count}"),
@@ -712,10 +597,6 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("profiles.empty", "未检测到本地配置文件"),
         // Font fallback chain
         ("font.section", "字体回退链"),
-        (
-            "font.caption",
-            "按从上到下顺序查找字形 — 例如：图标字体 → 英文等宽 → 中文",
-        ),
         ("font.input_placeholder", "添加自定义字体名称…"),
         ("font.add", "添加"),
         ("font.group.icon", "图标字体 (Nerd Font)"),
@@ -736,22 +617,10 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("cursor.shape.beam", "竖线"),
         ("cursor.shape.underline", "下划线"),
         ("cursor.blink_section", "光标闪烁模式"),
-        (
-            "cursor.blink_caption",
-            "选择「常亮」可完全关闭后台闪烁定时器（空闲 0 唤醒）",
-        ),
         ("cursor.blink_rate_section", "闪烁频率"),
         // Terminal behavior toggles
         ("toggle.bold_as_bright", "粗体高亮"),
-        (
-            "toggle.bold_as_bright_desc",
-            "使用亮色调色板槽位渲染粗体标准 ANSI 颜色",
-        ),
         ("toggle.copy_on_select", "选中即复制"),
-        (
-            "toggle.copy_on_select_desc",
-            "自动将终端中选中的文本复制到剪贴板",
-        ),
         // 剪贴板与鼠标
         ("clipboard.section", "剪贴板与鼠标"),
         ("clipboard.right_click_label", "右键点击行为"),
@@ -759,25 +628,10 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("clipboard.right_click.quick_copy_paste", "快捷复制 / 粘贴"),
         ("clipboard.right_click.paste", "直接粘贴"),
         ("toggle.smart_ctrl_c", "智能 Ctrl+C"),
-        (
-            "toggle.smart_ctrl_c_desc",
-            "选中文本时复制并取消选区，无选区时发送 SIGINT 中断信号",
-        ),
+        ("toggle.smart_ctrl_c_desc", "有选区时复制，否则发送 SIGINT"),
         ("toggle.ctrl_v_paste", "Ctrl+V 粘贴"),
-        (
-            "toggle.ctrl_v_paste_desc",
-            "在主终端屏幕中使用 Ctrl+V 直接粘贴剪贴板文本",
-        ),
         ("toggle.middle_click_paste", "鼠标中键粘贴"),
-        (
-            "toggle.middle_click_paste_desc",
-            "点击鼠标中键时自动粘贴剪贴板文本",
-        ),
         ("toggle.osc52_clipboard", "OSC 52 剪贴板写入"),
-        (
-            "toggle.osc52_clipboard_desc",
-            "允许终端应用及远程 SSH 工具通过 OSC 52 序列写入本地剪贴板",
-        ),
         // 终端右键上下文菜单
         ("context_menu.copy", "复制"),
         ("context_menu.paste", "粘贴"),
@@ -787,19 +641,11 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         // 窗口关闭确认与会话标题运行命令
         ("window.section", "窗口与会话标题"),
         ("window.close_behavior_label", "关闭含活动会话的窗口时"),
-        (
-            "window.close_behavior_desc",
-            "选择在终止正在运行的终端会话前是否弹出确认提示",
-        ),
         ("window.close_behavior.confirm", "询问确认"),
         ("window.close_behavior.exit_now", "直接退出"),
         (
             "toggle.show_running_command_in_title",
             "在会话标题中显示当前运行命令",
-        ),
-        (
-            "toggle.show_running_command_in_title_desc",
-            "在标签页标题、会话列表与窗口标题中实时显示当前执行的命令",
         ),
         ("close_confirm.title_window", "关闭窗口？"),
         ("close_confirm.title_quit", "退出 Pawsh？"),
@@ -811,7 +657,6 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "close_confirm.subtitle_many",
             "当前有 {count} 个活动终端会话正在运行",
         ),
-        ("close_confirm.body", "立即关闭将终止以下活动会话："),
         ("close_confirm.badge_ssh", "SSH"),
         ("close_confirm.more_sessions", "另有 {count} 个活动会话"),
         ("close_confirm.dont_ask_again", "总是直接退出（不再询问）"),
@@ -824,10 +669,6 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         // Application logging
         ("logging.section", "应用日志"),
         ("logging.enabled", "写入日志文件"),
-        (
-            "logging.enabled_desc",
-            "使用非阻塞后台线程将滚动日志写入磁盘",
-        ),
         ("logging.level.error", "错误"),
         ("logging.level.warn", "警告"),
         ("logging.level.info", "信息"),
@@ -836,17 +677,10 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("logging.dir_label", "日志目录"),
         // Setup wizard (OOBE)
         ("oobe.section", "初始设置向导"),
-        (
-            "oobe.desc",
-            "重新运行引导式初始设置向导，快速调整界面语言、主题配色与插件组合",
-        ),
         ("oobe.run_btn", "重新运行初始向导"),
         // About & Updates tab and notifications
         ("tab.about", "关于"),
-        (
-            "about.tagline",
-            "跨平台 GPU 加速终端模拟器与纯 Rust SSH 客户端",
-        ),
+        ("about.tagline", "终端模拟器与 SSH 客户端"),
         ("about.info_section", "构建与环境信息"),
         ("about.whats_new_section", "版本更新日志"),
         ("about.full_changelog", "完整更新日志"),
@@ -867,7 +701,7 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("updates.badge_available", "v{version} 可用"),
         ("updates.badge_ready", "可立即安装"),
         ("updates.badge_installing", "正在安装…"),
-        ("updates.idle_desc", "可从 GitHub Releases 检查最新版本"),
+        ("updates.idle_desc", "从 GitHub Releases 检查更新"),
         ("updates.checking", "正在检查 GitHub Releases…"),
         ("updates.up_to_date", "当前已是最新版本"),
         ("updates.last_checked", "上次检查：{time}"),
@@ -897,10 +731,6 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("updates.open_releases", "打开 GitHub Releases"),
         ("updates.repo_label", "更新源：github.com/{repo}"),
         ("updates.auto_check", "自动检查更新"),
-        (
-            "updates.auto_check_desc",
-            "在后台定期检查 GitHub Releases，不影响启动速度",
-        ),
         ("updates.channel.section", "发布渠道"),
         ("updates.channel.stable", "稳定版"),
         ("updates.channel.prerelease", "测试版 (Beta)"),
@@ -924,19 +754,12 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         // Plugins tab
         ("plugins.section", "已安装插件"),
         (
-            "plugins.caption",
-            "支持实时启停任意插件；禁用后立即卸载且零运行时开销。",
-        ),
-        (
             "plugins.summary.core_only",
             "纯核心模式 · 0 / {total} 已启用",
         ),
         ("plugins.summary.active", "已启用 {active} / {total}"),
         ("plugins.pure_core.title", "纯核心模式"),
-        (
-            "plugins.pure_core.desc",
-            "当前构建未编译可选插件，仅运行核心本地 PTY 终端、标签页、渲染引擎与偏好设置。",
-        ),
+        ("plugins.pure_core.desc", "当前构建未包含可选插件。"),
         ("plugins.error_prefix", "错误：{reason}"),
         ("plugins.cap.transport", "传输协议"),
         ("plugins.cap.layout", "布局"),
@@ -983,142 +806,139 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("plugins.meta.pawsh.ssh.name", "SSH 客户端"),
         (
             "plugins.meta.pawsh.ssh.desc",
-            "纯 Rust SSH 传输、~/.ssh/config 导入、主机侧边栏、主机编辑器与密钥/认证弹窗",
+            "SSH 连接、主机侧边栏与配置导入",
         ),
         ("plugins.meta.pawsh.split_panes.name", "分屏窗格"),
         (
             "plugins.meta.pawsh.split_panes.desc",
-            "递归分屏布局、可拖拽分割线、窗格标题栏与窗格缩放",
+            "分屏布局、拖拽调整与窗格缩放",
         ),
         ("plugins.meta.pawsh.status_bar.name", "状态栏"),
-        (
-            "plugins.meta.pawsh.status_bar.desc",
-            "紧凑 26px 底部工作区状态栏与插件状态段宿主",
-        ),
+        ("plugins.meta.pawsh.status_bar.desc", "底部工作区状态栏"),
         ("plugins.meta.pawsh.themes.name", "主题与配色工坊"),
         (
             "plugins.meta.pawsh.themes.desc",
-            "10 套内置精选主题、自定义 themes/*.toml 持久化、快速切换浮层与 32 色实时调色板编辑器。",
+            "内置主题、自定义 TOML 与调色板编辑",
         ),
         ("plugins.meta.pawsh.window_effects.name", "窗口特效与亚克力"),
         (
             "plugins.meta.pawsh.window_effects.desc",
-            "系统原生亚克力模糊、半透明毛玻璃表面、不透明度、内边距与非焦点窗格暗化。",
+            "模糊、半透明、不透明度与窗格聚焦",
         ),
         ("plugins.meta.pawsh.command_palette.name", "命令面板"),
         (
             "plugins.meta.pawsh.command_palette.desc",
-            "Raycast 风格命令面板与全局快速连接搜索弹窗",
+            "快捷命令与主机启动器",
         ),
         ("plugins.meta.pawsh.motion.name", "流畅动效"),
         (
             "plugins.meta.pawsh.motion.desc",
-            "GPU 帧率同步的抽屉/弹窗缓动曲线与正弦呼吸光标动画。",
+            "界面过渡与光标动画",
         ),
         ("plugins.meta.pawsh.telemetry.name", "系统信息监控"),
         (
             "plugins.meta.pawsh.telemetry.desc",
-            "面向本地与 SSH 会话的实时 CPU、内存、网络收发速率、负载与运行时间信息栏",
+            "CPU、内存、网络与运行时间栏",
         ),
         ("plugins.meta.pawsh.broadcast.name", "命令广播"),
         (
             "plugins.meta.pawsh.broadcast.desc",
-            "跨标签页与窗口多选终端窗格，通过单个输入框同步广播命令。",
+            "向多个窗格同步发送输入",
         ),
         ("plugins.meta.pawsh.command_blocks.name", "命令块 (OSC 133)"),
         (
             "plugins.meta.pawsh.command_blocks.desc",
-            "语义化 Shell 命令块边栏、退出码、耗时统计、折叠/展开与一键复制。",
+            "命令块、退出码与耗时",
         ),
         ("plugins.meta.pawsh.intellisense.name", "智能补全"),
         (
             "plugins.meta.pawsh.intellisense.desc",
-            "类似 VSCode 的光标跟随式命令、参数、历史与路径自动补全浮层",
+            "命令、参数、历史与路径补全",
         ),
         ("plugins.meta.pawsh.highlighter.name", "输出高亮"),
         (
             "plugins.meta.pawsh.highlighter.desc",
-            "基于 Aho-Corasick 与 RegexSet 的高性能终端关键词与正则输出高亮。",
+            "关键词与正则输出高亮",
         ),
         ("plugins.meta.pawsh.ssh_tunnels.name", "SSH 隧道"),
         (
             "plugins.meta.pawsh.ssh_tunnels.desc",
-            "管理本地 (-L)、远程 (-R) 与动态 SOCKS5 (-D) 端口转发，支持实时流量计数与端口冲突提示",
+            "本地、远程与 SOCKS5 端口转发",
         ),
         ("plugins.meta.pawsh.sftp.name", "SFTP 文件传输"),
         (
             "plugins.meta.pawsh.sftp.desc",
-            "双栏 SFTP 文件管理器与传输队列，支持绑定 SSH 会话抽屉及独立标签页/窗口。",
+            "双栏 SFTP 浏览与传输队列",
         ),
         ("plugins.meta.pawsh.scp.name", "拖放 SFTP 传输"),
         (
             "plugins.meta.pawsh.scp.desc",
-            "直接将本地文件或文件夹拖放到 SSH 终端窗格，通过流水线 SFTP 上传。",
+            "拖放文件到 SSH 窗格上传",
         ),
         ("plugins.meta.pawsh.env_isolation.name", "环境视觉隔离"),
         (
             "plugins.meta.pawsh.env_isolation.desc",
-            "为生产、预发、开发及自定义环境提供顶部色调、高亮边框、背景水印与窗格角标。",
+            "按环境着色窗口边框与角标",
         ),
         ("plugins.meta.pawsh.tabs.name", "标签分组与标签树"),
         (
             "plugins.meta.pawsh.tabs.desc",
-            "Chrome 风格可折叠彩色标签分组、固定标签、拖拽排序、右键菜单、独立会话水印、未读提醒与左侧标签树侧边栏。",
+            "标签分组、固定标签与标签树侧栏",
         ),
         ("plugins.meta.pawsh.search.name", "终端内容搜索"),
         (
             "plugins.meta.pawsh.search.desc",
-            "基于 SIMD 加速的高性能滚屏缓冲区搜索，支持视口高亮、正则表达式、全词匹配与结果跳转。",
+            "回滚搜索，支持正则与全词匹配",
         ),
         ("plugins.meta.pawsh.minimap.name", "滚动条与小地图"),
         (
             "plugins.meta.pawsh.minimap.desc",
-            "支持在标准悬浮滚动条与 GPU 绘制的终端滚屏小地图之间切换，并显示搜索匹配标记。",
+            "带搜索标记的回滚小地图",
         ),
         ("plugins.meta.pawsh.notifications.name", "命令完成通知"),
         (
             "plugins.meta.pawsh.notifications.desc",
-            "耗时较长的终端命令执行结束时推送原生桌面通知，支持耗时阈值、退出状态过滤与点击跳转会话。",
+            "命令结束时发送桌面通知",
         ),
         ("plugins.meta.pawsh.cloud_sync.name", "配置云同步"),
         (
             "plugins.meta.pawsh.cloud_sync.desc",
-            "通过 GitHub Gist、WebDAV、S3 兼容存储或本地同步目录进行零知识端到端加密配置同步。",
+            "通过 Gist、WebDAV、S3 或本地目录加密同步",
         ),
         ("plugins.meta.pawsh.shortcuts_hud.name", "快捷键速查浮层"),
         (
             "plugins.meta.pawsh.shortcuts_hud.desc",
-            "长按修饰键即可在毛玻璃交互浮层中实时预览所有 Pawsh 核心与已启用插件的快捷键。",
+            "长按修饰键查看当前快捷键",
         ),
         ("plugins.meta.pawsh.snippets.name", "命令片段库"),
         (
             "plugins.meta.pawsh.snippets.desc",
-            "可复用的参数化 Shell 命令模板，支持 {{变量}} 展开、分组管理与快捷执行。",
+            "支持 {{变量}} 占位符的命令模板",
         ),
         ("plugins.meta.pawsh.triggers.name", "输出触发器与自动化"),
         (
             "plugins.meta.pawsh.triggers.desc",
-            "基于实时正则匹配的终端输出触发器，支持高亮、桌面通知、提示音与自动响应。",
+            "正则触发高亮、通知与自动响应",
         ),
         ("plugins.meta.pawsh.recorder.name", "会话录制与日志"),
         (
             "plugins.meta.pawsh.recorder.desc",
-            "自动轮转的终端会话磁盘日志、asciinema v2 (.cast) 录屏回放与纯文本/ANSI/HTML 导出。",
+            "会话日志、asciinema 回放与导出",
         ),
         ("plugins.meta.pawsh.ai.name", "AI 终端助手 (BYOK)"),
         (
             "plugins.meta.pawsh.ai.desc",
-            "可选的自备密钥 AI 助手（OpenAI/Anthropic/Gemini/Ollama），密钥存系统钥匙串，严守永不自动执行原则。",
+            "自备密钥助手（OpenAI/Anthropic/Gemini/Ollama）",
         ),
         ("plugins.meta.pawsh.serial.name", "串口终端"),
         (
             "plugins.meta.pawsh.serial.desc",
-            "原生串口控制台（COM / ttyUSB / ttyACM），支持波特率、数据位、流控配置与十六进制视图。",
+            "支持十六进制视图的串口终端",
         ),
         ("plugins.meta.pawsh.telnet.name", "Telnet 与原始 TCP"),
         (
             "plugins.meta.pawsh.telnet.desc",
-            "支持 RFC 854 选项协商（NAWS/TTYPE/SGA）的 Telnet 与原始 TCP 终端会话，适用于网络设备调试。",
+            "Telnet 与原始 TCP 会话",
         ),
         (
             "plugins.meta.pawsh.containers.name",
@@ -1126,12 +946,12 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.containers.desc",
-            "自动发现运行中的 Docker、Podman 容器与 Kubernetes Pod，一键附着交互式终端。",
+            "附着 Docker、Podman 与 Kubernetes 终端",
         ),
         ("plugins.meta.pawsh.mosh.name", "Mosh 漫游会话"),
         (
             "plugins.meta.pawsh.mosh.desc",
-            "支持自动 SSH 引导与断网无缝重连的 Mosh (Mobile Shell) UDP 漫游终端会话。",
+            "SSH 引导的 UDP 漫游会话",
         ),
         (
             "plugins.meta.pawsh.mux.name",
@@ -1139,7 +959,7 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.mux.desc",
-            "原生 iTerm2 风格 tmux -CC 控制模式集成与无头持久化 pawsh-mux-server 终端复用会话。",
+            "tmux -CC 与 Pawsh Mux 会话",
         ),
         (
             "plugins.meta.pawsh.external_runtime.name",
@@ -1147,7 +967,7 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "plugins.meta.pawsh.external_runtime.desc",
-            "纯 Rust 沙箱化 WebAssembly 与 Lua 第三方插件宿主，支持从 plugins/external/ 实时热重载。",
+            "plugins/external/ 沙箱 WASM 与 Lua 插件",
         ),
         // Plugin tabs & standalone windows
         ("plugin_view.unavailable", "该插件视图已停用或不可用。"),
@@ -1187,42 +1007,15 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         // 工作区与窗口设置
         ("workspace.section.session", "工作区会话恢复"),
         ("workspace.restore.title", "启动时恢复工作区"),
-        (
-            "workspace.restore.subtitle",
-            "自动恢复上次关闭时的标签页、分屏布局、本地工作目录与 SSH 目标",
-        ),
         ("workspace.restore_bounds.title", "恢复窗口位置与尺寸"),
-        (
-            "workspace.restore_bounds.subtitle",
-            "恢复上次退出时的窗口大小、位置和最大化状态",
-        ),
         ("workspace.closed_history.title", "已关闭标签页历史"),
-        (
-            "workspace.closed_history.subtitle",
-            "保留可供「重新打开已关闭标签页」恢复的最大记录条数",
-        ),
         ("workspace.section.window", "窗口模式与提示音"),
         ("workspace.always_on_top.title", "窗口置顶"),
-        (
-            "workspace.always_on_top.subtitle",
-            "使 Pawsh 窗口始终保持在普通桌面窗口之上",
-        ),
         ("workspace.minimize_to_tray.title", "最小化到系统托盘"),
-        (
-            "workspace.minimize_to_tray.subtitle",
-            "最小化 Pawsh 窗口时在系统托盘保留图标",
-        ),
         ("workspace.audio_bell.title", "终端铃声提示音"),
-        (
-            "workspace.audio_bell.subtitle",
-            "终端程序发出 BEL (0x07) 时播放系统提示音",
-        ),
         ("workspace.section.quake", "QUAKE 下拉终端模式"),
         ("workspace.quake.enabled.title", "启用 Quake 下拉窗口"),
-        (
-            "workspace.quake.enabled.subtitle",
-            "将窗口停靠到屏幕边缘并使用 Ctrl+` 快捷切换显示/隐藏",
-        ),
+        ("workspace.quake.enabled.subtitle", "Ctrl+` 切换"),
         ("workspace.quake.edge.label", "停靠边缘"),
         ("workspace.quake.edge.top", "顶部"),
         ("workspace.quake.edge.bottom", "底部"),
@@ -1230,10 +1023,6 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("workspace.quake.edge.right", "右侧"),
         ("workspace.quake.height.label", "窗口占比"),
         ("workspace.quake.hide_on_blur.title", "失焦自动隐藏"),
-        (
-            "workspace.quake.hide_on_blur.subtitle",
-            "点击其他窗口时自动收起 Quake 下拉终端",
-        ),
         // 生产高危命令确认弹窗 (P0.5)
         ("cmd_guard.title", "确认执行高危命令"),
         ("cmd_guard.title_blocked", "命令已被安全策略拦截"),

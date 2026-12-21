@@ -21,7 +21,7 @@ pub use keybindings_tab::{
     CoreKeybindingsAction, CoreKeybindingsCallback, CoreKeybindingsUiState, KeybindingsFilterMode,
     TAB_KEYBINDINGS,
 };
-use pawsh_components::{ButtonVariant, IconButton, IconSource, NavGroupHeader, NavRailItem};
+use pawsh_components::{ButtonVariant, Icon, IconButton, IconSource, NavGroupHeader, NavRailItem};
 use pawsh_config::{
     KeybindingConflict, KeybindingsConfig, LogConfig, UiSettings, UpdateSettings, WindowSettings,
     WorkspaceSettings,
@@ -55,7 +55,7 @@ const SETTINGS_MODAL_MAX_HEIGHT: f32 = 680.0;
 const SETTINGS_NAV_WIDTH: f32 = 204.0;
 const SETTINGS_NAV_COMPACT_WIDTH: f32 = 184.0;
 const SETTINGS_NAV_NARROW_WIDTH: f32 = 152.0;
-const SETTINGS_CONTENT_MAX_WIDTH: f32 = 560.0;
+const SETTINGS_CONTENT_MAX_WIDTH: f32 = 580.0;
 const SETTINGS_TAB_SLIDE_Y: f32 = 16.0;
 
 /// Stable zero-allocation hash for settings tab slugs used in GPUI tuple `ElementId`s.
@@ -173,7 +173,7 @@ pub fn compute_settings_modal_geometry(viewport_w: f32, viewport_h: f32) -> (f32
     } else {
         SETTINGS_MODAL_DEFAULT_HEIGHT
     };
-    let nav_w = if modal_w < 580.0 {
+    let nav_w = if modal_w < 640.0 {
         SETTINGS_NAV_NARROW_WIDTH
     } else if modal_w < 700.0 {
         SETTINGS_NAV_COMPACT_WIDTH
@@ -278,7 +278,7 @@ pub fn render_core_settings_modal(
         .w_full()
         .flex_shrink_0()
         .px(px(18.0))
-        .py(px(12.0))
+        .py(px(11.0))
         .border_b_1()
         .border_color(theme.divider_hairline)
         .flex()
@@ -295,7 +295,7 @@ pub fn render_core_settings_modal(
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(14.5))
+                        .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -553,8 +553,34 @@ pub fn render_core_settings_modal(
         }
     };
 
-    let content_px = if modal_w < 580.0 { 14.0 } else { 22.0 };
+    let content_px = if modal_w < 640.0 { 16.0 } else { 22.0 };
     let build_scroll_pane = |scroll_id: ElementId, slug: &str| {
+        let (page_icon, page_title) = resolve_settings_page_header(slug, ui_extensions, i18n);
+        let mut page_header = div()
+            .w_full()
+            .min_w(px(0.0))
+            .pb(px(10.0))
+            .mb(px(14.0))
+            .border_b_1()
+            .border_color(theme.divider_hairline)
+            .flex()
+            .items_center()
+            .gap(px(8.0));
+        if let Some(ic) = page_icon {
+            page_header = page_header.child(Icon::new(ic, 15.0, theme.accent));
+        }
+        page_header = page_header.child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .whitespace_nowrap()
+                .truncate()
+                .child(page_title),
+        );
+
         div()
             .id(scroll_id)
             .size_full()
@@ -569,6 +595,7 @@ pub fn render_core_settings_modal(
                     .min_w(px(0.0))
                     .max_w(px(SETTINGS_CONTENT_MAX_WIDTH))
                     .mx_auto()
+                    .child(page_header)
                     .child(render_tab_body(slug)),
             )
             .smooth_scroll()
@@ -795,6 +822,53 @@ pub fn render_core_settings_drawer(
         on_workspace_action,
         on_update_action,
     )
+}
+
+fn resolve_settings_page_header(
+    slug: &str,
+    ui_extensions: &UiExtensionRegistry,
+    i18n: &pawsh_core::I18nSnapshot,
+) -> (Option<IconSource>, String) {
+    match slug {
+        TAB_TERMINAL => (
+            Some(IconSource::from(IconName::Type)),
+            i18n.t("core.tab.terminal").into_owned(),
+        ),
+        TAB_KEYBINDINGS => (
+            Some(IconSource::from(IconName::Command)),
+            i18n.t("core.tab.keybindings").into_owned(),
+        ),
+        TAB_WORKSPACE => (
+            Some(IconSource::from(IconName::Layers)),
+            i18n.t("core.tab.workspace").into_owned(),
+        ),
+        TAB_PLUGINS => (
+            Some(IconSource::from(IconName::Sliders)),
+            i18n.t("core.tab.plugins").into_owned(),
+        ),
+        TAB_ABOUT | TAB_UPDATES => (
+            Some(IconSource::from(IconName::Pawsh)),
+            i18n.t("core.tab.about").into_owned(),
+        ),
+        other => ui_extensions
+            .settings_tabs()
+            .iter()
+            .find(|t| t.id == other)
+            .map_or_else(
+                || {
+                    (
+                        Some(IconSource::from(IconName::Sliders)),
+                        other.to_string(),
+                    )
+                },
+                |t| {
+                    (
+                        t.icon_path.as_ref().map(|p| IconSource::from(p.clone())),
+                        i18n.t(&t.label).into_owned(),
+                    )
+                },
+            ),
+    }
 }
 
 fn resolve_about_nav_badge(

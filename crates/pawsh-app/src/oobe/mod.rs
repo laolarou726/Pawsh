@@ -2,11 +2,11 @@
 //!
 //! Provides a dedicated, zero-plugin-coupled 4-step GPUI 0.3 window (`880 × 620`):
 //! 1. **Language** — Live EN / 简体中文 / Follow System switching via [`pawsh_core::global_i18n`].
-//! 2. **Theme & Colors** — Live Follow System / Dark / Light preview, palette grid, accent/bg/cursor
-//!    customization strip, cursor blink style, and live mini terminal preview.
-//! 3. **Plugins** — One-click presets (`Recommended`, `Full DevOps Suite`, `Minimal`, `All On`) and
-//!    categorized 2-column plugin toggles with feature & dependency badges.
-//! 4. **Ready** — Concise review summary and primary `"Launch Pawsh"` CTA.
+//! 2. **Appearance** — Side-by-side live preview with Follow System / Dark / Light mode, 2-column
+//!    palette gallery, and collapsible color & motion customization.
+//! 3. **Workspace Setup** — Three profile cards (`Recommended`, `Minimal`, `Full Suite`) and a
+//!    collapsible categorized plugin list with dependency warnings only when missing.
+//! 4. **Ready** — Understated review summary table and primary `"Launch Pawsh"` action.
 
 pub mod i18n;
 pub mod state;

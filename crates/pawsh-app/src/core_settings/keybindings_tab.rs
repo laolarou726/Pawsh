@@ -378,17 +378,9 @@ pub fn render_keybindings_tab(
         .collect();
 
     let mut root = div().w_full().flex().flex_col().gap(px(10.0)).child(
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                SectionHeader::new(i18n.t("core.keybindings.section").into_owned(), ct)
-                    .icon(IconName::Command),
-            )
-            .child(
+        SectionHeader::new(i18n.t("core.keybindings.section").into_owned(), ct)
+            .icon(IconName::Command)
+            .trailing_element(
                 Button::new(
                     "core-kb-reset-all",
                     i18n.t("core.keybindings.reset_all").into_owned(),
@@ -485,6 +477,7 @@ pub fn render_keybindings_tab(
         ct,
     )
     .size(ControlSize::Xs)
+    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .motion(*motion)
     .on_change(move |idx, window, cx| {
@@ -576,45 +569,55 @@ fn render_keybinding_row(
         .min_w(px(0.0))
         .child(
             div()
+                .min_w(px(0.0))
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ct.text)
+                .whitespace_nowrap()
                 .truncate()
                 .child(row.title.clone()),
         );
 
     if row.has_conflict {
         title_line = title_line.child(
-            Badge::new(i18n.t("core.keybindings.badge.conflict").into_owned(), ct)
-                .tone(Tone::Warning)
-                .size(ControlSize::Xs),
+            div().flex_shrink_0().child(
+                Badge::new(i18n.t("core.keybindings.badge.conflict").into_owned(), ct)
+                    .tone(Tone::Warning)
+                    .size(ControlSize::Xs),
+            ),
         );
     }
     if row.is_unbound {
         title_line = title_line.child(
-            Badge::new(i18n.t("core.keybindings.badge.unbound").into_owned(), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
+            div().flex_shrink_0().child(
+                Badge::new(i18n.t("core.keybindings.badge.unbound").into_owned(), ct)
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+            ),
         );
     } else if row.is_customized {
         title_line = title_line.child(
-            Badge::new(i18n.t("core.keybindings.badge.custom").into_owned(), ct)
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
+            div().flex_shrink_0().child(
+                Badge::new(i18n.t("core.keybindings.badge.custom").into_owned(), ct)
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Xs),
+            ),
         );
     }
 
     let left = div()
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(px(140.0))
         .flex()
         .flex_col()
         .gap(px(1.5))
         .child(title_line)
         .child(
             div()
+                .min_w(px(0.0))
                 .text_size(px(10.0))
                 .text_color(ct.text_muted)
+                .whitespace_nowrap()
                 .truncate()
                 .child(format!("{} · {}", row.category, row.action_id)),
         );
@@ -751,8 +754,9 @@ fn render_keybinding_row(
 
     div()
         .w_full()
+        .min_w(px(0.0))
         .px(px(10.0))
-        .py(px(7.0))
+        .py(px(7.5))
         .rounded(px(ct.radius_md))
         .bg(if is_recording {
             ct.accent_subtle
@@ -769,9 +773,10 @@ fn render_keybinding_row(
         })
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(10.0))
+        .gap(px(8.0))
         .child(left)
         .child(controls)
         .into_any_element()

@@ -132,19 +132,23 @@ pub fn render_close_confirm_modal(
 
         if item.is_remote {
             row = row.child(
-                Badge::new(i18n.t("core.close_confirm.badge_ssh").into_owned(), comp)
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
+                div().flex_shrink_0().child(
+                    Badge::new(i18n.t("core.close_confirm.badge_ssh").into_owned(), comp)
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs),
+                ),
             );
         }
 
         if let Some(cmd) = item.running_command.as_deref().filter(|c| !c.is_empty()) {
             row = row.child(
-                Badge::new(cmd.to_string(), comp)
-                    .tone(Tone::Accent)
-                    .monospace(true)
-                    .max_width(148.0)
-                    .size(ControlSize::Xs),
+                div().flex_shrink_0().child(
+                    Badge::new(cmd.to_string(), comp)
+                        .tone(Tone::Accent)
+                        .monospace(true)
+                        .max_width(128.0)
+                        .size(ControlSize::Xs),
+                ),
             );
         }
 
@@ -188,12 +192,6 @@ pub fn render_close_confirm_modal(
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(theme.text_muted)
-                .child(i18n.t("core.close_confirm.body").into_owned()),
-        )
         .child(session_list)
         .child(remember_checkbox);
 
@@ -241,6 +239,8 @@ pub fn render_close_confirm_modal(
         .close_icon(IconName::Close)
         .close_tooltip(cancel_label)
         .width(440.0)
+        .max_height(420.0)
+        .scrollable(true)
         .presence(presence.0, presence.1)
         .motion(motion)
         .on_dismiss(move |window, cx| {

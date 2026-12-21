@@ -403,7 +403,7 @@ impl OobePluginOption {
         match self.id.as_str() {
             "pawsh.themes" => IconName::Palette,
             "pawsh.window_effects" | "pawsh.status_bar" | "pawsh.minimap" => IconName::Layers,
-            "pawsh.motion" => IconName::Sparkles,
+            "pawsh.motion" => IconName::Sliders,
             "pawsh.highlighter" => IconName::Eye,
             "pawsh.command_palette" | "pawsh.search" => IconName::Search,
             "pawsh.command_blocks" => IconName::Terminal,

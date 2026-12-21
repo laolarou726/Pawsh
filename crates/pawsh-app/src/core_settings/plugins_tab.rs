@@ -135,12 +135,6 @@ pub fn render_plugins_tab(
             SectionHeader::new(i18n.t("core.plugins.section").into_owned(), comp)
                 .trailing(summary_text),
         )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(i18n.t("core.plugins.caption").into_owned()),
-        )
         .child(quick_actions)
         .child(Divider::horizontal(comp))
         .child(list)
@@ -160,12 +154,17 @@ fn render_plugin_card(
     let is_active = desc.state == PluginState::Active;
     let is_faulted = desc.state == PluginState::Faulted;
 
-    let (status_label, status_tone) = if is_faulted {
-        (i18n.t("core.plugins.faulted").into_owned(), Tone::Danger)
+    let status_dot_color = if is_faulted {
+        comp.danger
     } else if is_active {
-        (i18n.t("core.plugins.active").into_owned(), Tone::Success)
+        comp.success
     } else {
-        (i18n.t("core.plugins.disabled").into_owned(), Tone::Neutral)
+        theme.text_muted.alpha(0.45)
+    };
+    let status_label = if is_faulted {
+        Some(i18n.t("core.plugins.faulted").into_owned())
+    } else {
+        None
     };
 
     let plugin_id = manifest.id.clone();
@@ -205,82 +204,116 @@ fn render_plugin_card(
         }
     };
 
-    let mut caps_row = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(px(4.0));
     let category_label = i18n.t(category_label_key(manifest.category)).into_owned();
-    let mut seen_pills: Vec<String> = Vec::with_capacity(8);
-    seen_pills.push(category_label.clone());
-    caps_row = caps_row.child(Badge::new(category_label, comp));
+    let mut cap_labels: Vec<String> = Vec::with_capacity(6);
     for cap_key in capability_label_keys(manifest.capabilities) {
         let label = i18n.t(cap_key).into_owned();
-        if !seen_pills
-            .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(&label))
+        if !label.eq_ignore_ascii_case(&category_label)
+            && !cap_labels
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&label))
         {
-            seen_pills.push(label.clone());
-            caps_row = caps_row.child(Badge::new(label, comp));
+            cap_labels.push(label);
         }
+    }
+    let meta_line = if cap_labels.is_empty() {
+        category_label
+    } else {
+        let shown: Vec<&str> = cap_labels.iter().take(3).map(String::as_str).collect();
+        let extra = cap_labels.len().saturating_sub(shown.len());
+        if extra > 0 {
+            format!("{} · {} +{extra}", category_label, shown.join(" · "))
+        } else {
+            format!("{} · {}", category_label, shown.join(" · "))
+        }
+    };
+
+    let mut title_row = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .w(px(6.0))
+                .h(px(6.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(status_dot_color),
+        )
+        .child(
+            div()
+                .min_w(px(0.0))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if desc.enabled || is_faulted {
+                    theme.text
+                } else {
+                    theme.text_muted
+                })
+                .whitespace_nowrap()
+                .truncate()
+                .child(localized_name),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(10.0))
+                .text_color(theme.text_muted.alpha(0.75))
+                .child(format!("v{}", manifest.version)),
+        );
+    if let Some(label) = status_label {
+        title_row = title_row.child(
+            div().flex_shrink_0().child(
+                Badge::new(label, comp)
+                    .tone(Tone::Danger)
+                    .size(ControlSize::Xs),
+            ),
+        );
     }
 
     let mut card_body = div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .min_w(px(0.0))
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if desc.enabled || is_faulted {
-                                    theme.text
-                                } else {
-                                    theme.text_muted
-                                })
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(localized_name),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_size(px(10.0))
-                                .text_color(theme.text_muted)
-                                .child(format!("v{}", manifest.version)),
-                        )
-                        .child(Badge::new(status_label, comp).tone(status_tone)),
-                )
-                .child(toggle),
+                .gap(px(10.0))
+                .child(title_row)
+                .child(div().flex_shrink_0().child(toggle)),
         )
         .child(
             div()
                 .w_full()
                 .min_w(px(0.0))
+                .pl(px(12.0))
                 .text_size(px(11.0))
-                .text_color(theme.text_muted)
+                .text_color(if desc.enabled || is_faulted {
+                    theme.text_muted
+                } else {
+                    theme.text_muted.alpha(0.78)
+                })
                 .child(localized_desc),
         )
-        .child(caps_row);
+        .child(
+            div()
+                .w_full()
+                .min_w(px(0.0))
+                .pl(px(12.0))
+                .text_size(px(10.0))
+                .text_color(theme.text_muted.alpha(0.72))
+                .whitespace_nowrap()
+                .truncate()
+                .child(meta_line),
+        );
 
     if let Some(reason) = &desc.fault_reason {
         card_body = card_body.child(
@@ -294,7 +327,7 @@ fn render_plugin_card(
         );
     }
 
-    let mut card = Card::new(comp)
+    Card::new(comp)
         .padding(12.0)
         .tone(if is_faulted {
             Tone::Danger
@@ -303,11 +336,7 @@ fn render_plugin_card(
         })
         .motion(*motion)
         .child(card_body)
-        .into_any_element();
-    if !desc.enabled && !is_faulted {
-        card = div().w_full().opacity(0.78).child(card).into_any_element();
-    }
-    card
+        .into_any_element()
 }
 
 const fn category_label_key(category: PluginCategory) -> &'static str {

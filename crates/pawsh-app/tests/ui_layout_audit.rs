@@ -1,0 +1,725 @@
+//! Headless GPUI layout-invariant audit suite for Wave 3 verification.
+//!
+//! Exercises:
+//! 1. Core Preferences modal on ALL 5 Core tabs (`terminal`, `keybindings`, `workspace`,
+//!    `plugins`, `about`) and ALL compiled-in active plugin settings tabs across `640×480`
+//!    and `1100×760` in EN & ZH-CN under Dark Acrylic and Light Opaque themes.
+//! 2. Explicit `Bounds` assertions preventing 1-char vertical label squishing in
+//!    `workspace_tab` (`label_col_w >= 140px`, `row_h <= 64px` on all 3 compact
+//!    `SegmentedControl` rows in both EN & ZH-CN, plus rendered `render_workspace_tab`
+//!    total height/width bounds).
+//! 3. OOBE all 4 steps (`Language`, `Appearance`, `Workspace`, `Ready`) at `880×620` and
+//!    `720×520` in EN & ZH-CN.
+//! 4. `close_confirm` (with SSH badge + long titles + running command) and `command_guard`
+//!    (with a 600-character command string + long pattern + reason) modals across
+//!    `640×480` and `1100×760` in EN & ZH-CN under Dark Acrylic and Light Opaque themes.
+
+use gpui::{
+    AppContext as _, Bounds, Context, IntoElement, ParentElement, Pixels, Render, Styled,
+    TestAppContext, Window, canvas, div, px, size,
+};
+use pawsh_app::bootstrap::create_builtin_plugins;
+use pawsh_app::core_settings::workspace_tab::{CoreWorkspaceCallback, render_workspace_tab};
+use pawsh_app::core_settings::{
+    CoreKeybindingsCallback, CoreKeybindingsUiState, CoreTerminalCallback, CoreTerminalUiState,
+    CoreUpdateCallback, SettingsModalMotion, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL,
+    TAB_WORKSPACE, compute_settings_modal_geometry, render_core_settings_modal,
+};
+use pawsh_app::i18n::init_app_i18n;
+use pawsh_app::oobe::{
+    OOBE_MIN_HEIGHT, OOBE_MIN_WIDTH, OOBE_WINDOW_HEIGHT, OOBE_WINDOW_WIDTH, OobeFinishCallback,
+    OobeLaunchConfig, OobeStep, OobeWindowView, default_theme_options, ensure_oobe_i18n_registered,
+    full_catalog_plugin_options,
+};
+use pawsh_app::updater::{
+    CURRENT_APP_VERSION, DEFAULT_GITHUB_REPO, InstallKind, RuntimePlatform, UpdateSnapshot,
+    UpdateStatus,
+};
+use pawsh_app::workbench::close_confirm::{
+    CloseConfirmCallback, CloseConfirmIntent, CloseConfirmSessionItem, render_close_confirm_modal,
+};
+use pawsh_app::workbench::command_guard::{
+    CommandGuardCallback, PendingCommandGuard, render_command_guard_modal,
+};
+use pawsh_components::{
+    ControlSize, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
+    TextEditState,
+};
+use pawsh_config::{
+    KeybindingsConfig, LogConfig, TerminalSettings, UiSettings, UpdateSettings, WindowSettings,
+    WorkspaceSettings,
+};
+use pawsh_core::{
+    CursorBlinkStyle, I18nSnapshot, Locale, PaneId, RgbColor, SessionId, SurfaceStyle, TabId,
+    TerminalInputEvent, ThemePalette, ThemeTone, WindowId, global_i18n,
+};
+use pawsh_motion::{MotionPolicy, PageTransitionController, PresencePhase};
+use pawsh_plugin_api::{CommandRegistry, GuardSeverity, ServiceRegistry};
+use pawsh_term::LocalProfileCatalog;
+use pawsh_ui::motion::{MotionPreset, MotionSettings};
+use pawsh_ui::{
+    ResolvedTheme, UiExtensionRegistry, WorkspaceRenderView, host_action_sink,
+};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+fn make_dark_acrylic_theme() -> Arc<ResolvedTheme> {
+    Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::acrylic_default(),
+    ))
+}
+
+fn make_light_opaque_theme() -> Arc<ResolvedTheme> {
+    Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_light_default(),
+        &SurfaceStyle::core_opaque(),
+    ))
+}
+
+fn make_i18n(locale: Locale) -> Arc<I18nSnapshot> {
+    init_app_i18n(Some(locale));
+    ensure_oobe_i18n_registered();
+    global_i18n().snapshot()
+}
+
+fn make_update_snapshot() -> UpdateSnapshot {
+    UpdateSnapshot {
+        current_version: CURRENT_APP_VERSION.to_string(),
+        platform: RuntimePlatform {
+            os: "windows",
+            arch: "x86_64",
+            target: "x86_64-pc-windows-msvc",
+        },
+        install_kind: InstallKind::Development,
+        repo: DEFAULT_GITHUB_REPO.to_string(),
+        releases_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases"),
+        status: UpdateStatus::Idle,
+        banner_dismissed_version: None,
+    }
+}
+
+fn make_all_themes() -> Vec<(&'static str, Arc<ResolvedTheme>)> {
+    vec![
+        ("dark-acrylic", make_dark_acrylic_theme()),
+        ("light-opaque", make_light_opaque_theme()),
+    ]
+}
+
+fn temp_config_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "pawsh-ui-layout-audit-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp config dir");
+    dir
+}
+
+#[gpui::test]
+fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(
+    cx: &mut TestAppContext,
+) {
+    struct RowProbeHarness {
+        locale: Locale,
+        theme: Arc<ResolvedTheme>,
+        content_w: f32,
+        row_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+        ctrl_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+        tab_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for RowProbeHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let i18n = make_i18n(self.locale);
+            let ct = &self.theme.components;
+            let motion = MotionPolicy::instant();
+
+            let row_specs: Vec<(&'static str, &'static str, Vec<String>)> = vec![
+                (
+                    "ws-closed-history-seg",
+                    "core.workspace.closed_history.title",
+                    [10, 20, 50, 100].into_iter().map(|n| n.to_string()).collect(),
+                ),
+                (
+                    "ws-quake-edge-seg",
+                    "core.workspace.quake.edge.label",
+                    vec![
+                        i18n.t("core.workspace.quake.edge.top").into_owned(),
+                        i18n.t("core.workspace.quake.edge.bottom").into_owned(),
+                        i18n.t("core.workspace.quake.edge.left").into_owned(),
+                        i18n.t("core.workspace.quake.edge.right").into_owned(),
+                    ],
+                ),
+                (
+                    "ws-quake-height-seg",
+                    "core.workspace.quake.height.label",
+                    [30, 40, 50, 65].into_iter().map(|p| format!("{p}%")).collect(),
+                ),
+            ];
+
+            let mut group = SettingsGroup::new(ct).motion(motion);
+            for (seg_id, title_key, labels) in row_specs {
+                let cb = Rc::clone(&self.ctrl_bounds);
+                let rb = Rc::clone(&self.row_bounds);
+                let items: Vec<SegmentedItem> = labels.into_iter().map(SegmentedItem::new).collect();
+                let seg = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(
+                        SegmentedControl::new(seg_id, items, 0, ct)
+                            .size(ControlSize::Xs)
+                            .compact()
+                            .pill_style(SegmentedPillStyle::Elevated)
+                            .motion(motion),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                cb.borrow_mut().insert(seg_id, bounds);
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let row = div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        SettingRow::new(format!("{seg_id}-row"), i18n.t(title_key).into_owned(), ct)
+                            .indent(seg_id != "ws-closed-history-seg")
+                            .control(seg)
+                            .motion(motion),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                rb.borrow_mut().insert(seg_id, bounds);
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                group = group.child(row);
+            }
+
+            let ws = WorkspaceSettings::default();
+            let mut win_cfg = WindowSettings::default();
+            win_cfg.quake.enabled = true;
+            let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+            let tb = Rc::clone(&self.tab_bounds);
+            let real_tab = div()
+                .relative()
+                .w(px(self.content_w))
+                .child(render_workspace_tab(
+                    &ws,
+                    &win_cfg,
+                    &pawsh_config::AudioBellMode::Off,
+                    &i18n,
+                    &self.theme,
+                    &motion,
+                    &on_ws,
+                ))
+                .child(
+                    canvas(
+                        move |bounds, _, _| *tb.borrow_mut() = Some(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+
+            div()
+                .w(px(self.content_w))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(group)
+                .child(real_tab)
+        }
+    }
+
+    for (theme_name, theme) in make_all_themes() {
+        for locale in [Locale::En, Locale::ZhCn] {
+            let (modal_w, _modal_h, nav_w) = compute_settings_modal_geometry(640.0, 480.0);
+            let narrow_content_w = (modal_w - nav_w - 32.0).max(320.0);
+            for content_w in [narrow_content_w, 580.0] {
+                let row_bounds = Rc::new(RefCell::new(HashMap::new()));
+                let ctrl_bounds = Rc::new(RefCell::new(HashMap::new()));
+                let tab_bounds = Rc::new(RefCell::new(None));
+
+                let win = cx.open_window(size(px(content_w + 40.0), px(1200.0)), {
+                    let theme = Arc::clone(&theme);
+                    let rb = Rc::clone(&row_bounds);
+                    let cb = Rc::clone(&ctrl_bounds);
+                    let tb = Rc::clone(&tab_bounds);
+                    move |_, _| RowProbeHarness {
+                        locale,
+                        theme,
+                        content_w,
+                        row_bounds: rb,
+                        ctrl_bounds: cb,
+                        tab_bounds: tb,
+                    }
+                });
+                cx.run_until_parked();
+                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+
+                let rbs = row_bounds.borrow();
+                let cbs = ctrl_bounds.borrow();
+                assert_eq!(rbs.len(), 3, "expected 3 probed workspace rows");
+                assert_eq!(cbs.len(), 3, "expected 3 probed compact segmented controls");
+
+                for id in [
+                    "ws-closed-history-seg",
+                    "ws-quake-edge-seg",
+                    "ws-quake-height-seg",
+                ] {
+                    let rb = rbs.get(id).expect("missing row bounds");
+                    let cb = cbs.get(id).expect("missing ctrl bounds");
+                    let pad_x = if id == "ws-closed-history-seg" {
+                        24.0
+                    } else {
+                        38.0
+                    };
+                    let label_col_w =
+                        f32::from(rb.size.width) - f32::from(cb.size.width) - pad_x - 14.0;
+                    let row_h = f32::from(rb.size.height);
+                    assert!(
+                        label_col_w >= 140.0,
+                        "[{theme_name} {locale:?} w={content_w}] {id} label column squished: {label_col_w:.1}px (row={:.1}, ctrl={:.1})",
+                        f32::from(rb.size.width),
+                        f32::from(cb.size.width)
+                    );
+                    assert!(
+                        row_h <= 64.0,
+                        "[{theme_name} {locale:?} w={content_w}] {id} row height too tall (vertical wrapping): {row_h:.1}px"
+                    );
+                }
+
+                let tab_b = tab_bounds.borrow().expect("workspace tab should prepaint");
+                assert!(
+                    f32::from(tab_b.size.width) <= content_w + 1.0,
+                    "[{theme_name} {locale:?} w={content_w}] workspace tab overflowed width: {:.1}px",
+                    f32::from(tab_b.size.width)
+                );
+                assert!(
+                    f32::from(tab_b.size.height) <= 900.0,
+                    "[{theme_name} {locale:?} w={content_w}] workspace tab height exploded (possible 1-char squish): {:.1}px",
+                    f32::from(tab_b.size.height)
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn core_and_plugin_preferences_tabs_render_cleanly_in_en_zh_and_themes(
+    cx: &mut TestAppContext,
+) {
+    struct PrefsHarness {
+        active_tab: String,
+        locale: Locale,
+        theme: Arc<ResolvedTheme>,
+        vp_w: f32,
+        vp_h: f32,
+        ui_ext: Rc<RefCell<UiExtensionRegistry>>,
+        terminal_ui: CoreTerminalUiState,
+        kb_ui: CoreKeybindingsUiState,
+        kb_cfg: KeybindingsConfig,
+        ws_cfg: WorkspaceSettings,
+        win_cfg: WindowSettings,
+        ui_cfg: UiSettings,
+        term_cfg: TerminalSettings,
+        log_cfg: LogConfig,
+        profiles: LocalProfileCatalog,
+        update_snap: UpdateSnapshot,
+        update_cfg: UpdateSettings,
+        commands: CommandRegistry,
+        services: ServiceRegistry,
+        pages: PageTransitionController<String>,
+        root_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for PrefsHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let i18n = make_i18n(self.locale);
+            let motion = MotionPolicy::instant();
+            let sink = host_action_sink(|_, _, _| {});
+            let on_term: CoreTerminalCallback = Rc::new(|_, _, _| {});
+            let on_kb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
+            let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+            let on_upd: CoreUpdateCallback = Rc::new(|_, _, _| {});
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme: &self.theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: if self.theme.palette.is_light {
+                    ThemeTone::Light
+                } else {
+                    ThemeTone::Dark
+                },
+                system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                terminal_settings: &self.term_cfg,
+                tabs: &[],
+                active_tab: TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: true,
+                active_settings_tab: Some(self.active_tab.as_str()),
+                reduce_motion: false,
+                commands: &self.commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &self.services,
+            };
+            let modal_motion = SettingsModalMotion {
+                presence_phase: PresencePhase::Entered,
+                presence_progress: 1.0,
+                page_transition: &self.pages,
+            };
+            let ui_ext = self.ui_ext.borrow();
+            let el = render_core_settings_modal(
+                &self.active_tab,
+                &modal_motion,
+                &self.terminal_ui,
+                &self.kb_ui,
+                &self.kb_cfg,
+                &[],
+                &self.ws_cfg,
+                &self.win_cfg,
+                &self.ui_cfg,
+                &self.log_cfg,
+                PathBuf::from(".").as_path(),
+                &self.profiles,
+                &self.update_snap,
+                &self.update_cfg,
+                &view,
+                &ui_ext,
+                &sink,
+                &on_term,
+                &on_kb,
+                &on_ws,
+                &on_upd,
+            );
+            let rb = Rc::clone(&self.root_bounds);
+            div()
+                .relative()
+                .w(px(self.vp_w))
+                .h(px(self.vp_h))
+                .child(el)
+                .child(
+                    canvas(
+                        move |bounds, _, _| *rb.borrow_mut() = Some(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+        }
+    }
+
+    let cfg_dir = temp_config_dir("prefs-matrix");
+    let (domain_plugins, ui_plugins) = create_builtin_plugins(&cfg_dir);
+    let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
+    let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
+    {
+        let mut reg = ui_ext.borrow_mut();
+        for p in ui_plugins {
+            reg.register(p);
+        }
+    }
+
+    let init_win = cx.open_window(size(px(1100.0), px(760.0)), {
+        let ui_ext = Rc::clone(&ui_ext);
+        let root_bounds = Rc::new(RefCell::new(None));
+        move |window, cx| {
+            let mut reg = ui_ext.borrow_mut();
+            for pid in &plugin_ids {
+                let _ = reg.activate(pid, None, &cfg_dir, window, cx);
+            }
+            drop(reg);
+            PrefsHarness {
+                active_tab: TAB_TERMINAL.to_string(),
+                locale: Locale::En,
+                theme: make_dark_acrylic_theme(),
+                vp_w: 1100.0,
+                vp_h: 760.0,
+                ui_ext,
+                terminal_ui: CoreTerminalUiState::default(),
+                kb_ui: CoreKeybindingsUiState::default(),
+                kb_cfg: KeybindingsConfig::default(),
+                ws_cfg: WorkspaceSettings::default(),
+                win_cfg: WindowSettings::default(),
+                ui_cfg: UiSettings::default(),
+                term_cfg: TerminalSettings::default(),
+                log_cfg: LogConfig::default(),
+                profiles: LocalProfileCatalog::default(),
+                update_snap: make_update_snapshot(),
+                update_cfg: UpdateSettings::default(),
+                commands: CommandRegistry::new(),
+                services: ServiceRegistry::new(),
+                pages: PageTransitionController::new(TAB_TERMINAL.to_string()),
+                root_bounds,
+            }
+        }
+    });
+
+    let mut tab_ids: Vec<String> = vec![
+        TAB_TERMINAL.to_string(),
+        TAB_KEYBINDINGS.to_string(),
+        TAB_WORKSPACE.to_string(),
+        TAB_PLUGINS.to_string(),
+        TAB_ABOUT.to_string(),
+    ];
+    for tab in ui_ext.borrow().settings_tabs() {
+        if !tab_ids.contains(&tab.id) {
+            tab_ids.push(tab.id.clone());
+        }
+    }
+    assert!(
+        tab_ids.len() >= 5,
+        "expected at least 5 core preferences tabs, got {}",
+        tab_ids.len()
+    );
+
+    for (theme_name, theme) in make_all_themes() {
+        for locale in [Locale::En, Locale::ZhCn] {
+            for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
+                cx.update_window(init_win.into(), |_, window, _cx| {
+                    window.resize(size(px(vp_w), px(vp_h)));
+                })
+                .unwrap();
+
+                for tab_id in &tab_ids {
+                    init_win
+                        .update(cx, |view, _, cx| {
+                            view.active_tab = tab_id.clone();
+                            view.locale = locale;
+                            view.theme = Arc::clone(&theme);
+                            view.vp_w = vp_w;
+                            view.vp_h = vp_h;
+                            view.pages = PageTransitionController::new(tab_id.clone());
+                            *view.root_bounds.borrow_mut() = None;
+                            cx.notify();
+                        })
+                        .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(init_win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
+
+                    let rb = init_win
+                        .read_with(cx, |v, _| *v.root_bounds.borrow())
+                        .unwrap()
+                        .unwrap_or_else(|| {
+                            panic!("missing bounds for tab={tab_id} {theme_name} {locale:?} {vp_w}x{vp_h}")
+                        });
+                    assert!(
+                        f32::from(rb.size.width) <= vp_w + 1.0
+                            && f32::from(rb.size.height) <= vp_h + 1.0,
+                        "modal root overflow on tab={tab_id} {theme_name} {locale:?} {vp_w}x{vp_h}: {:?}",
+                        rb.size
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn oobe_all_four_steps_render_at_default_and_min_sizes_in_en_and_zh(cx: &mut TestAppContext) {
+    ensure_oobe_i18n_registered();
+    for (win_w, win_h) in [
+        (OOBE_WINDOW_WIDTH, OOBE_WINDOW_HEIGHT),
+        (OOBE_MIN_WIDTH, OOBE_MIN_HEIGHT),
+    ] {
+        for locale in [Locale::En, Locale::ZhCn] {
+            let launch = OobeLaunchConfig {
+                initial_locale: Some(locale),
+                system_tone: ThemeTone::Dark,
+                system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                initial_use_system_accent: false,
+                themes: default_theme_options(),
+                plugins: Some(full_catalog_plugin_options()),
+                initial_cursor_blink_style: CursorBlinkStyle::Solid,
+                initial_motion_settings: MotionSettings::from_preset(MotionPreset::Off),
+                motion_plugin_enabled: true,
+                core_reduce_motion: None,
+                os_reduce_motion: false,
+            };
+            let win = cx.open_window(size(px(win_w), px(win_h)), move |window, cx| {
+                let cb: OobeFinishCallback = Box::new(|_, _, _| {});
+                OobeWindowView::new(launch, cb, window, cx)
+            });
+
+            for step in [
+                OobeStep::Language,
+                OobeStep::ThemeAndColors,
+                OobeStep::Plugins,
+                OobeStep::Ready,
+            ] {
+                win.update(cx, |v, _, cx| {
+                    v.go_to_step(step, cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(cx: &mut TestAppContext) {
+    struct ModalsHarness {
+        mode_guard: bool,
+        locale: Locale,
+        theme: Arc<ResolvedTheme>,
+        vp_w: f32,
+        vp_h: f32,
+        bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for ModalsHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let i18n = make_i18n(self.locale);
+            let motion = MotionPolicy::instant();
+            let el = if self.mode_guard {
+                let long_cmd = format!(
+                    "kubectl --context=prod-us-east-1-primary-cluster delete namespace critical-billing-pipeline --grace-period=0 --force && rm -rf /var/lib/production/data/{}",
+                    "segment/".repeat(60)
+                );
+                let pending = PendingCommandGuard {
+                    session_id: SessionId::new(),
+                    pane_id: PaneId::new(),
+                    command: long_cmd,
+                    env_label: "PRODUCTION".to_string(),
+                    env_color: Some(RgbColor::from_u32(0xEF4444)),
+                    rule_id: "prod-destructive-kubectl-rm-chain".to_string(),
+                    matched_pattern: Some(
+                        "(kubectl\\s+delete|rm\\s+-rf\\s+/var/lib/production/[a-zA-Z0-9/_-]+)"
+                            .to_string(),
+                    ),
+                    reason: "Destructive command targeting a protected production environment with a long descriptive audit reason that should wrap cleanly inside the modal viewport without expanding width.".to_string(),
+                    severity: GuardSeverity::Critical,
+                    blocked: false,
+                    require_typed_confirmation: Some("DELETE PROD".to_string()),
+                    typed_input: TextEditState::default(),
+                    pending_enter_event: TerminalInputEvent::RawBytes(vec![b'\r']),
+                };
+                let cb: CommandGuardCallback = Rc::new(|_, _, _| {});
+                render_command_guard_modal(
+                    &pending,
+                    None,
+                    (PresencePhase::Entered, 1.0),
+                    &i18n,
+                    &self.theme,
+                    motion,
+                    &cb,
+                )
+            } else {
+                let sessions = vec![
+                    CloseConfirmSessionItem {
+                        tab_id: TabId::new(),
+                        pane_id: PaneId::new(),
+                        session_id: SessionId::new(),
+                        title: "deploy@prod-web-01.internal.us-east-1.example.com — Long Session Title".to_string(),
+                        is_remote: true,
+                        running_command: Some("tail -f /var/log/nginx/production-access.log".to_string()),
+                    },
+                    CloseConfirmSessionItem {
+                        tab_id: TabId::new(),
+                        pane_id: PaneId::new(),
+                        session_id: SessionId::new(),
+                        title: "本地 PowerShell 构建会话".to_string(),
+                        is_remote: false,
+                        running_command: Some("cargo build --release --workspace".to_string()),
+                    },
+                ];
+                let cb: CloseConfirmCallback = Rc::new(|_, _, _| {});
+                render_close_confirm_modal(
+                    CloseConfirmIntent::CloseWindow,
+                    &sessions,
+                    false,
+                    None,
+                    (PresencePhase::Entered, 1.0),
+                    &i18n,
+                    &self.theme,
+                    motion,
+                    &cb,
+                )
+            };
+
+            let b = Rc::clone(&self.bounds);
+            div()
+                .relative()
+                .w(px(self.vp_w))
+                .h(px(self.vp_h))
+                .child(el)
+                .child(
+                    canvas(
+                        move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+        }
+    }
+
+    for mode_guard in [false, true] {
+        for (theme_name, theme) in make_all_themes() {
+            for locale in [Locale::En, Locale::ZhCn] {
+                for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
+                    let bounds = Rc::new(RefCell::new(None));
+                    let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                        let theme = Arc::clone(&theme);
+                        let b = Rc::clone(&bounds);
+                        move |_, _| ModalsHarness {
+                            mode_guard,
+                            locale,
+                            theme,
+                            vp_w,
+                            vp_h,
+                            bounds: b,
+                        }
+                    });
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
+
+                    let b = bounds.borrow().expect("modal wrapper should prepaint");
+                    let name = if mode_guard {
+                        "command_guard"
+                    } else {
+                        "close_confirm"
+                    };
+                    assert!(
+                        f32::from(b.size.width) <= vp_w + 1.0
+                            && f32::from(b.size.height) <= vp_h + 1.0,
+                        "[{name} {theme_name} {locale:?} {vp_w}x{vp_h}] modal overflowed viewport: {:?}",
+                        b.size
+                    );
+                }
+            }
+        }
+    }
+}

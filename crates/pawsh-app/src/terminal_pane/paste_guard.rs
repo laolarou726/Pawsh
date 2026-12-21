@@ -133,8 +133,8 @@ pub const fn paste_modal_copy(locale: Locale) -> PasteModalCopy {
     match locale {
         Locale::ZhCn => PasteModalCopy {
             title: "确认多行粘贴",
-            subtitle_normal: "剪贴板包含多行文本，直接粘贴可能立即执行多条命令。",
-            subtitle_protected: "当前处于受保护环境（PROD / STAGING），请仔细核对后再粘贴。",
+            subtitle_normal: "包含多行文本，可能立即执行多条命令。",
+            subtitle_protected: "受保护环境（PROD / STAGING），请核对后再粘贴。",
             protected_badge: "受保护环境",
             edit_toggle_off: "编辑内容",
             edit_toggle_on: "完成编辑",
@@ -145,8 +145,8 @@ pub const fn paste_modal_copy(locale: Locale) -> PasteModalCopy {
         },
         Locale::En => PasteModalCopy {
             title: "Confirm Multi-Line Paste",
-            subtitle_normal: "Clipboard contains multiple lines and may execute commands immediately.",
-            subtitle_protected: "Protected environment (PROD / STAGING) active — review carefully before pasting.",
+            subtitle_normal: "Multiple lines may run immediately.",
+            subtitle_protected: "Protected environment (PROD / STAGING). Review before pasting.",
             protected_badge: "Protected Env",
             edit_toggle_off: "Edit",
             edit_toggle_on: "Done",

@@ -982,6 +982,7 @@ fn render_right_toolbar(
         let badge_label = badge.label.clone();
         let comp_copy = theme.components;
         let motion_copy = *view.motion;
+        let badge_max_w = if vp_w < 840.0 { 96.0 } else { 140.0 };
         row = row.child(with_hover_motion(
             "titlebar-update-badge-hover",
             true,
@@ -991,7 +992,7 @@ fn render_right_toolbar(
                 div()
                     .id("titlebar-update-badge")
                     .h(px(24.0))
-                    .max_w(px(140.0))
+                    .max_w(px(badge_max_w))
                     .px(px(7.0))
                     .mr(px(3.0))
                     .flex_shrink_0()

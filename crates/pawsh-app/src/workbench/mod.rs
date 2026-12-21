@@ -124,6 +124,7 @@ use workspace_persistence::{
 /// terminal engines without coupling `pawsh-plugin-api` or plugins to `pawsh-term`.
 struct WorkbenchSessionInspector {
     workers: Arc<RwLock<HashMap<SessionId, SessionWorkerHandle>>>,
+    active_highlighter: Arc<RwLock<Option<Arc<dyn RowHighlighter>>>>,
 }
 
 impl TerminalSessionInspector for WorkbenchSessionInspector {
@@ -138,7 +139,8 @@ impl TerminalSessionInspector for WorkbenchSessionInspector {
         max_buckets: usize,
     ) -> Option<Arc<MinimapSnapshot>> {
         let handle = self.workers.read().get(&session_id)?.clone();
-        Some(handle.sample_minimap(max_buckets))
+        let highlighter = self.active_highlighter.read().clone();
+        Some(handle.sample_minimap_with_highlighter(max_buckets, highlighter.as_deref()))
     }
 
     fn search_session(
@@ -508,6 +510,7 @@ pub struct PawshWorkbench {
     last_sync_config_hash: u64,
     suppress_config_saved_event: bool,
     active_highlighter: Option<Arc<dyn RowHighlighter>>,
+    highlighter_mirror: Arc<RwLock<Option<Arc<dyn RowHighlighter>>>>,
     pub(super) visual_effects: TerminalVisualEffects,
     pub(super) observer_bridge: SessionObserverBridge,
     observer_line_queue: ObserverLineQueue,
@@ -663,6 +666,8 @@ impl PawshWorkbench {
         let search_overlay_store = Arc::new(SearchOverlayStore::new());
         let session_workers_map: Arc<RwLock<HashMap<SessionId, SessionWorkerHandle>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let highlighter_mirror: Arc<RwLock<Option<Arc<dyn RowHighlighter>>>> =
+            Arc::new(RwLock::new(None));
         let initial_config_table = config_to_toml_table(&config);
         let initial_sync_hash = sync_relevant_config_hash(&initial_config_table);
         let settings_snapshot_mirror: Arc<RwLock<(u64, toml::Table)>> =
@@ -685,6 +690,7 @@ impl PawshWorkbench {
             let inspector: Arc<dyn TerminalSessionInspector> =
                 Arc::new(WorkbenchSessionInspector {
                     workers: Arc::clone(&session_workers_map),
+                    active_highlighter: Arc::clone(&highlighter_mirror),
                 });
             services.register_core(Arc::new(inspector));
             let snapshot_provider: Arc<dyn SettingsSnapshotProvider> =
@@ -791,6 +797,7 @@ impl PawshWorkbench {
         cx.set_global(motion);
         cx.set_reduce_motion(motion.effective_reduced_motion);
         let active_highlighter = resolve_effective_row_highlighter(&ui_extensions, &plugin_host);
+        highlighter_mirror.write().clone_from(&active_highlighter);
         ui_extensions.apply_window_surface(window, theme.palette.is_light);
 
         let resolved_cli_cwd = resolve_cli_initial_cwd(cli_opts.initial_cwd.as_ref());
@@ -1408,6 +1415,7 @@ impl PawshWorkbench {
             last_sync_config_hash: initial_sync_hash,
             suppress_config_saved_event: false,
             active_highlighter,
+            highlighter_mirror,
             visual_effects: initial_visual_effects,
             observer_bridge,
             observer_line_queue,
@@ -2467,6 +2475,9 @@ impl PawshWorkbench {
     pub fn refresh_highlighter(&mut self, cx: &mut Context<Self>) {
         self.active_highlighter =
             resolve_effective_row_highlighter(&self.ui_extensions, &self.plugin_host);
+        self.highlighter_mirror
+            .write()
+            .clone_from(&self.active_highlighter);
         let hl = self.active_highlighter.clone();
         for pane in self.pane_views.values() {
             pane.update(cx, |pane, cx| {
@@ -6985,6 +6996,7 @@ mod motion_policy_tests {
                 last_sync_config_hash: 0,
                 suppress_config_saved_event: false,
                 active_highlighter: None,
+                highlighter_mirror: Arc::new(RwLock::new(None)),
                 visual_effects: TerminalVisualEffects::default(),
                 observer_bridge,
                 observer_line_queue,

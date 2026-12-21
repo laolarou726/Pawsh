@@ -12,14 +12,14 @@ use crate::workbench::a11y::{
     A11Y_NODE_COMMAND_GUARD_INPUT,
 };
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    Window, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, ControlSize, Modal, TextEditState, TextInput, Tone,
 };
 use pawsh_core::{I18nSnapshot, PaneId, RgbColor, SessionId, TerminalInputEvent};
-use pawsh_motion::{MotionPolicy, PresencePhase};
+use pawsh_motion::{MotionPolicy, PresencePhase, SmoothScrollExt};
 use pawsh_plugin_api::GuardSeverity;
 use pawsh_ui::a11y::A11yNodeId;
 use pawsh_ui::icons::IconName;
@@ -235,12 +235,22 @@ pub fn render_command_guard_modal(
             )
             .tone(Tone::Neutral)
             .monospace(true)
+            .max_width(240.0)
             .size(ControlSize::Xs),
         );
+
+    let mono_family = if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(target_os = "windows") {
+        "Consolas"
+    } else {
+        "monospace"
+    };
 
     let command_preview = Card::new(ct).padding(10.0).motion(motion).child(
         div()
             .w_full()
+            .min_w(px(0.0))
             .flex()
             .flex_col()
             .gap(px(4.0))
@@ -253,28 +263,38 @@ pub fn render_command_guard_modal(
             )
             .child(
                 div()
+                    .id("cmd-guard-command-scroll")
                     .w_full()
+                    .min_w(px(0.0))
+                    .max_h(px(160.0))
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
                     .px(px(10.0))
                     .py(px(8.0))
                     .rounded(px(ct.radius_sm))
                     .bg(theme.term_bg)
                     .border_1()
                     .border_color(ct.danger.alpha(0.55))
-                    .text_size(px(12.5))
+                    .font_family(mono_family)
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.term_fg)
-                    .child(pending.command.clone()),
+                    .child(pending.command.clone())
+                    .smooth_scroll(),
             ),
     );
 
     let mut body = div()
         .w_full()
+        .min_w(px(0.0))
         .flex()
         .flex_col()
         .gap(px(10.0))
         .child(badges_row)
         .child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .text_size(px(12.0))
                 .text_color(ct.text)
                 .child(pending.reason.clone()),
@@ -337,50 +357,63 @@ pub fn render_command_guard_modal(
         .w_full()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(8.0))
         .child(
-            Button::new("cmd-guard-clear-line", clear_label.clone(), ct)
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Sm)
-                .icon(IconName::Trash)
-                .a11y_label(clear_label)
-                .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_CLEAR))
-                .disabled(exiting)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    clear_cb(CommandGuardAction::CancelAndClearLine, window, cx);
-                }),
+            div().flex_shrink_0().child(
+                Button::new("cmd-guard-clear-line", clear_label.clone(), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Trash)
+                    .a11y_label(clear_label)
+                    .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_CLEAR))
+                    .disabled(exiting)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        clear_cb(CommandGuardAction::CancelAndClearLine, window, cx);
+                    }),
+            ),
         );
 
-    let mut right_actions = div().flex().flex_row().items_center().gap(px(8.0)).child(
-        Button::new("cmd-guard-cancel", cancel_label.clone(), ct)
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Sm)
-            .a11y_label(cancel_label)
-            .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_CANCEL))
-            .disabled(exiting)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                cancel_cb(CommandGuardAction::Cancel, window, cx);
-            }),
-    );
+    let mut right_actions = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div().flex_shrink_0().child(
+                Button::new("cmd-guard-cancel", cancel_label.clone(), ct)
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .a11y_label(cancel_label)
+                    .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_CANCEL))
+                    .disabled(exiting)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cancel_cb(CommandGuardAction::Cancel, window, cx);
+                    }),
+            ),
+        );
 
     if !pending.blocked {
         let execute_label = i18n.t("core.cmd_guard.execute").into_owned();
         right_actions = right_actions.child(
-            Button::new("cmd-guard-execute", execute_label.clone(), ct)
-                .variant(ButtonVariant::Danger)
-                .size(ControlSize::Sm)
-                .icon(IconName::ShieldAlert)
-                .a11y_label(execute_label)
-                .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_EXECUTE))
-                .disabled(!can_execute)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    exec_cb(CommandGuardAction::Execute, window, cx);
-                }),
+            div().flex_shrink_0().child(
+                Button::new("cmd-guard-execute", execute_label.clone(), ct)
+                    .variant(ButtonVariant::Danger)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::ShieldAlert)
+                    .a11y_label(execute_label)
+                    .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_EXECUTE))
+                    .disabled(!can_execute)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        exec_cb(CommandGuardAction::Execute, window, cx);
+                    }),
+            ),
         );
     }
 
@@ -389,6 +422,8 @@ pub fn render_command_guard_modal(
     let modal_title = i18n.t(title_key).into_owned();
     let modal = Modal::new("pawsh-command-guard-modal", ct)
         .width(480.0)
+        .max_height(440.0)
+        .scrollable(true)
         .title(modal_title.clone())
         .a11y_label(modal_title)
         .subtitle(i18n.t(subtitle_key).into_owned())

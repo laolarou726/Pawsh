@@ -14,7 +14,7 @@ use gpui::{
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, ProgressBar, SectionHeader,
-    SegmentedControl, SegmentedItem, ToggleRow, Tone,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
 };
 use pawsh_config::{UpdateChannel, UpdateSettings};
 use pawsh_core::I18nSnapshot;
@@ -578,9 +578,10 @@ fn render_available_body(
         col = col.child(
             div()
                 .w_full()
+                .min_w(px(0.0))
                 .p(px(10.0))
                 .rounded(px(comp.radius_sm))
-                .bg(theme.window_bg)
+                .bg(theme.control_bg)
                 .border_1()
                 .border_color(theme.subtle_border)
                 .child(render_release_notes_markdown(
@@ -798,9 +799,10 @@ fn render_ready_body(
         col = col.child(
             div()
                 .w_full()
+                .min_w(px(0.0))
                 .p(px(9.0))
                 .rounded(px(comp.radius_sm))
-                .bg(theme.window_bg)
+                .bg(theme.control_bg)
                 .border_1()
                 .border_color(theme.subtle_border)
                 .flex()
@@ -911,30 +913,31 @@ fn render_current_release_notes_section(
     );
     let cb_open = on_action.clone();
 
-    let mut header = SectionHeader::new(i18n.t("core.about.whats_new_section").into_owned(), comp)
-        .icon(IconName::Sparkles)
-        .badge(Badge::new(format!("v{}", snapshot.current_version), comp).tone(Tone::Accent));
-    if let Some(date) = current_release_date() {
-        header = header.trailing(date.to_string());
-    }
-    header = header.trailing_element(
-        Button::new(
-            "about-full-changelog-btn",
-            i18n.t("core.about.full_changelog").into_owned(),
-            comp,
-        )
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Xs)
-        .icon(IconName::Terminal)
-        .motion(*motion)
-        .on_click(move |window, cx| {
-            cb_open(
-                CoreUpdateAction::OpenReleaseUrl(release_tag_url.clone()),
-                window,
-                cx,
-            );
-        }),
-    );
+    let badge_label = if let Some(date) = current_release_date() {
+        format!("v{} · {date}", snapshot.current_version)
+    } else {
+        format!("v{}", snapshot.current_version)
+    };
+    let header = SectionHeader::new(i18n.t("core.about.whats_new_section").into_owned(), comp)
+        .badge(Badge::new(badge_label, comp).tone(Tone::Accent))
+        .trailing_element(
+            Button::new(
+                "about-full-changelog-btn",
+                i18n.t("core.about.full_changelog").into_owned(),
+                comp,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .icon(IconName::Terminal)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                cb_open(
+                    CoreUpdateAction::OpenReleaseUrl(release_tag_url.clone()),
+                    window,
+                    cx,
+                );
+            }),
+        );
 
     let body = if notes.trim().is_empty() {
         div()
@@ -1098,7 +1101,8 @@ fn render_preferences_section(
         active_channel_idx,
         comp,
     )
-    .size(ControlSize::Sm)
+    .size(ControlSize::Xs)
+    .compact()
     .motion(*motion)
     .on_change(move |idx, window, cx| {
         if let Some(&ch) = channels.get(idx) {
@@ -1131,11 +1135,8 @@ fn render_preferences_section(
         );
     }
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
+    SettingsGroup::new(comp)
+        .motion(*motion)
         .child(
             ToggleRow::new(
                 "toggle-auto-update-check",
@@ -1143,35 +1144,31 @@ fn render_preferences_section(
                 settings.auto_check,
                 comp,
             )
-            .subtitle(i18n.t("core.updates.auto_check_desc").into_owned())
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 cb_toggle(CoreUpdateAction::SetAutoCheck(next_auto), window, cx);
             }),
         )
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(SectionHeader::new(
-                    i18n.t("core.updates.channel.section").into_owned(),
-                    comp,
-                ))
-                .child(channel_track),
+            SettingRow::new(
+                "update-interval-row",
+                i18n.t("core.updates.interval.section").into_owned(),
+                comp,
+            )
+            .indent(true)
+            .disabled(!settings.auto_check)
+            .stacked(true)
+            .control(interval_chips)
+            .motion(*motion),
         )
         .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(SectionHeader::new(
-                    i18n.t("core.updates.interval.section").into_owned(),
-                    comp,
-                ))
-                .child(interval_chips),
+            SettingRow::new(
+                "update-channel-row",
+                i18n.t("core.updates.channel.section").into_owned(),
+                comp,
+            )
+            .control(channel_track)
+            .motion(*motion),
         )
         .into_any_element()
 }
@@ -1204,18 +1201,20 @@ fn render_skipped_version_banner(
                         .child(i18n.t_args("core.updates.skipped_hint", &[("version", skipped)])),
                 )
                 .child(
-                    Button::new(
-                        "updates-clear-skipped-btn",
-                        i18n.t("core.updates.clear_skipped").into_owned(),
-                        comp,
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::RotateCcw)
-                    .motion(*motion)
-                    .on_click(move |window, cx| {
-                        cb_clear(CoreUpdateAction::ClearSkippedVersion, window, cx);
-                    }),
+                    div().flex_shrink_0().child(
+                        Button::new(
+                            "updates-clear-skipped-btn",
+                            i18n.t("core.updates.clear_skipped").into_owned(),
+                            comp,
+                        )
+                        .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::RotateCcw)
+                        .motion(*motion)
+                        .on_click(move |window, cx| {
+                            cb_clear(CoreUpdateAction::ClearSkippedVersion, window, cx);
+                        }),
+                    ),
                 ),
         )
         .into_any_element()
@@ -1289,13 +1288,14 @@ fn render_build_info_section(
         ),
     ];
 
-    let mut card = Card::new(comp).padding(0.0).motion(*motion);
+    let mut group = SettingsGroup::new(comp).motion(*motion);
 
-    for (idx, (label, value)) in rows.into_iter().enumerate() {
-        let mut row = div()
+    for (label, value) in rows {
+        let row = div()
             .w_full()
+            .min_w(px(0.0))
             .px(px(12.0))
-            .py(px(7.5))
+            .py(px(8.0))
             .flex()
             .items_center()
             .justify_between()
@@ -1317,10 +1317,7 @@ fn render_build_info_section(
                     .truncate()
                     .child(value),
             );
-        if idx > 0 {
-            row = row.border_t_1().border_color(theme.divider_hairline);
-        }
-        card = card.child(row);
+        group = group.child(row);
     }
 
     div()
@@ -1329,7 +1326,7 @@ fn render_build_info_section(
         .flex_col()
         .gap(px(8.0))
         .child(header)
-        .child(card)
+        .child(group)
         .into_any_element()
 }
 
@@ -1344,7 +1341,7 @@ fn render_links_row(
     let links: [(&str, IconName, &str, String); 4] = [
         (
             "about-link-website",
-            IconName::Sparkles,
+            IconName::Globe,
             "core.about.link.website",
             PROJECT_WEBSITE_URL.to_string(),
         ),

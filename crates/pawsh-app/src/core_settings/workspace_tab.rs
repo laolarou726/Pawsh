@@ -6,10 +6,10 @@
 //! - Window Modes (`always_on_top`, `minimize_to_tray`, Quake drop-down visor edge/height/blur)
 //! - Terminal Audio Bell mode (`Off` / `System`)
 
-use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
 use pawsh_components::{
-    Card, ControlSize, Divider, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle,
-    ToggleRow,
+    ControlSize, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
+    SettingsGroup, ToggleRow,
 };
 use pawsh_config::{AudioBellMode, QuakeEdge, WindowSettings, WorkspaceSettings};
 use pawsh_core::I18nSnapshot;
@@ -89,6 +89,7 @@ pub fn render_workspace_tab(
         ct,
     )
     .size(ControlSize::Xs)
+    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .motion(*motion)
     .on_change(move |idx, window, cx| {
@@ -132,6 +133,7 @@ pub fn render_workspace_tab(
         ct,
     )
     .size(ControlSize::Xs)
+    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(!quake.enabled)
     .motion(*motion)
@@ -156,6 +158,7 @@ pub fn render_workspace_tab(
         ct,
     )
     .size(ControlSize::Xs)
+    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(!quake.enabled)
     .motion(*motion)
@@ -165,15 +168,8 @@ pub fn render_workspace_tab(
         }
     });
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            SectionHeader::new(i18n.t("core.workspace.section.session").into_owned(), ct)
-                .icon(IconName::Layers),
-        )
+    let session_group = SettingsGroup::new(ct)
+        .motion(*motion)
         .child(
             ToggleRow::new(
                 "ws-restore-workspace",
@@ -181,7 +177,6 @@ pub fn render_workspace_tab(
                 workspace.restore_workspace,
                 ct,
             )
-            .subtitle(i18n.t("core.workspace.restore.subtitle").into_owned())
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 restore_cb(
@@ -198,10 +193,7 @@ pub fn render_workspace_tab(
                 workspace.restore_window_bounds,
                 ct,
             )
-            .subtitle(
-                i18n.t("core.workspace.restore_bounds.subtitle")
-                    .into_owned(),
-            )
+            .indent(true)
             .disabled(!workspace.restore_workspace)
             .motion(*motion)
             .on_toggle(move |window, cx| {
@@ -213,44 +205,17 @@ pub fn render_workspace_tab(
             }),
         )
         .child(
-            Card::new(ct).padding(10.0).motion(*motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ct.text)
-                                    .child(
-                                        i18n.t("core.workspace.closed_history.title").into_owned(),
-                                    ),
-                            )
-                            .child(
-                                div().text_size(px(10.5)).text_color(ct.text_muted).child(
-                                    i18n.t("core.workspace.closed_history.subtitle")
-                                        .into_owned(),
-                                ),
-                            ),
-                    )
-                    .child(hist_seg),
-            ),
-        )
-        .child(Divider::horizontal(ct))
-        .child(
-            SectionHeader::new(i18n.t("core.workspace.section.window").into_owned(), ct)
-                .icon(IconName::Maximize),
-        )
+            SettingRow::new(
+                "ws-closed-history-row",
+                i18n.t("core.workspace.closed_history.title").into_owned(),
+                ct,
+            )
+            .control(hist_seg)
+            .motion(*motion),
+        );
+
+    let window_group = SettingsGroup::new(ct)
+        .motion(*motion)
         .child(
             ToggleRow::new(
                 "ws-always-on-top",
@@ -258,7 +223,6 @@ pub fn render_workspace_tab(
                 window_cfg.always_on_top,
                 ct,
             )
-            .subtitle(i18n.t("core.workspace.always_on_top.subtitle").into_owned())
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 top_cb(
@@ -274,10 +238,6 @@ pub fn render_workspace_tab(
                 i18n.t("core.workspace.minimize_to_tray.title").into_owned(),
                 window_cfg.minimize_to_tray,
                 ct,
-            )
-            .subtitle(
-                i18n.t("core.workspace.minimize_to_tray.subtitle")
-                    .into_owned(),
             )
             .motion(*motion)
             .on_toggle(move |window, cx| {
@@ -295,7 +255,6 @@ pub fn render_workspace_tab(
                 bell_enabled,
                 ct,
             )
-            .subtitle(i18n.t("core.workspace.audio_bell.subtitle").into_owned())
             .motion(*motion)
             .on_toggle(move |window, cx| {
                 bell_cb(
@@ -304,12 +263,10 @@ pub fn render_workspace_tab(
                     cx,
                 );
             }),
-        )
-        .child(Divider::horizontal(ct))
-        .child(
-            SectionHeader::new(i18n.t("core.workspace.section.quake").into_owned(), ct)
-                .icon(IconName::Terminal),
-        )
+        );
+
+    let quake_group = SettingsGroup::new(ct)
+        .motion(*motion)
         .child(
             ToggleRow::new(
                 "ws-quake-enabled",
@@ -328,47 +285,26 @@ pub fn render_workspace_tab(
             }),
         )
         .child(
-            Card::new(ct).padding(10.0).motion(*motion).child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ct.text)
-                                    .child(i18n.t("core.workspace.quake.edge.label").into_owned()),
-                            )
-                            .child(edge_seg),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ct.text)
-                                    .child(
-                                        i18n.t("core.workspace.quake.height.label").into_owned(),
-                                    ),
-                            )
-                            .child(height_seg),
-                    ),
-            ),
+            SettingRow::new(
+                "ws-quake-edge-row",
+                i18n.t("core.workspace.quake.edge.label").into_owned(),
+                ct,
+            )
+            .indent(true)
+            .disabled(!quake.enabled)
+            .control(edge_seg)
+            .motion(*motion),
+        )
+        .child(
+            SettingRow::new(
+                "ws-quake-height-row",
+                i18n.t("core.workspace.quake.height.label").into_owned(),
+                ct,
+            )
+            .indent(true)
+            .disabled(!quake.enabled)
+            .control(height_seg)
+            .motion(*motion),
         )
         .child(
             ToggleRow::new(
@@ -378,10 +314,7 @@ pub fn render_workspace_tab(
                 quake.hide_on_blur,
                 ct,
             )
-            .subtitle(
-                i18n.t("core.workspace.quake.hide_on_blur.subtitle")
-                    .into_owned(),
-            )
+            .indent(true)
             .disabled(!quake.enabled)
             .motion(*motion)
             .on_toggle(move |window, cx| {
@@ -391,6 +324,48 @@ pub fn render_workspace_tab(
                     cx,
                 );
             }),
+        );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    SectionHeader::new(i18n.t("core.workspace.section.session").into_owned(), ct)
+                        .icon(IconName::Layers),
+                )
+                .child(session_group),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    SectionHeader::new(i18n.t("core.workspace.section.window").into_owned(), ct)
+                        .icon(IconName::Maximize),
+                )
+                .child(window_group),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    SectionHeader::new(i18n.t("core.workspace.section.quake").into_owned(), ct)
+                        .icon(IconName::Terminal),
+                )
+                .child(quake_group),
         )
         .into_any_element()
 }
