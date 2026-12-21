@@ -1,10 +1,15 @@
 //! Z5 confirmation modal shown before closing a window (or quitting Pawsh) when one or more
 //! live terminal sessions are active.
 
+use crate::workbench::a11y::{
+    A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
+    A11Y_NODE_CLOSE_CONFIRM_REMEMBER,
+};
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
 use pawsh_components::{Badge, Button, ButtonVariant, Checkbox, ControlSize, Modal, Tone};
 use pawsh_core::{I18nSnapshot, PaneId, SessionId, TabId};
 use pawsh_motion::{MotionPolicy, PresencePhase};
+use pawsh_ui::a11y::A11yNodeId;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
 use std::rc::Rc;
@@ -56,6 +61,7 @@ pub fn render_close_confirm_modal(
     intent: CloseConfirmIntent,
     sessions: &[CloseConfirmSessionItem],
     remember_exit_immediately: bool,
+    focused_a11y_node: Option<A11yNodeId>,
     presence: (PresencePhase, f32),
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -161,13 +167,16 @@ pub fn render_close_confirm_modal(
     }
 
     let cb_toggle = on_action.clone();
+    let remember_label = i18n.t("core.close_confirm.dont_ask_again").into_owned();
     let remember_checkbox = Checkbox::new(
         "close-confirm-remember",
         remember_exit_immediately,
         IconName::Check,
         comp,
     )
-    .label(i18n.t("core.close_confirm.dont_ask_again").into_owned())
+    .label(remember_label.clone())
+    .a11y_label(remember_label)
+    .focus_ring(focused_a11y_node == Some(A11Y_NODE_CLOSE_CONFIRM_REMEMBER))
     .disabled(exiting)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -192,6 +201,7 @@ pub fn render_close_confirm_modal(
     let cb_confirm = on_action.clone();
     let cb_dismiss = on_action.clone();
 
+    let cancel_label = i18n.t("core.close_confirm.cancel").into_owned();
     let footer = div()
         .w_full()
         .flex()
@@ -199,23 +209,23 @@ pub fn render_close_confirm_modal(
         .justify_end()
         .gap(px(8.0))
         .child(
-            Button::new(
-                "close-confirm-cancel",
-                i18n.t("core.close_confirm.cancel").into_owned(),
-                comp,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Sm)
-            .disabled(exiting)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                cb_cancel(CloseConfirmAction::Cancel, window, cx);
-            }),
+            Button::new("close-confirm-cancel", cancel_label.clone(), comp)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .a11y_label(cancel_label.clone())
+                .focus_ring(focused_a11y_node == Some(A11Y_NODE_CLOSE_CONFIRM_CANCEL))
+                .disabled(exiting)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cb_cancel(CloseConfirmAction::Cancel, window, cx);
+                }),
         )
         .child(
-            Button::new("close-confirm-confirm", confirm_label, comp)
+            Button::new("close-confirm-confirm", confirm_label.clone(), comp)
                 .variant(ButtonVariant::Danger)
                 .size(ControlSize::Sm)
+                .a11y_label(confirm_label)
+                .focus_ring(focused_a11y_node == Some(A11Y_NODE_CLOSE_CONFIRM_CONFIRM))
                 .disabled(exiting)
                 .motion(motion)
                 .on_click(move |window, cx| {
@@ -224,11 +234,12 @@ pub fn render_close_confirm_modal(
         );
 
     Modal::new("close-confirm-modal", comp)
-        .title(title)
+        .title(title.clone())
+        .a11y_label(title)
         .subtitle(subtitle)
         .icon(IconName::ShieldAlert)
         .close_icon(IconName::Close)
-        .close_tooltip(i18n.t("core.close_confirm.cancel").into_owned())
+        .close_tooltip(cancel_label)
         .width(440.0)
         .presence(presence.0, presence.1)
         .motion(motion)

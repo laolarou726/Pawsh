@@ -7,6 +7,10 @@
 //! presents a high-visibility bilingual confirmation modal showing the environment badge,
 //! severity, matched rule, and exact command before forwarding Enter to the PTY/SSH stream.
 
+use crate::workbench::a11y::{
+    A11Y_NODE_COMMAND_GUARD_CANCEL, A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_EXECUTE,
+    A11Y_NODE_COMMAND_GUARD_INPUT,
+};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
     Window, div, px,
@@ -17,6 +21,7 @@ use pawsh_components::{
 use pawsh_core::{I18nSnapshot, PaneId, RgbColor, SessionId, TerminalInputEvent};
 use pawsh_motion::{MotionPolicy, PresencePhase};
 use pawsh_plugin_api::GuardSeverity;
+use pawsh_ui::a11y::A11yNodeId;
 use pawsh_ui::icons::IconName;
 use pawsh_ui::{ResolvedTheme, rgb_to_hsla};
 use std::collections::HashMap;
@@ -156,6 +161,7 @@ impl SessionCommandLineTracker {
 #[allow(clippy::too_many_arguments)]
 pub fn render_command_guard_modal(
     pending: &PendingCommandGuard,
+    focused_a11y_node: Option<A11yNodeId>,
     presence: (PresencePhase, f32),
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -298,7 +304,15 @@ pub fn render_command_guard_modal(
                 .child(
                     TextInput::from_state("cmd-guard-confirm-input", &pending.typed_input, ct)
                         .placeholder(required.trim().to_string())
-                        .focused(true)
+                        .a11y_label(i18n.t_args(
+                            "core.cmd_guard.type_to_confirm",
+                            &[("phrase", required.trim())],
+                        ))
+                        .focused(
+                            focused_a11y_node.is_none()
+                                || focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_INPUT),
+                        )
+                        .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_INPUT))
                         .monospace(true)
                         .motion(motion)
                         .on_selection_change(move |anchor, cursor, window, cx| {
@@ -317,6 +331,8 @@ pub fn render_command_guard_modal(
     let exec_cb = Rc::clone(on_action);
     let dismiss_cb = Rc::clone(on_action);
 
+    let clear_label = i18n.t("core.cmd_guard.clear_and_cancel").into_owned();
+    let cancel_label = i18n.t("core.cmd_guard.cancel").into_owned();
     let mut footer = div()
         .w_full()
         .flex()
@@ -325,59 +341,56 @@ pub fn render_command_guard_modal(
         .justify_between()
         .gap(px(8.0))
         .child(
-            Button::new(
-                "cmd-guard-clear-line",
-                i18n.t("core.cmd_guard.clear_and_cancel").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .icon(IconName::Trash)
-            .disabled(exiting)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                clear_cb(CommandGuardAction::CancelAndClearLine, window, cx);
-            }),
+            Button::new("cmd-guard-clear-line", clear_label.clone(), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .icon(IconName::Trash)
+                .a11y_label(clear_label)
+                .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_CLEAR))
+                .disabled(exiting)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    clear_cb(CommandGuardAction::CancelAndClearLine, window, cx);
+                }),
         );
 
     let mut right_actions = div().flex().flex_row().items_center().gap(px(8.0)).child(
-        Button::new(
-            "cmd-guard-cancel",
-            i18n.t("core.cmd_guard.cancel").into_owned(),
-            ct,
-        )
-        .variant(ButtonVariant::Secondary)
-        .size(ControlSize::Sm)
-        .disabled(exiting)
-        .motion(motion)
-        .on_click(move |window, cx| {
-            cancel_cb(CommandGuardAction::Cancel, window, cx);
-        }),
+        Button::new("cmd-guard-cancel", cancel_label.clone(), ct)
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .a11y_label(cancel_label)
+            .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_CANCEL))
+            .disabled(exiting)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                cancel_cb(CommandGuardAction::Cancel, window, cx);
+            }),
     );
 
     if !pending.blocked {
+        let execute_label = i18n.t("core.cmd_guard.execute").into_owned();
         right_actions = right_actions.child(
-            Button::new(
-                "cmd-guard-execute",
-                i18n.t("core.cmd_guard.execute").into_owned(),
-                ct,
-            )
-            .variant(ButtonVariant::Danger)
-            .size(ControlSize::Sm)
-            .icon(IconName::ShieldAlert)
-            .disabled(!can_execute)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                exec_cb(CommandGuardAction::Execute, window, cx);
-            }),
+            Button::new("cmd-guard-execute", execute_label.clone(), ct)
+                .variant(ButtonVariant::Danger)
+                .size(ControlSize::Sm)
+                .icon(IconName::ShieldAlert)
+                .a11y_label(execute_label)
+                .focus_ring(focused_a11y_node == Some(A11Y_NODE_COMMAND_GUARD_EXECUTE))
+                .disabled(!can_execute)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    exec_cb(CommandGuardAction::Execute, window, cx);
+                }),
         );
     }
 
     footer = footer.child(right_actions);
 
+    let modal_title = i18n.t(title_key).into_owned();
     let modal = Modal::new("pawsh-command-guard-modal", ct)
         .width(480.0)
-        .title(i18n.t(title_key).into_owned())
+        .title(modal_title.clone())
+        .a11y_label(modal_title)
         .subtitle(i18n.t(subtitle_key).into_owned())
         .icon(IconName::ShieldAlert)
         .close_icon(IconName::Close)

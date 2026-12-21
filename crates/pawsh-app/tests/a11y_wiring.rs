@@ -1,0 +1,465 @@
+//! End-to-end integration tests for Pawsh P3.4 accessibility wiring (`pawsh-app` + `pawsh-ui::a11y`),
+//! exercising `A11yController::with_bridge(TestA11yBridge::new())` across terminal snapshot sync,
+//! Vi/Hints mode & hovered-hyperlink announcements, OSC 133 command completion, OSC 9/99/777
+//! notifications, multi-line paste & `PROD`/`STAGING` danger-guard announcements, bilingual `en`/`zh-CN`
+//! bundle registration, zero-overhead inactive fast-paths, and nested modal focus-trap push/pop restoration.
+
+use pawsh_app::workbench::a11y::{
+    A11Y_I18N_OWNER, A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
+    A11Y_NODE_CLOSE_CONFIRM_DIALOG, A11Y_NODE_CLOSE_CONFIRM_REMEMBER,
+    A11Y_NODE_COMMAND_GUARD_CANCEL, A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_DIALOG,
+    A11Y_NODE_COMMAND_GUARD_EXECUTE, A11Y_NODE_COMMAND_GUARD_INPUT, A11Y_NODE_PASTE_CONFIRM_CANCEL,
+    A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE, A11Y_NODE_PASTE_CONFIRM_SINGLE,
+    A11Y_NODE_PLUGIN_OVERLAY_CLOSE, A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+    A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST, A11Y_NODE_SETTINGS_CLOSE,
+    A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG, A11Y_NODE_SETTINGS_NAV,
+    FOCUS_SCOPE_CLOSE_CONFIRM, FOCUS_SCOPE_COMMAND_GUARD, FOCUS_SCOPE_PASTE_CONFIRM,
+    FOCUS_SCOPE_PLUGIN_OVERLAY, FOCUS_SCOPE_SETTINGS, ensure_a11y_i18n_registered,
+    format_danger_guard_summary, pane_a11y_node_id, pop_modal_scope_with_nodes,
+    push_close_confirm_modal_scope, push_command_guard_modal_scope, push_paste_confirm_modal_scope,
+    push_plugin_overlay_modal_scope, push_settings_modal_scope, sync_root_focus_scope,
+    sync_window_root_title, update_command_guard_modal_entries,
+};
+use pawsh_core::{
+    CompactCell, CursorState, HyperlinkSpec, I18nRegistry, Locale, NotificationProtocol, PaneId,
+    PluginId, RowFlags, SelectionPoint, TerminalNotification, TerminalNotificationUrgency,
+    TerminalRow, TerminalSelection, TerminalSize, TerminalSnapshot, global_i18n,
+};
+use pawsh_ui::a11y::{
+    A11Y_BUNDLES, A11yAnnouncement, A11yBounds, A11yController, A11yLivePoliteness, A11yNode,
+    A11yNodeId, A11yTreeUpdate, FocusKeyEvent, FocusMoveOutcome, FocusScopeId, NativeWindowHandle,
+    PlatformA11yBackend, PlatformA11yBridge, PlatformA11yEvent, TerminalA11yModeState,
+    TestA11yBridge,
+};
+use rustc_hash::FxHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+struct SharedTestBridge(Arc<TestA11yBridge>);
+
+impl PlatformA11yBridge for SharedTestBridge {
+    fn backend(&self) -> PlatformA11yBackend {
+        self.0.backend()
+    }
+    fn is_active(&self) -> bool {
+        self.0.is_active()
+    }
+    fn attach_window(&self, handle: NativeWindowHandle) {
+        self.0.attach_window(handle);
+    }
+    fn push_tree_update(&self, update: &A11yTreeUpdate) {
+        self.0.push_tree_update(update);
+    }
+    fn notify_focus_changed(&self, node: &A11yNode) {
+        self.0.notify_focus_changed(node);
+    }
+    fn notify_value_changed(&self, node_id: A11yNodeId, value: &str) {
+        self.0.notify_value_changed(node_id, value);
+    }
+    fn notify_name_changed(&self, node_id: A11yNodeId, name: &str) {
+        self.0.notify_name_changed(node_id, name);
+    }
+    fn notify_text_selection_changed(
+        &self,
+        node_id: A11yNodeId,
+        start_utf16: usize,
+        end_utf16: usize,
+    ) {
+        self.0
+            .notify_text_selection_changed(node_id, start_utf16, end_utf16);
+    }
+    fn announce(&self, announcement: &A11yAnnouncement) {
+        self.0.announce(announcement);
+    }
+}
+
+fn make_snapshot_with_lines(lines: &[&str], generation: u64) -> TerminalSnapshot {
+    let cols = 60usize;
+    let rows = lines.len().max(4);
+    let mut snap = TerminalSnapshot::blank(TerminalSize::new(cols as u16, rows as u16));
+    snap.generation = generation;
+    snap.cursor = CursorState {
+        col: 0,
+        row: 0,
+        visible: true,
+        ..CursorState::default()
+    };
+    let mut built_rows = Vec::with_capacity(rows);
+    for row_idx in 0..rows {
+        let text = lines.get(row_idx).copied().unwrap_or("");
+        let mut cells = vec![CompactCell::blank(); cols];
+        let mut hasher = FxHasher::default();
+        let mut last_vis = None;
+        for (col, ch) in text.chars().enumerate() {
+            if col < cols {
+                cells[col].ch = ch;
+            }
+        }
+        for (col, cell) in cells.iter().enumerate() {
+            cell.ch.hash(&mut hasher);
+            if cell.ch != ' ' {
+                last_vis = Some(col as u16);
+            }
+        }
+        built_rows.push(Arc::new(TerminalRow {
+            generation,
+            content_hash: hasher.finish(),
+            cells: cells.into_boxed_slice(),
+            extras: None,
+            last_visible_col: last_vis,
+            row_flags: RowFlags::ASCII_ONLY,
+        }));
+    }
+    snap.rows = built_rows.into();
+    snap
+}
+
+#[test]
+fn a11y_wiring_verifies_snapshot_sync_announcements_and_nested_modal_focus_restoration() {
+    ensure_a11y_i18n_registered();
+    assert_ne!(global_i18n().t("a11y.role.terminal"), "a11y.role.terminal");
+
+    let reg = I18nRegistry::with_core_bundles(Locale::En);
+    reg.register_bundles(&PluginId::new(A11Y_I18N_OWNER), A11Y_BUNDLES);
+    assert_eq!(reg.t("a11y.role.terminal"), "Terminal");
+    reg.set_locale(Locale::ZhCn);
+    assert_eq!(reg.t("a11y.role.terminal"), "终端");
+
+    let probe = Arc::new(TestA11yBridge::new());
+    let mut ctrl = A11yController::with_bridge(
+        "Pawsh",
+        Locale::En,
+        Box::new(SharedTestBridge(Arc::clone(&probe))),
+    );
+    ctrl.attach_window(NativeWindowHandle::Win32(0x1234));
+    assert_eq!(probe.attached_window(), NativeWindowHandle::Win32(0x1234));
+
+    let pane_id = PaneId::new();
+    let term_node_id = pane_a11y_node_id(pane_id);
+    sync_root_focus_scope(
+        &mut ctrl,
+        Some(pane_id),
+        Some("prod-api — bash"),
+        Locale::En,
+    );
+    sync_window_root_title(&mut ctrl, "prod-api — Pawsh");
+    assert_eq!(ctrl.focus_manager().focused(), Some(term_node_id));
+    assert!(probe.events().iter().any(|e| matches!(
+        e,
+        PlatformA11yEvent::NameChanged { node_id, name }
+            if *node_id == A11yNodeId::ROOT && name == "prod-api — Pawsh"
+    )));
+
+    // 1. Initial & updated terminal snapshot sync (with selection, Vi/Hints mode, hovered link)
+    let snap1 = make_snapshot_with_lines(&["$ ls -la", "Cargo.toml"], 1);
+    let bounds = A11yBounds::new(0.0, 38.0, 960.0, 600.0);
+    let base_mode = TerminalA11yModeState {
+        session_label: Some("prod-api — bash".to_string()),
+        ..Default::default()
+    };
+    ctrl.sync_terminal(
+        A11yNodeId::ROOT,
+        term_node_id,
+        &snap1,
+        &base_mode,
+        bounds,
+        true,
+        100,
+    )
+    .expect("initial sync_terminal");
+
+    probe.clear();
+    let mut snap2 = make_snapshot_with_lines(&["$ ls -la", "Cargo.toml", "README.md"], 2);
+    snap2.selection = Some(TerminalSelection {
+        start: SelectionPoint { line: 1, col: 0 },
+        end: SelectionPoint { line: 1, col: 9 },
+        block: false,
+    });
+    let vi_link_mode = TerminalA11yModeState {
+        vi_mode: true,
+        hints_mode: false,
+        hints_count: 0,
+        active_hyperlink: Some(HyperlinkSpec::new("https://pawsh.dev/docs")),
+        session_label: Some("prod-api — bash".to_string()),
+    };
+    ctrl.sync_terminal(
+        A11yNodeId::ROOT,
+        term_node_id,
+        &snap2,
+        &vi_link_mode,
+        bounds,
+        true,
+        400,
+    )
+    .expect("vi + hyperlink + selection sync_terminal");
+
+    let node = ctrl.tree().node(term_node_id).expect("terminal node");
+    assert!(
+        node.description
+            .as_deref()
+            .is_some_and(|d| d.contains("Vi mode") && d.contains("https://pawsh.dev/docs")),
+        "expected Vi mode and hyperlink in node description, got: {:?}",
+        node.description
+    );
+    assert!(probe.events().iter().any(|e| matches!(
+        e,
+        PlatformA11yEvent::TextSelectionChanged {
+            node_id,
+            start_utf16,
+            end_utf16,
+        } if *node_id == term_node_id && end_utf16 > start_utf16
+    )));
+    assert!(probe.announcements().iter().any(|a| {
+        a.message.contains("Entered Copy / Vi mode")
+            && a.politeness == A11yLivePoliteness::Assertive
+    }));
+    assert!(
+        probe
+            .announcements()
+            .iter()
+            .any(|a| a.message.contains("README.md")),
+        "expected bounded output delta announcement, got: {:?}",
+        probe.announcements()
+    );
+
+    // Hints mode transition
+    probe.clear();
+    let hints_mode = TerminalA11yModeState {
+        vi_mode: false,
+        hints_mode: true,
+        hints_count: 3,
+        active_hyperlink: None,
+        session_label: Some("prod-api — bash".to_string()),
+    };
+    ctrl.sync_terminal(
+        A11yNodeId::ROOT,
+        term_node_id,
+        &snap2,
+        &hints_mode,
+        bounds,
+        true,
+        700,
+    )
+    .expect("hints sync_terminal");
+    assert!(
+        probe
+            .announcements()
+            .iter()
+            .any(|a| a.message.contains("Hints mode (3 hints)"))
+    );
+
+    // 2. CommandFinished, OSC 9/99/777 Notifications, Paste Confirm & PROD Danger Guard announcements
+    probe.clear();
+    assert!(
+        ctrl.terminal_mut()
+            .announce_command_finished(Some("cargo build"), Some(0), 1_000)
+    );
+    assert!(
+        ctrl.terminal_mut()
+            .announce_command_finished(Some("rm -rf /"), Some(1), 1_050)
+    );
+    assert!(ctrl.terminal_mut().announce_notification(
+        &TerminalNotification {
+            protocol: NotificationProtocol::Osc777,
+            title: Some("Deploy".to_string()),
+            body: "Rollout complete".to_string(),
+            id: None,
+            urgency: TerminalNotificationUrgency::Normal,
+            occasion: None,
+        },
+        1_300,
+    ));
+    assert!(
+        ctrl.terminal_mut()
+            .announce_paste_confirmation(4, 128, 1_350)
+    );
+    let summary = format_danger_guard_summary(
+        "PROD",
+        "kubectl delete pod api-0",
+        "Protected production cluster",
+    );
+    assert!(
+        ctrl.terminal_mut()
+            .announce_danger_confirmation(&summary, 1_360)
+    );
+    assert_eq!(ctrl.flush_announcements(), 5);
+
+    let announcements = probe.announcements();
+    assert_eq!(announcements.len(), 5);
+    assert!(announcements[0].message.contains("cargo build"));
+    assert_eq!(announcements[0].politeness, A11yLivePoliteness::Polite);
+    assert!(announcements[1].message.contains("code 1"));
+    assert_eq!(announcements[1].politeness, A11yLivePoliteness::Assertive);
+    assert!(announcements[2].message.contains("Rollout complete"));
+    assert!(announcements[3].message.contains("4 lines, 128 characters"));
+    assert_eq!(announcements[3].politeness, A11yLivePoliteness::Assertive);
+    assert!(announcements[4].message.contains("[PROD]"));
+    assert_eq!(announcements[4].politeness, A11yLivePoliteness::Assertive);
+
+    // Bilingual zh-CN live switch
+    probe.clear();
+    ctrl.set_locale(Locale::ZhCn);
+    assert!(
+        ctrl.terminal_mut()
+            .announce_command_finished(Some("deploy.sh"), Some(127), 2_000)
+    );
+    assert_eq!(ctrl.flush_announcements(), 1);
+    assert!(
+        probe.announcements()[0].message.contains("退出码 127"),
+        "expected zh-CN announcement, got: {:?}",
+        probe.announcements()
+    );
+    ctrl.set_locale(Locale::En);
+
+    // 3. Nested modal focus traps: Preferences -> Close Confirm -> Command Guard -> Plugin Overlay -> Paste Confirm
+    // Push Preferences
+    assert_eq!(
+        push_settings_modal_scope(&mut ctrl, Locale::En),
+        Some(A11Y_NODE_SETTINGS_NAV)
+    );
+    assert_eq!(ctrl.focus_manager().active_scope(), FOCUS_SCOPE_SETTINGS);
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_SETTINGS_CONTENT)
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_SETTINGS_CLOSE)
+    );
+
+    // Push Close Confirm nested on top of Preferences (remembering SETTINGS_CLOSE)
+    assert_eq!(
+        push_close_confirm_modal_scope(&mut ctrl, "Close Window?", "Remember", "Cancel", "Close"),
+        Some(A11Y_NODE_CLOSE_CONFIRM_REMEMBER)
+    );
+    assert_eq!(
+        ctrl.focus_manager().active_scope(),
+        FOCUS_SCOPE_CLOSE_CONFIRM
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_CLOSE_CONFIRM_CANCEL)
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_CLOSE_CONFIRM_CONFIRM)
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: true }),
+        FocusMoveOutcome::Moved(A11Y_NODE_CLOSE_CONFIRM_CANCEL)
+    );
+
+    // Pop Close Confirm -> exact focus restored to SETTINGS_CLOSE
+    assert_eq!(
+        pop_modal_scope_with_nodes(
+            &mut ctrl,
+            FOCUS_SCOPE_CLOSE_CONFIRM,
+            A11Y_NODE_CLOSE_CONFIRM_DIALOG,
+        ),
+        Some(A11Y_NODE_SETTINGS_CLOSE)
+    );
+    assert_eq!(ctrl.focus_manager().active_scope(), FOCUS_SCOPE_SETTINGS);
+    assert_eq!(ctrl.tree().focus(), Some(A11Y_NODE_SETTINGS_CLOSE));
+
+    // Pop Preferences -> exact focus restored back to terminal pane
+    assert_eq!(
+        pop_modal_scope_with_nodes(&mut ctrl, FOCUS_SCOPE_SETTINGS, A11Y_NODE_SETTINGS_DIALOG),
+        Some(term_node_id)
+    );
+    assert_eq!(ctrl.focus_manager().active_scope(), FocusScopeId::ROOT);
+    assert_eq!(ctrl.focus_manager().focused(), Some(term_node_id));
+    assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+
+    // Command Guard with typed confirmation disables Execute until phrase matches
+    assert_eq!(
+        push_command_guard_modal_scope(&mut ctrl, "Confirm", true, false, false, Locale::En),
+        Some(A11Y_NODE_COMMAND_GUARD_INPUT)
+    );
+    assert_eq!(
+        ctrl.focus_manager().active_scope(),
+        FOCUS_SCOPE_COMMAND_GUARD
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_COMMAND_GUARD_CLEAR)
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_COMMAND_GUARD_CANCEL)
+    );
+    // Wraps directly back to INPUT because EXECUTE is disabled
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_COMMAND_GUARD_INPUT)
+    );
+    // Enable Execute once typed phrase matches
+    update_command_guard_modal_entries(&mut ctrl, true, false, true);
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: true }),
+        FocusMoveOutcome::Moved(A11Y_NODE_COMMAND_GUARD_EXECUTE)
+    );
+    assert_eq!(
+        pop_modal_scope_with_nodes(
+            &mut ctrl,
+            FOCUS_SCOPE_COMMAND_GUARD,
+            A11Y_NODE_COMMAND_GUARD_DIALOG,
+        ),
+        Some(term_node_id)
+    );
+
+    // Plugin Z5 Overlay & Paste Confirm focus traps restore exact terminal focus
+    assert_eq!(
+        push_plugin_overlay_modal_scope(&mut ctrl, "Command Palette", Locale::En),
+        Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+    );
+    assert_eq!(
+        ctrl.focus_manager().active_scope(),
+        FOCUS_SCOPE_PLUGIN_OVERLAY
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_LIST)
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_CLOSE)
+    );
+    assert_eq!(
+        pop_modal_scope_with_nodes(
+            &mut ctrl,
+            FOCUS_SCOPE_PLUGIN_OVERLAY,
+            A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+        ),
+        Some(term_node_id)
+    );
+
+    assert_eq!(
+        push_paste_confirm_modal_scope(&mut ctrl, Locale::En),
+        Some(A11Y_NODE_PASTE_CONFIRM_CANCEL)
+    );
+    assert_eq!(
+        ctrl.focus_manager().active_scope(),
+        FOCUS_SCOPE_PASTE_CONFIRM
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_PASTE_CONFIRM_SINGLE)
+    );
+    assert_eq!(
+        ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+        FocusMoveOutcome::Moved(A11Y_NODE_PASTE_CONFIRM_PASTE)
+    );
+    assert_eq!(
+        pop_modal_scope_with_nodes(
+            &mut ctrl,
+            FOCUS_SCOPE_PASTE_CONFIRM,
+            A11Y_NODE_PASTE_CONFIRM_DIALOG,
+        ),
+        Some(term_node_id)
+    );
+    assert!(!ctrl.focus_manager().is_trapped());
+    assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+    ctrl.tree()
+        .validate()
+        .expect("A11yTree invariants remain valid");
+}

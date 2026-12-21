@@ -1571,6 +1571,7 @@ impl PawshWorkbench {
         self.state.config.ui.locale = configured;
         let resolved = self.state.config.ui.resolved_locale();
         set_global_locale(resolved);
+        self.a11y.set_locale(resolved);
         self.ui_extensions.refresh_settings_tabs();
         self.broadcast_host_event(&HostEvent::LocaleChanged(resolved), queue, window, cx);
         self.schedule_debounced_save(cx);

@@ -39,7 +39,7 @@ use pawsh_components::{Badge, Button, ButtonVariant, ControlSize, Tone};
 use pawsh_config::{ClipboardReadPolicy, RightClickAction, TerminalSettings};
 use pawsh_core::{
     ClipboardLoadRequest, CommandBlockVisualSpan, CursorBlinkStyle, EnvironmentVisualStyle,
-    KeyCode, KeyEventKind, KittyKeyboardFlags, Locale, Modifiers as TermModifiers,
+    HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, Locale, Modifiers as TermModifiers,
     MouseButton as TermMouseButton, MouseEventKind, PaneId, RgbColor, RowHighlighter, SessionId,
     SessionWatermark, TerminalInputEvent, TerminalKeyEvent, TerminalModeFlags,
     TerminalProtocolEvent, TerminalSize, TerminalSnapshot, global_i18n,
@@ -51,10 +51,11 @@ use pawsh_motion::{
 use pawsh_plugin_api::{CommandId, HookFlags, HostAction, SearchOverlayStore};
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_term::{
-    DetectedLink, HintInputOutcome, HintMatch, HintScanConfig, HintSession, PromptSnapshot,
-    ViKeyOutcome, ViModeState, ViSearchDirection, ViSelectionMode, link_at_cell,
+    DetectedLink, HintInputOutcome, HintMatch, HintScanConfig, HintSession, LinkTarget,
+    PromptSnapshot, ViKeyOutcome, ViModeState, ViSearchDirection, ViSelectionMode, link_at_cell,
     scan_viewport_hints,
 };
+use pawsh_ui::a11y::TerminalA11yModeState;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, IconName, MotionPolicy, ResolvedTheme,
     WhenExt, render_icon, rgb_to_hsla,
@@ -67,6 +68,7 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
@@ -176,6 +178,26 @@ pub type FileHoverCallback =
 /// Lightweight callback requesting a workbench chrome/overlay repaint when pane-anchored
 /// overlays (OSC 133 Command Blocks or IntelliSense cursor prompt) change.
 pub type OverlaySyncCallback = Rc<dyn Fn(&mut gpui::App)>;
+
+/// Lightweight accessibility notification emitted by [`TerminalPaneView`] toward its owning
+/// workbench without ever triggering a root workbench re-render (`cx.notify()`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneA11yEvent {
+    /// Active pane snapshot, cursor, selection, bounds, or hovered hyperlink updated.
+    SnapshotOrStateChanged,
+    /// Interactive Vi / Copy Mode or Quick Select Hints mode transitioned.
+    ModeTransition,
+    /// Multi-line paste safety confirmation modal opened with `(line_count, char_count)`.
+    PasteConfirmOpened {
+        line_count: usize,
+        char_count: usize,
+    },
+    /// Multi-line paste safety confirmation modal closed (confirmed or cancelled).
+    PasteConfirmClosed,
+}
+
+/// Optional callback forwarding pane accessibility events to [`pawsh_ui::a11y::A11yController`].
+pub type A11yEventCallback = Rc<dyn Fn(PaneId, PaneA11yEvent, &mut gpui::App)>;
 
 /// Fast O(N) fingerprint over visible OSC 133 block spans (`0` when empty) used to detect
 /// block scroll, appearance, disappearance, or collapse transitions with zero allocations.
@@ -406,6 +428,9 @@ pub struct TerminalPaneView {
     on_size_changed: Option<ResizeNotifyCallback>,
     on_file_hover: Option<FileHoverCallback>,
     on_overlay_sync: Option<OverlaySyncCallback>,
+    on_a11y_event: Option<A11yEventCallback>,
+    a11y_active_hint: Arc<AtomicBool>,
+    last_a11y_sync_fp: u64,
     last_blocks_fp: u64,
     last_cursor_sig: CursorSignature,
     last_minimap_sig: MinimapSignature,
@@ -512,6 +537,9 @@ impl TerminalPaneView {
             on_size_changed,
             on_file_hover: None,
             on_overlay_sync: None,
+            on_a11y_event: None,
+            a11y_active_hint: Arc::new(AtomicBool::new(false)),
+            last_a11y_sync_fp: 0,
             last_blocks_fp: 0,
             last_cursor_sig: initial_cursor_sig,
             last_minimap_sig: initial_minimap_sig,
@@ -667,6 +695,120 @@ impl TerminalPaneView {
     /// visible blocks or focused IntelliSense cursor/prompt line) actually change.
     pub fn set_on_overlay_sync(&mut self, cb: Option<OverlaySyncCallback>) {
         self.on_overlay_sync = cb;
+    }
+
+    /// Registers an accessibility event callback paired with an O(1) atomic active-client hint
+    /// so inactive sessions incur zero hashing, allocation, or callback overhead on output bursts.
+    pub fn set_on_a11y_event(
+        &mut self,
+        active_hint: Arc<AtomicBool>,
+        cb: Option<A11yEventCallback>,
+    ) {
+        self.a11y_active_hint = active_hint;
+        self.on_a11y_event = cb;
+        self.last_a11y_sync_fp = 0;
+    }
+
+    /// Builds [`TerminalA11yModeState`] reflecting this pane's live Vi Mode, Quick Select Hints,
+    /// and hovered clickable hyperlink state for [`pawsh_ui::a11y::A11yController::sync_terminal`].
+    #[must_use]
+    pub fn a11y_mode_state(&self, session_label: Option<String>) -> TerminalA11yModeState {
+        let active_hyperlink =
+            self.hovered_link
+                .as_ref()
+                .map(|hovered| match &hovered.link.target {
+                    LinkTarget::Osc8 { id, uri } => HyperlinkSpec {
+                        id: id.clone(),
+                        uri: Arc::clone(uri),
+                    },
+                    LinkTarget::Url(url) => HyperlinkSpec::new(url.as_str()),
+                    LinkTarget::FilePath { .. } => {
+                        HyperlinkSpec::new(hovered.display_target.as_str())
+                    }
+                });
+        TerminalA11yModeState {
+            vi_mode: self.is_vi_mode(),
+            hints_mode: self.is_hints_mode(),
+            hints_count: self.hint_session.as_ref().map_or(0, |s| s.hints().len()),
+            active_hyperlink,
+            session_label,
+        }
+    }
+
+    /// Returns `true` when the multi-line paste confirmation modal's inline editor is active.
+    #[inline]
+    #[must_use]
+    pub fn is_paste_editing(&self) -> bool {
+        self.pending_paste.as_ref().is_some_and(|p| p.editing)
+    }
+
+    /// Returns `(line_count, char_count)` when a multi-line paste confirmation modal is open.
+    #[inline]
+    #[must_use]
+    pub fn pending_paste_metrics(&self) -> Option<(usize, usize)> {
+        self.pending_paste
+            .as_ref()
+            .map(|p| (p.line_count, p.text.chars().count()))
+    }
+
+    #[inline]
+    fn emit_a11y_event(&self, event: PaneA11yEvent, cx: &mut Context<Self>) {
+        if let Some(cb) = &self.on_a11y_event {
+            cb(self.pane_id, event, cx);
+        }
+    }
+
+    fn a11y_sync_fingerprint(&self) -> u64 {
+        let mut hasher = FxHasher::default();
+        self.snapshot.generation.hash(&mut hasher);
+        self.snapshot.cursor.row.hash(&mut hasher);
+        self.snapshot.cursor.col.hash(&mut hasher);
+        self.snapshot.cursor.visible.hash(&mut hasher);
+        self.snapshot.display_offset.hash(&mut hasher);
+        if let Some(sel) = &self.snapshot.selection {
+            let (start, end) = sel.ordered();
+            true.hash(&mut hasher);
+            start.line.hash(&mut hasher);
+            start.col.hash(&mut hasher);
+            end.line.hash(&mut hasher);
+            end.col.hash(&mut hasher);
+            sel.block.hash(&mut hasher);
+        } else {
+            false.hash(&mut hasher);
+        }
+        self.is_vi_mode().hash(&mut hasher);
+        if let Some(vi) = &self.vi_state {
+            vi.cursor.line.hash(&mut hasher);
+            vi.cursor.col.hash(&mut hasher);
+        }
+        self.is_hints_mode().hash(&mut hasher);
+        self.hint_session
+            .as_ref()
+            .map_or(0, |s| s.hints().len())
+            .hash(&mut hasher);
+        self.hovered_link
+            .as_ref()
+            .map(|h| h.display_target.as_str())
+            .hash(&mut hasher);
+        let b = self.bounds_cell.get();
+        f32::from(b.origin.x).to_bits().hash(&mut hasher);
+        f32::from(b.origin.y).to_bits().hash(&mut hasher);
+        f32::from(b.size.width).to_bits().hash(&mut hasher);
+        f32::from(b.size.height).to_bits().hash(&mut hasher);
+        self.is_focused.hash(&mut hasher);
+        hasher.finish().max(1)
+    }
+
+    #[inline]
+    fn emit_a11y_snapshot_if_active(&mut self, cx: &mut Context<Self>) {
+        if !self.is_focused || !self.is_visible || !self.a11y_active_hint.load(Ordering::Relaxed) {
+            return;
+        }
+        let fp = self.a11y_sync_fingerprint();
+        if fp != self.last_a11y_sync_fp {
+            self.last_a11y_sync_fp = fp;
+            self.emit_a11y_event(PaneA11yEvent::SnapshotOrStateChanged, cx);
+        }
     }
 
     /// Checks whether the latest `self.snapshot` changed either visible OSC 133 block
@@ -855,6 +997,7 @@ impl TerminalPaneView {
             self.record_cursor_trail_if_active(cx);
             self.reconcile_external_snapshot_scroll();
             self.sync_workbench_overlays_if_changed(cx);
+            self.emit_a11y_snapshot_if_active(cx);
             cx.notify();
         }
     }
@@ -891,13 +1034,17 @@ impl TerminalPaneView {
         self.last_hover_cell = None;
         self.context_menu_link = None;
         self.pending_clipboard_loads.clear();
-        self.pending_paste = None;
+        let had_pending_paste = self.pending_paste.take().is_some();
         self.vi_state = None;
         self.vi_search_status = None;
         self.hint_session = None;
+        self.last_a11y_sync_fp = 0;
         self.cache.borrow_mut().clear();
         self.graphics_cache.borrow_mut().clear();
         self.sync_worker_protocol_metrics();
+        if had_pending_paste {
+            self.emit_a11y_event(PaneA11yEvent::PasteConfirmClosed, cx);
+        }
 
         let task = cx.spawn(async move |this, cx| {
             loop {
@@ -912,6 +1059,7 @@ impl TerminalPaneView {
                             pane.record_cursor_trail_if_active(cx);
                             pane.reconcile_external_snapshot_scroll();
                             pane.sync_workbench_overlays_if_changed(cx);
+                            pane.emit_a11y_snapshot_if_active(cx);
                             cx.notify();
                         }
                     })
@@ -1270,6 +1418,7 @@ impl TerminalPaneView {
         if !prompt.text.is_empty() {
             self.send_input_raw(&TerminalInputEvent::Paste(prompt.text), cx);
         }
+        self.emit_a11y_event(PaneA11yEvent::PasteConfirmClosed, cx);
         cx.notify();
         true
     }
@@ -1283,6 +1432,7 @@ impl TerminalPaneView {
         if !single.is_empty() {
             self.send_input_raw(&TerminalInputEvent::Paste(single), cx);
         }
+        self.emit_a11y_event(PaneA11yEvent::PasteConfirmClosed, cx);
         cx.notify();
         true
     }
@@ -1290,6 +1440,7 @@ impl TerminalPaneView {
     /// Cancels and discards the pending multi-line paste modal without writing to the PTY.
     pub fn cancel_pending_paste(&mut self, cx: &mut Context<Self>) -> bool {
         if self.pending_paste.take().is_some() {
+            self.emit_a11y_event(PaneA11yEvent::PasteConfirmClosed, cx);
             cx.notify();
             true
         } else {
@@ -1320,6 +1471,8 @@ impl TerminalPaneView {
         self.vi_state = Some(worker.vi_state());
         self.vi_search_status = None;
         self.snap_scroll_to_snapshot();
+        self.last_a11y_sync_fp = 0;
+        self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
         cx.notify();
     }
 
@@ -1332,6 +1485,8 @@ impl TerminalPaneView {
         self.vi_state = None;
         self.vi_search_status = None;
         self.snap_scroll_to_snapshot();
+        self.last_a11y_sync_fp = 0;
+        self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
         cx.notify();
     }
 
@@ -1370,6 +1525,8 @@ impl TerminalPaneView {
             return false;
         }
         self.hint_session = Some(HintSession::new(hints));
+        self.last_a11y_sync_fp = 0;
+        self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
         cx.notify();
         true
     }
@@ -1377,6 +1534,8 @@ impl TerminalPaneView {
     /// Exits Quick Select / Hints overlay mode.
     pub fn exit_hints_mode(&mut self, cx: &mut Context<Self>) {
         if self.hint_session.take().is_some() {
+            self.last_a11y_sync_fp = 0;
+            self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
             cx.notify();
         }
     }
@@ -1398,6 +1557,8 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         self.hint_session = None;
+        self.last_a11y_sync_fp = 0;
+        self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
         let locale = global_i18n().locale();
         if open_if_link && let Some(target) = hint_match_to_openable_target(hint) {
             let cwd = self.active_cwd();
@@ -1442,6 +1603,8 @@ impl TerminalPaneView {
             ViKeyOutcome::Yanked(text) => {
                 self.vi_state = None;
                 self.vi_search_status = None;
+                self.last_a11y_sync_fp = 0;
+                self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
                 if text.is_empty() {
                     cx.notify();
                 } else {
@@ -1456,21 +1619,26 @@ impl TerminalPaneView {
             ViKeyOutcome::Exited => {
                 self.vi_state = None;
                 self.vi_search_status = None;
+                self.last_a11y_sync_fp = 0;
+                self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
                 cx.notify();
             }
             ViKeyOutcome::SearchPromptOpened(_) => {
                 self.vi_state = Some(worker.vi_state());
                 self.vi_search_status = None;
+                self.emit_a11y_snapshot_if_active(cx);
                 cx.notify();
             }
             ViKeyOutcome::SearchExecuted { found, match_count } => {
                 self.vi_state = Some(worker.vi_state());
                 self.vi_search_status = Some((found, match_count));
+                self.emit_a11y_snapshot_if_active(cx);
                 cx.notify();
             }
             ViKeyOutcome::Handled | ViKeyOutcome::Ignored => {
                 let state = worker.vi_state();
                 self.vi_state = state.active.then_some(state);
+                self.emit_a11y_snapshot_if_active(cx);
                 cx.notify();
             }
         }
@@ -1759,8 +1927,17 @@ impl TerminalPaneView {
                 .paste_safety
                 .should_confirm(text, bracketed, protected)
             {
-                self.pending_paste =
-                    Some(PendingPastePrompt::new(text.clone(), bracketed, protected));
+                let prompt = PendingPastePrompt::new(text.clone(), bracketed, protected);
+                let line_count = prompt.line_count;
+                let char_count = prompt.text.chars().count();
+                self.pending_paste = Some(prompt);
+                self.emit_a11y_event(
+                    PaneA11yEvent::PasteConfirmOpened {
+                        line_count,
+                        char_count,
+                    },
+                    cx,
+                );
                 cx.notify();
                 return;
             }
@@ -1903,6 +2080,8 @@ impl TerminalPaneView {
             return true;
         }
         if self.hint_session.take().is_some() {
+            self.last_a11y_sync_fp = 0;
+            self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
             cx.notify();
             return true;
         }
@@ -2761,6 +2940,7 @@ impl TerminalPaneView {
             if hovered {
                 if self.hovered_link.take().is_some() {
                     self.last_hover_cell = None;
+                    self.emit_a11y_snapshot_if_active(cx);
                     dirty = true;
                 }
             } else {
@@ -2779,6 +2959,7 @@ impl TerminalPaneView {
                         });
                     if self.hovered_link != next_hover {
                         self.hovered_link = next_hover;
+                        self.emit_a11y_snapshot_if_active(cx);
                         dirty = true;
                     }
                 }
@@ -4148,6 +4329,7 @@ impl Render for TerminalPaneView {
         let font_bundle = self.ensure_font_bundle(window);
         let reduce_motion = cx.reduce_motion();
         self.reduce_motion = reduce_motion;
+        self.emit_a11y_snapshot_if_active(cx);
 
         // Advance sub-pixel terminal smooth-scroll axis when animating (skipping if parent
         // workbench already advanced this exact frame via `advance_scroll_for_frame`).
@@ -4450,6 +4632,7 @@ impl Render for TerminalPaneView {
                 }
                 if !*hovered && this.hovered_link.take().is_some() {
                     this.last_hover_cell = None;
+                    this.emit_a11y_snapshot_if_active(cx);
                     dirty = true;
                 }
                 if dirty {

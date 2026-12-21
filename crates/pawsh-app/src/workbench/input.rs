@@ -11,6 +11,12 @@ use crate::core_settings::{
 use crate::terminal_pane::font_plan::parse_font_features_list;
 use crate::terminal_pane::input::key_down_to_terminal_input;
 use crate::workbench::PawshWorkbench;
+use crate::workbench::a11y::{
+    A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
+    A11Y_NODE_CLOSE_CONFIRM_REMEMBER, A11Y_NODE_COMMAND_GUARD_CANCEL,
+    A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_EXECUTE, A11Y_NODE_COMMAND_GUARD_INPUT,
+    A11Y_NODE_PASTE_CONFIRM_CANCEL, A11Y_NODE_PASTE_CONFIRM_PASTE, A11Y_NODE_PASTE_CONFIRM_SINGLE,
+};
 use crate::workbench::command_guard::{CommandGuardAction, SessionCommandLineTracker};
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, EntityInputHandler, IntoElement, KeyDownEvent,
@@ -26,6 +32,7 @@ use pawsh_plugin_api::{
     CommandExecutionContext, CommandInterceptDecision, HookFlags, HostEvent, TerminalInputKind,
 };
 use pawsh_ui::ResolvedTheme;
+use pawsh_ui::a11y::FocusKeyEvent;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -284,26 +291,81 @@ impl PawshWorkbench {
         //     before IME/terminal routing so nothing leaks into protected PROD/STAGING sessions.
         if self.command_guard_pending.is_some() {
             let ks = &event.keystroke;
-            if ks.key == "escape"
-                && !ks.modifiers.control
-                && !ks.modifiers.alt
-                && !ks.modifiers.platform
-            {
+            let no_cmd_mods = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
+            if ks.key == "escape" && no_cmd_mods {
                 self.handle_command_guard_action(CommandGuardAction::Cancel, window, cx);
                 cx.stop_propagation();
                 return;
             }
-            if ks.key == "enter"
-                && !ks.modifiers.control
-                && !ks.modifiers.alt
-                && !ks.modifiers.platform
+            if ks.key == "tab" && no_cmd_mods {
+                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                    shift: ks.modifiers.shift,
+                });
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            let focused_node = self.a11y.focus_manager().focused();
+            if ks.key == "enter" && no_cmd_mods {
+                match focused_node {
+                    Some(A11Y_NODE_COMMAND_GUARD_CLEAR) => {
+                        self.handle_command_guard_action(
+                            CommandGuardAction::CancelAndClearLine,
+                            window,
+                            cx,
+                        );
+                    }
+                    Some(A11Y_NODE_COMMAND_GUARD_CANCEL) => {
+                        self.handle_command_guard_action(CommandGuardAction::Cancel, window, cx);
+                    }
+                    _ => {
+                        if self
+                            .command_guard_pending
+                            .as_ref()
+                            .is_some_and(super::command_guard::PendingCommandGuard::can_execute)
+                        {
+                            self.handle_command_guard_action(
+                                CommandGuardAction::Execute,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if ks.key == "space"
+                && no_cmd_mods
+                && !ks.modifiers.shift
+                && matches!(
+                    focused_node,
+                    Some(
+                        A11Y_NODE_COMMAND_GUARD_CLEAR
+                            | A11Y_NODE_COMMAND_GUARD_CANCEL
+                            | A11Y_NODE_COMMAND_GUARD_EXECUTE
+                    )
+                )
             {
-                if self
-                    .command_guard_pending
-                    .as_ref()
-                    .is_some_and(super::command_guard::PendingCommandGuard::can_execute)
-                {
-                    self.handle_command_guard_action(CommandGuardAction::Execute, window, cx);
+                match focused_node {
+                    Some(A11Y_NODE_COMMAND_GUARD_CLEAR) => {
+                        self.handle_command_guard_action(
+                            CommandGuardAction::CancelAndClearLine,
+                            window,
+                            cx,
+                        );
+                    }
+                    Some(A11Y_NODE_COMMAND_GUARD_CANCEL) => {
+                        self.handle_command_guard_action(CommandGuardAction::Cancel, window, cx);
+                    }
+                    Some(A11Y_NODE_COMMAND_GUARD_EXECUTE)
+                        if self.command_guard_pending.as_ref().is_some_and(
+                            super::command_guard::PendingCommandGuard::can_execute,
+                        ) =>
+                    {
+                        self.handle_command_guard_action(CommandGuardAction::Execute, window, cx);
+                    }
+                    _ => {}
                 }
                 cx.stop_propagation();
                 return;
@@ -314,17 +376,27 @@ impl PawshWorkbench {
                         .as_deref()
                         .is_some_and(|s| !s.trim().is_empty())
             });
-            if wants_typed {
+            let input_focused =
+                focused_node.is_none() || focused_node == Some(A11Y_NODE_COMMAND_GUARD_INPUT);
+            if wants_typed && input_focused {
                 if should_delegate_key_down_to_input_handler(event) {
                     return;
                 }
+                let mut text_changed = false;
                 if let Some(pending) = self.command_guard_pending.as_mut() {
                     match pending.typed_input.handle_keystroke(ks, cx, false) {
-                        TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                        TextEditOutcome::TextChanged => {
+                            text_changed = true;
+                            cx.notify();
+                        }
+                        TextEditOutcome::SelectionChanged => {
                             cx.notify();
                         }
                         TextEditOutcome::Ignored => {}
                     }
+                }
+                if text_changed {
+                    self.sync_command_guard_a11y_scope_entries();
                 }
             }
             cx.stop_propagation();
@@ -336,18 +408,34 @@ impl PawshWorkbench {
         //    running terminal shells.
         if self.close_confirm_open {
             let ks = &event.keystroke;
-            if ks.key == "escape"
-                && !ks.modifiers.control
-                && !ks.modifiers.alt
-                && !ks.modifiers.platform
-            {
+            let no_cmd_mods = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
+            if ks.key == "escape" && no_cmd_mods {
                 self.cancel_close_confirm(cx);
-            } else if ks.key == "enter"
-                && !ks.modifiers.control
-                && !ks.modifiers.alt
-                && !ks.modifiers.platform
-            {
-                self.confirm_window_close(window, cx);
+            } else if ks.key == "tab" && no_cmd_mods {
+                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                    shift: ks.modifiers.shift,
+                });
+                cx.notify();
+            } else if ks.key == "space" && no_cmd_mods && !ks.modifiers.shift {
+                match self.a11y.focus_manager().focused() {
+                    Some(A11Y_NODE_CLOSE_CONFIRM_REMEMBER) => {
+                        self.close_confirm_remember = !self.close_confirm_remember;
+                        cx.notify();
+                    }
+                    Some(A11Y_NODE_CLOSE_CONFIRM_CANCEL) => {
+                        self.cancel_close_confirm(cx);
+                    }
+                    Some(A11Y_NODE_CLOSE_CONFIRM_CONFIRM) => {
+                        self.confirm_window_close(window, cx);
+                    }
+                    _ => {}
+                }
+            } else if ks.key == "enter" && no_cmd_mods {
+                if self.a11y.focus_manager().focused() == Some(A11Y_NODE_CLOSE_CONFIRM_CANCEL) {
+                    self.cancel_close_confirm(cx);
+                } else {
+                    self.confirm_window_close(window, cx);
+                }
             }
             cx.stop_propagation();
             return;
@@ -446,6 +534,21 @@ impl PawshWorkbench {
             return;
         }
 
+        // 2.5 Modal focus-trap Tab / Shift+Tab traversal for Preferences and Plugin Z5 overlays.
+        if (self.state.active_overlay.is_some() || self.state.settings_open)
+            && ks.key == "tab"
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+        {
+            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                shift: ks.modifiers.shift,
+            });
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
         // 3. Global Escape closes inline pane context menu -> popovers -> modal overlays -> settings cleanly.
         if ks.key == "escape"
             && !ks.modifiers.control
@@ -483,6 +586,47 @@ impl PawshWorkbench {
         if self.state.active_overlay.is_some() || self.state.settings_open {
             cx.stop_propagation();
             return;
+        }
+
+        // 3.25 In-pane multi-line paste confirmation modal focus-trap Tab / Shift+Tab / Space traversal.
+        if let Some((pane_id, _)) = self.state.active_pane_and_session()
+            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && pane.read(cx).has_pending_paste()
+            && !pane.read(cx).is_paste_editing()
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+        {
+            if ks.key == "tab" {
+                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                    shift: ks.modifiers.shift,
+                });
+                cx.stop_propagation();
+                return;
+            }
+            if ks.key == "space" && !ks.modifiers.shift {
+                match self.a11y.focus_manager().focused() {
+                    Some(A11Y_NODE_PASTE_CONFIRM_CANCEL) => {
+                        let _ = pane.update(cx, super::TerminalPaneView::cancel_pending_paste);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    Some(A11Y_NODE_PASTE_CONFIRM_SINGLE) => {
+                        let _ = pane.update(
+                            cx,
+                            super::TerminalPaneView::confirm_pending_paste_single_line,
+                        );
+                        cx.stop_propagation();
+                        return;
+                    }
+                    Some(A11Y_NODE_PASTE_CONFIRM_PASTE) => {
+                        let _ = pane.update(cx, super::TerminalPaneView::confirm_pending_paste);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         // 3.5 Terminal clipboard shortcuts (local PTY & SSH):
@@ -737,6 +881,7 @@ impl PawshWorkbench {
 
         // -1. Dangerous-command confirmation typed input
         if let Some(pending) = self.command_guard_pending.as_mut() {
+            let mut changed = false;
             if !pending.blocked
                 && pending
                     .require_typed_confirmation
@@ -744,6 +889,10 @@ impl PawshWorkbench {
                     .is_some_and(|s| !s.trim().is_empty())
                 && pending.typed_input.insert_single_line(text)
             {
+                changed = true;
+            }
+            if changed {
+                self.sync_command_guard_a11y_scope_entries();
                 cx.notify();
             }
             return;
