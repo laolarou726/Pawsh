@@ -38,8 +38,8 @@ use pawsh_core::{
     ClipboardLoadRequest, CommandBlockVisualSpan, CursorBlinkStyle, EnvironmentVisualStyle,
     KeyCode, KeyEventKind, KittyKeyboardFlags, Locale, Modifiers as TermModifiers,
     MouseButton as TermMouseButton, MouseEventKind, PaneId, RgbColor, RowHighlighter, SessionId,
-    SessionWatermark, TerminalInputEvent, TerminalModeFlags, TerminalProtocolEvent, TerminalSize,
-    TerminalSnapshot, global_i18n,
+    SessionWatermark, TerminalInputEvent, TerminalKeyEvent, TerminalModeFlags,
+    TerminalProtocolEvent, TerminalSize, TerminalSnapshot, global_i18n,
 };
 use pawsh_motion::{
     SmoothScrollAxis, SmoothScrollExt, SpringPreset, SpringValue, lerp_hsla, schedule_frame_wake,
@@ -292,6 +292,42 @@ pub fn shell_quote_local_path(path: &Path) -> String {
             format!("'{}'", raw.replace('\'', "'\\''"))
         }
     }
+}
+
+/// Resolves a [`TerminalKeyEvent`] into the `(KeyCode, Modifiers)` expected by
+/// `TerminalEngine::vi_handle_key`, preserving shifted punctuation (`$`, `^`, `?`, `_`, etc.)
+/// and associated single-character text emitted by `keystroke_to_terminal_key_event`.
+#[must_use]
+fn resolve_vi_key_event(ev: &TerminalKeyEvent) -> (KeyCode, TermModifiers) {
+    if !ev
+        .modifiers
+        .intersects(TermModifiers::CTRL | TermModifiers::ALT | TermModifiers::SUPER)
+        && let KeyCode::Char(base_ch) = ev.code
+    {
+        let single_text_char = ev.text.as_deref().and_then(|t| {
+            let mut chars = t.chars();
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) if !ch.is_control() => Some(ch),
+                _ => None,
+            }
+        });
+        let resolved_ch = if ev.modifiers.contains(TermModifiers::SHIFT) {
+            ev.shifted_key.or(single_text_char).unwrap_or_else(|| {
+                if base_ch.is_ascii_lowercase() {
+                    base_ch.to_ascii_uppercase()
+                } else {
+                    base_ch
+                }
+            })
+        } else {
+            single_text_char.unwrap_or(base_ch)
+        };
+        return (
+            KeyCode::Char(resolved_ch),
+            ev.modifiers.difference(TermModifiers::SHIFT),
+        );
+    }
+    (ev.code, ev.modifiers)
 }
 
 /// Isolated GPUI view entity for a single terminal pane.
@@ -1420,10 +1456,16 @@ impl TerminalPaneView {
                 }
             }
             TerminalInputEvent::Key { code, modifiers } => {
-                self.dispatch_paste_modal_key(*code, *modifiers, cx);
+                self.dispatch_paste_modal_key(*code, *modifiers, None, None, cx);
             }
             TerminalInputEvent::KeyEvent(ev) if ev.kind != KeyEventKind::Release => {
-                self.dispatch_paste_modal_key(ev.code, ev.modifiers, cx);
+                self.dispatch_paste_modal_key(
+                    ev.code,
+                    ev.modifiers,
+                    ev.shifted_key,
+                    ev.text.as_deref(),
+                    cx,
+                );
             }
             _ => {}
         }
@@ -1433,6 +1475,8 @@ impl TerminalPaneView {
         &mut self,
         code: KeyCode,
         mods: TermModifiers,
+        shifted_key: Option<char>,
+        text: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         let editing = self.pending_paste.as_ref().is_some_and(|p| p.editing);
@@ -1454,6 +1498,41 @@ impl TerminalPaneView {
                     && prompt.pop_char()
                 {
                     cx.notify();
+                }
+            }
+            KeyCode::Char(ch)
+                if editing
+                    && !mods.intersects(
+                        TermModifiers::CTRL | TermModifiers::ALT | TermModifiers::SUPER,
+                    ) =>
+            {
+                if let Some(text) = text
+                    && !text.is_empty()
+                    && !text.chars().any(char::is_control)
+                {
+                    if let Some(prompt) = &mut self.pending_paste {
+                        prompt.push_str(text);
+                        cx.notify();
+                    }
+                } else {
+                    let resolved = if mods.contains(TermModifiers::SHIFT) {
+                        shifted_key.unwrap_or_else(|| {
+                            if ch.is_ascii_lowercase() {
+                                ch.to_ascii_uppercase()
+                            } else {
+                                ch
+                            }
+                        })
+                    } else {
+                        ch
+                    };
+                    if !resolved.is_control()
+                        && let Some(prompt) = &mut self.pending_paste
+                    {
+                        let mut buf = [0u8; 4];
+                        prompt.push_str(resolved.encode_utf8(&mut buf));
+                        cx.notify();
+                    }
                 }
             }
             _ => {}
@@ -1571,7 +1650,8 @@ impl TerminalPaneView {
                 }
                 TerminalInputEvent::KeyEvent(ev) => {
                     if ev.kind != KeyEventKind::Release {
-                        self.dispatch_vi_key(ev.code, ev.modifiers, cx);
+                        let (code, mods) = resolve_vi_key_event(ev);
+                        self.dispatch_vi_key(code, mods, cx);
                     }
                     return;
                 }
@@ -4609,6 +4689,377 @@ mod overlay_sync_tests {
         assert!(!should_sync_context_menu_backdrop_blur(false, true));
         assert!(!should_sync_context_menu_backdrop_blur(true, false));
         assert!(should_sync_context_menu_backdrop_blur(true, true));
+    }
+
+    #[test]
+    fn resolve_vi_key_event_preserves_shifted_punctuation_and_ctrl_chords() {
+        // `$` normalized by keystroke_to_terminal_key_event -> Char('4') + SHIFT + shifted_key('$')
+        let dollar = TerminalKeyEvent::press(KeyCode::Char('4'), TermModifiers::SHIFT)
+            .with_shifted_key('$')
+            .with_text("$");
+        assert_eq!(
+            resolve_vi_key_event(&dollar),
+            (KeyCode::Char('$'), TermModifiers::empty())
+        );
+
+        // `?` with shifted_key only (no text) -> Char('?') with SHIFT cleared
+        let question =
+            TerminalKeyEvent::press(KeyCode::Char('/'), TermModifiers::SHIFT).with_shifted_key('?');
+        assert_eq!(
+            resolve_vi_key_event(&question),
+            (KeyCode::Char('?'), TermModifiers::empty())
+        );
+
+        // `^` with text only (no shifted_key) -> Char('^') with SHIFT cleared
+        let caret =
+            TerminalKeyEvent::press(KeyCode::Char('6'), TermModifiers::SHIFT).with_text("^");
+        assert_eq!(
+            resolve_vi_key_event(&caret),
+            (KeyCode::Char('^'), TermModifiers::empty())
+        );
+
+        // Uppercase letter without shifted_key or text still uppercases
+        let shift_g = TerminalKeyEvent::press(KeyCode::Char('g'), TermModifiers::SHIFT);
+        assert_eq!(
+            resolve_vi_key_event(&shift_g),
+            (KeyCode::Char('G'), TermModifiers::empty())
+        );
+
+        // Unshifted digit stays digit even if alternate shifted_key metadata is present
+        let digit_4 = TerminalKeyEvent::press(KeyCode::Char('4'), TermModifiers::empty())
+            .with_shifted_key('$');
+        assert_eq!(
+            resolve_vi_key_event(&digit_4),
+            (KeyCode::Char('4'), TermModifiers::empty())
+        );
+
+        // Ctrl chords pass through untouched
+        let ctrl_v = TerminalKeyEvent::press(KeyCode::Char('v'), TermModifiers::CTRL);
+        assert_eq!(
+            resolve_vi_key_event(&ctrl_v),
+            (KeyCode::Char('v'), TermModifiers::CTRL)
+        );
+
+        // Non-char keys pass through untouched
+        let shift_enter = TerminalKeyEvent::press(KeyCode::Enter, TermModifiers::SHIFT);
+        assert_eq!(
+            resolve_vi_key_event(&shift_enter),
+            (KeyCode::Enter, TermModifiers::SHIFT)
+        );
+    }
+
+    #[gpui::test]
+    fn pane_handles_key_event_paste_modal_editing_and_vi_shifted_punctuation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Keystroke, size};
+        use parking_lot::Mutex;
+        use pawsh_core::{
+            LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TransportError,
+            TransportStreams,
+        };
+        use pawsh_term::worker::WorkerConfig;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::atomic::AtomicU64;
+        use tokio::sync::mpsc;
+
+        struct CaptureTransport {
+            session_id: SessionId,
+            target: SessionTarget,
+            out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+            ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+            writes: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+
+        impl SessionTransport for CaptureTransport {
+            fn session_id(&self) -> SessionId {
+                self.session_id
+            }
+            fn target(&self) -> &SessionTarget {
+                &self.target
+            }
+            fn start<'life0, 'async_trait>(
+                &'life0 mut self,
+                _initial_size: TerminalSize,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<TransportStreams, TransportError>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                let out_rx = self.out_rx.lock().take();
+                let ctrl_rx = self.ctrl_rx.lock().take();
+                Box::pin(async move {
+                    Ok(TransportStreams {
+                        output_rx: out_rx.ok_or(TransportError::Closed)?,
+                        control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                    })
+                })
+            }
+            fn write<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                data: &'life1 [u8],
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                self.writes.lock().push(data.to_vec());
+                Box::pin(async { Ok(()) })
+            }
+            fn resize<'life0, 'async_trait>(
+                &'life0 self,
+                _size: TerminalSize,
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+            fn close<'life0, 'async_trait>(
+                &'life0 self,
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        fn key_down(key: &str, key_char: Option<&str>, ctrl: bool, shift: bool) -> KeyDownEvent {
+            KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: gpui::Modifiers {
+                        control: ctrl,
+                        alt: false,
+                        shift,
+                        platform: false,
+                        function: false,
+                    },
+                    key: key.to_string(),
+                    key_char: key_char.map(str::to_string),
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let sid = SessionId::new();
+        let pid = PaneId::new();
+        let (out_tx, out_rx) = mpsc::channel(16);
+        let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+        let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let transport = Box::new(CaptureTransport {
+            session_id: sid,
+            target: SessionTarget::local(&LocalShellConfig::default()),
+            out_rx: Mutex::new(Some(out_rx)),
+            ctrl_rx: Mutex::new(Some(ctrl_rx)),
+            writes: Arc::clone(&writes),
+        });
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let dirty_notify = Arc::new(Notify::new());
+        let dn_clone = Arc::clone(&dirty_notify);
+        let worker = SessionWorkerHandle::spawn(
+            rt.handle(),
+            sid,
+            transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(80, 12),
+                ..WorkerConfig::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(move || dn_clone.notify_one()),
+            event_tx,
+        );
+
+        worker.with_engine(|eng| {
+            eng.process_bytes(b"  alpha world_123 tail\r\nsecond line\r\n");
+        });
+
+        let sink: HostActionSink = Rc::new(|_, _, _| {});
+        let theme = Arc::new(ResolvedTheme::core_default());
+        let settings = TerminalSettings::default();
+        let worker_for_pane = worker.clone();
+        let notify_for_pane = Arc::clone(&dirty_notify);
+        let pane_window = cx.open_window(size(px(800.0), px(400.0)), move |_win, cx| {
+            let mut pane = TerminalPaneView::new(
+                pid,
+                sid,
+                TerminalSize::new(80, 12),
+                Arc::clone(&theme),
+                settings.clone(),
+                true,
+                MotionPolicy::instant(),
+                true,
+                true,
+                sink,
+                None,
+                cx,
+            );
+            pane.bind_worker(worker_for_pane, notify_for_pane, cx);
+            pane
+        });
+        cx.run_until_parked();
+
+        // 1. Regression test: paste modal inline editing handles KeyEvent & Key printable chars.
+        pane_window
+            .update(cx, |pane, _win, cx| {
+                pane.paste_text("echo one\necho two".to_string(), cx);
+                assert!(pane.has_pending_paste());
+                pane.pending_paste.as_mut().expect("pending paste").editing = true;
+
+                assert!(pane.send_key_down(&key_down("space", Some(" "), false, false), cx));
+                assert!(pane.send_key_down(&key_down("$", Some("$"), false, true), cx));
+                assert!(pane.send_key_down(&key_down("a", Some("a"), false, false), cx));
+                // KeyEvent with shifted_key only (no text)
+                pane.send_input(
+                    &TerminalInputEvent::KeyEvent(
+                        TerminalKeyEvent::press(KeyCode::Char('/'), TermModifiers::SHIFT)
+                            .with_shifted_key('?'),
+                    ),
+                    cx,
+                );
+                // Plain Key events (shifted and unshifted)
+                pane.send_input(
+                    &TerminalInputEvent::Key {
+                        code: KeyCode::Char('x'),
+                        modifiers: TermModifiers::SHIFT,
+                    },
+                    cx,
+                );
+                pane.send_input(
+                    &TerminalInputEvent::Key {
+                        code: KeyCode::Char('y'),
+                        modifiers: TermModifiers::empty(),
+                    },
+                    cx,
+                );
+                // Ctrl chord & Release events must NOT append characters
+                pane.send_input(
+                    &TerminalInputEvent::KeyEvent(TerminalKeyEvent::press(
+                        KeyCode::Char('c'),
+                        TermModifiers::CTRL,
+                    )),
+                    cx,
+                );
+                pane.send_input(
+                    &TerminalInputEvent::KeyEvent(
+                        TerminalKeyEvent::press(KeyCode::Char('z'), TermModifiers::empty())
+                            .with_kind(KeyEventKind::Release)
+                            .with_text("z"),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    pane.pending_paste.as_ref().map(|p| p.text.as_str()),
+                    Some("echo one\necho two $a?Xy")
+                );
+
+                // Backspace pops last char, Enter appends newline, Ctrl+Enter confirms edited paste
+                assert!(pane.send_key_down(&key_down("backspace", None, false, false), cx));
+                assert!(pane.send_key_down(&key_down("enter", None, false, false), cx));
+                assert_eq!(
+                    pane.pending_paste.as_ref().map(|p| p.text.as_str()),
+                    Some("echo one\necho two $a?X\n")
+                );
+                assert!(pane.send_key_down(&key_down("enter", None, true, false), cx));
+                assert!(!pane.has_pending_paste());
+            })
+            .unwrap();
+
+        // 2. Regression test: Vi mode KeyEvent preserves shifted `$`, `^`, `?`, and search chars.
+        pane_window
+            .update(cx, |pane, _win, cx| {
+                assert!(pane.toggle_vi_mode(cx));
+                assert!(pane.is_vi_mode());
+
+                // Jump to top line and column 0
+                assert!(pane.send_key_down(&key_down("g", Some("g"), false, false), cx));
+                assert!(pane.send_key_down(&key_down("0", Some("0"), false, false), cx));
+                assert_eq!(pane.vi_state.as_ref().map(|s| s.cursor.col), Some(0));
+
+                // Shifted `$` via send_key_down must jump to line end (NOT count prefix `4`)
+                assert!(pane.send_key_down(&key_down("$", Some("$"), false, true), cx));
+                let after_dollar = pane.vi_state.as_ref().expect("vi state after $");
+                assert_eq!(after_dollar.count_prefix, None);
+                assert!(
+                    after_dollar.cursor.col >= 20,
+                    "expected `$` to jump to line end, got col {}",
+                    after_dollar.cursor.col
+                );
+
+                // Also verify base-key + shifted key_char form (`4` + Shift + `$`)
+                assert!(pane.send_key_down(&key_down("0", Some("0"), false, false), cx));
+                assert!(pane.send_key_down(&key_down("4", Some("$"), false, true), cx));
+                let after_shift4 = pane.vi_state.as_ref().expect("vi state after Shift+4");
+                assert_eq!(after_shift4.count_prefix, None);
+                assert!(
+                    after_shift4.cursor.col >= 20,
+                    "expected Shift+4 (`$`) to jump to line end, got col {}",
+                    after_shift4.cursor.col
+                );
+
+                // Shifted `^` via send_key_down must jump to first non-blank col 2 (NOT count `6`)
+                assert!(pane.send_key_down(&key_down("^", Some("^"), false, true), cx));
+                let after_caret = pane.vi_state.as_ref().expect("vi state after ^");
+                assert_eq!(after_caret.count_prefix, None);
+                assert_eq!(after_caret.cursor.col, 2);
+
+                // Move down a line and press shifted `?` to open Backward search (NOT Forward `/`)
+                assert!(pane.send_key_down(&key_down("j", Some("j"), false, false), cx));
+                assert!(pane.send_key_down(&key_down("?", Some("?"), false, true), cx));
+                let after_q = pane.vi_state.as_ref().expect("vi state after ?");
+                assert!(after_q.search_input_active);
+                assert_eq!(after_q.search_direction, ViSearchDirection::Backward);
+
+                // Type query containing shifted `_` via send_key_down and execute search
+                for (k, ch, shift) in [
+                    ("d", "d", false),
+                    ("_", "_", true),
+                    ("1", "1", false),
+                    ("2", "2", false),
+                ] {
+                    assert!(pane.send_key_down(&key_down(k, Some(ch), false, shift), cx));
+                }
+                assert_eq!(
+                    pane.vi_state.as_ref().map(|s| s.search_query.as_str()),
+                    Some("d_12")
+                );
+                assert!(pane.send_key_down(&key_down("enter", None, false, false), cx));
+                assert_eq!(pane.vi_search_status, Some((true, 1)));
+                assert_eq!(pane.vi_state.as_ref().map(|s| s.cursor.col), Some(12));
+
+                // Exit Vi mode cleanly
+                assert!(pane.send_key_down(&key_down("q", Some("q"), false, false), cx));
+                assert!(!pane.is_vi_mode());
+            })
+            .unwrap();
+
+        std::thread::sleep(Duration::from_millis(60));
+        let all_written: Vec<u8> = writes.lock().iter().flatten().copied().collect();
+        let written_str = String::from_utf8_lossy(&all_written);
+        assert!(
+            written_str.contains("echo one\recho two $a?X\r"),
+            "expected edited paste payload in transport writes, got: {written_str:?}"
+        );
+
+        drop(out_tx);
+        worker.close();
     }
 
     #[gpui::test]
