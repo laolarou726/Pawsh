@@ -9,7 +9,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("plugin.name", "Command Notifications"),
         (
             "plugin.description",
-            "Show native OS system notifications when long-running terminal commands finish.",
+            "Show native OS system notifications when long-running terminal commands finish or apps send OSC 9/99/777 alerts.",
         ),
         ("tab.title", "Notifications"),
         ("toast.succeeded", "Command succeeded"),
@@ -25,6 +25,13 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("toast.body_session_only", "Session: {session}"),
         ("toast.bell_title", "Terminal Bell"),
         ("toast.bell_body", "Bell received in {session}"),
+        ("toast.osc_title", "Terminal Notification"),
+        (
+            "toast.osc_title_session",
+            "Terminal Notification · {session}",
+        ),
+        ("toast.osc_critical_prefix", "[Critical] {title}"),
+        ("toast.osc_body_with_session", "{body} — {session}"),
         ("toast.test_title", "Pawsh Notifications Ready"),
         (
             "toast.test_body",
@@ -34,7 +41,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("settings.enabled.title", "Enable System Notifications"),
         (
             "settings.enabled.subtitle",
-            "Send native OS alerts when OSC 133 shell commands complete",
+            "Send native OS alerts for OSC 133 command completion and OSC 9 / 99 / 777 terminal notifications",
         ),
         ("settings.section.triggers", "TRIGGER RULES"),
         ("settings.focus_scope.title", "When to Notify"),
@@ -61,6 +68,42 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.min_duration.subtitle",
             "Skip fast commands shorter than this threshold (0s notifies every command)",
         ),
+        (
+            "settings.section.osc",
+            "TERMINAL PROTOCOLS (OSC 9 / 99 / 777)",
+        ),
+        (
+            "settings.osc.enabled.title",
+            "Allow Terminal App Notifications",
+        ),
+        (
+            "settings.osc.enabled.subtitle",
+            "Forward OSC 9, Kitty OSC 99, and rxvt/VTE OSC 777 notifications from CLI tools",
+        ),
+        ("settings.osc.min_urgency.title", "Minimum Urgency Level"),
+        (
+            "settings.osc.min_urgency.subtitle",
+            "Filter incoming OSC 99 notifications by urgency (Low, Normal, or Critical)",
+        ),
+        ("settings.osc.urgency.low", "Low"),
+        ("settings.osc.urgency.normal", "Normal"),
+        ("settings.osc.urgency.critical", "Critical"),
+        (
+            "settings.osc.critical_always.title",
+            "Always Deliver Critical Alerts",
+        ),
+        (
+            "settings.osc.critical_always.subtitle",
+            "Deliver Critical urgency notifications even when the terminal pane is focused",
+        ),
+        (
+            "settings.osc.cooldown.title",
+            "Per-Session Rate-Limit Cooldown",
+        ),
+        (
+            "settings.osc.cooldown.subtitle",
+            "Minimum interval between desktop alerts from the same session to prevent spam",
+        ),
         ("settings.section.content", "CONTENT & FALLBACK"),
         ("settings.include_cmd.title", "Include Command Text"),
         (
@@ -86,6 +129,21 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.ignored.placeholder",
             "vim, nvim, less, top, htop, ssh, tmux",
         ),
+        ("settings.section.history", "RECENT NOTIFICATION HISTORY"),
+        ("settings.history.clear", "Clear History"),
+        ("settings.history.count", "{count} recent"),
+        ("settings.history.empty_title", "No notifications yet"),
+        (
+            "settings.history.empty_desc",
+            "Delivered command completion alerts and OSC 9 / 99 / 777 notifications will appear here.",
+        ),
+        ("settings.history.source.osc9", "OSC 9"),
+        ("settings.history.source.osc99", "OSC 99"),
+        ("settings.history.source.osc777", "OSC 777"),
+        ("settings.history.source.cmd", "OSC 133"),
+        ("settings.history.source.bell", "BEL"),
+        ("settings.history.source.test", "Test"),
+        ("settings.history.focus_tooltip", "Jump to session"),
         (
             "settings.osc133_hint",
             "Command completion detection uses OSC 133 shell integration. Configure your local shells in one click under Command Blocks.",
@@ -105,7 +163,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("plugin.name", "命令完成通知"),
         (
             "plugin.description",
-            "当耗时较长的终端命令执行结束时，发送原生操作系统桌面通知。",
+            "当耗时较长的终端命令执行结束或应用发送 OSC 9/99/777 通知时，推送原生操作系统桌面通知。",
         ),
         ("tab.title", "系统通知"),
         ("toast.succeeded", "命令执行成功"),
@@ -121,6 +179,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("toast.body_session_only", "会话：{session}"),
         ("toast.bell_title", "终端响铃"),
         ("toast.bell_body", "{session} 收到响铃信号"),
+        ("toast.osc_title", "终端通知"),
+        ("toast.osc_title_session", "终端通知 · {session}"),
+        ("toast.osc_critical_prefix", "[紧急] {title}"),
+        ("toast.osc_body_with_session", "{body} — {session}"),
         ("toast.test_title", "Pawsh 系统通知已就绪"),
         (
             "toast.test_body",
@@ -130,7 +192,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.enabled.title", "启用系统通知"),
         (
             "settings.enabled.subtitle",
-            "当 OSC 133 Shell 命令执行完成时推送原生桌面通知",
+            "针对 OSC 133 命令完成与 OSC 9 / 99 / 777 终端协议通知推送原生桌面提醒",
         ),
         ("settings.section.triggers", "触发规则"),
         ("settings.focus_scope.title", "通知时机"),
@@ -153,6 +215,30 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "settings.min_duration.subtitle",
             "跳过执行时间短于此阈值的快速命令（设为 0s 则全部通知）",
+        ),
+        ("settings.section.osc", "终端协议通知（OSC 9 / 99 / 777）"),
+        ("settings.osc.enabled.title", "允许终端应用发送桌面通知"),
+        (
+            "settings.osc.enabled.subtitle",
+            "接收 CLI 工具发出的 OSC 9、Kitty OSC 99 与 rxvt/VTE OSC 777 通知",
+        ),
+        ("settings.osc.min_urgency.title", "最低紧急程度"),
+        (
+            "settings.osc.min_urgency.subtitle",
+            "按紧急程度过滤传入的 OSC 99 通知（低、普通或紧急）",
+        ),
+        ("settings.osc.urgency.low", "低"),
+        ("settings.osc.urgency.normal", "普通"),
+        ("settings.osc.urgency.critical", "紧急"),
+        ("settings.osc.critical_always.title", "始终推送紧急通知"),
+        (
+            "settings.osc.critical_always.subtitle",
+            "即使当前终端窗格处于聚焦状态，也始终推送紧急级别的通知",
+        ),
+        ("settings.osc.cooldown.title", "单会话限流冷却时间"),
+        (
+            "settings.osc.cooldown.subtitle",
+            "同一会话连续发送桌面通知的最小间隔，防止脚本刷屏",
         ),
         ("settings.section.content", "通知内容与回退"),
         ("settings.include_cmd.title", "显示命令文本"),
@@ -179,6 +265,21 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "settings.ignored.placeholder",
             "vim, nvim, less, top, htop, ssh, tmux",
         ),
+        ("settings.section.history", "最近通知历史"),
+        ("settings.history.clear", "清空历史"),
+        ("settings.history.count", "最近 {count} 条"),
+        ("settings.history.empty_title", "暂无通知记录"),
+        (
+            "settings.history.empty_desc",
+            "已发送的命令完成提醒和 OSC 9 / 99 / 777 终端通知将显示在此处。",
+        ),
+        ("settings.history.source.osc9", "OSC 9"),
+        ("settings.history.source.osc99", "OSC 99"),
+        ("settings.history.source.osc777", "OSC 777"),
+        ("settings.history.source.cmd", "OSC 133"),
+        ("settings.history.source.bell", "响铃"),
+        ("settings.history.source.test", "测试"),
+        ("settings.history.focus_tooltip", "跳转到对应会话"),
         (
             "settings.osc133_hint",
             "命令完成检测依赖 OSC 133 Shell 集成，可在「命令块」设置中一键自动配置本地 Shell。",
@@ -211,7 +312,7 @@ pub const CMD_BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ),
         (
             "notifications.open_settings.desc",
-            "Configure command completion notification rules, duration threshold, and filters",
+            "Configure command completion and OSC 9/99/777 notification rules, cooldown, and history",
         ),
     ],
 );
@@ -233,7 +334,7 @@ pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("notifications.open_settings.title", "打开系统通知设置"),
         (
             "notifications.open_settings.desc",
-            "配置命令完成通知触发条件、最短耗时阈值及忽略命令列表",
+            "配置命令完成与 OSC 9/99/777 通知规则、限流冷却及通知历史",
         ),
     ],
 );

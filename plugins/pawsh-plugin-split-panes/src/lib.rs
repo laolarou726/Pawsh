@@ -6,6 +6,12 @@
 pub mod i18n;
 pub mod layout;
 
+pub use layout::{
+    DEFAULT_RESIZE_STEP, SplitLayoutOutcome, SplitRatioUpdate, apply_layout_command,
+    break_pane_to_tab, equalize_panes, focus_pane_in_direction, resize_pane_along_axis,
+    resize_pane_in_direction, swap_pane_in_direction, swap_pane_next,
+};
+
 use gpui::{AnyElement, App, Window};
 use pawsh_core::{LayoutNode, PaneId, PluginId, SessionId, SplitDirection, TabId};
 use pawsh_plugin_api::{
@@ -16,6 +22,7 @@ use pawsh_plugin_api::{
 use pawsh_ui::{
     ActiveSessionSummary, HostActionSink, IconName, TabSummary, UiPlugin, WorkspaceRenderView,
 };
+use std::cell::RefCell;
 
 pub const PLUGIN_ID: &str = "pawsh.split_panes";
 
@@ -25,6 +32,51 @@ pub const CMD_TOGGLE_ZOOM: &str = "split.toggle_zoom";
 pub const CMD_CLOSE_PANE: &str = "split.close_pane";
 pub const CMD_FOCUS_NEXT: &str = "split.focus_next";
 pub const CMD_FOCUS_PREV: &str = "split.focus_prev";
+
+pub const CMD_FOCUS_UP: &str = "pawsh.split_panes.focus_up";
+pub const CMD_FOCUS_DOWN: &str = "pawsh.split_panes.focus_down";
+pub const CMD_FOCUS_LEFT: &str = "pawsh.split_panes.focus_left";
+pub const CMD_FOCUS_RIGHT: &str = "pawsh.split_panes.focus_right";
+
+pub const CMD_RESIZE_UP: &str = "pawsh.split_panes.resize_up";
+pub const CMD_RESIZE_DOWN: &str = "pawsh.split_panes.resize_down";
+pub const CMD_RESIZE_LEFT: &str = "pawsh.split_panes.resize_left";
+pub const CMD_RESIZE_RIGHT: &str = "pawsh.split_panes.resize_right";
+
+pub const CMD_EQUALIZE: &str = "pawsh.split_panes.equalize";
+
+pub const CMD_SWAP_NEXT: &str = "pawsh.split_panes.swap_next";
+pub const CMD_SWAP_UP: &str = "pawsh.split_panes.swap_up";
+pub const CMD_SWAP_DOWN: &str = "pawsh.split_panes.swap_down";
+pub const CMD_SWAP_LEFT: &str = "pawsh.split_panes.swap_left";
+pub const CMD_SWAP_RIGHT: &str = "pawsh.split_panes.swap_right";
+
+pub const CMD_BREAK_TO_TAB: &str = "pawsh.split_panes.break_to_tab";
+
+/// Complete ordered list of all command IDs registered by `pawsh.split_panes`.
+pub const ALL_COMMAND_IDS: [&str; 21] = [
+    CMD_SPLIT_RIGHT,
+    CMD_SPLIT_DOWN,
+    CMD_TOGGLE_ZOOM,
+    CMD_CLOSE_PANE,
+    CMD_FOCUS_NEXT,
+    CMD_FOCUS_PREV,
+    CMD_FOCUS_UP,
+    CMD_FOCUS_DOWN,
+    CMD_FOCUS_LEFT,
+    CMD_FOCUS_RIGHT,
+    CMD_RESIZE_UP,
+    CMD_RESIZE_DOWN,
+    CMD_RESIZE_LEFT,
+    CMD_RESIZE_RIGHT,
+    CMD_EQUALIZE,
+    CMD_SWAP_NEXT,
+    CMD_SWAP_UP,
+    CMD_SWAP_DOWN,
+    CMD_SWAP_LEFT,
+    CMD_SWAP_RIGHT,
+    CMD_BREAK_TO_TAB,
+];
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
     .union(PluginCapabilities::KEYBINDINGS)
@@ -56,7 +108,7 @@ impl PawshPlugin for SplitPanesPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Split Panes",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Recursive split-pane layouts, drag-resizable dividers, pane headers, and pane zoom",
+            description: "Recursive split-pane layouts, spatial focus & resize, equalize, swap, break-to-tab, and pane zoom",
             author: "Pawsh",
             category: PluginCategory::Layout,
             capabilities: CAPABILITIES,
@@ -127,18 +179,171 @@ impl PawshPlugin for SplitPanesPlugin {
                 .with_shortcut_hints("⌘⌥←", "^⌥←"),
         )?;
 
+        // --- Spatial Directional Pane Focus ---
+        ctx.register_command(
+            CommandSpec::new(CMD_FOCUS_UP, PLUGIN_ID, "Focus Pane Up")
+                .with_description("Move keyboard focus to the adjacent split pane above")
+                .with_category("Layout")
+                .with_icon(IconName::ChevronUp.asset_path())
+                .with_keybinding(KeybindingSpec::new("ctrl-shift-up", "ctrl-shift-up"))
+                .with_shortcut_hints("^⇧↑", "Ctrl+Shift+↑"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_FOCUS_DOWN, PLUGIN_ID, "Focus Pane Down")
+                .with_description("Move keyboard focus to the adjacent split pane below")
+                .with_category("Layout")
+                .with_icon(IconName::ChevronDown.asset_path())
+                .with_keybinding(KeybindingSpec::new("ctrl-shift-down", "ctrl-shift-down"))
+                .with_shortcut_hints("^⇧↓", "Ctrl+Shift+↓"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_FOCUS_LEFT, PLUGIN_ID, "Focus Pane Left")
+                .with_description("Move keyboard focus to the adjacent split pane to the left")
+                .with_category("Layout")
+                .with_icon(IconName::ChevronLeft.asset_path())
+                .with_keybinding(KeybindingSpec::new("ctrl-shift-left", "ctrl-shift-left"))
+                .with_shortcut_hints("^⇧←", "Ctrl+Shift+←"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_FOCUS_RIGHT, PLUGIN_ID, "Focus Pane Right")
+                .with_description("Move keyboard focus to the adjacent split pane to the right")
+                .with_category("Layout")
+                .with_icon(IconName::ChevronRight.asset_path())
+                .with_keybinding(KeybindingSpec::new("ctrl-shift-right", "ctrl-shift-right"))
+                .with_shortcut_hints("^⇧→", "Ctrl+Shift+→"),
+        )?;
+
+        // --- Keyboard Pane Resizing ---
+        ctx.register_command(
+            CommandSpec::new(CMD_RESIZE_UP, PLUGIN_ID, "Resize Pane Up")
+                .with_description("Shift the focused pane's horizontal divider upward")
+                .with_category("Layout")
+                .with_icon(IconName::ArrowUp.asset_path())
+                .with_keybinding(KeybindingSpec::new("alt-shift-up", "alt-shift-up"))
+                .with_shortcut_hints("⌥⇧↑", "Alt+Shift+↑"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_RESIZE_DOWN, PLUGIN_ID, "Resize Pane Down")
+                .with_description("Shift the focused pane's horizontal divider downward")
+                .with_category("Layout")
+                .with_icon(IconName::ArrowDown.asset_path())
+                .with_keybinding(KeybindingSpec::new("alt-shift-down", "alt-shift-down"))
+                .with_shortcut_hints("⌥⇧↓", "Alt+Shift+↓"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_RESIZE_LEFT, PLUGIN_ID, "Resize Pane Left")
+                .with_description("Shift the focused pane's vertical divider to the left")
+                .with_category("Layout")
+                .with_icon(IconName::ChevronLeft.asset_path())
+                .with_keybinding(KeybindingSpec::new("alt-shift-left", "alt-shift-left"))
+                .with_shortcut_hints("⌥⇧←", "Alt+Shift+←"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_RESIZE_RIGHT, PLUGIN_ID, "Resize Pane Right")
+                .with_description("Shift the focused pane's vertical divider to the right")
+                .with_category("Layout")
+                .with_icon(IconName::ChevronRight.asset_path())
+                .with_keybinding(KeybindingSpec::new("alt-shift-right", "alt-shift-right"))
+                .with_shortcut_hints("⌥⇧→", "Alt+Shift+→"),
+        )?;
+
+        // --- Equalize, Swap & Break-to-Tab ---
+        ctx.register_command(
+            CommandSpec::new(CMD_EQUALIZE, PLUGIN_ID, "Equalize Panes")
+                .with_description(
+                    "Distribute space evenly across all split panes in the active tab",
+                )
+                .with_category("Layout")
+                .with_icon(IconName::Sliders.asset_path())
+                .with_keybinding(KeybindingSpec::new("cmd-alt-=", "ctrl-alt-="))
+                .with_shortcut_hints("⌘⌥=", "Ctrl+Alt+="),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_SWAP_NEXT, PLUGIN_ID, "Swap with Next Pane")
+                .with_description(
+                    "Swap the focused pane's position with the next pane in the active tab",
+                )
+                .with_category("Layout")
+                .with_icon(IconName::RefreshCw.asset_path())
+                .with_keybinding(KeybindingSpec::new("cmd-alt-s", "ctrl-alt-s"))
+                .with_shortcut_hints("⌘⌥S", "Ctrl+Alt+S"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_SWAP_UP, PLUGIN_ID, "Swap Pane Up")
+                .with_description("Swap the focused pane with the adjacent pane above")
+                .with_category("Layout")
+                .with_icon(IconName::ArrowUp.asset_path())
+                .with_keybinding(KeybindingSpec::new("cmd-alt-shift-up", "ctrl-alt-shift-up"))
+                .with_shortcut_hints("⌘⌥⇧↑", "Ctrl+Alt+Shift+↑"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_SWAP_DOWN, PLUGIN_ID, "Swap Pane Down")
+                .with_description("Swap the focused pane with the adjacent pane below")
+                .with_category("Layout")
+                .with_icon(IconName::ArrowDown.asset_path())
+                .with_keybinding(KeybindingSpec::new(
+                    "cmd-alt-shift-down",
+                    "ctrl-alt-shift-down",
+                ))
+                .with_shortcut_hints("⌘⌥⇧↓", "Ctrl+Alt+Shift+↓"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_SWAP_LEFT, PLUGIN_ID, "Swap Pane Left")
+                .with_description("Swap the focused pane with the adjacent pane to the left")
+                .with_category("Layout")
+                .with_icon(IconName::ChevronLeft.asset_path())
+                .with_keybinding(KeybindingSpec::new(
+                    "cmd-alt-shift-left",
+                    "ctrl-alt-shift-left",
+                ))
+                .with_shortcut_hints("⌘⌥⇧←", "Ctrl+Alt+Shift+←"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_SWAP_RIGHT, PLUGIN_ID, "Swap Pane Right")
+                .with_description("Swap the focused pane with the adjacent pane to the right")
+                .with_category("Layout")
+                .with_icon(IconName::ChevronRight.asset_path())
+                .with_keybinding(KeybindingSpec::new(
+                    "cmd-alt-shift-right",
+                    "ctrl-alt-shift-right",
+                ))
+                .with_shortcut_hints("⌘⌥⇧→", "Ctrl+Alt+Shift+→"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_BREAK_TO_TAB, PLUGIN_ID, "Break Pane to Tab")
+                .with_description("Extract the focused split pane into its own top-level tab")
+                .with_category("Layout")
+                .with_icon(IconName::Restore.asset_path())
+                .with_keybinding(KeybindingSpec::new("cmd-alt-shift-t", "ctrl-alt-shift-t"))
+                .with_shortcut_hints("⌘⌥⇧T", "Ctrl+Alt+Shift+T"),
+        )?;
+
         Ok(())
     }
 }
 
 /// GPUI 0.3 UI plugin providing recursive split-pane layout rendering, titlebar controls,
-/// tab split-count badges, and graceful deactivation promotion.
+/// tab split-count badges, spatial layout helpers, and graceful deactivation promotion.
 #[derive(Debug, Default)]
-pub struct SplitPanesUiPlugin;
+pub struct SplitPanesUiPlugin {
+    last_layout: RefCell<Option<(TabId, LayoutNode)>>,
+}
 
 impl SplitPanesUiPlugin {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     /// Pure deactivation hook payload returned when `pawsh.split_panes` is toggled OFF.
@@ -146,12 +351,25 @@ impl SplitPanesUiPlugin {
         vec![HostAction::PromoteSplitsToTabs]
     }
 
-    /// Pure command dispatcher converting split-pane [`CommandId`]s into [`HostAction`]s.
+    /// Pure command dispatcher converting split-pane [`CommandId`]s into [`HostAction`]s
+    /// without requiring access to the active [`LayoutNode`].
     pub fn dispatch_command(
         command_id: &CommandId,
         active_tab: TabId,
         active_pane: Option<PaneId>,
         all_sessions: &[ActiveSessionSummary],
+    ) -> Vec<HostAction> {
+        Self::dispatch_command_with_layout(command_id, active_tab, active_pane, all_sessions, None)
+    }
+
+    /// Pure command dispatcher converting split-pane [`CommandId`]s into [`HostAction`]s
+    /// using the active tab's [`LayoutNode`] for spatial focus, keyboard resize, and equalize.
+    pub fn dispatch_command_with_layout(
+        command_id: &CommandId,
+        active_tab: TabId,
+        active_pane: Option<PaneId>,
+        all_sessions: &[ActiveSessionSummary],
+        layout_tree: Option<&LayoutNode>,
     ) -> Vec<HostAction> {
         match command_id.as_str() {
             CMD_SPLIT_RIGHT => vec![HostAction::SplitActive {
@@ -176,6 +394,27 @@ impl SplitPanesUiPlugin {
                 layout::cycle_pane_in_tab(active_tab, active_pane, all_sessions, false)
                     .map_or_default(|pane_id| vec![HostAction::FocusPane(pane_id)])
             }
+            CMD_FOCUS_UP | CMD_FOCUS_DOWN | CMD_FOCUS_LEFT | CMD_FOCUS_RIGHT | CMD_RESIZE_UP
+            | CMD_RESIZE_DOWN | CMD_RESIZE_LEFT | CMD_RESIZE_RIGHT | CMD_EQUALIZE => {
+                let (Some(tree), Some(pane_id)) = (layout_tree, active_pane) else {
+                    return Vec::new();
+                };
+                let mut cloned = tree.clone();
+                match apply_layout_command(&mut cloned, pane_id, command_id) {
+                    Some(SplitLayoutOutcome::Focused(target)) => {
+                        vec![HostAction::FocusPane(target)]
+                    }
+                    Some(SplitLayoutOutcome::RatiosUpdated(updates)) => updates
+                        .into_iter()
+                        .map(|u| HostAction::SetSplitRatio {
+                            tab_id: active_tab,
+                            path: u.path,
+                            ratio: u.ratio,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                }
+            }
             _ => Vec::new(),
         }
     }
@@ -195,6 +434,7 @@ impl UiPlugin for SplitPanesUiPlugin {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        *self.last_layout.borrow_mut() = None;
         SplitPanesUiPlugin::deactivate_actions()
     }
 
@@ -205,11 +445,17 @@ impl UiPlugin for SplitPanesUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
-        SplitPanesUiPlugin::dispatch_command(
+        let cached = self.last_layout.borrow();
+        let layout_tree = cached
+            .as_ref()
+            .filter(|(tab_id, _)| *tab_id == view.active_tab)
+            .map(|(_, tree)| tree);
+        SplitPanesUiPlugin::dispatch_command_with_layout(
             command_id,
             view.active_tab,
             view.active_pane,
             view.all_sessions,
+            layout_tree,
         )
     }
 
@@ -241,6 +487,7 @@ impl UiPlugin for SplitPanesUiPlugin {
         sink: &HostActionSink,
         render_leaf: &mut dyn FnMut(PaneId, SessionId, bool) -> AnyElement,
     ) -> Option<AnyElement> {
+        *self.last_layout.borrow_mut() = Some((view.active_tab, layout_tree.clone()));
         Some(layout::render_split_workspace_layout(
             layout_tree,
             focused_pane,
@@ -255,8 +502,8 @@ impl UiPlugin for SplitPanesUiPlugin {
 mod tests {
     use super::*;
     use gpui::{Bounds, point, px, size};
-    use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID};
-    use pawsh_plugin_api::PluginHost;
+    use pawsh_core::{ConnectionState, LOCAL_TRANSPORT_ID, SpatialDirection};
+    use pawsh_plugin_api::{KeybindingPlatform, KeybindingsConfig, PluginHost};
     use std::path::PathBuf;
 
     fn sample_session(tab_id: TabId, pane_id: PaneId, active: bool) -> ActiveSessionSummary {
@@ -274,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_registers_and_purges_all_split_commands_and_keybindings() {
+    fn plugin_registers_and_purges_all_split_commands_and_keybindings_without_conflicts() {
         let (domain, ui) = create_plugin();
         assert_eq!(ui.id(), PluginId::from(PLUGIN_ID));
         assert_eq!(ui.capabilities(), CAPABILITIES);
@@ -287,20 +534,38 @@ mod tests {
         );
         assert!(host.is_active(&id));
 
-        for cmd_id in [
-            CMD_SPLIT_RIGHT,
-            CMD_SPLIT_DOWN,
-            CMD_TOGGLE_ZOOM,
-            CMD_CLOSE_PANE,
-            CMD_FOCUS_NEXT,
-            CMD_FOCUS_PREV,
-        ] {
+        for cmd_id in ALL_COMMAND_IDS {
             assert!(
                 host.commands().get(&CommandId::from(cmd_id)).is_some(),
                 "missing command {cmd_id}"
             );
         }
-        assert_eq!(host.commands().active_keybindings().len(), 6);
+        assert_eq!(
+            host.commands().active_keybindings().len(),
+            ALL_COMMAND_IDS.len()
+        );
+
+        // Verify `split.down` retains Windows/Linux `ctrl-shift-e` default.
+        let split_down = host
+            .commands()
+            .get(&CommandId::from(CMD_SPLIT_DOWN))
+            .unwrap();
+        assert_eq!(
+            split_down.default_chords_for_platform(KeybindingPlatform::Other),
+            vec!["ctrl-shift-e"]
+        );
+
+        // Verify ZERO shortcut conflicts within the plugin on both macOS and Windows/Linux.
+        let empty_overrides = KeybindingsConfig::new();
+        for platform in [KeybindingPlatform::MacOs, KeybindingPlatform::Other] {
+            let conflicts =
+                host.commands()
+                    .detect_keybinding_conflicts(&empty_overrides, &[], platform);
+            assert!(
+                conflicts.is_empty(),
+                "unexpected internal keybinding conflicts on {platform:?}: {conflicts:?}"
+            );
+        }
 
         host.deactivate_plugin(&id).expect("deactivate split panes");
         assert!(!host.is_active(&id));
@@ -394,6 +659,140 @@ mod tests {
     }
 
     #[test]
+    fn spatial_focus_resize_equalize_swap_and_break_to_tab_layout_transitions() {
+        // Build a 2x2 grid:
+        // +----+----+
+        // | p1 | p2 |
+        // +----+----+
+        // | p3 | p4 |
+        // +----+----+
+        let tab = TabId::new();
+        let p1 = PaneId::new();
+        let s1 = SessionId::new();
+        let p2 = PaneId::new();
+        let s2 = SessionId::new();
+        let p3 = PaneId::new();
+        let s3 = SessionId::new();
+        let p4 = PaneId::new();
+        let s4 = SessionId::new();
+
+        let mut tree = LayoutNode::leaf(p1, s1);
+        assert!(tree.split_pane(p1, SplitDirection::Horizontal, p2, s2));
+        assert!(tree.split_pane(p1, SplitDirection::Vertical, p3, s3));
+        assert!(tree.split_pane(p2, SplitDirection::Vertical, p4, s4));
+
+        // Spatial directional focus via helpers and HostAction dispatch
+        assert_eq!(
+            focus_pane_in_direction(&tree, p1, SpatialDirection::Right),
+            Some(p2)
+        );
+        assert_eq!(
+            focus_pane_in_direction(&tree, p1, SpatialDirection::Down),
+            Some(p3)
+        );
+        assert_eq!(
+            focus_pane_in_direction(&tree, p4, SpatialDirection::Up),
+            Some(p2)
+        );
+        assert_eq!(
+            focus_pane_in_direction(&tree, p4, SpatialDirection::Left),
+            Some(p3)
+        );
+        assert_eq!(
+            focus_pane_in_direction(&tree, p1, SpatialDirection::Up),
+            None
+        );
+
+        let focus_actions = SplitPanesUiPlugin::dispatch_command_with_layout(
+            &CommandId::from(CMD_FOCUS_RIGHT),
+            tab,
+            Some(p1),
+            &[],
+            Some(&tree),
+        );
+        assert!(matches!(focus_actions[..], [HostAction::FocusPane(id)] if id == p2));
+
+        // Keyboard resize right increases root horizontal ratio by DEFAULT_RESIZE_STEP
+        let resize_actions = SplitPanesUiPlugin::dispatch_command_with_layout(
+            &CommandId::from(CMD_RESIZE_RIGHT),
+            tab,
+            Some(p1),
+            &[],
+            Some(&tree),
+        );
+        assert_eq!(resize_actions.len(), 1);
+        match &resize_actions[0] {
+            HostAction::SetSplitRatio {
+                tab_id,
+                path,
+                ratio,
+            } => {
+                assert_eq!(*tab_id, tab);
+                assert_eq!(path.as_slice(), [] as [bool; 0]);
+                assert!((*ratio - (0.5 + DEFAULT_RESIZE_STEP)).abs() < 1e-5);
+            }
+            other => panic!("expected SetSplitRatio, got {other:?}"),
+        }
+
+        // Apply resize directly via apply_layout_command & axis helper
+        assert!(matches!(
+            apply_layout_command(&mut tree, p1, &CommandId::from(CMD_RESIZE_RIGHT)),
+            Some(SplitLayoutOutcome::RatiosUpdated(ref u)) if u.len() == 1
+        ));
+        assert!(matches!(
+            apply_layout_command(&mut tree, p1, &CommandId::from(CMD_RESIZE_DOWN)),
+            Some(SplitLayoutOutcome::RatiosUpdated(ref u)) if u.len() == 1
+        ));
+        let axis_updates = resize_pane_along_axis(&mut tree, p2, SplitDirection::Vertical, 0.1);
+        assert_eq!(axis_updates.len(), 1);
+
+        // Equalize restores all split ratios cleanly back to 0.5
+        let eq_updates = equalize_panes(&mut tree);
+        assert_eq!(eq_updates.len(), 3);
+        for update in &eq_updates {
+            assert!((update.ratio - 0.5).abs() < 1e-5);
+        }
+
+        // Directional swap: swap p1 right -> exchanges with p2
+        assert_eq!(
+            apply_layout_command(&mut tree, p1, &CommandId::from(CMD_SWAP_RIGHT)),
+            Some(SplitLayoutOutcome::Swapped {
+                active: p1,
+                partner: p2,
+            })
+        );
+        // After swapping p1 <-> p2, p2 is now on top-left and p1 is top-right
+        assert_eq!(
+            focus_pane_in_direction(&tree, p2, SpatialDirection::Right),
+            Some(p1)
+        );
+        // Swap next cycles p2 with next leaf in DFS order
+        assert!(matches!(
+            apply_layout_command(&mut tree, p2, &CommandId::from(CMD_SWAP_NEXT)),
+            Some(SplitLayoutOutcome::Swapped { active, .. }) if active == p2
+        ));
+
+        // Break pane to tab extracts p4 and preserves remaining 3 panes
+        let outcome = apply_layout_command(&mut tree, p4, &CommandId::from(CMD_BREAK_TO_TAB));
+        match outcome {
+            Some(SplitLayoutOutcome::BrokenToTab {
+                extracted,
+                remaining,
+            }) => {
+                assert_eq!(extracted.pane_id, p4);
+                assert_eq!(extracted.session_id, s4);
+                assert_eq!(remaining.pane_count(), 3);
+                assert!(!remaining.contains_pane(p4));
+            }
+            other => panic!("expected BrokenToTab, got {other:?}"),
+        }
+
+        // Single-pane layout refuses break_pane_to_tab without losing the pane
+        let solo = LayoutNode::leaf(p1, s1);
+        assert!(break_pane_to_tab(solo, p1).is_err());
+    }
+
+    #[test]
     fn drag_ratio_and_tab_badge_helpers_behave_cleanly() {
         let bounds = Bounds {
             origin: point(px(100.0), px(50.0)),
@@ -461,11 +860,31 @@ mod tests {
             .collect();
         assert_eq!(cmd_en, cmd_zh);
 
+        // Every registered command ID must have both `.title` and `.desc` i18n keys.
+        for cmd_id in ALL_COMMAND_IDS {
+            assert!(
+                cmd_en.contains(format!("{cmd_id}.title").as_str()),
+                "missing EN title for {cmd_id}"
+            );
+            assert!(
+                cmd_en.contains(format!("{cmd_id}.desc").as_str()),
+                "missing EN desc for {cmd_id}"
+            );
+        }
+
         let (domain, _) = create_plugin();
         let mut host = PluginHost::new();
         host.register(domain).unwrap();
         assert_eq!(host.i18n().t("split_panes.zoomed"), "Zoomed");
+        assert_eq!(
+            host.i18n().t("cmd.pawsh.split_panes.equalize.title"),
+            "Equalize Panes"
+        );
         host.i18n().set_locale(pawsh_core::Locale::ZhCn);
         assert_eq!(host.i18n().t("split_panes.zoomed"), "已放大");
+        assert_eq!(
+            host.i18n().t("cmd.pawsh.split_panes.equalize.title"),
+            "均分所有窗格"
+        );
     }
 }

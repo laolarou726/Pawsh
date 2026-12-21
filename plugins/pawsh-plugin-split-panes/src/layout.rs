@@ -4,15 +4,19 @@
 //! Uses zero-allocation GPUI tuple `ElementId`s (`(&'static str, u64)`) throughout so hot
 //! layout trees avoid per-frame `format!()` string allocations.
 
-use crate::{CMD_SPLIT_DOWN, CMD_SPLIT_RIGHT};
+use crate::{
+    CMD_BREAK_TO_TAB, CMD_EQUALIZE, CMD_FOCUS_DOWN, CMD_FOCUS_LEFT, CMD_FOCUS_RIGHT, CMD_FOCUS_UP,
+    CMD_RESIZE_DOWN, CMD_RESIZE_LEFT, CMD_RESIZE_RIGHT, CMD_RESIZE_UP, CMD_SPLIT_DOWN,
+    CMD_SPLIT_RIGHT, CMD_SWAP_DOWN, CMD_SWAP_LEFT, CMD_SWAP_NEXT, CMD_SWAP_RIGHT, CMD_SWAP_UP,
+};
 use gpui::{
     AnyElement, AppContext, Bounds, BoxShadow, Context, Empty, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, point, px, rgba,
 };
 use pawsh_core::{
-    ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, SessionId, SessionTarget,
-    SplitDirection, TabId,
+    ConnectionState, ExtractedPane, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, SessionId,
+    SessionTarget, SpatialDirection, SplitDirection, TabId,
 };
 use pawsh_plugin_api::{CommandId, CommandSpec, HostAction};
 use pawsh_ui::components::{
@@ -613,6 +617,7 @@ fn render_leaf_pane(
             pane_id,
             &meta,
             is_focused,
+            multi_pane,
             is_zoomed,
             hover_group,
             view,
@@ -647,6 +652,7 @@ fn render_pane_header(
     pane_id: PaneId,
     meta: &LeafDisplayMeta<'_>,
     is_focused: bool,
+    multi_pane: bool,
     is_zoomed: bool,
     hover_group: Option<SharedString>,
     view: &WorkspaceRenderView<'_>,
@@ -673,6 +679,7 @@ fn render_pane_header(
     let focus_hdr = sink.clone();
     let split_r = sink.clone();
     let split_d = sink.clone();
+    let break_act = sink.clone();
     let zoom_act = sink.clone();
     let close_act = sink.clone();
 
@@ -736,7 +743,30 @@ fn render_pane_header(
                     cx,
                 );
             },
-        ))
+        ));
+
+    if multi_pane && !is_zoomed {
+        controls = controls.child(pane_micro_btn(
+            ("pane-br", pane_key),
+            IconName::Restore,
+            false,
+            false,
+            view.t("cmd.pawsh.split_panes.break_to_tab.title")
+                .into_owned(),
+            &components,
+            policy,
+            move |window, cx| {
+                break_act(HostAction::FocusPane(pane_id), window, cx);
+                break_act(
+                    HostAction::InvokeCommand(CommandId::from(CMD_BREAK_TO_TAB)),
+                    window,
+                    cx,
+                );
+            },
+        ));
+    }
+
+    controls = controls
         .child(pane_micro_btn(
             ("pane-zm", pane_key),
             if is_zoomed {
@@ -921,4 +951,271 @@ pub fn cycle_pane_in_tab(
         (idx + panes.len() - 1) % panes.len()
     };
     Some(panes[next_idx])
+}
+
+/// Default keyboard resize step (5% of parent split container extent).
+pub const DEFAULT_RESIZE_STEP: f32 = 0.05;
+
+/// Single split ratio mutation produced by a keyboard resize or equalize operation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitRatioUpdate {
+    pub path: Vec<bool>,
+    pub ratio: f32,
+}
+
+/// Typed outcome of applying a Wave 1 `LayoutNode`-backed split-pane command.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SplitLayoutOutcome {
+    /// Spatial directional focus moved to `target`.
+    Focused(PaneId),
+    /// One or more split dividers changed ratio (from resize or equalize).
+    RatiosUpdated(Vec<SplitRatioUpdate>),
+    /// Active pane swapped positions with `partner`.
+    Swapped { active: PaneId, partner: PaneId },
+    /// Active pane was extracted from a multi-pane tree to become a standalone tab.
+    BrokenToTab {
+        extracted: ExtractedPane,
+        remaining: LayoutNode,
+    },
+}
+
+/// Finds the spatially adjacent pane in `direction` from `active_pane`.
+#[inline]
+pub fn focus_pane_in_direction(
+    layout: &LayoutNode,
+    active_pane: PaneId,
+    direction: SpatialDirection,
+) -> Option<PaneId> {
+    layout.neighbor_in_direction(active_pane, direction)
+}
+
+/// Shifts the relevant split divider for `active_pane` in `direction` by `delta` and returns
+/// all changed `(path, ratio)` updates.
+pub fn resize_pane_in_direction(
+    layout: &mut LayoutNode,
+    active_pane: PaneId,
+    direction: SpatialDirection,
+    delta: f32,
+) -> Vec<SplitRatioUpdate> {
+    let before = collect_split_ratios(layout);
+    if !layout.resize_pane(active_pane, direction, delta) {
+        return Vec::new();
+    }
+    diff_split_ratios(&before, &collect_split_ratios(layout))
+}
+
+/// Grows (`delta > 0.0`) or shrinks (`delta < 0.0`) `active_pane` along `axis` and returns
+/// all changed `(path, ratio)` updates.
+pub fn resize_pane_along_axis(
+    layout: &mut LayoutNode,
+    active_pane: PaneId,
+    axis: SplitDirection,
+    delta: f32,
+) -> Vec<SplitRatioUpdate> {
+    let before = collect_split_ratios(layout);
+    if !layout.resize_pane_axis(active_pane, axis, delta) {
+        return Vec::new();
+    }
+    diff_split_ratios(&before, &collect_split_ratios(layout))
+}
+
+/// Recursively equalizes all split ratios in `layout` and returns every modified `(path, ratio)`.
+pub fn equalize_panes(layout: &mut LayoutNode) -> Vec<SplitRatioUpdate> {
+    let before = collect_split_ratios(layout);
+    layout.equalize();
+    diff_split_ratios(&before, &collect_split_ratios(layout))
+}
+
+/// Swaps `active_pane` with the next pane in cyclical DFS order, returning the partner pane ID.
+pub fn swap_pane_next(layout: &mut LayoutNode, active_pane: PaneId) -> Option<PaneId> {
+    let next = layout.next_pane(active_pane)?;
+    if next == active_pane {
+        return None;
+    }
+    layout.swap_panes(active_pane, next).then_some(next)
+}
+
+/// Swaps `active_pane` with its spatially adjacent neighbor in `direction`, returning the partner pane ID.
+pub fn swap_pane_in_direction(
+    layout: &mut LayoutNode,
+    active_pane: PaneId,
+    direction: SpatialDirection,
+) -> Option<PaneId> {
+    let neighbor = layout.neighbor_in_direction(active_pane, direction)?;
+    if neighbor == active_pane {
+        return None;
+    }
+    layout.swap_panes(active_pane, neighbor).then_some(neighbor)
+}
+
+/// Extracts `active_pane` out of a multi-pane layout tree for break-pane-to-tab operations.
+///
+/// Returns `Err(layout)` unchanged when `active_pane` is absent or is the sole pane in the tab
+/// (a single-pane tab already lives in its own tab).
+pub fn break_pane_to_tab(
+    layout: LayoutNode,
+    active_pane: PaneId,
+) -> Result<(ExtractedPane, LayoutNode), LayoutNode> {
+    if layout.pane_count() <= 1 {
+        return Err(layout);
+    }
+    let backup = layout.clone();
+    match layout.remove_and_extract(active_pane) {
+        Some((extracted, Some(remaining))) => Ok((extracted, remaining)),
+        _ => Err(backup),
+    }
+}
+
+/// Applies any `pawsh.split_panes.*` spatial/layout command directly to `layout` using Wave 1
+/// [`LayoutNode`] operations.
+pub fn apply_layout_command(
+    layout: &mut LayoutNode,
+    active_pane: PaneId,
+    command_id: &CommandId,
+) -> Option<SplitLayoutOutcome> {
+    match command_id.as_str() {
+        CMD_FOCUS_UP => focus_pane_in_direction(layout, active_pane, SpatialDirection::Up)
+            .map(SplitLayoutOutcome::Focused),
+        CMD_FOCUS_DOWN => focus_pane_in_direction(layout, active_pane, SpatialDirection::Down)
+            .map(SplitLayoutOutcome::Focused),
+        CMD_FOCUS_LEFT => focus_pane_in_direction(layout, active_pane, SpatialDirection::Left)
+            .map(SplitLayoutOutcome::Focused),
+        CMD_FOCUS_RIGHT => focus_pane_in_direction(layout, active_pane, SpatialDirection::Right)
+            .map(SplitLayoutOutcome::Focused),
+        CMD_RESIZE_UP => {
+            let updates = resize_pane_in_direction(
+                layout,
+                active_pane,
+                SpatialDirection::Up,
+                DEFAULT_RESIZE_STEP,
+            );
+            (!updates.is_empty()).then_some(SplitLayoutOutcome::RatiosUpdated(updates))
+        }
+        CMD_RESIZE_DOWN => {
+            let updates = resize_pane_in_direction(
+                layout,
+                active_pane,
+                SpatialDirection::Down,
+                DEFAULT_RESIZE_STEP,
+            );
+            (!updates.is_empty()).then_some(SplitLayoutOutcome::RatiosUpdated(updates))
+        }
+        CMD_RESIZE_LEFT => {
+            let updates = resize_pane_in_direction(
+                layout,
+                active_pane,
+                SpatialDirection::Left,
+                DEFAULT_RESIZE_STEP,
+            );
+            (!updates.is_empty()).then_some(SplitLayoutOutcome::RatiosUpdated(updates))
+        }
+        CMD_RESIZE_RIGHT => {
+            let updates = resize_pane_in_direction(
+                layout,
+                active_pane,
+                SpatialDirection::Right,
+                DEFAULT_RESIZE_STEP,
+            );
+            (!updates.is_empty()).then_some(SplitLayoutOutcome::RatiosUpdated(updates))
+        }
+        CMD_EQUALIZE => {
+            let updates = equalize_panes(layout);
+            (!updates.is_empty()).then_some(SplitLayoutOutcome::RatiosUpdated(updates))
+        }
+        CMD_SWAP_NEXT => {
+            swap_pane_next(layout, active_pane).map(|partner| SplitLayoutOutcome::Swapped {
+                active: active_pane,
+                partner,
+            })
+        }
+        CMD_SWAP_UP => {
+            swap_pane_in_direction(layout, active_pane, SpatialDirection::Up).map(|partner| {
+                SplitLayoutOutcome::Swapped {
+                    active: active_pane,
+                    partner,
+                }
+            })
+        }
+        CMD_SWAP_DOWN => {
+            swap_pane_in_direction(layout, active_pane, SpatialDirection::Down).map(|partner| {
+                SplitLayoutOutcome::Swapped {
+                    active: active_pane,
+                    partner,
+                }
+            })
+        }
+        CMD_SWAP_LEFT => {
+            swap_pane_in_direction(layout, active_pane, SpatialDirection::Left).map(|partner| {
+                SplitLayoutOutcome::Swapped {
+                    active: active_pane,
+                    partner,
+                }
+            })
+        }
+        CMD_SWAP_RIGHT => {
+            swap_pane_in_direction(layout, active_pane, SpatialDirection::Right).map(|partner| {
+                SplitLayoutOutcome::Swapped {
+                    active: active_pane,
+                    partner,
+                }
+            })
+        }
+        CMD_BREAK_TO_TAB => {
+            let snapshot = layout.clone();
+            match break_pane_to_tab(snapshot, active_pane) {
+                Ok((extracted, remaining)) => {
+                    *layout = remaining.clone();
+                    Some(SplitLayoutOutcome::BrokenToTab {
+                        extracted,
+                        remaining,
+                    })
+                }
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn collect_split_ratios(layout: &LayoutNode) -> Vec<(Vec<bool>, f32)> {
+    fn walk(node: &LayoutNode, path: &mut Vec<bool>, out: &mut Vec<(Vec<bool>, f32)>) {
+        if let LayoutNode::Split {
+            ratio,
+            first,
+            second,
+            ..
+        } = node
+        {
+            out.push((path.clone(), *ratio));
+            path.push(false);
+            walk(first, path, out);
+            path.pop();
+            path.push(true);
+            walk(second, path, out);
+            path.pop();
+        }
+    }
+    let mut path = Vec::new();
+    let mut out = Vec::new();
+    walk(layout, &mut path, &mut out);
+    out
+}
+
+fn diff_split_ratios(
+    before: &[(Vec<bool>, f32)],
+    after: &[(Vec<bool>, f32)],
+) -> Vec<SplitRatioUpdate> {
+    after
+        .iter()
+        .filter_map(|(path, new_ratio)| {
+            let changed = before
+                .iter()
+                .find(|(p, _)| p == path)
+                .is_none_or(|(_, old_ratio)| (new_ratio - old_ratio).abs() > 1e-5);
+            changed.then(|| SplitRatioUpdate {
+                path: path.clone(),
+                ratio: *new_ratio,
+            })
+        })
+        .collect()
 }

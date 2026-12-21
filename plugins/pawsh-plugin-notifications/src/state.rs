@@ -1,16 +1,37 @@
-//! Configuration, trigger evaluation, formatting helpers, and runtime state for
-//! `pawsh.notifications`.
+//! Configuration, trigger evaluation, OSC 9/99/777 rate-limiting & history tracking,
+//! formatting helpers, and runtime state for `pawsh.notifications`.
 
 use pawsh_core::{PaneId, SessionId, TabId, global_i18n};
+use pawsh_plugin_api::{
+    NotificationUrgency, TerminalNotificationPayload, TerminalNotificationSource,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Tag used for test notifications dispatched from Settings or Command Palette.
 pub const TEST_NOTIFICATION_TAG: &str = "pawsh.test";
 
 /// Minimum per-session cooldown between consecutive BEL (`\x07`) fallback notifications.
 pub const BELL_COOLDOWN: Duration = Duration::from_millis(1_500);
+
+/// Default per-session cooldown (ms) between consecutive OSC 9/99/777 notifications.
+pub const DEFAULT_OSC_COOLDOWN_MS: u64 = 1_500;
+
+/// Maximum configurable OSC notification cooldown (60 seconds).
+pub const MAX_OSC_COOLDOWN_MS: u64 = 60_000;
+
+/// Minimal anti-storm floor (ms) even for `Critical` urgency notifications.
+pub const CRITICAL_OSC_COOLDOWN_FLOOR_MS: u64 = 250;
+
+/// Sliding-window burst cap per session per 60 seconds to prevent runaway script floods.
+pub const MAX_OSC_PER_MINUTE: u32 = 20;
+
+/// Quick-select OSC cooldown presets (milliseconds) displayed in Settings.
+pub const OSC_COOLDOWN_PRESETS_MS: [u64; 5] = [0, 1_500, 3_000, 5_000, 10_000];
+
+/// Maximum number of recent notifications retained in the in-app history list.
+pub const MAX_HISTORY_ENTRIES: usize = 50;
 
 /// Quick-select minimum duration thresholds (seconds) displayed in Settings.
 pub const DURATION_PRESETS_SECS: [u32; 6] = [0, 3, 5, 10, 30, 60];
@@ -22,6 +43,8 @@ pub const DEFAULT_IGNORED_COMMANDS: &[&str] = &[
 ];
 
 pub const MAX_COMMAND_PREVIEW_CHARS: usize = 96;
+pub const MAX_OSC_TITLE_CHARS: usize = 96;
+pub const MAX_OSC_BODY_CHARS: usize = 240;
 
 const fn default_true() -> bool {
     true
@@ -31,6 +54,14 @@ const fn default_min_duration_secs() -> u32 {
     3
 }
 
+const fn default_osc_cooldown_ms() -> u64 {
+    DEFAULT_OSC_COOLDOWN_MS
+}
+
+const fn default_min_osc_urgency() -> NotificationUrgency {
+    NotificationUrgency::Low
+}
+
 pub fn default_ignored_commands() -> Vec<String> {
     DEFAULT_IGNORED_COMMANDS
         .iter()
@@ -38,11 +69,38 @@ pub fn default_ignored_commands() -> Vec<String> {
         .collect()
 }
 
-/// Focus condition controlling when a finished command or BEL emits a native OS notification.
+/// Numeric urgency ordering (`Low = 0 < Normal = 1 < Critical = 2`).
+#[inline]
+pub const fn urgency_rank(urgency: NotificationUrgency) -> u8 {
+    match urgency {
+        NotificationUrgency::Low => 0,
+        NotificationUrgency::Normal => 1,
+        NotificationUrgency::Critical => 2,
+    }
+}
+
+/// Maps a [`NotificationUrgency`] to its 0-based segmented control index.
+#[inline]
+pub const fn urgency_index(urgency: NotificationUrgency) -> usize {
+    urgency_rank(urgency) as usize
+}
+
+/// Maps a 0-based segmented control index back into [`NotificationUrgency`].
+#[inline]
+pub const fn urgency_from_index(idx: usize) -> Option<NotificationUrgency> {
+    match idx {
+        0 => Some(NotificationUrgency::Low),
+        1 => Some(NotificationUrgency::Normal),
+        2 => Some(NotificationUrgency::Critical),
+        _ => None,
+    }
+}
+
+/// Focus condition controlling when a finished command, BEL, or OSC notification emits a native OS alert.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyFocusScope {
-    /// Notify when the Pawsh window is unfocused OR the command finished in a background tab/pane.
+    /// Notify when the Pawsh window is unfocused OR the event came from a background tab/pane.
     #[default]
     UnfocusedWindowOrTab,
     /// Notify only when the entire Pawsh window is not active.
@@ -146,6 +204,18 @@ pub struct NotificationsConfig {
     pub notify_on_bell: bool,
     #[serde(default = "default_ignored_commands")]
     pub ignored_commands: Vec<String>,
+    /// Enable forwarding terminal protocol notifications (`OSC 9`, `OSC 99`, `OSC 777`).
+    #[serde(default = "default_true")]
+    pub notify_on_terminal_osc: bool,
+    /// Minimum urgency required for incoming OSC notifications (`Low` / `Normal` / `Critical`).
+    #[serde(default = "default_min_osc_urgency")]
+    pub min_osc_urgency: NotificationUrgency,
+    /// When `true`, `Critical` urgency OSC notifications bypass focus filtering.
+    #[serde(default = "default_true")]
+    pub critical_always_notify: bool,
+    /// Per-session cooldown in milliseconds between consecutive OSC desktop notifications.
+    #[serde(default = "default_osc_cooldown_ms")]
+    pub osc_cooldown_ms: u64,
 }
 
 impl Default for NotificationsConfig {
@@ -159,19 +229,27 @@ impl Default for NotificationsConfig {
             include_exit_code: true,
             notify_on_bell: false,
             ignored_commands: default_ignored_commands(),
+            notify_on_terminal_osc: true,
+            min_osc_urgency: default_min_osc_urgency(),
+            critical_always_notify: true,
+            osc_cooldown_ms: default_osc_cooldown_ms(),
         }
     }
 }
 
 impl NotificationsConfig {
     pub fn from_toml(value: Option<&toml::Value>) -> Self {
-        value
+        let mut cfg = value
             .and_then(|v| v.clone().try_into::<Self>().ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        cfg.osc_cooldown_ms = cfg.osc_cooldown_ms.min(MAX_OSC_COOLDOWN_MS);
+        cfg
     }
 
     pub fn to_toml(&self) -> toml::Value {
-        toml::Value::try_from(self).unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
+        let mut copy = self.clone();
+        copy.osc_cooldown_ms = copy.osc_cooldown_ms.min(MAX_OSC_COOLDOWN_MS);
+        toml::Value::try_from(&copy).unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
     }
 }
 
@@ -190,6 +268,20 @@ pub struct CommandFinishedInput<'a> {
     pub pane_focused: bool,
 }
 
+/// Lightweight input record mirroring [`pawsh_plugin_api::HostEvent::TerminalNotification`].
+#[derive(Clone, Copy, Debug)]
+pub struct TerminalNotificationInput<'a> {
+    pub session_id: SessionId,
+    pub window_id: Option<u64>,
+    pub tab_id: Option<TabId>,
+    pub pane_id: Option<PaneId>,
+    pub session_title: &'a str,
+    pub window_focused: bool,
+    pub pane_focused: bool,
+    pub seq: u64,
+    pub notification: &'a TerminalNotificationPayload,
+}
+
 /// Evaluated OS notification payload ready to dispatch via GPUI `show_system_notification`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationPayload {
@@ -198,7 +290,38 @@ pub struct NotificationPayload {
     pub body: String,
 }
 
-/// Cached session -> window/tab/pane binding used for BEL notifications and auto-dismissal.
+/// Classification of an entry stored in the in-app notification history list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationHistoryKind {
+    CommandFinished {
+        exit_code: Option<i32>,
+        duration_ms: u64,
+    },
+    TerminalBell,
+    TerminalOsc {
+        source: TerminalNotificationSource,
+        urgency: NotificationUrgency,
+        protocol_id: Option<String>,
+    },
+    Test,
+}
+
+/// Entry persisted in memory for the in-app notification history list in Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationHistoryEntry {
+    pub seq: u64,
+    pub tag: String,
+    pub kind: NotificationHistoryKind,
+    pub title: String,
+    pub body: String,
+    pub session_id: Option<SessionId>,
+    pub tab_id: Option<TabId>,
+    pub pane_id: Option<PaneId>,
+    pub session_label: String,
+    pub timestamp_secs: u64,
+}
+
+/// Cached session -> window/tab/pane binding used for BEL/OSC notifications and auto-dismissal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionBinding {
     pub window_id: u64,
@@ -212,8 +335,8 @@ pub struct SessionBinding {
 pub struct ActiveNotificationEntry {
     pub tag: String,
     pub session_id: SessionId,
-    pub tab_id: TabId,
-    pub pane_id: PaneId,
+    pub tab_id: Option<TabId>,
+    pub pane_id: Option<PaneId>,
 }
 
 /// Plugin-private UI messages routed through [`pawsh_plugin_api::HostAction::PluginMessage`].
@@ -226,6 +349,15 @@ pub enum NotificationsMessage {
     SetIncludeCommandText(bool),
     SetIncludeExitCode(bool),
     SetNotifyOnBell(bool),
+    SetNotifyOnTerminalOsc(bool),
+    SetMinOscUrgency(NotificationUrgency),
+    SetCriticalAlwaysNotify(bool),
+    SetOscCooldownMs(u64),
+    ClearHistory,
+    FocusHistoryTarget {
+        tab_id: TabId,
+        pane_id: PaneId,
+    },
     FocusIgnoredInput(bool),
     SetIgnoredSelection {
         anchor: Option<usize>,
@@ -246,6 +378,10 @@ pub struct NotificationsState {
     pub session_titles: HashMap<SessionId, String>,
     pub active_notifications: Vec<ActiveNotificationEntry>,
     pub last_bell_by_session: HashMap<SessionId, Instant>,
+    pub last_osc_by_session: HashMap<SessionId, Instant>,
+    pub osc_minute_window: HashMap<SessionId, (Instant, u32)>,
+    pub history: Vec<NotificationHistoryEntry>,
+    pub next_seq: u64,
     pub active_tab: Option<TabId>,
     pub active_pane: Option<PaneId>,
     pub total_sent: u64,
@@ -264,10 +400,18 @@ impl NotificationsState {
         self.sessions.clear();
         self.session_titles.clear();
         self.last_bell_by_session.clear();
+        self.last_osc_by_session.clear();
+        self.osc_minute_window.clear();
+        self.history.clear();
         self.active_tab = None;
         self.active_pane = None;
         self.test_sent_feedback = false;
         self.active_notifications.drain(..).map(|e| e.tag).collect()
+    }
+
+    pub fn allocate_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.next_seq
     }
 
     pub fn record_session_binding(
@@ -317,6 +461,16 @@ impl NotificationsState {
         tab_id: TabId,
         pane_id: PaneId,
     ) {
+        self.track_sent_notification_opt(tag, session_id, Some(tab_id), Some(pane_id));
+    }
+
+    pub fn track_sent_notification_opt(
+        &mut self,
+        tag: String,
+        session_id: SessionId,
+        tab_id: Option<TabId>,
+        pane_id: Option<PaneId>,
+    ) {
         self.active_notifications.retain(|e| e.tag != tag);
         self.active_notifications.push(ActiveNotificationEntry {
             tag,
@@ -331,12 +485,63 @@ impl NotificationsState {
         self.total_sent = self.total_sent.saturating_add(1);
     }
 
+    /// Prepends a delivered notification into the bounded in-app history list (newest first).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_history(
+        &mut self,
+        tag: String,
+        kind: NotificationHistoryKind,
+        title: String,
+        body: String,
+        session_id: Option<SessionId>,
+        tab_id: Option<TabId>,
+        pane_id: Option<PaneId>,
+        session_label: String,
+    ) {
+        let seq = self.allocate_seq();
+        let timestamp_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        // Replace existing history item with the same protocol ID tag if Kitty OSC 99 updates it.
+        if matches!(
+            kind,
+            NotificationHistoryKind::TerminalOsc {
+                protocol_id: Some(_),
+                ..
+            }
+        ) {
+            self.history.retain(|e| e.tag != tag);
+        }
+        self.history.insert(
+            0,
+            NotificationHistoryEntry {
+                seq,
+                tag,
+                kind,
+                title,
+                body,
+                session_id,
+                tab_id,
+                pane_id,
+                session_label,
+                timestamp_secs,
+            },
+        );
+        if self.history.len() > MAX_HISTORY_ENTRIES {
+            self.history.truncate(MAX_HISTORY_ENTRIES);
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
     /// Removes and returns all tracked notification tags associated with `tab_id`.
     pub fn take_tags_for_tab(&mut self, tab_id: TabId) -> Vec<String> {
         self.active_tab = Some(tab_id);
         let mut removed = Vec::new();
         self.active_notifications.retain(|entry| {
-            if entry.tab_id == tab_id {
+            if entry.tab_id == Some(tab_id) {
                 removed.push(entry.tag.clone());
                 false
             } else {
@@ -351,7 +556,7 @@ impl NotificationsState {
         self.active_pane = Some(pane_id);
         let mut removed = Vec::new();
         self.active_notifications.retain(|entry| {
-            if entry.pane_id == pane_id {
+            if entry.pane_id == Some(pane_id) {
                 removed.push(entry.tag.clone());
                 false
             } else {
@@ -366,6 +571,8 @@ impl NotificationsState {
         self.sessions.remove(&session_id);
         self.session_titles.remove(&session_id);
         self.last_bell_by_session.remove(&session_id);
+        self.last_osc_by_session.remove(&session_id);
+        self.osc_minute_window.remove(&session_id);
         let mut removed = Vec::new();
         self.active_notifications.retain(|entry| {
             if entry.session_id == session_id {
@@ -386,6 +593,46 @@ impl NotificationsState {
             return false;
         }
         self.last_bell_by_session.insert(session_id, now);
+        true
+    }
+
+    /// Enforces per-session cooldown and 60-second burst cap for OSC 9 / 99 / 777 alerts.
+    ///
+    /// - `Low` and `Normal` urgency alerts obey `config.osc_cooldown_ms`.
+    /// - `Critical` urgency alerts bypass long cooldowns down to [`CRITICAL_OSC_COOLDOWN_FLOOR_MS`]
+    ///   (or `0ms` if `config.osc_cooldown_ms == 0`) while still respecting [`MAX_OSC_PER_MINUTE`].
+    pub fn check_and_record_osc_rate_limit(
+        &mut self,
+        session_id: SessionId,
+        urgency: NotificationUrgency,
+        now: Instant,
+    ) -> bool {
+        let configured_ms = self.config.osc_cooldown_ms.min(MAX_OSC_COOLDOWN_MS);
+        let effective_cooldown = match urgency {
+            NotificationUrgency::Critical => {
+                Duration::from_millis(configured_ms.min(CRITICAL_OSC_COOLDOWN_FLOOR_MS))
+            }
+            NotificationUrgency::Low | NotificationUrgency::Normal => {
+                Duration::from_millis(configured_ms)
+            }
+        };
+
+        if !effective_cooldown.is_zero()
+            && let Some(&prev) = self.last_osc_by_session.get(&session_id)
+            && now.saturating_duration_since(prev) < effective_cooldown
+        {
+            return false;
+        }
+
+        let window_entry = self.osc_minute_window.entry(session_id).or_insert((now, 0));
+        if now.saturating_duration_since(window_entry.0) >= Duration::from_secs(60) {
+            *window_entry = (now, 0);
+        }
+        if window_entry.1 >= MAX_OSC_PER_MINUTE {
+            return false;
+        }
+        window_entry.1 += 1;
+        self.last_osc_by_session.insert(session_id, now);
         true
     }
 }
@@ -412,6 +659,46 @@ pub fn bell_notification_tag(window_id: u64, tab_id: TabId, pane_id: PaneId) -> 
         "pawsh.bell:{window_id}:{}:{}",
         tab_id.as_u64(),
         pane_id.as_u64()
+    )
+}
+
+/// Builds a stable notification tag for OSC 9 / 99 / 777 alerts.
+///
+/// Always begins with `pawsh.` so clicking activates Pawsh, and incorporates Kitty `OSC 99`
+/// `i=` protocol identifiers when present so updated notifications replace in-place.
+pub fn terminal_notification_tag(
+    source: TerminalNotificationSource,
+    session_id: SessionId,
+    window_id: Option<u64>,
+    tab_id: Option<TabId>,
+    pane_id: Option<PaneId>,
+    protocol_id: Option<&str>,
+    seq: u64,
+) -> String {
+    let src = match source {
+        TerminalNotificationSource::Osc9 => "osc9",
+        TerminalNotificationSource::Osc99 => "osc99",
+        TerminalNotificationSource::Osc777 => "osc777",
+    };
+    let win = window_id.unwrap_or(0);
+    let tab = tab_id.map_or(0, TabId::as_u64);
+    let pane = pane_id.map_or(0, PaneId::as_u64);
+    if let Some(pid) = protocol_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean_id: String = pid
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .take(48)
+            .collect();
+        if !clean_id.is_empty() {
+            return format!(
+                "pawsh.osc:{src}:{}:{win}:{tab}:{pane}:id:{clean_id}",
+                session_id.as_u64()
+            );
+        }
+    }
+    format!(
+        "pawsh.osc:{src}:{}:{win}:{tab}:{pane}:{seq}",
+        session_id.as_u64()
     )
 }
 
@@ -566,11 +853,12 @@ pub fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-/// Sanitizes command text to a single-line, control-character-free preview truncated to 96 chars.
-pub fn sanitize_command_preview(command: &str) -> String {
+/// Sanitizes arbitrary notification text into a single-line, control-character-free string
+/// truncated to `max_chars`.
+pub fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
     let mut collapsed = String::new();
     let mut prev_ws = false;
-    for ch in command.chars() {
+    for ch in raw.chars() {
         if ch.is_control() {
             if !collapsed.is_empty() && !prev_ws {
                 collapsed.push(' ');
@@ -589,16 +877,18 @@ pub fn sanitize_command_preview(command: &str) -> String {
         }
     }
     let trimmed = collapsed.trim();
-    if trimmed.chars().count() <= MAX_COMMAND_PREVIEW_CHARS {
+    if trimmed.chars().count() <= max_chars {
         trimmed.to_string()
     } else {
-        let mut preview: String = trimmed
-            .chars()
-            .take(MAX_COMMAND_PREVIEW_CHARS.saturating_sub(1))
-            .collect();
+        let mut preview: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
         preview.push('…');
         preview
     }
+}
+
+/// Sanitizes command text to a single-line, control-character-free preview truncated to 96 chars.
+pub fn sanitize_command_preview(command: &str) -> String {
+    sanitize_notification_text(command, MAX_COMMAND_PREVIEW_CHARS)
 }
 
 /// Evaluates all trigger rules for an OSC 133 `CommandFinished` event and formats the
@@ -672,6 +962,93 @@ pub fn evaluate_command_finished(
     };
 
     let tag = command_notification_tag(ev.window_id, ev.tab_id, ev.pane_id, ev.block_id);
+    Some(NotificationPayload { tag, title, body })
+}
+
+/// Evaluates whether an incoming `OSC 9`, `OSC 99`, or `OSC 777` terminal notification should
+/// be dispatched as a native OS desktop alert under `config`.
+pub fn evaluate_terminal_notification(
+    config: &NotificationsConfig,
+    ev: &TerminalNotificationInput<'_>,
+) -> Option<NotificationPayload> {
+    if !config.enabled || !config.notify_on_terminal_osc {
+        return None;
+    }
+
+    let notif = ev.notification;
+    if urgency_rank(notif.urgency) < urgency_rank(config.min_osc_urgency) {
+        return None;
+    }
+
+    let bypass_focus =
+        notif.urgency == NotificationUrgency::Critical && config.critical_always_notify;
+    if !bypass_focus
+        && !config
+            .focus_scope
+            .allows(ev.window_focused, ev.pane_focused)
+    {
+        return None;
+    }
+
+    let clean_title = notif
+        .title
+        .as_deref()
+        .map(|t| sanitize_notification_text(t, MAX_OSC_TITLE_CHARS))
+        .filter(|t| !t.is_empty());
+    let clean_body = sanitize_notification_text(&notif.body, MAX_OSC_BODY_CHARS);
+    if clean_title.is_none() && clean_body.is_empty() {
+        return None;
+    }
+
+    let i18n = global_i18n();
+    let session_label = ev.session_title.trim();
+    let base_title = match clean_title {
+        Some(title) => title,
+        None if !session_label.is_empty() => i18n.t_args(
+            "notifications.toast.osc_title_session",
+            &[("session", session_label)],
+        ),
+        None => i18n.t("notifications.toast.osc_title").into_owned(),
+    };
+    let title = if notif.urgency == NotificationUrgency::Critical {
+        i18n.t_args(
+            "notifications.toast.osc_critical_prefix",
+            &[("title", &base_title)],
+        )
+    } else {
+        base_title
+    };
+
+    let body = if clean_body.is_empty() {
+        let fallback_session = if session_label.is_empty() {
+            "Pawsh"
+        } else {
+            session_label
+        };
+        i18n.t_args(
+            "notifications.toast.body_session_only",
+            &[("session", fallback_session)],
+        )
+    } else if !session_label.is_empty()
+        && notif.title.as_deref().is_some_and(|t| !t.trim().is_empty())
+    {
+        i18n.t_args(
+            "notifications.toast.osc_body_with_session",
+            &[("body", &clean_body), ("session", session_label)],
+        )
+    } else {
+        clean_body
+    };
+
+    let tag = terminal_notification_tag(
+        notif.source,
+        ev.session_id,
+        ev.window_id,
+        ev.tab_id,
+        ev.pane_id,
+        notif.id.as_deref(),
+        ev.seq,
+    );
     Some(NotificationPayload { tag, title, body })
 }
 

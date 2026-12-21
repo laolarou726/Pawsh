@@ -1,14 +1,18 @@
-//! Toggleable OS-native Acrylic, Vibrancy, and Surface Opacity plugin (`pawsh.window_effects`).
+//! Toggleable OS-native Acrylic, Vibrancy, Surface Opacity, Custom Wallpaper, and Visual Shader
+//! Presets plugin (`pawsh.window_effects`).
 //!
 //! Contributes:
 //! - `SurfaceDecorator` (`decorate_surface` + `apply_window_surface`)
-//! - `Acrylic` Preferences tab (backdrop mode, window/chrome opacity, padding, focus glow, dim unfocused)
+//! - Decoupled [`WindowEffectsDescriptorHandle`] runtime service for `pawsh-app` wallpaper & shader reads
+//! - `Acrylic` Preferences tab (backdrop mode, window/chrome opacity, padding, focus glow, dim
+//!   unfocused, custom background wallpaper, and visual shader presets)
 //! - Status bar opacity readout pill (`82%` / `Glass 82%` / `Opaque`)
 //! - Quick Acrylic floating Z4 popover
 //! - `CycleBackdropMode` command (`Cmd+Alt+U` / `Ctrl+Alt+U`)
 //! - `--backdrop` & `--opacity` startup CLI flags
 //!
-//! When disabled, Core automatically restores `WindowBackgroundAppearance::Opaque` (`1.0` opacity).
+//! When disabled, Core automatically restores `WindowBackgroundAppearance::Opaque` (`1.0` opacity)
+//! and purges the visual effects descriptor service.
 
 pub mod acrylic_tab;
 pub mod i18n;
@@ -16,8 +20,13 @@ pub mod popover;
 pub mod state;
 
 pub use state::{
-    WindowEffectsConfig, WindowEffectsMessage, WindowEffectsState, format_backdrop_badge,
-    format_backdrop_badge_i18n, parse_backdrop_mode,
+    BackgroundFitMode, BackgroundImageDescriptor, DEFAULT_BACKGROUND_BLUR,
+    DEFAULT_BACKGROUND_OPACITY, DEFAULT_BACKGROUND_TINT_OPACITY, DEFAULT_SHADER_INTENSITY,
+    MAX_BACKGROUND_BLUR, MAX_BACKGROUND_OPACITY, MAX_SHADER_INTENSITY, MIN_BACKGROUND_BLUR,
+    MIN_BACKGROUND_OPACITY, MIN_SHADER_INTENSITY, VisualShaderDescriptor, VisualShaderPreset,
+    WindowEffectsConfig, WindowEffectsDescriptorHandle, WindowEffectsMessage, WindowEffectsState,
+    WindowEffectsVisualDescriptor, format_backdrop_badge, format_backdrop_badge_i18n,
+    normalize_tint_hex, parse_backdrop_mode, sanitize_image_path,
 };
 
 use gpui::{
@@ -30,13 +39,13 @@ use pawsh_plugin_api::{
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
     PluginInitContext, PluginManifest, PluginResult, SettingsTabDescriptor, StatusAlign,
 };
-use pawsh_ui::components::TooltipView;
+use pawsh_ui::components::{TextEditOutcome, TextEditState, TooltipView};
 use pawsh_ui::{
     GlassTokens, HostActionSink, ICON_SM, IconName, MotionPolicy, UiPlugin, WorkspaceRenderView,
     apply_opaque_surface, apply_surface_backdrop, render_icon,
 };
 use std::any::Any;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 
@@ -71,6 +80,7 @@ fn plugin_capabilities() -> PluginCapabilities {
         | PluginCapabilities::OVERLAY_UI
         | PluginCapabilities::SETTINGS_UI
         | PluginCapabilities::SURFACE_EFFECTS
+        | PluginCapabilities::SERVICES
         | PluginCapabilities::CONFIG_STORAGE
         | PluginCapabilities::CLI_FLAGS
 }
@@ -83,11 +93,19 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
         Box::new(WindowEffectsPlugin {
             shared: Arc::clone(&shared),
         }),
-        Box::new(WindowEffectsUiPlugin { shared }),
+        Box::new(WindowEffectsUiPlugin {
+            shared,
+            wallpaper_path_edit: TextEditState::new(String::new()),
+            wallpaper_path_focused: false,
+            wallpaper_tint_edit: TextEditState::new(String::new()),
+            wallpaper_tint_focused: false,
+            wallpaper_tint_invalid: false,
+        }),
     )
 }
 
-/// Zero-UI lifecycle plugin registering CLI flags, commands, keybindings, and config persistence.
+/// Zero-UI lifecycle plugin registering CLI flags, commands, keybindings, descriptor service,
+/// and config persistence.
 pub struct WindowEffectsPlugin {
     shared: Arc<RwLock<WindowEffectsState>>,
 }
@@ -98,7 +116,7 @@ impl PawshPlugin for WindowEffectsPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Window Effects & Acrylic",
             version: env!("CARGO_PKG_VERSION"),
-            description: "OS-native acrylic vibrancy blur, translucent glass surfaces, opacity, padding, and pane focus effects.",
+            description: "OS-native acrylic vibrancy blur, translucent glass surfaces, custom wallpapers, visual shader presets, and pane focus effects.",
             author: "Pawsh",
             category: PluginCategory::Appearance,
             capabilities: plugin_capabilities(),
@@ -122,6 +140,9 @@ impl PawshPlugin for WindowEffectsPlugin {
         if let Ok(mut guard) = self.shared.write() {
             guard.activate_with(ctx.raw_config());
         }
+        ctx.register_service(Arc::new(WindowEffectsDescriptorHandle::new(Arc::clone(
+            &self.shared,
+        ))))?;
         ctx.register_command(
             CommandSpec::new(CMD_CYCLE_BACKDROP, PLUGIN_ID, "Cycle Backdrop Mode")
                 .with_description("Cycle window surface between Acrylic, Transparent, and Opaque")
@@ -146,7 +167,7 @@ impl PawshPlugin for WindowEffectsPlugin {
                 PLUGIN_ID,
                 "Open Acrylic & Surface Settings",
             )
-            .with_description("Open Preferences to the Acrylic & Window Effects tab")
+            .with_description("Open Preferences to the Acrylic, Wallpaper & Visual Shaders tab")
             .with_category("Appearance")
             .with_icon(IconName::Layers.asset_path()),
         )?;
@@ -183,6 +204,11 @@ impl PawshPlugin for WindowEffectsPlugin {
 /// GPUI 0.3 UI companion plugin for `pawsh.window_effects`.
 pub struct WindowEffectsUiPlugin {
     shared: Arc<RwLock<WindowEffectsState>>,
+    wallpaper_path_edit: TextEditState,
+    wallpaper_path_focused: bool,
+    wallpaper_tint_edit: TextEditState,
+    wallpaper_tint_focused: bool,
+    wallpaper_tint_invalid: bool,
 }
 
 impl WindowEffectsUiPlugin {
@@ -190,6 +216,91 @@ impl WindowEffectsUiPlugin {
         HostAction::SavePluginConfig {
             plugin_id: PluginId::from(PLUGIN_ID),
             config: config.to_toml(),
+        }
+    }
+
+    /// Returns a decoupled visual effects descriptor (surface + wallpaper + visual shaders).
+    pub fn visual_descriptor(&self) -> WindowEffectsVisualDescriptor {
+        self.shared
+            .read()
+            .map_or_default(|guard| guard.visual_descriptor())
+    }
+
+    fn tab_is_interactive(view: &WorkspaceRenderView<'_>) -> bool {
+        view.settings_open
+            && view.active_settings_tab == Some(TAB_ACRYLIC)
+            && view.active_overlay.is_none()
+            && view.active_popover.is_none()
+    }
+
+    fn sync_text_inputs_from_config(&mut self) {
+        let Ok(guard) = self.shared.read() else {
+            return;
+        };
+        let path_str = guard
+            .config
+            .background_image_path
+            .as_ref()
+            .map_or_default(|p| p.to_string_lossy().into_owned());
+        if self.wallpaper_path_edit.text() != path_str {
+            self.wallpaper_path_edit = TextEditState::new(path_str);
+        }
+        let tint_str = guard.config.background_tint.clone().unwrap_or_default();
+        if self.wallpaper_tint_edit.text() != tint_str {
+            self.wallpaper_tint_edit = TextEditState::new(tint_str);
+        }
+        self.wallpaper_tint_invalid = false;
+    }
+
+    fn commit_wallpaper_path_edit(&self) -> Vec<HostAction> {
+        let trimmed = self.wallpaper_path_edit.text().trim();
+        let next_path = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
+        let Ok(mut guard) = self.shared.write() else {
+            return Vec::new();
+        };
+        if guard.config.background_image_path == next_path {
+            return vec![HostAction::NotifyPluginUi];
+        }
+        guard.config.background_image_path = next_path;
+        guard.config = guard.config.clamped();
+        let save = Self::save_config_action(&guard.config);
+        vec![
+            save,
+            HostAction::NotifyAppearanceChanged,
+            HostAction::NotifyPluginUi,
+        ]
+    }
+
+    fn commit_wallpaper_tint_edit(&mut self) -> Vec<HostAction> {
+        let trimmed = self.wallpaper_tint_edit.text().trim();
+        if trimmed.is_empty() {
+            self.wallpaper_tint_invalid = false;
+            let Ok(mut guard) = self.shared.write() else {
+                return Vec::new();
+            };
+            guard.config.background_tint = None;
+            let save = Self::save_config_action(&guard.config);
+            return vec![
+                save,
+                HostAction::NotifyAppearanceChanged,
+                HostAction::NotifyPluginUi,
+            ];
+        }
+        if let Some(hex) = normalize_tint_hex(Some(trimmed)) {
+            self.wallpaper_tint_invalid = false;
+            let Ok(mut guard) = self.shared.write() else {
+                return Vec::new();
+            };
+            guard.config.background_tint = Some(hex);
+            let save = Self::save_config_action(&guard.config);
+            vec![
+                save,
+                HostAction::NotifyAppearanceChanged,
+                HostAction::NotifyPluginUi,
+            ]
+        } else {
+            self.wallpaper_tint_invalid = true;
+            vec![HostAction::NotifyPluginUi]
         }
     }
 }
@@ -219,6 +330,9 @@ impl UiPlugin for WindowEffectsUiPlugin {
         {
             guard.activate_with(config);
         }
+        self.sync_text_inputs_from_config();
+        self.wallpaper_path_focused = false;
+        self.wallpaper_tint_focused = false;
         vec![
             HostAction::NotifyAppearanceChanged,
             HostAction::RefreshWindowSurface,
@@ -226,6 +340,9 @@ impl UiPlugin for WindowEffectsUiPlugin {
     }
 
     fn on_deactivate(&mut self, window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.wallpaper_path_focused = false;
+        self.wallpaper_tint_focused = false;
+        self.wallpaper_tint_invalid = false;
         if let Ok(mut guard) = self.shared.write() {
             guard.deactivate();
         }
@@ -272,7 +389,16 @@ impl UiPlugin for WindowEffectsUiPlugin {
             return None;
         }
         let config = self.shared.read().ok()?.config.clone();
-        Some(acrylic_tab::render_acrylic_tab(&config, view, sink))
+        let inputs = acrylic_tab::AcrylicTabInputs {
+            path: &self.wallpaper_path_edit,
+            path_focused: self.wallpaper_path_focused,
+            tint: &self.wallpaper_tint_edit,
+            tint_focused: self.wallpaper_tint_focused,
+            tint_invalid: self.wallpaper_tint_invalid,
+        };
+        Some(acrylic_tab::render_acrylic_tab_with_inputs(
+            &config, &inputs, view, sink,
+        ))
     }
 
     fn render_status_segments(
@@ -432,6 +558,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
                 ))]
             }
             CMD_OPEN_ACRYLIC_SETTINGS => {
+                self.sync_text_inputs_from_config();
                 vec![
                     HostAction::ClosePopover,
                     HostAction::OpenSettingsTab(TAB_ACRYLIC.to_string()),
@@ -452,16 +579,56 @@ impl UiPlugin for WindowEffectsUiPlugin {
         };
         match *action {
             WindowEffectsMessage::OpenAcrylicSettings => {
+                self.sync_text_inputs_from_config();
                 vec![
                     HostAction::ClosePopover,
                     HostAction::OpenSettingsTab(TAB_ACRYLIC.to_string()),
                 ]
+            }
+            WindowEffectsMessage::FocusWallpaperPath(focused) => {
+                self.wallpaper_path_focused = focused;
+                if focused {
+                    self.wallpaper_tint_focused = false;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            WindowEffectsMessage::SetWallpaperPathSelection { anchor, cursor } => {
+                self.wallpaper_path_focused = true;
+                self.wallpaper_tint_focused = false;
+                self.wallpaper_path_edit.set_selection(anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
+            WindowEffectsMessage::ClearWallpaperPath => {
+                self.wallpaper_path_edit.set_text(String::new());
+                self.wallpaper_path_focused = true;
+                self.wallpaper_tint_focused = false;
+                self.commit_wallpaper_path_edit()
+            }
+            WindowEffectsMessage::FocusWallpaperTint(focused) => {
+                self.wallpaper_tint_focused = focused;
+                if focused {
+                    self.wallpaper_path_focused = false;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            WindowEffectsMessage::SetWallpaperTintSelection { anchor, cursor } => {
+                self.wallpaper_tint_focused = true;
+                self.wallpaper_path_focused = false;
+                self.wallpaper_tint_edit.set_selection(anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
+            WindowEffectsMessage::ClearWallpaperTint => {
+                self.wallpaper_tint_edit.set_text(String::new());
+                self.wallpaper_tint_focused = true;
+                self.wallpaper_path_focused = false;
+                self.commit_wallpaper_tint_edit()
             }
             other => {
                 let Ok(mut guard) = self.shared.write() else {
                     return Vec::new();
                 };
                 let mut refresh_surface = false;
+                let mut sync_inputs = false;
                 match other {
                     WindowEffectsMessage::SetBackdropMode(mode) => {
                         guard.config.backdrop_mode = mode;
@@ -503,13 +670,69 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     WindowEffectsMessage::SetDimUnfocusedPanes(enabled) => {
                         guard.config.dim_unfocused_panes = enabled;
                     }
-                    WindowEffectsMessage::OpenAcrylicSettings => unreachable!(),
+                    WindowEffectsMessage::SetBackgroundImagePath(path) => {
+                        guard.config.background_image_path = sanitize_image_path(path.as_ref());
+                        sync_inputs = true;
+                    }
+                    WindowEffectsMessage::SetBackgroundFit(fit) => {
+                        guard.config.background_fit = fit;
+                    }
+                    WindowEffectsMessage::SetBackgroundOpacity(opacity) => {
+                        let clamped = opacity.clamp(MIN_BACKGROUND_OPACITY, MAX_BACKGROUND_OPACITY);
+                        if (guard.config.background_opacity - clamped).abs() < 1e-4 {
+                            return Vec::new();
+                        }
+                        guard.config.background_opacity = clamped;
+                    }
+                    WindowEffectsMessage::SetBackgroundBlur(blur) => {
+                        let clamped = blur.clamp(MIN_BACKGROUND_BLUR, MAX_BACKGROUND_BLUR);
+                        if (guard.config.background_blur - clamped).abs() < 0.1 {
+                            return Vec::new();
+                        }
+                        guard.config.background_blur = clamped;
+                    }
+                    WindowEffectsMessage::SetBackgroundTint(tint) => {
+                        guard.config.background_tint = normalize_tint_hex(tint.as_deref());
+                        sync_inputs = true;
+                    }
+                    WindowEffectsMessage::SetBackgroundTintOpacity(opacity) => {
+                        let clamped = opacity.clamp(MIN_BACKGROUND_OPACITY, MAX_BACKGROUND_OPACITY);
+                        if (guard.config.background_tint_opacity - clamped).abs() < 1e-4 {
+                            return Vec::new();
+                        }
+                        guard.config.background_tint_opacity = clamped;
+                    }
+                    WindowEffectsMessage::SetShaderPreset(preset) => {
+                        guard.config.shader_preset = preset;
+                    }
+                    WindowEffectsMessage::SetShaderIntensity(intensity) => {
+                        let clamped = intensity.clamp(MIN_SHADER_INTENSITY, MAX_SHADER_INTENSITY);
+                        if (guard.config.shader_intensity - clamped).abs() < 1e-4 {
+                            return Vec::new();
+                        }
+                        guard.config.shader_intensity = clamped;
+                    }
+                    WindowEffectsMessage::OpenAcrylicSettings
+                    | WindowEffectsMessage::FocusWallpaperPath(_)
+                    | WindowEffectsMessage::SetWallpaperPathSelection { .. }
+                    | WindowEffectsMessage::ClearWallpaperPath
+                    | WindowEffectsMessage::FocusWallpaperTint(_)
+                    | WindowEffectsMessage::SetWallpaperTintSelection { .. }
+                    | WindowEffectsMessage::ClearWallpaperTint => unreachable!(),
                 }
                 guard.config = guard.config.clamped();
                 let save = Self::save_config_action(&guard.config);
                 drop(guard);
 
-                let mut actions = vec![save, HostAction::NotifyAppearanceChanged];
+                if sync_inputs {
+                    self.sync_text_inputs_from_config();
+                }
+
+                let mut actions = vec![
+                    save,
+                    HostAction::NotifyAppearanceChanged,
+                    HostAction::NotifyPluginUi,
+                ];
                 if refresh_surface {
                     actions.push(HostAction::RefreshWindowSurface);
                 }
@@ -523,13 +746,131 @@ impl UiPlugin for WindowEffectsUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         let popover_open = view
             .active_popover
             .is_some_and(|id| id.as_str() == OVERLAY_ACRYLIC_POPOVER);
         if popover_open && keystroke.key.as_str() == "escape" {
             return Some(vec![HostAction::ClosePopover]);
+        }
+
+        if !Self::tab_is_interactive(view) {
+            self.wallpaper_path_focused = false;
+            self.wallpaper_tint_focused = false;
+            return None;
+        }
+
+        let has_cmd = keystroke.modifiers.control || keystroke.modifiers.platform;
+        if self.wallpaper_path_focused {
+            if !has_cmd
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.function
+                && matches!(keystroke.key.as_str(), "escape" | "enter")
+            {
+                self.wallpaper_path_focused = false;
+                return Some(self.commit_wallpaper_path_edit());
+            }
+            return match self
+                .wallpaper_path_edit
+                .handle_keystroke(keystroke, cx, false)
+            {
+                TextEditOutcome::TextChanged => Some(self.commit_wallpaper_path_edit()),
+                TextEditOutcome::SelectionChanged => Some(vec![HostAction::NotifyPluginUi]),
+                TextEditOutcome::Ignored => None,
+            };
+        }
+
+        if self.wallpaper_tint_focused {
+            if !has_cmd
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.function
+                && matches!(keystroke.key.as_str(), "escape" | "enter")
+            {
+                self.wallpaper_tint_focused = false;
+                let actions = self.commit_wallpaper_tint_edit();
+                if !self.wallpaper_tint_invalid {
+                    self.sync_text_inputs_from_config();
+                }
+                return Some(actions);
+            }
+            return match self
+                .wallpaper_tint_edit
+                .handle_keystroke(keystroke, cx, false)
+            {
+                TextEditOutcome::TextChanged => Some(self.commit_wallpaper_tint_edit()),
+                TextEditOutcome::SelectionChanged => Some(vec![HostAction::NotifyPluginUi]),
+                TextEditOutcome::Ignored => None,
+            };
+        }
+
+        None
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if !Self::tab_is_interactive(view) {
+            return None;
+        }
+        if self.wallpaper_path_focused {
+            return Some(
+                self.wallpaper_path_edit
+                    .copy_text(false)
+                    .unwrap_or_default(),
+            );
+        }
+        if self.wallpaper_tint_focused {
+            return Some(
+                self.wallpaper_tint_edit
+                    .copy_text(false)
+                    .unwrap_or_default(),
+            );
+        }
+        None
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if !Self::tab_is_interactive(view) {
+            return None;
+        }
+        let clean = text.replace(['\r', '\n'], "").trim().to_string();
+        if self.wallpaper_path_focused {
+            if self.wallpaper_path_edit.insert_str(&clean) {
+                return Some(self.commit_wallpaper_path_edit());
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+        if self.wallpaper_tint_focused {
+            if self.wallpaper_tint_edit.insert_str(&clean) {
+                return Some(self.commit_wallpaper_tint_edit());
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+        None
+    }
+
+    fn handle_text_input(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if !Self::tab_is_interactive(view) {
+            return None;
+        }
+        if self.wallpaper_path_focused {
+            if self.wallpaper_path_edit.insert_str(text) {
+                return Some(self.commit_wallpaper_path_edit());
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+        if self.wallpaper_tint_focused {
+            if self.wallpaper_tint_edit.insert_str(text) {
+                return Some(self.commit_wallpaper_tint_edit());
+            }
+            return Some(vec![HostAction::NotifyPluginUi]);
         }
         None
     }
@@ -538,7 +879,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pawsh_core::BackdropMode;
+    use pawsh_core::{BackdropMode, RgbColor};
     use pawsh_plugin_api::PluginHost;
     use std::path::PathBuf;
 
@@ -581,6 +922,114 @@ terminal_padding = 99.0
         assert_eq!(cfg.terminal_padding, SurfaceStyle::MAX_TERMINAL_PADDING);
         assert!(cfg.focus_glow);
         assert!(cfg.dim_unfocused_panes);
+        assert_eq!(cfg.background_image_path, None);
+        assert_eq!(cfg.background_fit, BackgroundFitMode::Cover);
+        assert!((cfg.background_opacity - DEFAULT_BACKGROUND_OPACITY).abs() < 1e-5);
+        assert_eq!(cfg.shader_preset, VisualShaderPreset::None);
+        assert!((cfg.shader_intensity - DEFAULT_SHADER_INTENSITY).abs() < 1e-5);
+    }
+
+    #[test]
+    fn wallpaper_and_shader_serde_roundtrip_clamping_and_descriptors() {
+        let cfg = WindowEffectsConfig {
+            backdrop_mode: BackdropMode::Acrylic,
+            window_opacity: 0.80,
+            chrome_opacity: 0.76,
+            terminal_padding: 14.0,
+            focus_glow: true,
+            dim_unfocused_panes: false,
+            blur_radius: 20.0,
+            background_image_path: Some(PathBuf::from("/wallpapers/nebula.png")),
+            background_fit: BackgroundFitMode::Tile,
+            background_opacity: 0.62,
+            background_blur: 12.0,
+            background_tint: Some("#0f172a".to_string()),
+            background_tint_opacity: 0.40,
+            shader_preset: VisualShaderPreset::SubtleCrt,
+            shader_intensity: 0.55,
+        };
+
+        let encoded = cfg.to_toml();
+        let decoded = WindowEffectsConfig::from_toml(Some(&encoded));
+        assert_eq!(
+            decoded.background_image_path,
+            Some(PathBuf::from("/wallpapers/nebula.png"))
+        );
+        assert_eq!(decoded.background_fit, BackgroundFitMode::Tile);
+        assert!((decoded.background_opacity - 0.62).abs() < 1e-5);
+        assert!((decoded.background_blur - 12.0).abs() < 1e-5);
+        assert_eq!(decoded.background_tint.as_deref(), Some("#0F172A"));
+        assert!((decoded.background_tint_opacity - 0.40).abs() < 1e-5);
+        assert_eq!(decoded.shader_preset, VisualShaderPreset::SubtleCrt);
+        assert!((decoded.shader_intensity - 0.55).abs() < 1e-5);
+
+        // TOML roundtrip for all enum variants
+        for fit in BackgroundFitMode::ALL {
+            let v = toml::Value::try_from(fit).unwrap();
+            let back: BackgroundFitMode = v.try_into().unwrap();
+            assert_eq!(back, fit);
+        }
+        for preset in VisualShaderPreset::ALL {
+            let v = toml::Value::try_from(preset).unwrap();
+            let back: VisualShaderPreset = v.try_into().unwrap();
+            assert_eq!(back, preset);
+        }
+
+        // Clamping out-of-range values & invalid hex tint
+        let wild = WindowEffectsConfig {
+            background_image_path: Some(PathBuf::from("   ")),
+            background_opacity: 2.5,
+            background_blur: -10.0,
+            background_tint: Some("not-a-color".to_string()),
+            background_tint_opacity: f32::NAN,
+            shader_intensity: 4.0,
+            ..WindowEffectsConfig::default()
+        }
+        .clamped();
+        assert_eq!(wild.background_image_path, None);
+        assert_eq!(wild.background_opacity, MAX_BACKGROUND_OPACITY);
+        assert_eq!(wild.background_blur, MIN_BACKGROUND_BLUR);
+        assert_eq!(wild.background_tint, None);
+        assert!((wild.background_tint_opacity - DEFAULT_BACKGROUND_TINT_OPACITY).abs() < 1e-5);
+        assert_eq!(wild.shader_intensity, MAX_SHADER_INTENSITY);
+
+        // Descriptors produce scaled effect metrics when active and zeroed when inactive
+        let active_desc = decoded.visual_descriptor(true);
+        assert!(active_desc.active);
+        assert!(active_desc.background.enabled);
+        assert_eq!(
+            active_desc.background.tint_rgb,
+            Some(RgbColor::from_u32(0x0F172A))
+        );
+        assert!(active_desc.shader.enabled);
+        assert!(active_desc.shader.scanline_opacity > 0.0);
+        assert!(active_desc.shader.vignette_strength > 0.0);
+
+        let bloom_cfg = WindowEffectsConfig {
+            shader_preset: VisualShaderPreset::SoftBloom,
+            shader_intensity: 0.5,
+            ..decoded.clone()
+        };
+        let bloom_desc = bloom_cfg.shader_descriptor(true);
+        assert!(bloom_desc.enabled);
+        assert!(bloom_desc.bloom_radius_px > 5.0);
+        assert!(bloom_desc.bloom_strength > 0.1);
+
+        let trail_cfg = WindowEffectsConfig {
+            shader_preset: VisualShaderPreset::CursorTrail,
+            shader_intensity: 0.8,
+            ..decoded.clone()
+        };
+        let trail_desc = trail_cfg.shader_descriptor(true);
+        assert!(trail_desc.enabled);
+        assert!(trail_desc.cursor_trail_decay_ms >= 150);
+        assert!(trail_desc.cursor_trail_opacity > 0.3);
+
+        let inactive_desc = decoded.visual_descriptor(false);
+        assert!(!inactive_desc.active);
+        assert!(!inactive_desc.background.enabled);
+        assert!(!inactive_desc.shader.enabled);
+        assert_eq!(inactive_desc.surface, SurfaceStyle::core_opaque());
     }
 
     #[test]
@@ -617,7 +1066,7 @@ terminal_padding = 99.0
     }
 
     #[test]
-    fn lifecycle_registers_cli_flags_commands_and_purges_on_deactivate() {
+    fn lifecycle_registers_cli_flags_commands_descriptor_service_and_purges_on_deactivate() {
         let (domain, ui) = create_plugin();
         let mut host = PluginHost::new();
         let id = host.register(domain).unwrap();
@@ -628,10 +1077,15 @@ terminal_padding = 99.0
         assert!(flags.contains(&"--backdrop"));
         assert!(flags.contains(&"--opacity"));
 
-        // Before activation, decorate_surface is a no-op.
+        // Before activation, decorate_surface is a no-op and descriptor service is absent.
         let mut style = SurfaceStyle::core_opaque();
         ui.decorate_surface(&mut style);
         assert_eq!(style, SurfaceStyle::core_opaque());
+        assert!(
+            host.services()
+                .get::<WindowEffectsDescriptorHandle>()
+                .is_none()
+        );
 
         host.activate_configured(
             &pawsh_plugin_api::PluginsConfig::default(),
@@ -643,6 +1097,11 @@ terminal_padding = 99.0
                 .get(&CommandId::from(CMD_CYCLE_BACKDROP))
                 .is_some()
         );
+        let handle = host
+            .services()
+            .get::<WindowEffectsDescriptorHandle>()
+            .expect("descriptor service registered on activate");
+        assert!(handle.snapshot().active);
 
         host.notify_config_changed(
             &id,
@@ -654,6 +1113,9 @@ terminal_padding = 99.0
                 focus_glow: false,
                 dim_unfocused_panes: true,
                 blur_radius: 24.0,
+                shader_preset: VisualShaderPreset::SoftBloom,
+                shader_intensity: 0.60,
+                ..WindowEffectsConfig::default()
             }
             .to_toml(),
         );
@@ -663,17 +1125,26 @@ terminal_padding = 99.0
         assert!((style.window_opacity - 0.79).abs() < 1e-5);
         assert_eq!(style.terminal_padding, 16.0);
         assert!(!style.focus_glow);
+        assert_eq!(
+            handle.snapshot().shader.preset,
+            VisualShaderPreset::SoftBloom
+        );
 
         // Settings tab metadata.
         let tabs = ui.settings_tabs();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_ACRYLIC);
 
-        // Deactivate purges commands and stops decorating surface.
+        // Deactivate purges commands, service, and stops decorating surface.
         host.deactivate_plugin(&id).unwrap();
         assert!(
             host.commands()
                 .get(&CommandId::from(CMD_CYCLE_BACKDROP))
+                .is_none()
+        );
+        assert!(
+            host.services()
+                .get::<WindowEffectsDescriptorHandle>()
                 .is_none()
         );
         let mut opaque_again = SurfaceStyle::core_opaque();
@@ -804,6 +1275,14 @@ terminal_padding = 99.0
                         focus_glow: true,
                         dim_unfocused_panes: true,
                         blur_radius: 24.0,
+                        background_image_path: Some(PathBuf::from("/tmp/bg.png")),
+                        background_fit: BackgroundFitMode::Cover,
+                        background_opacity: 0.45,
+                        background_blur: 8.0,
+                        background_tint: Some("#0B0E14".to_string()),
+                        background_tint_opacity: 0.30,
+                        shader_preset: VisualShaderPreset::SubtleCrt,
+                        shader_intensity: 0.40,
                     },
                     theme: pawsh_ui::ResolvedTheme::core_default(),
                     motion: policy,
@@ -823,6 +1302,7 @@ terminal_padding = 99.0
             window
                 .update(cx, |v, _, cx| {
                     v.config.backdrop_mode = BackdropMode::Transparent;
+                    v.config.shader_preset = VisualShaderPreset::SoftBloom;
                     cx.notify();
                 })
                 .unwrap();
@@ -834,6 +1314,7 @@ terminal_padding = 99.0
                     v.config.terminal_padding = SurfaceStyle::MIN_TERMINAL_PADDING;
                     v.config.focus_glow = false;
                     v.config.dim_unfocused_panes = false;
+                    v.config.shader_preset = VisualShaderPreset::None;
                     cx.notify();
                 })
                 .unwrap();

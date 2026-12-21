@@ -2,6 +2,7 @@
 //! and plugin-private UI messages for `pawsh.themes`.
 
 use crate::color_math::{HslColor, hsl_to_rgb, parse_hex_lenient, rgb_to_hsl};
+use crate::importers::{ContrastWarningKind, ThemeImportFormat, ThemeImportReport};
 use crate::registry::ThemeRegistry;
 use gpui::{App, Keystroke};
 use pawsh_core::{RgbColor, ThemePalette, ThemeTone};
@@ -633,6 +634,30 @@ pub enum HexInputOutcome {
     ApplyColor { slot: ColorSlotId, color: RgbColor },
 }
 
+/// Summary of the most recent community or native theme import displayed in the Themes tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeImportFeedback {
+    pub theme_name: String,
+    pub detected_format: ThemeImportFormat,
+    pub terminal_contrast: f32,
+    pub ui_contrast: f32,
+    pub adjusted_slots_count: usize,
+    pub warnings: Vec<ContrastWarningKind>,
+}
+
+impl ThemeImportFeedback {
+    pub fn from_report(report: &ThemeImportReport) -> Self {
+        Self {
+            theme_name: report.palette.name.clone(),
+            detected_format: report.detected_format,
+            terminal_contrast: report.terminal_contrast,
+            ui_contrast: report.ui_contrast,
+            adjusted_slots_count: report.adjusted_slots.len(),
+            warnings: report.warnings.clone(),
+        }
+    }
+}
+
 /// Transient GPUI UI state owned by [`crate::ThemesUiPlugin`].
 #[derive(Clone, Debug)]
 pub struct ThemesUiState {
@@ -644,6 +669,13 @@ pub struct ThemesUiState {
     pub hex_invalid: bool,
     pub original_slot_color: Option<RgbColor>,
     pub cached_hsl: HslColor,
+    /// Selected community/native import format (`Auto` by default).
+    pub import_format: ThemeImportFormat,
+    /// File path input buffer for importing a theme file from disk.
+    pub import_path_input: TextEditState,
+    pub import_path_focused: bool,
+    /// Detailed summary & WCAG contrast warnings from the latest import.
+    pub last_import_feedback: Option<ThemeImportFeedback>,
     /// Optional status feedback message `(text, is_error)`.
     pub toast_message: Option<(String, bool)>,
 }
@@ -660,6 +692,10 @@ impl Default for ThemesUiState {
             hex_invalid: false,
             original_slot_color: Some(default_color),
             cached_hsl: rgb_to_hsl(default_color),
+            import_format: ThemeImportFormat::Auto,
+            import_path_input: TextEditState::new(String::new()),
+            import_path_focused: false,
+            last_import_feedback: None,
             toast_message: None,
         }
     }
@@ -1008,6 +1044,16 @@ pub enum ThemesMessage {
     ExportActiveThemeToml,
     ExportActiveThemeJson,
     ImportThemeFromClipboard,
+    SetImportFormat(ThemeImportFormat),
+    ImportThemeFromFileInput,
+    ImportThemeFilePath(PathBuf),
+    SetImportPathFocus(bool),
+    SetImportPathSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearImportPath,
+    ClearImportFeedback,
     SelectColorSlot(ColorSlotId),
     SetColorSliderMode(ColorSliderMode),
     SetHexFocus(bool),

@@ -1,21 +1,34 @@
 //! `Acrylic` settings tab: segmented backdrop selector (`Acrylic`, `Transparent`, `Opaque`),
-//! continuous 6px opacity sliders with circular thumbs, terminal padding controls, and
-//! focus glow / unfocused pane dimming switches.
+//! continuous 6px opacity sliders with circular thumbs, terminal padding controls,
+//! focus glow / unfocused pane dimming switches, custom background wallpaper configuration,
+//! and visual shader preset studio with live preview cards.
 
-use crate::state::{WindowEffectsConfig, WindowEffectsMessage};
+use crate::state::{
+    BackgroundFitMode, MAX_BACKGROUND_OPACITY, MAX_SHADER_INTENSITY, MIN_BACKGROUND_OPACITY,
+    MIN_SHADER_INTENSITY, VisualShaderPreset, WindowEffectsConfig, WindowEffectsMessage,
+};
 use crate::{PLUGIN_ID, effective_motion};
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, px};
-use pawsh_core::{BackdropMode, I18nSnapshot, SurfaceStyle};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use pawsh_core::{BackdropMode, I18nSnapshot, RgbColor, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
-    SegmentedItem, Slider, ToggleRow,
+    Badge, Banner, ButtonVariant, Card, Chip, Divider, Elevation, IconButton, SectionHeader,
+    SegmentedControl, SegmentedItem, Slider, SwatchPill, TextEditState, TextInput, ToggleRow,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, ICON_SM, IconName, MotionPolicy, ResolvedTheme, SliderPickHandler,
-    Tone, WorkspaceRenderView, platform_blur_backend_label,
+    Tone, WorkspaceRenderView, platform_blur_backend_label, rgb_to_hsla,
 };
 use std::rc::Rc;
+
+/// Text input focus and edit buffers passed from `WindowEffectsUiPlugin` into the Acrylic tab.
+pub struct AcrylicTabInputs<'a> {
+    pub path: &'a TextEditState,
+    pub path_focused: bool,
+    pub tint: &'a TextEditState,
+    pub tint_focused: bool,
+    pub tint_invalid: bool,
+}
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -41,9 +54,33 @@ pub(crate) const fn backdrop_mode_index(mode: BackdropMode) -> usize {
     }
 }
 
-/// Renders the `Acrylic` Preferences tab contributed by `pawsh.window_effects`.
+/// Renders the `Acrylic` Preferences tab with ephemeral text buffers derived from `config`.
 pub fn render_acrylic_tab(
     config: &WindowEffectsConfig,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let path_edit = TextEditState::new(
+        config
+            .background_image_path
+            .as_ref()
+            .map_or_default(|p| p.to_string_lossy().into_owned()),
+    );
+    let tint_edit = TextEditState::new(config.background_tint.clone().unwrap_or_default());
+    let inputs = AcrylicTabInputs {
+        path: &path_edit,
+        path_focused: false,
+        tint: &tint_edit,
+        tint_focused: false,
+        tint_invalid: false,
+    };
+    render_acrylic_tab_with_inputs(config, &inputs, view, sink)
+}
+
+/// Renders the `Acrylic` Preferences tab contributed by `pawsh.window_effects`.
+pub fn render_acrylic_tab_with_inputs(
+    config: &WindowEffectsConfig,
+    inputs: &AcrylicTabInputs<'_>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -126,7 +163,7 @@ pub fn render_acrylic_tab(
     let blur_radius_section =
         render_blur_radius_control(config.blur_radius, !is_acrylic, i18n, theme, motion, sink);
 
-    // 4. Terminal inner padding (0..=32 px continuous slider + step buttons + 0/8/12/16/20/24 presets)
+    // 4. Terminal inner padding (0..=32 px continuous slider + step buttons + presets)
     let padding_section =
         render_terminal_padding_control(config.terminal_padding, i18n, theme, motion, sink);
 
@@ -184,6 +221,12 @@ pub fn render_acrylic_tab(
             ),
         );
 
+    // 6. Custom Background Image / Wallpaper section
+    let wallpaper_section = render_wallpaper_section(config, inputs, i18n, theme, motion, sink);
+
+    // 7. Visual Post-Processing / Shader Presets section
+    let shader_section = render_shader_section(config, i18n, theme, motion, sink);
+
     let mut container = div().w_full().flex().flex_col().gap(px(14.0)).child(
         div()
             .w_full()
@@ -235,6 +278,573 @@ pub fn render_acrylic_tab(
         .child(padding_section)
         .child(Divider::horizontal(ct))
         .child(toggles)
+        .child(Divider::horizontal(ct))
+        .child(wallpaper_section)
+        .child(Divider::horizontal(ct))
+        .child(shader_section)
+        .into_any_element()
+}
+
+fn render_wallpaper_section(
+    config: &WindowEffectsConfig,
+    inputs: &AcrylicTabInputs<'_>,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    const TINT_PRESETS: [(&str, u32); 5] = [
+        ("#0B0E14", 0x0B0E14),
+        ("#1A1B26", 0x1A1B26),
+        ("#0F172A", 0x0F172A),
+        ("#1F1612", 0x1F1612),
+        ("#F8FAFC", 0xF8FAFC),
+    ];
+
+    let ct = &theme.components;
+    let desc = config.background_descriptor(true);
+    let has_path = desc.path.is_some();
+
+    let status_badge = if !has_path {
+        Badge::new(
+            i18n.t("window_effects.wallpaper.status.none").into_owned(),
+            ct,
+        )
+        .tone(Tone::Neutral)
+        .size(ControlSize::Xs)
+    } else if desc.file_exists {
+        Badge::new(
+            i18n.t("window_effects.wallpaper.status.ready").into_owned(),
+            ct,
+        )
+        .tone(Tone::Success)
+        .icon(IconName::Check)
+        .size(ControlSize::Xs)
+    } else {
+        Badge::new(
+            i18n.t("window_effects.wallpaper.status.missing")
+                .into_owned(),
+            ct,
+        )
+        .tone(Tone::Warning)
+        .icon(IconName::ShieldAlert)
+        .size(ControlSize::Xs)
+    };
+
+    let path_sel_sink = Rc::clone(sink);
+    let path_input = TextInput::from_state("wallpaper-path-input", inputs.path, ct)
+        .placeholder(
+            i18n.t("window_effects.wallpaper.path.placeholder")
+                .into_owned(),
+        )
+        .focused(inputs.path_focused)
+        .monospace(true)
+        .size(ControlSize::Sm)
+        .clear_icon(IconName::Close)
+        .motion(motion)
+        .on_focus(dispatch_msg(
+            sink,
+            WindowEffectsMessage::FocusWallpaperPath(true),
+        ))
+        .on_clear(dispatch_msg(sink, WindowEffectsMessage::ClearWallpaperPath))
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            path_sel_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    WindowEffectsMessage::SetWallpaperPathSelection { anchor, cursor },
+                ),
+                window,
+                cx,
+            );
+        });
+
+    let fit_items: Vec<SegmentedItem> = BackgroundFitMode::ALL
+        .iter()
+        .map(|&mode| {
+            SegmentedItem::new(i18n.t(mode.i18n_key()).into_owned()).on_select(dispatch_msg(
+                sink,
+                WindowEffectsMessage::SetBackgroundFit(mode),
+            ))
+        })
+        .collect();
+    let fit_segmented = SegmentedControl::new(
+        "wallpaper-fit-segmented",
+        fit_items,
+        config.background_fit.index(),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
+
+    let bg_opacity = render_opacity_control(
+        "wallpaper-opacity",
+        i18n.t("window_effects.wallpaper.opacity.title")
+            .into_owned(),
+        config.background_opacity,
+        MIN_BACKGROUND_OPACITY,
+        MAX_BACKGROUND_OPACITY,
+        &[0.15, 0.35, 0.50, 0.75, 1.00],
+        Some(crate::state::DEFAULT_BACKGROUND_OPACITY),
+        !has_path,
+        true,
+        i18n,
+        theme,
+        motion,
+        WindowEffectsMessage::SetBackgroundOpacity,
+        sink,
+    );
+
+    let bg_blur =
+        render_wallpaper_blur_control(config.background_blur, !has_path, i18n, theme, motion, sink);
+
+    // Color tint input + swatches
+    let tint_sel_sink = Rc::clone(sink);
+    let tint_input = TextInput::from_state("wallpaper-tint-input", inputs.tint, ct)
+        .placeholder(
+            i18n.t("window_effects.wallpaper.tint.placeholder")
+                .into_owned(),
+        )
+        .focused(inputs.tint_focused)
+        .monospace(true)
+        .size(ControlSize::Sm)
+        .clear_icon(IconName::Close)
+        .motion(motion)
+        .on_focus(dispatch_msg(
+            sink,
+            WindowEffectsMessage::FocusWallpaperTint(true),
+        ))
+        .on_clear(dispatch_msg(sink, WindowEffectsMessage::ClearWallpaperTint))
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            tint_sel_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    WindowEffectsMessage::SetWallpaperTintSelection { anchor, cursor },
+                ),
+                window,
+                cx,
+            );
+        });
+
+    let mut tint_swatches = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0))
+        .child(
+            Chip::new(
+                "wallpaper-tint-none",
+                i18n.t("window_effects.wallpaper.tint.none").into_owned(),
+                ct,
+            )
+            .active(config.background_tint.is_none())
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                WindowEffectsMessage::SetBackgroundTint(None),
+            )),
+        );
+    for (idx, &(hex, u32_val)) in TINT_PRESETS.iter().enumerate() {
+        let active = config
+            .background_tint
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case(hex));
+        tint_swatches = tint_swatches.child(
+            SwatchPill::new(
+                format!("wallpaper-tint-sw-{idx}"),
+                rgb_to_hsla(RgbColor::from_u32(u32_val), 1.0),
+                active,
+                ct,
+            )
+            .label(hex)
+            .check_icon(IconName::Check)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                WindowEffectsMessage::SetBackgroundTint(Some(hex.to_string())),
+            )),
+        );
+    }
+
+    let tint_opacity = render_opacity_control(
+        "wallpaper-tint-opacity",
+        i18n.t("window_effects.wallpaper.tint_opacity.title")
+            .into_owned(),
+        config.background_tint_opacity,
+        MIN_BACKGROUND_OPACITY,
+        MAX_BACKGROUND_OPACITY,
+        &[0.10, 0.25, 0.45, 0.65, 0.85],
+        Some(crate::state::DEFAULT_BACKGROUND_TINT_OPACITY),
+        config.background_tint.is_none(),
+        true,
+        i18n,
+        theme,
+        motion,
+        WindowEffectsMessage::SetBackgroundTintOpacity,
+        sink,
+    );
+
+    let preview_box = if has_path {
+        let fit_s = i18n.t(desc.fit.i18n_key());
+        let op_s = format!("{:.0}", desc.opacity * 100.0);
+        let blur_s = format!("{:.0}", desc.blur_radius);
+        let summary = i18n.t_args(
+            "window_effects.wallpaper.preview.summary",
+            &[
+                ("fit", fit_s.as_ref()),
+                ("opacity", &op_s),
+                ("blur", &blur_s),
+            ],
+        );
+        let tint_swatch = desc.tint_rgb.map(|rgb| {
+            div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_full()
+                .bg(rgb_to_hsla(rgb, desc.tint_opacity.max(0.25)))
+                .border_1()
+                .border_color(ct.border_subtle)
+        });
+        let mut row = div()
+            .w_full()
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(ct.radius_sm))
+            .bg(ct.surface)
+            .border_1()
+            .border_color(ct.border_divider)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(11.0))
+                    .text_color(ct.text_muted)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(summary),
+            );
+        if let Some(swatch) = tint_swatch {
+            row = row.child(swatch);
+        }
+        row
+    } else {
+        div()
+            .w_full()
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(ct.radius_sm))
+            .bg(ct.surface)
+            .border_1()
+            .border_color(ct.border_divider)
+            .text_size(px(11.0))
+            .text_color(ct.text_muted)
+            .child(
+                i18n.t("window_effects.wallpaper.preview.empty")
+                    .into_owned(),
+            )
+    };
+
+    let mut tint_header = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text)
+                .child(i18n.t("window_effects.wallpaper.tint.title").into_owned()),
+        );
+    if inputs.tint_invalid {
+        tint_header = tint_header.child(
+            Badge::new(
+                i18n.t("window_effects.wallpaper.tint.invalid").into_owned(),
+                ct,
+            )
+            .tone(Tone::Danger)
+            .size(ControlSize::Xs),
+        );
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            SectionHeader::new(i18n.t("window_effects.section.wallpaper").into_owned(), ct)
+                .icon(IconName::Layers)
+                .trailing_element(status_badge),
+        )
+        .child(
+            Card::new(ct)
+                .padding(10.0)
+                .gap(10.0)
+                .elevation(Elevation::Control)
+                .motion(motion)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ct.text)
+                                .child(i18n.t("window_effects.wallpaper.path.title").into_owned()),
+                        )
+                        .child(path_input),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ct.text)
+                                .child(i18n.t("window_effects.wallpaper.fit.title").into_owned()),
+                        )
+                        .child(fit_segmented),
+                )
+                .child(Divider::horizontal(ct))
+                .child(bg_opacity)
+                .child(bg_blur)
+                .child(Divider::horizontal(ct))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(tint_header)
+                        .child(tint_input)
+                        .child(tint_swatches),
+                )
+                .child(tint_opacity)
+                .child(preview_box),
+        )
+        .into_any_element()
+}
+
+fn render_wallpaper_blur_control(
+    value: f32,
+    disabled: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    const MIN_BLUR: f32 = 0.0;
+    const MAX_BLUR: f32 = 48.0;
+    const PRESETS: [f32; 5] = [0.0, 8.0, 16.0, 24.0, 36.0];
+
+    let ct = &theme.components;
+    let clamped = value.clamp(MIN_BLUR, MAX_BLUR);
+    let rounded = clamped.round();
+    let normalized = (clamped / MAX_BLUR).clamp(0.0, 1.0);
+    let sink_slider = Rc::clone(sink);
+    let on_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
+        let v = (t.clamp(0.0, 1.0) * MAX_BLUR).round();
+        sink_slider(
+            HostAction::plugin_message(PLUGIN_ID, WindowEffectsMessage::SetBackgroundBlur(v)),
+            window,
+            cx,
+        );
+    });
+    let slider = Slider::new("wallpaper-blur-slider", normalized, ct, on_pick)
+        .disabled(disabled)
+        .motion(motion);
+
+    let mut chip_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0));
+    for p in PRESETS {
+        let active = !disabled && (rounded - p).abs() < 0.5;
+        chip_row = chip_row.child(
+            Chip::new(
+                format!("wallpaper-blur-preset-{}", p as u32),
+                format!("{} px", p as u32),
+                ct,
+            )
+            .active(active)
+            .disabled(disabled)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                WindowEffectsMessage::SetBackgroundBlur(p),
+            )),
+        );
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            SectionHeader::new(
+                i18n.t("window_effects.wallpaper.blur.title").into_owned(),
+                ct,
+            )
+            .trailing_element(
+                Badge::new(format!("{rounded:.0} px"), ct)
+                    .size(ControlSize::Sm)
+                    .monospace(true)
+                    .tone(if disabled {
+                        Tone::Neutral
+                    } else {
+                        Tone::Accent
+                    }),
+            ),
+        )
+        .child(slider)
+        .child(chip_row)
+        .into_any_element()
+}
+
+fn render_shader_section(
+    config: &WindowEffectsConfig,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+    let shader = config.shader_descriptor(true);
+    let preset_disabled = !config.shader_preset.is_active();
+
+    let preset_items: Vec<SegmentedItem> = VisualShaderPreset::ALL
+        .iter()
+        .map(|&preset| {
+            SegmentedItem::new(i18n.t(preset.i18n_key()).into_owned()).on_select(dispatch_msg(
+                sink,
+                WindowEffectsMessage::SetShaderPreset(preset),
+            ))
+        })
+        .collect();
+    let preset_segmented = SegmentedControl::new(
+        "shader-preset-segmented",
+        preset_items,
+        config.shader_preset.index(),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .motion(motion);
+
+    let intensity_control = render_opacity_control(
+        "shader-intensity",
+        i18n.t("window_effects.shader.intensity.title").into_owned(),
+        config.shader_intensity,
+        MIN_SHADER_INTENSITY,
+        MAX_SHADER_INTENSITY,
+        &[0.20, 0.35, 0.50, 0.75, 1.00],
+        Some(crate::state::DEFAULT_SHADER_INTENSITY),
+        preset_disabled,
+        true,
+        i18n,
+        theme,
+        motion,
+        WindowEffectsMessage::SetShaderIntensity,
+        sink,
+    );
+
+    let mut card = Card::new(ct)
+        .padding(10.0)
+        .gap(10.0)
+        .elevation(Elevation::Control)
+        .motion(motion)
+        .child(preset_segmented)
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(ct.text_muted)
+                .child(i18n.t(config.shader_preset.desc_i18n_key()).into_owned()),
+        )
+        .child(intensity_control);
+
+    if shader.enabled {
+        let preset_name = i18n.t(shader.preset.i18n_key());
+        let pct_s = format!("{:.0}", shader.intensity * 100.0);
+        let header_text = i18n.t_args(
+            "window_effects.shader.preview.active",
+            &[("preset", preset_name.as_ref()), ("intensity", &pct_s)],
+        );
+        let metric_text = match shader.preset {
+            VisualShaderPreset::SubtleCrt => {
+                let s_pct = format!("{:.0}", shader.scanline_opacity * 100.0);
+                i18n.t_args(
+                    "window_effects.shader.preview.scanlines",
+                    &[("pct", &s_pct)],
+                )
+            }
+            VisualShaderPreset::SoftBloom => {
+                let r_s = format!("{:.1}", shader.bloom_radius_px);
+                i18n.t_args("window_effects.shader.preview.bloom", &[("radius", &r_s)])
+            }
+            VisualShaderPreset::CursorTrail => {
+                let ms_s = shader.cursor_trail_decay_ms.to_string();
+                i18n.t_args("window_effects.shader.preview.trail", &[("ms", &ms_s)])
+            }
+            VisualShaderPreset::None => String::new(),
+        };
+
+        card = card.child(
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(ct.radius_sm))
+                .bg(ct.surface)
+                .border_1()
+                .border_color(ct.border_divider)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ct.text)
+                        .child(header_text),
+                )
+                .child(
+                    Badge::new(metric_text, ct)
+                        .tone(Tone::Accent)
+                        .monospace(true)
+                        .size(ControlSize::Xs),
+                ),
+        );
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            SectionHeader::new(i18n.t("window_effects.section.shaders").into_owned(), ct)
+                .icon(IconName::Sparkles),
+        )
+        .child(card)
         .into_any_element()
 }
 

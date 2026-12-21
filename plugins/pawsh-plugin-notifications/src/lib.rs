@@ -1,4 +1,5 @@
-//! Cross-platform native OS command completion notifications plugin (`pawsh.notifications`).
+//! Cross-platform native OS command completion and OSC 9 / 99 / 777 desktop notifications
+//! plugin (`pawsh.notifications`).
 //!
 //! Uses GPUI 0.3's built-in system notification API (`App::show_system_notification` /
 //! `App::dismiss_system_notification`) backed by Windows WinRT Toast Notifications, macOS
@@ -10,14 +11,19 @@ pub mod state;
 mod settings_tab;
 
 pub use state::{
-    ActiveNotificationEntry, BELL_COOLDOWN, CommandFinishedInput, DEFAULT_IGNORED_COMMANDS,
-    DURATION_PRESETS_SECS, MAX_COMMAND_PREVIEW_CHARS, NotificationPayload, NotificationsConfig,
-    NotificationsMessage, NotificationsState, NotifyFocusScope, NotifyStatusFilter, SessionBinding,
-    TEST_NOTIFICATION_TAG, bell_notification_tag, build_test_notification,
-    command_notification_tag, default_ignored_commands, evaluate_bell, evaluate_command_finished,
-    extract_command_program, format_duration_ms, format_exit_code, format_ignored_commands_csv,
-    is_command_ignored, normalize_program_name, parse_ignored_commands_csv,
-    sanitize_command_preview,
+    ActiveNotificationEntry, BELL_COOLDOWN, CRITICAL_OSC_COOLDOWN_FLOOR_MS, CommandFinishedInput,
+    DEFAULT_IGNORED_COMMANDS, DEFAULT_OSC_COOLDOWN_MS, DURATION_PRESETS_SECS,
+    MAX_COMMAND_PREVIEW_CHARS, MAX_HISTORY_ENTRIES, MAX_OSC_BODY_CHARS, MAX_OSC_COOLDOWN_MS,
+    MAX_OSC_PER_MINUTE, MAX_OSC_TITLE_CHARS, NotificationHistoryEntry, NotificationHistoryKind,
+    NotificationPayload, NotificationsConfig, NotificationsMessage, NotificationsState,
+    NotifyFocusScope, NotifyStatusFilter, OSC_COOLDOWN_PRESETS_MS, SessionBinding,
+    TEST_NOTIFICATION_TAG, TerminalNotificationInput, bell_notification_tag,
+    build_test_notification, command_notification_tag, default_ignored_commands, evaluate_bell,
+    evaluate_command_finished, evaluate_terminal_notification, extract_command_program,
+    format_duration_ms, format_exit_code, format_ignored_commands_csv, is_command_ignored,
+    normalize_program_name, parse_ignored_commands_csv, sanitize_command_preview,
+    sanitize_notification_text, terminal_notification_tag, urgency_from_index, urgency_index,
+    urgency_rank,
 };
 
 use gpui::{AnyElement, App, Keystroke, SharedString, SystemNotification, Window};
@@ -50,6 +56,7 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::SESSION_HOOKS
     .union(PluginCapabilities::CONFIG_STORAGE);
 
 const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_COMMAND_FINISHED
+    .union(HookFlags::ON_TERMINAL_NOTIFICATION)
     .union(HookFlags::ON_BELL)
     .union(HookFlags::ON_SESSION_OPENED)
     .union(HookFlags::ON_SESSION_CLOSED)
@@ -90,7 +97,7 @@ impl PawshPlugin for NotificationsPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Command Notifications",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Show native OS system notifications when long-running terminal commands finish.",
+            description: "Show native OS system notifications when long-running terminal commands finish or apps send OSC 9/99/777 alerts.",
             author: "Pawsh",
             category: PluginCategory::Utility,
             capabilities: CAPABILITIES,
@@ -131,7 +138,7 @@ impl PawshPlugin for NotificationsPlugin {
         ctx.register_command(
             CommandSpec::new(CMD_OPEN_SETTINGS, PLUGIN_ID, "Open Notification Settings")
                 .with_description(
-                    "Configure command completion notification rules, duration threshold, and filters",
+                    "Configure command completion and OSC 9/99/777 notification rules, cooldown, and history",
                 )
                 .with_category("Preferences")
                 .with_icon(ICON_BELL_ASSET_PATH),
@@ -212,10 +219,20 @@ impl NotificationsUiPlugin {
 
     fn send_test_notification(&self, cx: &App) -> Vec<HostAction> {
         let payload = build_test_notification();
-        Self::dispatch_payload(payload, cx);
+        Self::dispatch_payload(payload.clone(), cx);
         let mut guard = self.shared.write();
         guard.test_sent_feedback = true;
         guard.total_sent = guard.total_sent.saturating_add(1);
+        guard.record_history(
+            payload.tag,
+            NotificationHistoryKind::Test,
+            payload.title,
+            payload.body,
+            None,
+            None,
+            None,
+            "Pawsh".to_string(),
+        );
         vec![HostAction::NotifyPluginUi]
     }
 
@@ -237,6 +254,11 @@ impl NotificationsUiPlugin {
                     t.tab_title
                 },
             })
+    }
+
+    /// Snapshot of the current in-app notification history list (newest first).
+    pub fn history_snapshot(&self) -> Vec<NotificationHistoryEntry> {
+        self.shared.read().history.clone()
     }
 
     /// Pure message handler (non-test-notification messages can also be driven headlessly).
@@ -290,6 +312,43 @@ impl NotificationsUiPlugin {
                 guard.config.notify_on_bell = *v;
                 let save = Self::save_config_action(&guard.config);
                 vec![save, HostAction::NotifyPluginUi]
+            }
+            NotificationsMessage::SetNotifyOnTerminalOsc(v) => {
+                let mut guard = self.shared.write();
+                guard.config.notify_on_terminal_osc = *v;
+                let save = Self::save_config_action(&guard.config);
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            NotificationsMessage::SetMinOscUrgency(urg) => {
+                let mut guard = self.shared.write();
+                guard.config.min_osc_urgency = *urg;
+                let save = Self::save_config_action(&guard.config);
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            NotificationsMessage::SetCriticalAlwaysNotify(v) => {
+                let mut guard = self.shared.write();
+                guard.config.critical_always_notify = *v;
+                let save = Self::save_config_action(&guard.config);
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            NotificationsMessage::SetOscCooldownMs(ms) => {
+                let mut guard = self.shared.write();
+                guard.config.osc_cooldown_ms = (*ms).min(MAX_OSC_COOLDOWN_MS);
+                let save = Self::save_config_action(&guard.config);
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            NotificationsMessage::ClearHistory => {
+                self.shared.write().clear_history();
+                vec![HostAction::NotifyPluginUi]
+            }
+            NotificationsMessage::FocusHistoryTarget { tab_id, pane_id } => {
+                vec![
+                    HostAction::CloseSettings,
+                    HostAction::FocusSession {
+                        tab_id: *tab_id,
+                        pane_id: *pane_id,
+                    },
+                ]
             }
             NotificationsMessage::FocusIgnoredInput(focused) => {
                 self.ignored_focused = *focused;
@@ -423,6 +482,19 @@ impl UiPlugin for NotificationsUiPlugin {
                             *tab_id,
                             *pane_id,
                         );
+                        guard.record_history(
+                            p.tag.clone(),
+                            NotificationHistoryKind::CommandFinished {
+                                exit_code: *exit_code,
+                                duration_ms: *duration_ms,
+                            },
+                            p.title.clone(),
+                            p.body.clone(),
+                            Some(*session_id),
+                            Some(*tab_id),
+                            Some(*pane_id),
+                            session_title.clone(),
+                        );
                     }
                     eval
                 };
@@ -433,6 +505,103 @@ impl UiPlugin for NotificationsUiPlugin {
                         "dispatching command completion system notification"
                     );
                     Self::dispatch_payload(payload, cx);
+                    return vec![HostAction::NotifyPluginUi];
+                }
+                Vec::new()
+            }
+            HostEvent::TerminalNotification {
+                session_id,
+                pane_id,
+                tab_id,
+                window_id,
+                window_focused,
+                pane_focused,
+                notification,
+            } => {
+                let resolved_binding = self.resolve_session_binding(*session_id);
+                let payload = {
+                    let mut guard = self.shared.write();
+                    if !guard.active {
+                        return Vec::new();
+                    }
+                    let eff_window_id =
+                        window_id.or_else(|| resolved_binding.as_ref().map(|b| b.window_id));
+                    let eff_tab_id = tab_id.or_else(|| resolved_binding.as_ref().map(|b| b.tab_id));
+                    let eff_pane_id =
+                        pane_id.or_else(|| resolved_binding.as_ref().map(|b| b.pane_id));
+                    let session_title = guard
+                        .session_titles
+                        .get(session_id)
+                        .cloned()
+                        .or_else(|| resolved_binding.as_ref().map(|b| b.title.clone()))
+                        .unwrap_or_default();
+
+                    if let (Some(win), Some(tab), Some(pane)) =
+                        (eff_window_id, eff_tab_id, eff_pane_id)
+                    {
+                        guard.record_session_binding(*session_id, win, tab, pane, &session_title);
+                    }
+
+                    let seq = guard.allocate_seq();
+                    let input = TerminalNotificationInput {
+                        session_id: *session_id,
+                        window_id: eff_window_id,
+                        tab_id: eff_tab_id,
+                        pane_id: eff_pane_id,
+                        session_title: &session_title,
+                        window_focused: *window_focused,
+                        pane_focused: *pane_focused,
+                        seq,
+                        notification,
+                    };
+                    let Some(payload) = evaluate_terminal_notification(&guard.config, &input)
+                    else {
+                        return Vec::new();
+                    };
+                    if !guard.check_and_record_osc_rate_limit(
+                        *session_id,
+                        notification.urgency,
+                        Instant::now(),
+                    ) {
+                        tracing::debug!(
+                            session_id = session_id.as_u64(),
+                            source = ?notification.source,
+                            "rate-limited OSC terminal notification"
+                        );
+                        return Vec::new();
+                    }
+                    guard.track_sent_notification_opt(
+                        payload.tag.clone(),
+                        *session_id,
+                        eff_tab_id,
+                        eff_pane_id,
+                    );
+                    guard.record_history(
+                        payload.tag.clone(),
+                        NotificationHistoryKind::TerminalOsc {
+                            source: notification.source,
+                            urgency: notification.urgency,
+                            protocol_id: notification.id.clone(),
+                        },
+                        payload.title.clone(),
+                        payload.body.clone(),
+                        Some(*session_id),
+                        eff_tab_id,
+                        eff_pane_id,
+                        session_title,
+                    );
+                    Some(payload)
+                };
+                if let Some(payload) = payload {
+                    tracing::debug!(
+                        tag = %payload.tag,
+                        title = %payload.title,
+                        source = ?notification.source,
+                        urgency = ?notification.urgency,
+                        "dispatching OSC terminal desktop notification"
+                    );
+                    Self::dispatch_payload(payload, cx);
+                    return vec![HostAction::NotifyPluginUi];
                 }
                 Vec::new()
             }
@@ -466,10 +635,21 @@ impl UiPlugin for NotificationsUiPlugin {
                         binding.tab_id,
                         binding.pane_id,
                     );
+                    guard.record_history(
+                        payload.tag.clone(),
+                        NotificationHistoryKind::TerminalBell,
+                        payload.title.clone(),
+                        payload.body.clone(),
+                        Some(*session_id),
+                        Some(binding.tab_id),
+                        Some(binding.pane_id),
+                        binding.title,
+                    );
                     Some(payload)
                 };
                 if let Some(payload) = payload {
                     Self::dispatch_payload(payload, cx);
+                    return vec![HostAction::NotifyPluginUi];
                 }
                 Vec::new()
             }
@@ -655,7 +835,9 @@ mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, div, px, size};
     use pawsh_core::{Locale, PaneId, SessionId, TabId, global_i18n};
-    use pawsh_plugin_api::PluginHost;
+    use pawsh_plugin_api::{
+        NotificationUrgency, PluginHost, TerminalNotificationPayload, TerminalNotificationSource,
+    };
     use std::collections::HashSet;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -704,6 +886,10 @@ mod tests {
         assert!(def.include_command_text);
         assert!(def.include_exit_code);
         assert!(!def.notify_on_bell);
+        assert!(def.notify_on_terminal_osc);
+        assert_eq!(def.min_osc_urgency, NotificationUrgency::Low);
+        assert!(def.critical_always_notify);
+        assert_eq!(def.osc_cooldown_ms, DEFAULT_OSC_COOLDOWN_MS);
         assert!(def.ignored_commands.iter().any(|c| c == "vim"));
 
         let custom = NotificationsConfig {
@@ -715,10 +901,28 @@ mod tests {
             include_exit_code: true,
             notify_on_bell: true,
             ignored_commands: vec!["nvim".to_string(), "htop".to_string()],
+            notify_on_terminal_osc: false,
+            min_osc_urgency: NotificationUrgency::Critical,
+            critical_always_notify: false,
+            osc_cooldown_ms: 5_000,
         };
         let raw = custom.to_toml();
         assert_eq!(NotificationsConfig::from_toml(Some(&raw)), custom);
         assert_eq!(NotificationsConfig::from_toml(None), def);
+
+        // Legacy partial config without OSC fields inherits sensible defaults & clamps cooldown.
+        let legacy: toml::Value = toml::from_str(
+            r"
+enabled = true
+min_duration_secs = 5
+osc_cooldown_ms = 999999
+",
+        )
+        .unwrap();
+        let parsed = NotificationsConfig::from_toml(Some(&legacy));
+        assert!(parsed.notify_on_terminal_osc);
+        assert_eq!(parsed.min_osc_urgency, NotificationUrgency::Low);
+        assert_eq!(parsed.osc_cooldown_ms, MAX_OSC_COOLDOWN_MS);
     }
 
     #[test]
@@ -871,6 +1075,167 @@ mod tests {
     }
 
     #[test]
+    fn osc_9_99_777_evaluation_enforces_focus_urgency_and_cooldown() {
+        fn make_input(
+            sid: SessionId,
+            tab: TabId,
+            pane: PaneId,
+            notif: &TerminalNotificationPayload,
+            wf: bool,
+            pf: bool,
+        ) -> TerminalNotificationInput<'_> {
+            TerminalNotificationInput {
+                session_id: sid,
+                window_id: Some(7),
+                tab_id: Some(tab),
+                pane_id: Some(pane),
+                session_title: "zsh",
+                window_focused: wf,
+                pane_focused: pf,
+                seq: 1,
+                notification: notif,
+            }
+        }
+
+        register_test_translations();
+        let sid = SessionId::new();
+        let tab = TabId::new();
+        let pane = PaneId::new();
+        let cfg = NotificationsConfig::default();
+
+        // 1. OSC 9: skipped when focused under UnfocusedWindowOrTab, delivered when unfocused.
+        let osc9 = TerminalNotificationPayload {
+            source: TerminalNotificationSource::Osc9,
+            title: None,
+            body: "Build complete".to_string(),
+            id: None,
+            urgency: NotificationUrgency::Normal,
+        };
+        assert!(
+            evaluate_terminal_notification(&cfg, &make_input(sid, tab, pane, &osc9, true, true))
+                .is_none()
+        );
+        let out9 =
+            evaluate_terminal_notification(&cfg, &make_input(sid, tab, pane, &osc9, false, true))
+                .expect("unfocused OSC 9 should notify");
+        assert!(out9.tag.starts_with("pawsh.osc:osc9:"));
+        assert!(out9.title.contains("zsh"));
+        assert_eq!(out9.body, "Build complete");
+
+        // 2. OSC 99 Critical bypasses focus filter when critical_always_notify = true, respects when false.
+        let osc99_crit = TerminalNotificationPayload {
+            source: TerminalNotificationSource::Osc99,
+            title: Some("Deploy Alert".to_string()),
+            body: "Disk 98% full".to_string(),
+            id: Some("disk-alert-1".to_string()),
+            urgency: NotificationUrgency::Critical,
+        };
+        let crit_out = evaluate_terminal_notification(
+            &cfg,
+            &make_input(sid, tab, pane, &osc99_crit, true, true),
+        )
+        .expect("critical OSC 99 should bypass focus filter");
+        assert!(crit_out.title.contains("[Critical]"));
+        assert!(crit_out.title.contains("Deploy Alert"));
+        assert!(crit_out.tag.ends_with(":id:disk-alert-1"));
+
+        let no_bypass = NotificationsConfig {
+            critical_always_notify: false,
+            ..cfg.clone()
+        };
+        assert!(
+            evaluate_terminal_notification(
+                &no_bypass,
+                &make_input(sid, tab, pane, &osc99_crit, true, true),
+            )
+            .is_none()
+        );
+
+        // 3. OSC 777 with urgency filtering (NormalOnly filters Low).
+        let osc777_low = TerminalNotificationPayload {
+            source: TerminalNotificationSource::Osc777,
+            title: Some("Reminder".to_string()),
+            body: "Take a break".to_string(),
+            id: None,
+            urgency: NotificationUrgency::Low,
+        };
+        let normal_min = NotificationsConfig {
+            min_osc_urgency: NotificationUrgency::Normal,
+            ..cfg.clone()
+        };
+        assert!(
+            evaluate_terminal_notification(
+                &normal_min,
+                &make_input(sid, tab, pane, &osc777_low, false, false),
+            )
+            .is_none()
+        );
+        let out777 = evaluate_terminal_notification(
+            &cfg,
+            &make_input(sid, tab, pane, &osc777_low, false, false),
+        )
+        .expect("low urgency allowed when min_osc_urgency is Low");
+        assert!(out777.tag.starts_with("pawsh.osc:osc777:"));
+        assert_eq!(out777.title, "Reminder");
+        assert!(out777.body.contains("Take a break"));
+
+        // 4. Per-session cooldown & burst cap.
+        let mut st = NotificationsState::default();
+        let t0 = Instant::now();
+        assert!(st.check_and_record_osc_rate_limit(sid, NotificationUrgency::Normal, t0));
+        // Within 1500ms cooldown -> Normal rejected, Critical allowed after 250ms floor
+        assert!(!st.check_and_record_osc_rate_limit(
+            sid,
+            NotificationUrgency::Normal,
+            t0 + Duration::from_millis(500),
+        ));
+        assert!(!st.check_and_record_osc_rate_limit(
+            sid,
+            NotificationUrgency::Critical,
+            t0 + Duration::from_millis(100),
+        ));
+        assert!(st.check_and_record_osc_rate_limit(
+            sid,
+            NotificationUrgency::Critical,
+            t0 + Duration::from_millis(300),
+        ));
+        // After cooldown elapses -> Normal allowed again
+        assert!(st.check_and_record_osc_rate_limit(
+            sid,
+            NotificationUrgency::Normal,
+            t0 + Duration::from_millis(2_000),
+        ));
+
+        // Burst cap bounds runaway scripts to MAX_OSC_PER_MINUTE per 60s
+        let flood_sid = SessionId::new();
+        st.config.osc_cooldown_ms = 0;
+        for i in 0..MAX_OSC_PER_MINUTE {
+            assert!(
+                st.check_and_record_osc_rate_limit(
+                    flood_sid,
+                    NotificationUrgency::Normal,
+                    t0 + Duration::from_millis(u64::from(i)),
+                ),
+                "expected alert {i} within burst cap to pass"
+            );
+        }
+        assert!(
+            !st.check_and_record_osc_rate_limit(
+                flood_sid,
+                NotificationUrgency::Normal,
+                t0 + Duration::from_secs(10),
+            ),
+            "exceeding MAX_OSC_PER_MINUTE must be rate-limited"
+        );
+        // After 60 seconds the window resets
+        assert!(st.check_and_record_osc_rate_limit(
+            flood_sid,
+            NotificationUrgency::Normal,
+            t0 + Duration::from_secs(61),
+        ));
+    }
+
+    #[test]
     fn ignored_csv_parsing_and_bell_cooldown_and_auto_dismiss_tracking() {
         assert_eq!(
             parse_ignored_commands_csv("VIM, /usr/bin/nvim, htop.exe; vim, "),
@@ -908,6 +1273,31 @@ mod tests {
 
         st.track_sent_notification(tag.clone(), sid, tab, pane);
         assert_eq!(st.forget_session(sid), vec![tag]);
+
+        // History caps cleanly at MAX_HISTORY_ENTRIES and stores newest first
+        for i in 0..(MAX_HISTORY_ENTRIES + 10) {
+            st.record_history(
+                format!("pawsh.osc:{i}"),
+                NotificationHistoryKind::TerminalOsc {
+                    source: TerminalNotificationSource::Osc9,
+                    urgency: NotificationUrgency::Normal,
+                    protocol_id: None,
+                },
+                format!("Alert {i}"),
+                "body".to_string(),
+                Some(sid),
+                Some(tab),
+                Some(pane),
+                "zsh".to_string(),
+            );
+        }
+        assert_eq!(st.history.len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(
+            st.history[0].title,
+            format!("Alert {}", MAX_HISTORY_ENTRIES + 9)
+        );
+        st.clear_history();
+        assert_eq!(st.history, [] as [NotificationHistoryEntry; 0]);
     }
 
     #[test]
@@ -928,6 +1318,10 @@ mod tests {
         );
         assert!(host.is_active(&id));
         assert!(host.hook_mask().is_active(HookFlags::ON_COMMAND_FINISHED));
+        assert!(
+            host.hook_mask()
+                .is_active(HookFlags::ON_TERMINAL_NOTIFICATION)
+        );
         assert!(host.hook_mask().is_active(HookFlags::ON_BELL));
         assert!(host.commands().get(&CommandId::from(CMD_TOGGLE)).is_some());
         assert!(host.commands().get(&CommandId::from(CMD_TEST)).is_some());
@@ -990,24 +1384,46 @@ mod tests {
                 window,
                 cx,
             );
+            let _ = ui.handle_event(
+                &HostEvent::TerminalNotification {
+                    session_id,
+                    pane_id: Some(pane_id),
+                    tab_id: Some(tab_id),
+                    window_id: Some(77),
+                    window_focused: false,
+                    pane_focused: false,
+                    notification: TerminalNotificationPayload {
+                        source: TerminalNotificationSource::Osc99,
+                        title: Some("Tests Finished".to_string()),
+                        body: "All 42 specs passed".to_string(),
+                        id: Some("spec-run".to_string()),
+                        urgency: NotificationUrgency::Normal,
+                    },
+                },
+                window,
+                cx,
+            );
         })
         .unwrap();
 
         let shown = cx.shown_system_notifications();
-        assert_eq!(shown.len(), 1);
+        assert_eq!(shown.len(), 2);
         assert_eq!(shown[0].tag.as_ref(), expected_tag);
         assert!(shown[0].title.contains("8.5s"));
         assert!(shown[0].body.contains("cargo build --release"));
+        assert!(shown[1].tag.as_ref().starts_with("pawsh.osc:osc99:"));
+        assert_eq!(shown[1].title.as_ref(), "Tests Finished");
+        assert!(shown[1].body.contains("All 42 specs passed"));
 
-        // Focusing that tab automatically dismisses the delivered OS notification.
+        // Focusing that tab automatically dismisses both delivered OS notifications.
         win.update(cx, |_, window, cx| {
             let _ = ui.handle_event(&HostEvent::ActiveTabChanged(tab_id), window, cx);
         })
         .unwrap();
         cx.run_until_parked();
-        assert_eq!(
-            cx.dismissed_system_notifications(),
-            vec![SharedString::from(expected_tag)]
-        );
+        let dismissed = cx.dismissed_system_notifications();
+        assert_eq!(dismissed.len(), 2);
+        assert!(dismissed.contains(&SharedString::from(expected_tag)));
+        assert!(dismissed.contains(&shown[1].tag));
     }
 }

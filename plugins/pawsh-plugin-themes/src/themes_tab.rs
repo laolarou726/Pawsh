@@ -2,6 +2,7 @@
 //! category filters (`All`, `Dark`, `Light`, `Custom`), and duplicate/reset/TOML/JSON
 //! clipboard export & import actions.
 
+use crate::importers::{ContrastWarningKind, ThemeImportFormat};
 use crate::registry::ThemeRegistry;
 use crate::state::{ThemeFilter, ThemesMessage, ThemesSharedState, ThemesUiState};
 use crate::{PLUGIN_ID, effective_motion};
@@ -9,9 +10,9 @@ use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{I18nSnapshot, RgbColor, ThemePalette, ThemeTone, relative_luminance};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, CardRow, Divider, EmptyState, SectionHeader,
-    SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, StatusDot, SwatchPill,
-    ToggleRow,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, Elevation, EmptyState,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, StatusDot,
+    SwatchPill, TextInput, ToggleRow,
 };
 use pawsh_ui::{
     ControlSize, HostActionSink, IconName, MotionPolicy, ResolvedTheme, Tone, WorkspaceRenderView,
@@ -383,6 +384,8 @@ pub fn render_themes_tab(
         root = root.child(banner);
     }
 
+    let community_import_section = render_community_import_section(ui, i18n, theme, motion, sink);
+
     root.child(follow_system_section)
         .child(Divider::horizontal(ct))
         .child(filter_control)
@@ -397,6 +400,184 @@ pub fn render_themes_tab(
                 .child(active_header)
                 .child(actions_row),
         )
+        .child(Divider::horizontal(ct))
+        .child(community_import_section)
+        .into_any_element()
+}
+
+fn render_community_import_section(
+    ui: &ThemesUiState,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &theme.components;
+
+    let mut format_chips = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0));
+    for (idx, &fmt) in ThemeImportFormat::SELECTABLE.iter().enumerate() {
+        let active = ui.import_format == fmt;
+        format_chips = format_chips.child(
+            Chip::new(
+                format!("theme-import-fmt-{idx}"),
+                i18n.t(fmt.i18n_key()).into_owned(),
+                ct,
+            )
+            .active(active)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, ThemesMessage::SetImportFormat(fmt))),
+        );
+    }
+
+    let sel_sink = Rc::clone(sink);
+    let path_input = TextInput::from_state("theme-import-path-input", &ui.import_path_input, ct)
+        .placeholder(i18n.t("themes.import.path_placeholder").into_owned())
+        .focused(ui.import_path_focused)
+        .monospace(true)
+        .size(ControlSize::Sm)
+        .clear_icon(IconName::Close)
+        .motion(motion)
+        .on_focus(dispatch_msg(sink, ThemesMessage::SetImportPathFocus(true)))
+        .on_clear(dispatch_msg(sink, ThemesMessage::ClearImportPath))
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                HostAction::plugin_message(
+                    PLUGIN_ID,
+                    ThemesMessage::SetImportPathSelection { anchor, cursor },
+                ),
+                window,
+                cx,
+            );
+        });
+
+    let buttons_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            Button::new(
+                "theme-import-file-btn",
+                i18n.t("themes.import.btn_file").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Sm)
+            .icon(IconName::Folder)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, ThemesMessage::ImportThemeFromFileInput)),
+        )
+        .child(
+            Button::new(
+                "theme-import-clip-btn",
+                i18n.t("themes.import.btn_clipboard").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Download)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, ThemesMessage::ImportThemeFromClipboard)),
+        );
+
+    let mut card = Card::new(ct)
+        .padding(10.0)
+        .gap(8.0)
+        .elevation(Elevation::Control)
+        .motion(motion)
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(ct.text_muted)
+                .child(i18n.t("themes.import.supported_hint").into_owned()),
+        )
+        .child(format_chips)
+        .child(path_input)
+        .child(buttons_row);
+
+    if let Some(ref fb) = ui.last_import_feedback {
+        let fmt_label = i18n.t(fb.detected_format.i18n_key());
+        let term_s = format!("{:.1}", fb.terminal_contrast);
+        let ui_s = format!("{:.1}", fb.ui_contrast);
+        let summary = i18n.t_args(
+            "themes.import.detected_summary",
+            &[
+                ("format", fmt_label.as_ref()),
+                ("term", &term_s),
+                ("ui", &ui_s),
+            ],
+        );
+
+        let has_warnings = !fb.warnings.is_empty();
+        card = card.child(
+            Banner::new("theme-import-summary-banner", summary, ct)
+                .tone(if has_warnings {
+                    Tone::Warning
+                } else {
+                    Tone::Success
+                })
+                .icon(if has_warnings {
+                    IconName::ShieldAlert
+                } else {
+                    IconName::Check
+                })
+                .dismiss(
+                    IconName::Close,
+                    dispatch_msg(sink, ThemesMessage::ClearImportFeedback),
+                )
+                .dismiss_tooltip(i18n.t("themes.tooltip.close").into_owned())
+                .motion(motion),
+        );
+
+        if fb.adjusted_slots_count > 0 {
+            let cnt = fb.adjusted_slots_count.to_string();
+            card = card.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(ct.text_muted)
+                    .child(i18n.t_args("themes.import.adjusted_slots", &[("count", &cnt)])),
+            );
+        }
+
+        for (w_idx, warn) in fb.warnings.iter().enumerate() {
+            let warn_text = match warn {
+                ContrastWarningKind::LowTerminalContrast { ratio } => {
+                    let r_s = format!("{ratio:.1}");
+                    i18n.t_args("themes.import.warning.low_term", &[("ratio", &r_s)])
+                }
+                ContrastWarningKind::LowUiContrast { ratio } => {
+                    let r_s = format!("{ratio:.1}");
+                    i18n.t_args("themes.import.warning.low_ui", &[("ratio", &r_s)])
+                }
+            };
+            card = card.child(
+                Banner::new(format!("theme-import-warn-{w_idx}"), warn_text, ct)
+                    .tone(Tone::Warning)
+                    .icon(IconName::ShieldAlert)
+                    .motion(motion),
+            );
+        }
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            SectionHeader::new(i18n.t("themes.section.community_import").into_owned(), ct)
+                .icon(IconName::Download)
+                .trailing(ui.import_format.extension_hint()),
+        )
+        .child(card)
         .into_any_element()
 }
 

@@ -1,9 +1,14 @@
-//! Theme registry, TOML/JSON import-export, and atomic `themes/*.toml` disk persistence.
+//! Theme registry, native TOML/JSON + 5 community format importers, and atomic `themes/*.toml`
+//! disk persistence.
 //!
 //! Disk themes are loaded lazily ONLY when `pawsh.themes` activates and cleared on deactivate.
 
 use crate::builtins::{
     BUILTIN_THEME_IDS, all_builtins, builtin_theme, is_builtin_id, pawsh_obsidian,
+};
+pub use crate::importers::{
+    ContrastWarningKind, ThemeImportFormat, ThemeImportReport, WCAG_AA_MIN_RATIO,
+    detect_theme_format, ensure_wcag_contrast, parse_community_color, parse_theme_with_report,
 };
 use pawsh_config::{ConfigError, store::atomic_write};
 use pawsh_core::{ThemePalette, is_valid_theme_id, slugify_theme_id};
@@ -259,37 +264,79 @@ impl ThemeRegistry {
         Ok(serde_json::to_string_pretty(theme)?)
     }
 
-    /// Parses and validates a theme definition from a JSON or TOML string without
-    /// modifying any registry state.
+    /// Parses and validates a theme definition from Pawsh TOML/JSON or any of the 5 supported
+    /// community formats (iTerm2 `.itermcolors`, Alacritty TOML, Kitty `.conf`, Base16 YAML,
+    /// Windows Terminal JSON) without modifying registry state.
     pub fn parse_theme_str(input: &str) -> Result<ThemePalette, ThemeError> {
-        let trimmed = input.trim().trim_start_matches('\u{feff}').trim();
-        if trimmed.is_empty() {
-            return Err(ThemeError::Validation("theme input is empty".to_string()));
-        }
-
-        let mut theme: ThemePalette = if trimmed.starts_with('{') {
-            serde_json::from_str(trimmed)?
-        } else {
-            toml::from_str(trimmed)?
-        };
-
-        theme.name = theme.name.trim().to_string();
-        if theme.id.trim().is_empty() && !theme.name.is_empty() {
-            theme.id = slugify_theme_id(&theme.name);
-        } else {
-            theme.id = theme.id.trim().to_string();
-        }
-        theme.builtin = false;
-
-        theme.validate().map_err(ThemeError::Validation)?;
-        Ok(theme.clamped())
+        Ok(parse_theme_with_report(input, ThemeImportFormat::Auto, None)?.palette)
     }
 
-    /// Auto-detects JSON or TOML, validates all color and metadata fields, and
-    /// registers the imported theme into this registry.
+    /// Parses and validates a theme string with explicit or auto-detected format, returning the
+    /// full [`ThemeImportReport`] (detected format, WCAG adjustments, and contrast warnings).
+    pub fn parse_theme_str_with_format(
+        input: &str,
+        format: ThemeImportFormat,
+        fallback_name: Option<&str>,
+    ) -> Result<ThemeImportReport, ThemeError> {
+        parse_theme_with_report(input, format, fallback_name)
+    }
+
+    /// Auto-detects Pawsh TOML/JSON or any supported community theme format, validates and
+    /// WCAG-verifies all color slots, and registers the imported theme into this registry.
     pub fn import_theme_str(&mut self, input: &str) -> Result<ThemePalette, ThemeError> {
-        let theme = Self::parse_theme_str(input)?;
-        Ok(self.upsert_custom(theme))
+        Ok(self
+            .import_theme_str_with_format(input, ThemeImportFormat::Auto, None)?
+            .palette)
+    }
+
+    /// Imports a theme string under `format` (or auto-detects when [`ThemeImportFormat::Auto`]),
+    /// upserting it as a custom theme and returning its full [`ThemeImportReport`].
+    pub fn import_theme_str_with_format(
+        &mut self,
+        input: &str,
+        format: ThemeImportFormat,
+        fallback_name: Option<&str>,
+    ) -> Result<ThemeImportReport, ThemeError> {
+        let mut report = parse_theme_with_report(input, format, fallback_name)?;
+        if Self::is_builtin_id(&report.palette.id) {
+            report.palette.id = self.unique_slug_for(&report.palette.name);
+        }
+        report.palette = self.upsert_custom(report.palette);
+        Ok(report)
+    }
+
+    /// Reads and imports a theme file from disk (auto-detecting by content + filename fallback).
+    pub fn import_theme_file(
+        &mut self,
+        path: &Path,
+        format: ThemeImportFormat,
+    ) -> Result<ThemeImportReport, ThemeError> {
+        let raw = std::fs::read_to_string(path).map_err(|source| ThemeError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let fallback_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.replace(['_', '-'], " "));
+        let effective_format = match format {
+            ThemeImportFormat::Auto => {
+                // Content auto-detection wins; fall back to extension hint only if needed.
+                if let Some(detected) = detect_theme_format(&raw) {
+                    if detected == ThemeImportFormat::PawshToml
+                        && let Some(ext_hint) = ThemeImportFormat::from_extension(path)
+                    {
+                        ext_hint
+                    } else {
+                        detected
+                    }
+                } else {
+                    ThemeImportFormat::from_extension(path).unwrap_or(ThemeImportFormat::Auto)
+                }
+            }
+            explicit => explicit,
+        };
+        self.import_theme_str_with_format(&raw, effective_format, fallback_name.as_deref())
     }
 
     /// Resolves `<themes_dir>/<theme_id>.toml` after validating `theme_id` against path traversal.
@@ -954,5 +1001,365 @@ mod tests {
             ThemeRegistry::delete_custom_theme(&themes_dir, "../escape"),
             Err(ThemeError::InvalidThemeId(_))
         ));
+    }
+
+    fn assert_wcag_ui_chrome_legible(theme: &ThemePalette, label: &str) {
+        assert!(theme.validate().is_ok(), "{label}: theme failed validation");
+        for (slot_name, fg) in [
+            ("text", theme.colors.text),
+            ("text_muted", theme.colors.text_muted),
+            ("accent", theme.colors.accent),
+            ("success", theme.colors.success),
+            ("warning", theme.colors.warning),
+            ("danger", theme.colors.danger),
+        ] {
+            let r_bg = pawsh_core::contrast_ratio(fg, theme.colors.bg);
+            let r_surf = pawsh_core::contrast_ratio(fg, theme.colors.surface);
+            assert!(
+                r_bg >= WCAG_AA_MIN_RATIO && r_surf >= WCAG_AA_MIN_RATIO,
+                "{label}: slot {slot_name} contrast bg={r_bg:.2} surface={r_surf:.2} (< 4.5)"
+            );
+        }
+        assert!(
+            pawsh_core::contrast_ratio(theme.colors.text, theme.colors.elevated)
+                >= WCAG_AA_MIN_RATIO,
+            "{label}: text vs elevated contrast below WCAG AA"
+        );
+        assert!(
+            pawsh_core::contrast_ratio(theme.colors.selection_fg, theme.colors.selection_bg)
+                >= WCAG_AA_MIN_RATIO,
+            "{label}: selection fg/bg contrast below WCAG AA"
+        );
+    }
+
+    #[test]
+    fn community_importer_iterm2_dark_and_light_xml_plist() {
+        let dark_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Ansi 0 Color</key>
+    <dict>
+        <key>Red Component</key><real>0.1294117647</real>
+        <key>Green Component</key><real>0.1333333333</real>
+        <key>Blue Component</key><real>0.1725490196</real>
+    </dict>
+    <key>Ansi 1 Color</key>
+    <dict>
+        <key>Red Component</key><real>1</real>
+        <key>Green Component</key><real>0.3333333333</real>
+        <key>Blue Component</key><real>0.3333333333</real>
+    </dict>
+    <key>Ansi 2 Color</key>
+    <dict>
+        <key>Red Component</key><real>0.3137254902</real>
+        <key>Green Component</key><real>0.9803921569</real>
+        <key>Blue Component</key><real>0.4823529412</real>
+    </dict>
+    <key>Ansi 4 Color</key>
+    <dict>
+        <key>Red Component</key><real>0.7411764706</real>
+        <key>Green Component</key><real>0.5764705882</real>
+        <key>Blue Component</key><real>0.9764705882</real>
+    </dict>
+    <key>Ansi 15 Color</key>
+    <dict>
+        <key>Red Component</key><integer>1</integer>
+        <key>Green Component</key><integer>1</integer>
+        <key>Blue Component</key><integer>1</integer>
+    </dict>
+    <key>Background Color</key>
+    <dict>
+        <key>Color Space</key><string>sRGB</string>
+        <key>Red Component</key><real>0.1568627451</real>
+        <key>Green Component</key><real>0.1647058824</real>
+        <key>Blue Component</key><real>0.2117647059</real>
+    </dict>
+    <key>Foreground Color</key>
+    <dict>
+        <key>Red Component</key><real>0.9725490196</real>
+        <key>Green Component</key><real>0.9725490196</real>
+        <key>Blue Component</key><real>0.9490196078</real>
+    </dict>
+    <key>Cursor Color</key>
+    <dict>
+        <key>Red Component</key><real>0.9725490196</real>
+        <key>Green Component</key><real>0.9725490196</real>
+        <key>Blue Component</key><real>0.9490196078</real>
+    </dict>
+    <key>Selection Color</key>
+    <dict>
+        <key>Red Component</key><real>0.2666666667</real>
+        <key>Green Component</key><real>0.2784313725</real>
+        <key>Blue Component</key><real>0.3529411765</real>
+    </dict>
+</dict>
+</plist>"#;
+
+        let mut reg = ThemeRegistry::with_builtins();
+        let report = reg
+            .import_theme_str_with_format(dark_plist, ThemeImportFormat::Auto, Some("Dracula Pro"))
+            .unwrap();
+        assert_eq!(report.detected_format, ThemeImportFormat::Iterm2);
+        assert!(!report.palette.is_light);
+        assert_eq!(report.palette.name, "Dracula Pro");
+        assert_eq!(report.palette.colors.term_bg, RgbColor::from_u32(0x282A36));
+        assert_eq!(report.palette.colors.term_fg, RgbColor::from_u32(0xF8F8F2));
+        assert_eq!(report.palette.ansi.bright_white, RgbColor::WHITE);
+        assert_eq!(report.warnings, [] as [ContrastWarningKind; 0]);
+        assert_wcag_ui_chrome_legible(&report.palette, "iterm2-dark");
+
+        // Light iTerm2 plist with pastel ANSI yellow/green that require WCAG darkening on light chrome.
+        let light_plist = r#"<plist version="1.0"><dict>
+            <key>Background Color</key><dict>
+                <key>Red Component</key><real>0.992</real>
+                <key>Green Component</key><real>0.965</real>
+                <key>Blue Component</key><real>0.890</real>
+            </dict>
+            <key>Foreground Color</key><dict>
+                <key>Red Component</key><real>0.12</real>
+                <key>Green Component</key><real>0.15</real>
+                <key>Blue Component</key><real>0.18</real>
+            </dict>
+            <key>Ansi 3 Color</key><dict>
+                <key>Red Component</key><real>0.98</real>
+                <key>Green Component</key><real>0.90</real>
+                <key>Blue Component</key><real>0.30</real>
+            </dict>
+            <key>Ansi 4 Color</key><dict>
+                <key>Red Component</key><real>0.65</real>
+                <key>Green Component</key><real>0.85</real>
+                <key>Blue Component</key><real>1.0</real>
+            </dict>
+        </dict></plist>"#;
+        let light_report = reg
+            .import_theme_str_with_format(
+                light_plist,
+                ThemeImportFormat::Auto,
+                Some("Solarized Cream"),
+            )
+            .unwrap();
+        assert!(light_report.palette.is_light);
+        assert!(
+            !light_report.adjusted_slots.is_empty(),
+            "pastel light ANSI accent/warning should be WCAG-adjusted for light chrome"
+        );
+        assert_wcag_ui_chrome_legible(&light_report.palette, "iterm2-light");
+    }
+
+    #[test]
+    fn community_importer_alacritty_toml_supports_hash_and_0x_hex() {
+        let alacritty = r##"
+# Name: Kanagawa Wave
+[colors.primary]
+background = "0x1f1f28"
+foreground = "#dcd7ba"
+
+[colors.cursor]
+text = "CellBackground"
+cursor = "#c8c093"
+
+[colors.selection]
+text = "CellForeground"
+background = "#2d4f67"
+
+[colors.normal]
+black = "#090618"
+red = "#c34043"
+green = "#76946a"
+yellow = "#c0a36e"
+blue = "#7e9cd8"
+magenta = "#957fb8"
+cyan = "#6a9589"
+white = "#c8c093"
+
+[colors.bright]
+black = "#727169"
+red = "#e82424"
+green = "#98bb6c"
+yellow = "#e6c384"
+blue = "#7fb4ca"
+magenta = "#938aa9"
+cyan = "#7aa89f"
+white = "#dcd7ba"
+"##;
+        let mut reg = ThemeRegistry::with_builtins();
+        let report = reg
+            .import_theme_str_with_format(alacritty, ThemeImportFormat::Auto, None)
+            .unwrap();
+        assert_eq!(report.detected_format, ThemeImportFormat::AlacrittyToml);
+        assert_eq!(report.palette.name, "Kanagawa Wave");
+        assert_eq!(report.palette.id, "kanagawa-wave");
+        assert_eq!(report.palette.colors.term_bg, RgbColor::from_u32(0x1F1F28));
+        assert_eq!(
+            report.palette.colors.cursor_text,
+            RgbColor::from_u32(0x1F1F28)
+        );
+        assert_eq!(report.palette.ansi.red, RgbColor::from_u32(0xC34043));
+        assert_eq!(
+            report.palette.ansi.bright_cyan,
+            RgbColor::from_u32(0x7AA89F)
+        );
+        assert_wcag_ui_chrome_legible(&report.palette, "alacritty-dark");
+    }
+
+    #[test]
+    fn community_importer_kitty_conf_handles_comments_and_all_16_colors() {
+        let kitty = r"
+## name: Everforest Light
+background #fdf6e3 # warm paper
+foreground #5c6a72
+cursor #5c6a72
+cursor_text_color background
+selection_background #eaedc8
+selection_foreground #5c6a72
+url_color #3a94c5
+color0 #5c6a72
+color1 #f85552
+color2 #8da101
+color3 #dfa000
+color4 #3a94c5
+color5 #df69ba
+color6 #35a77c
+color7 #dfddc8
+color8 #829181
+color9 #f85552
+color10 #8da101
+color11 #dfa000
+color12 #3a94c5
+color13 #df69ba
+color14 #35a77c
+color15 #f4f0d9
+";
+        let mut reg = ThemeRegistry::with_builtins();
+        let report = reg
+            .import_theme_str_with_format(kitty, ThemeImportFormat::Auto, None)
+            .unwrap();
+        assert_eq!(report.detected_format, ThemeImportFormat::KittyConf);
+        assert_eq!(report.palette.name, "Everforest Light");
+        assert!(report.palette.is_light);
+        assert_eq!(report.palette.colors.term_bg, RgbColor::from_u32(0xFDF6E3));
+        assert_eq!(report.palette.colors.term_fg, RgbColor::from_u32(0x5C6A72));
+        assert_eq!(report.palette.ansi.cyan, RgbColor::from_u32(0x35A77C));
+        assert_eq!(
+            report.palette.ansi.bright_white,
+            RgbColor::from_u32(0xF4F0D9)
+        );
+        assert_wcag_ui_chrome_legible(&report.palette, "kitty-light");
+    }
+
+    #[test]
+    fn community_importer_base16_yaml_supports_quoted_unquoted_and_hash_hex() {
+        let base16 = r##"
+scheme: "OneDark Pro"
+author: "Lalit Magant"
+base00: "282c34"
+base01: '#353b45'
+base02: 3e4451 # inline comment
+base03: "#545862"
+base04: "565c64"
+base05: "#abb2bf"
+base06: "b6bdca"
+base07: "c8ccd4"
+base08: "e06c75"
+base09: "d19a66"
+base0A: "e5c07b"
+base0B: "98c379"
+base0C: "56b6c2"
+base0D: "61afef"
+base0E: "c678dd"
+base0F: "be5046"
+"##;
+        let mut reg = ThemeRegistry::with_builtins();
+        let report = reg
+            .import_theme_str_with_format(base16, ThemeImportFormat::Auto, None)
+            .unwrap();
+        assert_eq!(report.detected_format, ThemeImportFormat::Base16Yaml);
+        assert_eq!(report.palette.name, "OneDark Pro");
+        assert!(!report.palette.is_light);
+        assert_eq!(report.palette.colors.term_bg, RgbColor::from_u32(0x282C34));
+        assert_eq!(report.palette.colors.term_fg, RgbColor::from_u32(0xABB2BF));
+        assert_eq!(report.palette.colors.surface, RgbColor::from_u32(0x353B45));
+        assert_eq!(report.palette.ansi.blue, RgbColor::from_u32(0x61AFEF));
+        assert_wcag_ui_chrome_legible(&report.palette, "base16-dark");
+    }
+
+    #[test]
+    fn community_importer_windows_terminal_json_and_low_contrast_warning() {
+        let wt_json = r##"{
+            "name": "Campbell Powershell",
+            "background": "#012456",
+            "foreground": "#CCCCCC",
+            "cursorColor": "#FFFFFF",
+            "selectionBackground": "#FFFFFF",
+            "black": "#0C0C0C",
+            "red": "#C50F1F",
+            "green": "#13A10E",
+            "yellow": "#C19C00",
+            "blue": "#0037DA",
+            "purple": "#881798",
+            "cyan": "#3A96DD",
+            "white": "#CCCCCC",
+            "brightBlack": "#767676",
+            "brightRed": "#E74856",
+            "brightGreen": "#16C60C",
+            "brightYellow": "#F9F1A5",
+            "brightBlue": "#3B78FF",
+            "brightPurple": "#B4009E",
+            "brightCyan": "#61D6D6",
+            "brightWhite": "#F2F2F2"
+        }"##;
+        let mut reg = ThemeRegistry::with_builtins();
+        let report = reg
+            .import_theme_str_with_format(wt_json, ThemeImportFormat::Auto, None)
+            .unwrap();
+        assert_eq!(
+            report.detected_format,
+            ThemeImportFormat::WindowsTerminalJson
+        );
+        assert_eq!(report.palette.name, "Campbell Powershell");
+        assert_eq!(report.palette.colors.term_bg, RgbColor::from_u32(0x012456));
+        assert_eq!(report.palette.ansi.magenta, RgbColor::from_u32(0x881798));
+        assert_wcag_ui_chrome_legible(&report.palette, "wt-dark");
+
+        // Low-contrast imported terminal fg/bg emits a WCAG contrast warning while keeping UI text AA!
+        let low_contrast_wt = r##"{
+            "name": "Foggy Gray",
+            "background": "#333333",
+            "foreground": "#555555"
+        }"##;
+        let low_report = reg
+            .import_theme_str_with_format(low_contrast_wt, ThemeImportFormat::Auto, None)
+            .unwrap();
+        assert!(
+            low_report
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ContrastWarningKind::LowTerminalContrast { .. })),
+            "expected LowTerminalContrast warning for #555555 on #333333"
+        );
+        assert_ne!(low_report.contrast_warnings, [] as [String; 0]);
+        assert_wcag_ui_chrome_legible(&low_report.palette, "wt-low-contrast");
+    }
+
+    #[test]
+    fn import_theme_file_uses_filename_fallback_for_nameless_formats() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("nordic_frost.conf");
+        std::fs::write(
+            &path,
+            "background #2e3440\nforeground #d8dee9\ncolor4 #81a1c1\n",
+        )
+        .unwrap();
+
+        let mut reg = ThemeRegistry::with_builtins();
+        let report = reg
+            .import_theme_file(&path, ThemeImportFormat::Auto)
+            .unwrap();
+        assert_eq!(report.detected_format, ThemeImportFormat::KittyConf);
+        assert_eq!(report.palette.name, "nordic frost");
+        assert_eq!(report.palette.id, "nordic-frost");
+        assert!(reg.get("nordic-frost").is_some());
+        assert_wcag_ui_chrome_legible(&report.palette, "file-kitty");
     }
 }

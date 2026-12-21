@@ -1,16 +1,20 @@
-//! Quiet 26px bottom workspace status bar shell hosting core session metadata and
-//! plugin-contributed left/right status segments.
+//! Quiet 26px bottom workspace status bar shell hosting core session metadata,
+//! OSC 9;4 terminal progress pills, and plugin-contributed left/right status segments.
 
-use gpui::{AnyElement, FontWeight, InteractiveElement, ParentElement, Styled, div, px};
-use pawsh_core::{ConnectionState, TerminalSize};
-use pawsh_plugin_api::HostAction;
-use pawsh_ui::components::{
-    Badge, ButtonVariant, Chip, ControlSize, Divider, Icon, IconButton, IconSource, StatusDot, Tone,
+use gpui::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_ui::motion::{MotionExt, TransitionPreset};
+use pawsh_core::{ConnectionState, I18nSnapshot, TerminalSize};
+use pawsh_plugin_api::{HostAction, TerminalProgressState, TerminalProgressUpdate};
+use pawsh_ui::components::{
+    Badge, ButtonVariant, Chip, ControlSize, Divider, Icon, IconButton, IconSource, ProgressBar,
+    StatusDot, Tone, TooltipView,
+};
+use pawsh_ui::motion::{MotionExt, MotionPolicy, TransitionPreset};
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, GlassTokens, HostActionSink, ICON_SM, IconName,
-    STATUSBAR_HEIGHT, WorkspaceRenderView, status_dot_color, status_label_i18n,
+    AcrylicBackdrop, AcrylicSurfaceKind, ComponentTheme, GlassTokens, HostActionSink, ICON_SM,
+    IconName, STATUSBAR_HEIGHT, WorkspaceRenderView, status_dot_color, status_label_i18n,
 };
 
 /// Formats the compact terminal dimensions segment (`·  149×38`).
@@ -19,11 +23,220 @@ pub fn format_dimensions(size: TerminalSize) -> String {
     format!("·  {}×{}", size.cols, size.rows)
 }
 
-/// Renders the quiet 26px native bottom status bar shell with active session dot/icon/label/size,
-/// dynamically collected `left_segments` and `right_segments` from other active plugins,
-/// optional font zoom reset chip, and the Settings quick button.
+/// Resolved visual specification for an active session's OSC 9;4 progress indicator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProgressDisplaySpec {
+    pub state: TerminalProgressState,
+    pub percent: Option<u8>,
+    pub fill_fraction: f32,
+    pub tone: Tone,
+    pub is_indeterminate: bool,
+    pub label: String,
+    pub tooltip: String,
+}
+
+/// Converts a [`TerminalProgressUpdate`] into a localized [`ProgressDisplaySpec`],
+/// returning `None` whenever the progress indicator is [`TerminalProgressState::Hidden`].
+pub fn build_progress_display(
+    update: TerminalProgressUpdate,
+    i18n: &I18nSnapshot,
+) -> Option<ProgressDisplaySpec> {
+    let clamped = update.clamped();
+    match clamped.state {
+        TerminalProgressState::Hidden => None,
+        TerminalProgressState::Normal => {
+            let pct = clamped.progress;
+            let fill = pct.map_or(0.0, |p| f32::from(p) / 100.0);
+            let label = pct.map_or_else(
+                || i18n.t("status_bar.progress.busy_label").into_owned(),
+                |p| format!("{p}%"),
+            );
+            let tooltip = match pct {
+                Some(p) => {
+                    let pct_s = p.to_string();
+                    i18n.t_args("status_bar.progress.tooltip.normal", &[("pct", &pct_s)])
+                }
+                None => i18n
+                    .t("status_bar.progress.tooltip.normal_unknown")
+                    .into_owned(),
+            };
+            Some(ProgressDisplaySpec {
+                state: clamped.state,
+                percent: pct,
+                fill_fraction: fill,
+                tone: Tone::Accent,
+                is_indeterminate: false,
+                label,
+                tooltip,
+            })
+        }
+        TerminalProgressState::Error => {
+            let pct = clamped.progress;
+            let fill = pct.map_or(1.0, |p| f32::from(p) / 100.0);
+            let label = pct.map_or_else(
+                || i18n.t("status_bar.progress.error_label").into_owned(),
+                |p| format!("{p}%"),
+            );
+            let tooltip = match pct {
+                Some(p) => {
+                    let pct_s = p.to_string();
+                    i18n.t_args("status_bar.progress.tooltip.error", &[("pct", &pct_s)])
+                }
+                None => i18n
+                    .t("status_bar.progress.tooltip.error_unknown")
+                    .into_owned(),
+            };
+            Some(ProgressDisplaySpec {
+                state: clamped.state,
+                percent: pct,
+                fill_fraction: fill,
+                tone: Tone::Danger,
+                is_indeterminate: false,
+                label,
+                tooltip,
+            })
+        }
+        TerminalProgressState::Indeterminate => Some(ProgressDisplaySpec {
+            state: clamped.state,
+            percent: None,
+            fill_fraction: 0.45,
+            tone: Tone::Accent,
+            is_indeterminate: true,
+            label: i18n.t("status_bar.progress.busy_label").into_owned(),
+            tooltip: i18n
+                .t("status_bar.progress.tooltip.indeterminate")
+                .into_owned(),
+        }),
+        TerminalProgressState::Paused => {
+            let pct = clamped.progress;
+            let fill = pct.map_or(0.5, |p| f32::from(p) / 100.0);
+            let label = pct.map_or_else(
+                || i18n.t("status_bar.progress.paused_label").into_owned(),
+                |p| format!("‖ {p}%"),
+            );
+            let tooltip = match pct {
+                Some(p) => {
+                    let pct_s = p.to_string();
+                    i18n.t_args("status_bar.progress.tooltip.paused", &[("pct", &pct_s)])
+                }
+                None => i18n
+                    .t("status_bar.progress.tooltip.paused_unknown")
+                    .into_owned(),
+            };
+            Some(ProgressDisplaySpec {
+                state: clamped.state,
+                percent: pct,
+                fill_fraction: fill,
+                tone: Tone::Warning,
+                is_indeterminate: false,
+                label,
+                tooltip,
+            })
+        }
+    }
+}
+
+/// Renders the compact OSC 9;4 progress pill segment for the active session.
+pub fn render_progress_pill(
+    spec: &ProgressDisplaySpec,
+    components: &ComponentTheme,
+    policy: MotionPolicy,
+) -> AnyElement {
+    let (bg, fg, border) = components.tone_colors(spec.tone);
+
+    let mut pill = div()
+        .id("statusbar-osc-progress-pill")
+        .h(px(18.0))
+        .px(px(6.0))
+        .rounded(px(components.radius_xs))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .tooltip(TooltipView::for_text(
+            spec.tooltip.clone(),
+            components,
+            policy,
+        ));
+
+    match spec.state {
+        TerminalProgressState::Error => {
+            pill = pill.child(Icon::new(IconSource::from(IconName::ShieldAlert), 11.0, fg));
+        }
+        TerminalProgressState::Indeterminate => {
+            pill = pill.child(
+                StatusDot::from_tone(spec.tone, components)
+                    .size(5.5)
+                    .pulsing("statusbar-osc-progress-pulse", true)
+                    .motion(policy),
+            );
+        }
+        TerminalProgressState::Normal | TerminalProgressState::Paused => {
+            pill = pill.child(StatusDot::from_tone(spec.tone, components).size(5.5));
+        }
+        TerminalProgressState::Hidden => {}
+    }
+
+    if spec.is_indeterminate {
+        pill = pill.child(
+            div()
+                .w(px(34.0))
+                .h(px(4.0))
+                .rounded_full()
+                .bg(components.border_divider)
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().w(px(16.0)).h_full().rounded_full().bg(fg)),
+        );
+    } else {
+        pill = pill.child(
+            div().w(px(42.0)).flex_shrink_0().child(
+                ProgressBar::new("statusbar-osc-progress-bar", spec.fill_fraction, components)
+                    .height(4.0)
+                    .tone(spec.tone)
+                    .motion(policy),
+            ),
+        );
+    }
+
+    pill.child(
+        div()
+            .whitespace_nowrap()
+            .text_size(px(10.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .child(spec.label.clone()),
+    )
+    .motion_enter(
+        "statusbar-osc-progress-enter",
+        &policy,
+        TransitionPreset::Fade,
+    )
+    .into_any_element()
+}
+
+/// Renders the quiet 26px native bottom status bar shell without an active progress pill.
 pub fn render_status_bar(
     view: &WorkspaceRenderView<'_>,
+    left_segments: Vec<AnyElement>,
+    right_segments: Vec<AnyElement>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    render_status_bar_with_progress(view, None, left_segments, right_segments, sink)
+}
+
+/// Renders the quiet 26px native bottom status bar shell with active session dot/icon/label/size,
+/// optional OSC 9;4 progress indicator pill, dynamically collected `left_segments` and
+/// `right_segments` from other active plugins, optional font zoom reset chip, and Settings button.
+pub fn render_status_bar_with_progress(
+    view: &WorkspaceRenderView<'_>,
+    active_progress: Option<TerminalProgressUpdate>,
     left_segments: Vec<AnyElement>,
     right_segments: Vec<AnyElement>,
     sink: &HostActionSink,
@@ -171,10 +384,13 @@ pub fn render_status_bar(
         }
     }
 
-    // Right cluster: clipped optional font zoom chip + plugin segments, followed by pinned
-    // divider + Settings quick icon so Settings never clips off on narrow viewports.
+    // Right cluster: optional OSC 9;4 progress pill + optional font zoom chip + plugin segments,
+    // followed by pinned divider + Settings quick icon so Settings never clips off on narrow viewports.
+    let progress_spec =
+        active_progress.and_then(|update| build_progress_display(update, view.i18n.as_ref()));
     let vw = f32::from(view.viewport_size.width);
-    let has_leading_right = view.font_zoom_percent.is_some() || !right_segments.is_empty();
+    let has_leading_right =
+        progress_spec.is_some() || view.font_zoom_percent.is_some() || !right_segments.is_empty();
 
     let mut right = div()
         .h_full()
@@ -194,6 +410,10 @@ pub fn render_status_bar(
             .overflow_hidden();
         if vw > 1.0 {
             right_items = right_items.max_w(px((vw - 156.0).max(120.0)));
+        }
+
+        if let Some(ref spec) = progress_spec {
+            right_items = right_items.child(render_progress_pill(spec, components, policy));
         }
 
         if let Some(zoom_pct) = view.font_zoom_percent {

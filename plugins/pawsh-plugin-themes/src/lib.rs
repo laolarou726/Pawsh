@@ -16,6 +16,7 @@ pub mod builtins;
 pub mod color_math;
 pub mod colors_tab;
 pub mod i18n;
+pub mod importers;
 pub mod popover;
 pub mod registry;
 pub mod state;
@@ -30,10 +31,15 @@ pub use color_math::{
     HslColor, contrast_ratio, contrasting_label_rgb, curated_swatches, hsl_to_rgb,
     parse_hex_lenient, rgb_to_hsl, wcag_grade,
 };
+pub use importers::{
+    ContrastWarningKind, ThemeImportFormat, ThemeImportReport, WCAG_AA_MIN_RATIO,
+    detect_theme_format, ensure_wcag_contrast, parse_community_color, parse_theme_with_report,
+};
 pub use registry::{ThemeError, ThemeRegistry};
 pub use state::{
     ColorSliderMode, ColorSlotId, DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID, DEFAULT_THEME_ID,
-    HexInputOutcome, ThemeFilter, ThemesConfig, ThemesMessage, ThemesSharedState, ThemesUiState,
+    HexInputOutcome, ThemeFilter, ThemeImportFeedback, ThemesConfig, ThemesMessage,
+    ThemesSharedState, ThemesUiState,
 };
 
 use gpui::{
@@ -361,36 +367,81 @@ impl ThemesUiPlugin {
         ]
     }
 
-    fn import_theme_text(&mut self, raw: &str) -> Vec<HostAction> {
+    fn finish_import_report(&mut self, report: &ThemeImportReport) -> Vec<HostAction> {
         let Ok(mut guard) = self.shared.write() else {
             return Vec::new();
         };
-        if !guard.active {
-            return Vec::new();
-        }
-        match guard.registry.import_theme_str(raw) {
-            Ok(imported) => {
-                guard.follow_system = false;
-                guard.cli_theme_override = None;
-                guard.active_theme_id.clone_from(&imported.id);
-                guard.persist_registry();
-                let cfg = guard.config_toml();
-                drop(guard);
+        guard.follow_system = false;
+        guard.cli_theme_override = None;
+        guard.active_theme_id.clone_from(&report.palette.id);
+        guard.persist_registry();
+        let cfg = guard.config_toml();
+        drop(guard);
 
-                self.ui.sync_selected_slot(&imported, true);
+        self.ui.sync_selected_slot(&report.palette, true);
+        self.ui.last_import_feedback = Some(ThemeImportFeedback::from_report(report));
+        let fmt_label = pawsh_core::t(report.detected_format.i18n_key());
+        self.ui.set_toast(
+            pawsh_core::t_args(
+                "themes.toast.imported_with_format",
+                &[
+                    ("name", &report.palette.name),
+                    ("format", fmt_label.as_ref()),
+                ],
+            ),
+            false,
+        );
+        vec![
+            Self::save_config_action(cfg),
+            HostAction::NotifyAppearanceChanged,
+            HostAction::RefreshWindowSurface,
+            HostAction::NotifyPluginUi,
+        ]
+    }
+
+    fn import_theme_text(&mut self, raw: &str) -> Vec<HostAction> {
+        let format = self.ui.import_format;
+        let result = {
+            let Ok(mut guard) = self.shared.write() else {
+                return Vec::new();
+            };
+            if !guard.active {
+                return Vec::new();
+            }
+            guard
+                .registry
+                .import_theme_str_with_format(raw, format, None)
+        };
+        match result {
+            Ok(report) => self.finish_import_report(&report),
+            Err(err) => {
+                let err_s = err.to_string();
                 self.ui.set_toast(
-                    pawsh_core::t_args("themes.toast.imported", &[("name", &imported.name)]),
-                    false,
+                    pawsh_core::t_args("themes.toast.import_failed", &[("err", &err_s)]),
+                    true,
                 );
-                vec![
-                    Self::save_config_action(cfg),
-                    HostAction::NotifyAppearanceChanged,
-                    HostAction::RefreshWindowSurface,
-                    HostAction::NotifyPluginUi,
-                ]
+                vec![HostAction::NotifyPluginUi]
+            }
+        }
+    }
+
+    fn import_theme_path(&mut self, path: &Path) -> Vec<HostAction> {
+        let format = self.ui.import_format;
+        let result = {
+            let Ok(mut guard) = self.shared.write() else {
+                return Vec::new();
+            };
+            if !guard.active {
+                return Vec::new();
+            }
+            guard.registry.import_theme_file(path, format)
+        };
+        match result {
+            Ok(report) => {
+                self.ui.import_path_focused = false;
+                self.finish_import_report(&report)
             }
             Err(err) => {
-                drop(guard);
                 let err_s = err.to_string();
                 self.ui.set_toast(
                     pawsh_core::t_args("themes.toast.import_failed", &[("err", &err_s)]),
@@ -444,6 +495,8 @@ impl UiPlugin for ThemesUiPlugin {
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.ui.hex_focused = false;
+        self.ui.import_path_focused = false;
+        self.ui.last_import_feedback = None;
         self.ui.clear_toast();
         if let Ok(mut guard) = self.shared.write() {
             guard.deactivate();
@@ -1097,6 +1150,39 @@ impl UiPlugin for ThemesUiPlugin {
                     }
                 }
             }
+            ThemesMessage::SetImportFormat(format) => {
+                self.ui.import_format = format;
+                vec![HostAction::NotifyPluginUi]
+            }
+            ThemesMessage::ImportThemeFromFileInput => {
+                let raw_path = self.ui.import_path_input.text().trim().to_string();
+                if raw_path.is_empty() {
+                    self.ui
+                        .set_toast(pawsh_core::t("themes.import.path_empty"), true);
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    self.import_theme_path(Path::new(&raw_path))
+                }
+            }
+            ThemesMessage::ImportThemeFilePath(path) => self.import_theme_path(&path),
+            ThemesMessage::SetImportPathFocus(focused) => {
+                self.ui.import_path_focused = focused;
+                vec![HostAction::NotifyPluginUi]
+            }
+            ThemesMessage::SetImportPathSelection { anchor, cursor } => {
+                self.ui.import_path_focused = true;
+                self.ui.import_path_input.set_selection(anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
+            ThemesMessage::ClearImportPath => {
+                self.ui.import_path_input.set_text(String::new());
+                self.ui.import_path_focused = true;
+                vec![HostAction::NotifyPluginUi]
+            }
+            ThemesMessage::ClearImportFeedback => {
+                self.ui.last_import_feedback = None;
+                vec![HostAction::NotifyPluginUi]
+            }
         }
     }
 
@@ -1152,6 +1238,40 @@ impl UiPlugin for ThemesUiPlugin {
             };
         }
 
+        // 3. Community theme file path input while Settings -> Themes tab is open and focused
+        if view.settings_open
+            && view.active_settings_tab == Some(TAB_THEMES)
+            && self.ui.import_path_focused
+        {
+            let has_cmd = keystroke.modifiers.control || keystroke.modifiers.platform;
+            if !has_cmd && !keystroke.modifiers.alt && !keystroke.modifiers.function {
+                if keystroke.key.as_str() == "escape" {
+                    self.ui.import_path_focused = false;
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                if keystroke.key.as_str() == "enter" {
+                    let raw_path = self.ui.import_path_input.text().trim().to_string();
+                    if raw_path.is_empty() {
+                        self.ui
+                            .set_toast(pawsh_core::t("themes.import.path_empty"), true);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    return Some(self.import_theme_path(Path::new(&raw_path)));
+                }
+            }
+            return match self
+                .ui
+                .import_path_input
+                .handle_keystroke(keystroke, cx, false)
+            {
+                pawsh_ui::TextEditOutcome::TextChanged
+                | pawsh_ui::TextEditOutcome::SelectionChanged => {
+                    Some(vec![HostAction::NotifyPluginUi])
+                }
+                pawsh_ui::TextEditOutcome::Ignored => None,
+            };
+        }
+
         None
     }
 
@@ -1159,6 +1279,17 @@ impl UiPlugin for ThemesUiPlugin {
         if view.settings_open && view.active_settings_tab == Some(TAB_COLORS) && self.ui.hex_focused
         {
             return Some(self.ui.hex_input.copy_text(false).unwrap_or_default());
+        }
+        if view.settings_open
+            && view.active_settings_tab == Some(TAB_THEMES)
+            && self.ui.import_path_focused
+        {
+            return Some(
+                self.ui
+                    .import_path_input
+                    .copy_text(false)
+                    .unwrap_or_default(),
+            );
         }
         None
     }
@@ -1179,6 +1310,11 @@ impl UiPlugin for ThemesUiPlugin {
                     Some(self.apply_live_color(slot, color))
                 }
             },
+            Some(TAB_THEMES) if self.ui.import_path_focused => {
+                let clean = text.replace(['\r', '\n'], "");
+                self.ui.import_path_input.insert_str(&clean);
+                Some(vec![HostAction::NotifyPluginUi])
+            }
             Some(TAB_THEMES) => {
                 // Only intercept clipboard paste on Themes tab when text parses as a valid theme.
                 if ThemeRegistry::parse_theme_str(text).is_ok() {
@@ -1196,10 +1332,14 @@ impl UiPlugin for ThemesUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !view.settings_open
-            || view.active_settings_tab != Some(TAB_COLORS)
-            || !self.ui.hex_focused
-        {
+        if !view.settings_open {
+            return None;
+        }
+        if view.active_settings_tab == Some(TAB_THEMES) && self.ui.import_path_focused {
+            self.ui.import_path_input.insert_str(text);
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+        if view.active_settings_tab != Some(TAB_COLORS) || !self.ui.hex_focused {
             return None;
         }
         match self.ui.handle_hex_text_input(text) {
@@ -1382,6 +1522,62 @@ mod tests {
         assert_eq!(palette.id, "cyber-mint");
         assert_eq!(palette.colors.accent, RgbColor::from_u32(0x00FFAA));
         assert!(themes_dir.join("cyber-mint.toml").exists());
+        let fb = ui
+            .ui
+            .last_import_feedback
+            .as_ref()
+            .expect("import feedback should be recorded");
+        assert_eq!(fb.detected_format, ThemeImportFormat::PawshJson);
+    }
+
+    #[test]
+    fn ui_community_file_import_records_detected_format_and_contrast_warnings() {
+        let dir = TempDir::new().unwrap();
+        let themes_dir = dir.path().join("themes");
+        let shared = Arc::new(RwLock::new(ThemesSharedState::new(themes_dir.clone())));
+        shared
+            .write()
+            .unwrap()
+            .activate_with(None, Some(dir.path()));
+
+        let mut ui = ThemesUiPlugin {
+            shared: Arc::clone(&shared),
+            ui: ThemesUiState::default(),
+            popover_scroll: ScrollHandle::new(),
+            popover_scroll_pending: Cell::new(false),
+        };
+
+        // Write a Windows Terminal JSON with deliberately low terminal contrast
+        let wt_path = dir.path().join("foggy.json");
+        std::fs::write(
+            &wt_path,
+            r##"{"schemes":[{"name":"Foggy Dusk","background":"#2A2D34","foreground":"#4E525B","blue":"#61AFEF"}]}"##,
+        )
+        .unwrap();
+
+        let actions = ui.import_theme_path(&wt_path);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+        );
+        let palette = ui.provide_theme_palette().unwrap();
+        assert_eq!(palette.id, "foggy-dusk");
+        assert!(themes_dir.join("foggy-dusk.toml").exists());
+
+        let fb = ui
+            .ui
+            .last_import_feedback
+            .as_ref()
+            .expect("community import feedback should be set");
+        assert_eq!(fb.detected_format, ThemeImportFormat::WindowsTerminalJson);
+        assert!(
+            fb.warnings
+                .iter()
+                .any(|w| matches!(w, ContrastWarningKind::LowTerminalContrast { .. }))
+        );
+        // Even with low terminal fg/bg, derived UI text contrast must satisfy WCAG AA >= 4.5:1
+        assert!(fb.ui_contrast >= 4.5);
     }
 
     #[test]
@@ -1766,6 +1962,15 @@ mod tests {
                     v.ui.hex_focused = true;
                     v.ui.hex_invalid = true;
                     v.ui.hex_input.set_text("#ZZ");
+                    v.ui.import_format = ThemeImportFormat::Iterm2;
+                    v.ui.last_import_feedback = Some(ThemeImportFeedback {
+                        theme_name: "Foggy Dusk".to_string(),
+                        detected_format: ThemeImportFormat::WindowsTerminalJson,
+                        terminal_contrast: 2.1,
+                        ui_contrast: 8.4,
+                        adjusted_slots_count: 2,
+                        warnings: vec![ContrastWarningKind::LowTerminalContrast { ratio: 2.1 }],
+                    });
                     v.ui.set_toast("Invalid color", true);
                     v.shared.follow_system = false;
                     v.shared.use_system_accent = false;

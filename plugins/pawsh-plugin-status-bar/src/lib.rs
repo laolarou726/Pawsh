@@ -1,30 +1,40 @@
-//! Toggleable compact 26px bottom workspace status bar and plugin status-segment host for Pawsh.
+//! Toggleable compact 26px bottom workspace status bar, OSC 9;4 progress indicator,
+//! and plugin status-segment host for Pawsh.
 //!
-//! Persists visibility under `[plugins.settings."pawsh.status_bar"]` (`visible = true|false`)
+//! Persists visibility under `[plugins.settings."pawsh.status_bar"]` (`visible = true|false`),
+//! tracks per-session `OSC 9;4` progress updates via [`HookFlags::ON_TERMINAL_PROGRESS`],
 //! and exposes the `status_bar.toggle` command for hiding/showing the bar without disabling
 //! the plugin itself.
 
 pub mod bar;
 pub mod i18n;
 
+pub use bar::{ProgressDisplaySpec, build_progress_display, render_progress_pill};
+
 use gpui::{AnyElement, App, Window};
-use pawsh_core::PluginId;
+use pawsh_core::{PluginId, SessionId};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HostAction, PawshPlugin, PluginActivateContext, PluginCapabilities,
-    PluginCategory, PluginInitContext, PluginManifest, PluginResult,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
+    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
+    PluginResult, TerminalProgressState, TerminalProgressUpdate,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
 pub const PLUGIN_ID: &str = "pawsh.status_bar";
 pub const CMD_TOGGLE_STATUS_BAR: &str = "status_bar.toggle";
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
     .union(PluginCapabilities::STATUS_BAR_UI)
-    .union(PluginCapabilities::CONFIG_STORAGE);
+    .union(PluginCapabilities::CONFIG_STORAGE)
+    .union(PluginCapabilities::SESSION_HOOKS);
+
+const SUBSCRIBED_HOOKS: HookFlags =
+    HookFlags::ON_TERMINAL_PROGRESS.union(HookFlags::ON_SESSION_CLOSED);
 
 const fn default_visible() -> bool {
     true
@@ -59,22 +69,86 @@ impl StatusBarConfig {
     }
 }
 
+/// Thread-safe per-session OSC 9;4 progress store shared between [`StatusBarPlugin`] and
+/// [`StatusBarUiPlugin`].
+#[derive(Debug, Default)]
+pub struct ProgressStore {
+    by_session: RwLock<HashMap<SessionId, TerminalProgressUpdate>>,
+}
+
+impl ProgressStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Applies an OSC 9;4 update for `session_id`, removing the entry when `Hidden`.
+    /// Returns `true` if stored state changed.
+    pub fn update(&self, session_id: SessionId, update: TerminalProgressUpdate) -> bool {
+        let clamped = update.clamped();
+        let Ok(mut guard) = self.by_session.write() else {
+            return false;
+        };
+        if clamped.state == TerminalProgressState::Hidden {
+            guard.remove(&session_id).is_some()
+        } else {
+            let prev = guard.insert(session_id, clamped);
+            prev != Some(clamped)
+        }
+    }
+
+    /// Removes any tracked progress entry when a session closes. Returns `true` if present.
+    pub fn remove_session(&self, session_id: SessionId) -> bool {
+        self.by_session
+            .write()
+            .is_ok_and(|mut guard| guard.remove(&session_id).is_some())
+    }
+
+    /// Clears all tracked per-session progress entries (e.g. on plugin deactivation).
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.by_session.write() {
+            guard.clear();
+        }
+    }
+
+    /// Returns the active progress state for `session_id`, if any (never returns `Hidden`).
+    pub fn get(&self, session_id: SessionId) -> Option<TerminalProgressUpdate> {
+        self.by_session
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&session_id).copied())
+    }
+
+    /// Number of sessions currently reporting non-hidden progress.
+    pub fn len(&self) -> usize {
+        self.by_session.read().map_or(0, |guard| guard.len())
+    }
+
+    /// Returns `true` when no session is reporting progress.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Constructs the paired domain (`PawshPlugin`) and GPUI UI (`UiPlugin`) instances for
-/// `pawsh.status_bar` sharing atomic visibility state.
+/// `pawsh.status_bar` sharing atomic visibility and per-session OSC 9;4 progress state.
 pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
     let visible = Arc::new(AtomicBool::new(true));
+    let progress = Arc::new(ProgressStore::new());
     (
-        Box::new(StatusBarPlugin::with_shared_visibility(Arc::clone(
-            &visible,
-        ))),
-        Box::new(StatusBarUiPlugin::with_shared_visibility(visible)),
+        Box::new(StatusBarPlugin::with_shared_state(
+            Arc::clone(&visible),
+            Arc::clone(&progress),
+        )),
+        Box::new(StatusBarUiPlugin::with_shared_state(visible, progress)),
     )
 }
 
-/// Zero-UI lifecycle plugin managing `status_bar.toggle` and TOML visibility persistence.
+/// Zero-UI lifecycle plugin managing `status_bar.toggle`, TOML visibility persistence,
+/// and OSC 9;4 progress hook subscriptions.
 #[derive(Debug)]
 pub struct StatusBarPlugin {
     visible: Arc<AtomicBool>,
+    progress: Arc<ProgressStore>,
 }
 
 impl Default for StatusBarPlugin {
@@ -87,15 +161,27 @@ impl StatusBarPlugin {
     pub fn new() -> Self {
         Self {
             visible: Arc::new(AtomicBool::new(true)),
+            progress: Arc::new(ProgressStore::new()),
         }
     }
 
     pub fn with_shared_visibility(visible: Arc<AtomicBool>) -> Self {
-        Self { visible }
+        Self {
+            visible,
+            progress: Arc::new(ProgressStore::new()),
+        }
+    }
+
+    pub fn with_shared_state(visible: Arc<AtomicBool>, progress: Arc<ProgressStore>) -> Self {
+        Self { visible, progress }
     }
 
     pub fn is_visible(&self) -> bool {
         self.visible.load(Ordering::Relaxed)
+    }
+
+    pub fn progress_for_session(&self, session_id: SessionId) -> Option<TerminalProgressUpdate> {
+        self.progress.get(session_id)
     }
 }
 
@@ -105,7 +191,7 @@ impl PawshPlugin for StatusBarPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Status Bar",
             version: env!("CARGO_PKG_VERSION"),
-            description: "Compact 26px bottom workspace status bar and plugin segment host",
+            description: "Compact 26px bottom workspace status bar, OSC 9;4 progress indicator, and plugin segment host",
             author: "Pawsh",
             category: PluginCategory::Chrome,
             capabilities: CAPABILITIES,
@@ -122,6 +208,7 @@ impl PawshPlugin for StatusBarPlugin {
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         let cfg = StatusBarConfig::from_toml(ctx.raw_config());
         self.visible.store(cfg.visible, Ordering::Relaxed);
+        ctx.subscribe_hooks(SUBSCRIBED_HOOKS)?;
 
         ctx.register_command(
             CommandSpec::new(CMD_TOGGLE_STATUS_BAR, PLUGIN_ID, "Toggle Status Bar")
@@ -133,16 +220,47 @@ impl PawshPlugin for StatusBarPlugin {
         Ok(())
     }
 
+    fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
+        self.progress.clear();
+        Ok(())
+    }
+
     fn on_config_changed(&mut self, config: &toml::Value) {
         let cfg = StatusBarConfig::from_toml(Some(config));
         self.visible.store(cfg.visible, Ordering::Relaxed);
     }
+
+    fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+        match event {
+            HostEvent::TerminalProgressChanged {
+                session_id,
+                progress,
+                ..
+            } => {
+                if self.progress.update(*session_id, *progress) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::SessionClosed { session_id } => {
+                if self.progress.remove_session(*session_id) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
-/// GPUI 0.3 UI plugin providing the bottom workspace status bar shell and segment host.
+/// GPUI 0.3 UI plugin providing the bottom workspace status bar shell, OSC 9;4 progress indicator,
+/// and segment host.
 #[derive(Debug)]
 pub struct StatusBarUiPlugin {
     visible: Arc<AtomicBool>,
+    progress: Arc<ProgressStore>,
 }
 
 impl Default for StatusBarUiPlugin {
@@ -155,16 +273,54 @@ impl StatusBarUiPlugin {
     pub fn new() -> Self {
         Self {
             visible: Arc::new(AtomicBool::new(true)),
+            progress: Arc::new(ProgressStore::new()),
         }
     }
 
     pub fn with_shared_visibility(visible: Arc<AtomicBool>) -> Self {
-        Self { visible }
+        Self {
+            visible,
+            progress: Arc::new(ProgressStore::new()),
+        }
+    }
+
+    pub fn with_shared_state(visible: Arc<AtomicBool>, progress: Arc<ProgressStore>) -> Self {
+        Self { visible, progress }
     }
 
     #[inline]
     pub fn is_visible(&self) -> bool {
         self.visible.load(Ordering::Relaxed)
+    }
+
+    /// Returns the tracked OSC 9;4 progress state for `session_id`, if active.
+    pub fn progress_for_session(&self, session_id: SessionId) -> Option<TerminalProgressUpdate> {
+        self.progress.get(session_id)
+    }
+
+    /// Applies a [`HostEvent`] headlessly (shared by GPUI `handle_event` and unit tests).
+    pub fn apply_host_event(&self, event: &HostEvent) -> Vec<HostAction> {
+        match event {
+            HostEvent::TerminalProgressChanged {
+                session_id,
+                progress,
+                ..
+            } => {
+                if self.progress.update(*session_id, *progress) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            HostEvent::SessionClosed { session_id } => {
+                if self.progress.remove_session(*session_id) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Applies an optional plugin config value (used on activation and in unit tests).
@@ -221,6 +377,20 @@ impl UiPlugin for StatusBarUiPlugin {
         Vec::new()
     }
 
+    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.progress.clear();
+        Vec::new()
+    }
+
+    fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<HostAction> {
+        self.apply_host_event(event)
+    }
+
     fn handle_command(
         &mut self,
         command_id: &CommandId,
@@ -245,8 +415,12 @@ impl UiPlugin for StatusBarUiPlugin {
         if !self.is_visible() {
             return None;
         }
-        Some(bar::render_status_bar(
+        let active_progress = view
+            .active_session
+            .and_then(|session| self.progress.get(session.id));
+        Some(bar::render_status_bar_with_progress(
             view,
+            active_progress,
             left_segments,
             right_segments,
             sink,
@@ -257,8 +431,9 @@ impl UiPlugin for StatusBarUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pawsh_core::TerminalSize;
+    use pawsh_core::{Locale, TerminalSize};
     use pawsh_plugin_api::PluginHost;
+    use pawsh_ui::components::Tone;
     use std::path::PathBuf;
 
     #[test]
@@ -316,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_host_lifecycle_respects_config_and_purges_command() {
+    fn plugin_host_lifecycle_subscribes_progress_hook_and_purges_on_deactivate() {
         let (domain, ui) = create_plugin();
         assert_eq!(ui.id(), PluginId::from(PLUGIN_ID));
         assert!(ui.provides_bottom_bar_shell());
@@ -329,6 +504,8 @@ mod tests {
             &PathBuf::from("/tmp"),
         );
         assert!(host.is_active(&id));
+        assert!(host.hook_mask().is_active(HookFlags::ON_TERMINAL_PROGRESS));
+        assert!(host.hook_mask().is_active(HookFlags::ON_SESSION_CLOSED));
         assert!(
             host.commands()
                 .get(&CommandId::from(CMD_TOGGLE_STATUS_BAR))
@@ -340,7 +517,185 @@ mod tests {
 
         host.deactivate_plugin(&id).expect("deactivate status bar");
         assert!(!host.is_active(&id));
+        assert!(host.hook_mask().is_empty());
         assert_eq!(host.commands().all(), []);
+    }
+
+    #[test]
+    fn osc_9_4_progress_tracks_per_session_clamps_clears_and_styles_all_states() {
+        let visible = Arc::new(AtomicBool::new(true));
+        let progress = Arc::new(ProgressStore::new());
+        let domain =
+            StatusBarPlugin::with_shared_state(Arc::clone(&visible), Arc::clone(&progress));
+        let ui = StatusBarUiPlugin::with_shared_state(visible, progress);
+
+        let mut host = PluginHost::new();
+        let id = host.register(Box::new(domain)).expect("register");
+        host.activate_configured(
+            &pawsh_plugin_api::PluginsConfig::default(),
+            &PathBuf::from("/tmp"),
+        );
+
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+
+        // Dispatch Normal 150% -> clamped to 100%
+        let actions = host.dispatch_host_event(&HostEvent::TerminalProgressChanged {
+            session_id: s1,
+            pane_id: None,
+            tab_id: None,
+            progress: TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: Some(150),
+            },
+        });
+        assert!(matches!(actions[..], [HostAction::NotifyPluginUi]));
+        assert_eq!(
+            ui.progress_for_session(s1),
+            Some(TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: Some(100),
+            })
+        );
+
+        // Second session tracks independently
+        let actions2 = ui.apply_host_event(&HostEvent::TerminalProgressChanged {
+            session_id: s2,
+            pane_id: None,
+            tab_id: None,
+            progress: TerminalProgressUpdate {
+                state: TerminalProgressState::Paused,
+                progress: Some(42),
+            },
+        });
+        assert!(matches!(actions2[..], [HostAction::NotifyPluginUi]));
+        assert_eq!(
+            ui.progress_for_session(s2),
+            Some(TerminalProgressUpdate {
+                state: TerminalProgressState::Paused,
+                progress: Some(42),
+            })
+        );
+
+        // Duplicate identical update does not spam UI refresh
+        assert!(
+            ui.apply_host_event(&HostEvent::TerminalProgressChanged {
+                session_id: s2,
+                pane_id: None,
+                tab_id: None,
+                progress: TerminalProgressUpdate {
+                    state: TerminalProgressState::Paused,
+                    progress: Some(42),
+                },
+            })
+            .is_empty()
+        );
+
+        // Hidden removes the session entry cleanly
+        let hide_actions = host.dispatch_host_event(&HostEvent::TerminalProgressChanged {
+            session_id: s1,
+            pane_id: None,
+            tab_id: None,
+            progress: TerminalProgressUpdate::hidden(),
+        });
+        assert!(matches!(hide_actions[..], [HostAction::NotifyPluginUi]));
+        assert_eq!(ui.progress_for_session(s1), None);
+        assert!(ui.progress_for_session(s2).is_some());
+
+        // Closing s2 cleans up its progress entry
+        let close_actions = host.dispatch_host_event(&HostEvent::SessionClosed { session_id: s2 });
+        assert!(matches!(close_actions[..], [HostAction::NotifyPluginUi]));
+        assert_eq!(ui.progress_for_session(s2), None);
+
+        // Verify distinct visual specs and bilingual tooltips for all 5 states
+        let en = host.i18n().snapshot();
+        assert!(build_progress_display(TerminalProgressUpdate::hidden(), &en).is_none());
+
+        let normal = build_progress_display(
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: Some(64),
+            },
+            &en,
+        )
+        .unwrap();
+        assert_eq!(normal.tone, Tone::Accent);
+        assert!(!normal.is_indeterminate);
+        assert_eq!(normal.label, "64%");
+        assert_eq!(normal.tooltip, "Task progress: 64%");
+
+        let err = build_progress_display(
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Error,
+                progress: Some(80),
+            },
+            &en,
+        )
+        .unwrap();
+        assert_eq!(err.tone, Tone::Danger);
+        assert_eq!(err.label, "80%");
+        assert!(err.tooltip.contains("80%"));
+
+        let indet = build_progress_display(
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Indeterminate,
+                progress: Some(50),
+            },
+            &en,
+        )
+        .unwrap();
+        assert_eq!(indet.tone, Tone::Accent);
+        assert!(indet.is_indeterminate);
+        assert_eq!(indet.percent, None);
+        assert_eq!(indet.label, "Busy");
+
+        let paused = build_progress_display(
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Paused,
+                progress: Some(30),
+            },
+            &en,
+        )
+        .unwrap();
+        assert_eq!(paused.tone, Tone::Warning);
+        assert_eq!(paused.label, "‖ 30%");
+        assert!(paused.tooltip.contains("30%"));
+
+        host.i18n().set_locale(Locale::ZhCn);
+        let zh = host.i18n().snapshot();
+        let zh_normal = build_progress_display(
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: Some(64),
+            },
+            &zh,
+        )
+        .unwrap();
+        assert_eq!(zh_normal.tooltip, "任务进度：64%");
+        let zh_indet = build_progress_display(
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Indeterminate,
+                progress: None,
+            },
+            &zh,
+        )
+        .unwrap();
+        assert_eq!(zh_indet.label, "运行中");
+        assert_eq!(zh_indet.tooltip, "任务运行中…");
+
+        // Deactivate purges progress store
+        host.dispatch_host_event(&HostEvent::TerminalProgressChanged {
+            session_id: s1,
+            pane_id: None,
+            tab_id: None,
+            progress: TerminalProgressUpdate {
+                state: TerminalProgressState::Indeterminate,
+                progress: None,
+            },
+        });
+        assert!(ui.progress_for_session(s1).is_some());
+        host.deactivate_plugin(&id).unwrap();
+        assert_eq!(ui.progress_for_session(s1), None);
     }
 
     #[test]
@@ -408,7 +763,7 @@ mod tests {
         let mut host = PluginHost::new();
         host.register(domain).unwrap();
         assert_eq!(host.i18n().t("status_bar.no_session"), "No Session");
-        host.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        host.i18n().set_locale(Locale::ZhCn);
         assert_eq!(host.i18n().t("status_bar.no_session"), "无会话");
     }
 }
