@@ -175,10 +175,7 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.shell.status.manual", "已有自定义集成"),
         ("settings.shell.status.not_configured", "未配置"),
         ("settings.shell.status.file_missing", "配置尚未创建"),
-        (
-            "settings.shell.manual_note",
-            "已跳过现有 OSC 133 集成。",
-        ),
+        ("settings.shell.manual_note", "已跳过现有 OSC 133 集成。"),
         (
             "settings.shell.feedback.configured",
             "已配置 {targets}。请打开新标签页以启用命令块。",

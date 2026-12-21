@@ -1259,9 +1259,8 @@ impl OobeWindowView {
                     OobeStep::Ready => self.render_step_ready(ctx, i18n, cx),
                     OobeStep::ThemeAndColors => unreachable!(),
                 };
-                let scroll_key = (ctx.epoch << 3)
-                    | (step.index() as u64)
-                    | (u64::from(!ctx.interactive) << 7);
+                let scroll_key =
+                    (ctx.epoch << 3) | (step.index() as u64) | (u64::from(!ctx.interactive) << 7);
                 let inner = div()
                     .w_full()
                     .max_w(px(max_w))
@@ -1323,20 +1322,16 @@ impl OobeWindowView {
         for (idx, (choice, slug, title)) in options.into_iter().enumerate() {
             let selected = self.state.locale == choice;
             let rest_bg = if selected {
-                theme.accent_subtle_bg.alpha(if theme.palette.is_light {
-                    0.55
-                } else {
-                    0.42
-                })
+                theme
+                    .accent_subtle_bg
+                    .alpha(if theme.palette.is_light { 0.55 } else { 0.42 })
             } else {
                 theme.components.control_bg
             };
             let hover_bg = if selected {
-                theme.accent_subtle_bg.alpha(if theme.palette.is_light {
-                    0.72
-                } else {
-                    0.56
-                })
+                theme
+                    .accent_subtle_bg
+                    .alpha(if theme.palette.is_light { 0.72 } else { 0.56 })
             } else {
                 theme.components.control_hover
             };
@@ -1657,7 +1652,10 @@ impl OobeWindowView {
             .pt(px(4.0))
             .border_t_1()
             .border_color(theme.divider_hairline)
-            .when_some(self.probe_layer("s2-customize-toggle"), ParentElement::child)
+            .when_some(
+                self.probe_layer("s2-customize-toggle"),
+                ParentElement::child,
+            )
             .child(cust_header);
         if self.customize_appearance_open {
             cust_block = cust_block.child(
@@ -1681,8 +1679,9 @@ impl OobeWindowView {
         }
         left_content = left_content.child(grid).child(cust_block);
 
-        let left_scroll_key =
-            (ctx.epoch << 3) | (OobeStep::ThemeAndColors.index() as u64) | (u64::from(!ctx.interactive) << 7);
+        let left_scroll_key = (ctx.epoch << 3)
+            | (OobeStep::ThemeAndColors.index() as u64)
+            | (u64::from(!ctx.interactive) << 7);
         let left_col = if ctx.interactive {
             div()
                 .id(ElementId::from(("oobe-s2-left-scroll", left_scroll_key)))
@@ -1757,11 +1756,9 @@ impl OobeWindowView {
     ) -> AnyElement {
         let theme = self.theme.as_ref();
         let bg = if active {
-            theme.accent_subtle_bg.alpha(if theme.palette.is_light {
-                0.70
-            } else {
-                0.55
-            })
+            theme
+                .accent_subtle_bg
+                .alpha(if theme.palette.is_light { 0.70 } else { 0.55 })
         } else {
             rgba(0x00000000).into()
         };
@@ -1770,11 +1767,7 @@ impl OobeWindowView {
         } else {
             theme.subtle_border
         };
-        let fg = if active {
-            theme.text
-        } else {
-            theme.text_muted
-        };
+        let fg = if active { theme.text } else { theme.text_muted };
 
         let mut el = div()
             .id(id)
@@ -2212,35 +2205,51 @@ impl OobeWindowView {
         let mut group = SettingsGroup::new(ct)
             .motion(policy)
             .child(
-                SettingRow::new("oobe-cust-accent", i18n.t("oobe.theme.accent.label").into_owned(), ct)
-                    .stacked(true)
-                    .control(accent_row)
-                    .motion(policy),
+                SettingRow::new(
+                    "oobe-cust-accent",
+                    i18n.t("oobe.theme.accent.label").into_owned(),
+                    ct,
+                )
+                .stacked(true)
+                .control(accent_row)
+                .motion(policy),
             )
             .child(
-                SettingRow::new("oobe-cust-bg", i18n.t("oobe.theme.bg.label").into_owned(), ct)
-                    .stacked(true)
-                    .control(bg_row)
-                    .motion(policy),
+                SettingRow::new(
+                    "oobe-cust-bg",
+                    i18n.t("oobe.theme.bg.label").into_owned(),
+                    ct,
+                )
+                .stacked(true)
+                .control(bg_row)
+                .motion(policy),
             )
             .child(
-                SettingRow::new("oobe-cust-cursor", i18n.t("oobe.theme.cursor.label").into_owned(), ct)
-                    .stacked(true)
-                    .control(cursor_row)
-                    .motion(policy),
+                SettingRow::new(
+                    "oobe-cust-cursor",
+                    i18n.t("oobe.theme.cursor.label").into_owned(),
+                    ct,
+                )
+                .stacked(true)
+                .control(cursor_row)
+                .motion(policy),
             )
             .child(
-                SettingRow::new("oobe-cust-blink", i18n.t("oobe.theme.blink.label").into_owned(), ct)
-                    .stacked(true)
-                    .control(
-                        div()
-                            .relative()
-                            .w_full()
-                            .flex()
-                            .when_some(self.probe_layer("s2-blink-ctrl"), ParentElement::child)
-                            .child(blink_ctrl),
-                    )
-                    .motion(policy),
+                SettingRow::new(
+                    "oobe-cust-blink",
+                    i18n.t("oobe.theme.blink.label").into_owned(),
+                    ct,
+                )
+                .stacked(true)
+                .control(
+                    div()
+                        .relative()
+                        .w_full()
+                        .flex()
+                        .when_some(self.probe_layer("s2-blink-ctrl"), ParentElement::child)
+                        .child(blink_ctrl),
+                )
+                .motion(policy),
             );
 
         // Motion & Performance preset (clean text-only options)
@@ -2278,18 +2287,22 @@ impl OobeWindowView {
             };
 
             group = group.child(
-                SettingRow::new("oobe-cust-motion", i18n.t("oobe.motion.section").into_owned(), ct)
-                    .subtitle(i18n.t(hint_key).into_owned())
-                    .stacked(true)
-                    .control(
-                        div()
-                            .relative()
-                            .w_full()
-                            .flex()
-                            .when_some(self.probe_layer("s2-motion-ctrl"), ParentElement::child)
-                            .child(motion_ctrl),
-                    )
-                    .motion(policy),
+                SettingRow::new(
+                    "oobe-cust-motion",
+                    i18n.t("oobe.motion.section").into_owned(),
+                    ct,
+                )
+                .subtitle(i18n.t(hint_key).into_owned())
+                .stacked(true)
+                .control(
+                    div()
+                        .relative()
+                        .w_full()
+                        .flex()
+                        .when_some(self.probe_layer("s2-motion-ctrl"), ParentElement::child)
+                        .child(motion_ctrl),
+                )
+                .motion(policy),
             );
         }
 
@@ -2342,13 +2355,10 @@ impl OobeWindowView {
                 .child(self.render_step_heading(OobeStep::Plugins, i18n))
                 .child(
                     SettingsGroup::new(ct).motion(policy).child(
-                        EmptyState::new(
-                            i18n.t("oobe.plugins.core_only.title").into_owned(),
-                            ct,
-                        )
-                        .description(i18n.t("oobe.plugins.core_only.desc").into_owned())
-                        .icon(IconName::Terminal)
-                        .motion(policy),
+                        EmptyState::new(i18n.t("oobe.plugins.core_only.title").into_owned(), ct)
+                            .description(i18n.t("oobe.plugins.core_only.desc").into_owned())
+                            .icon(IconName::Terminal)
+                            .motion(policy),
                     ),
                 )
                 .into_any_element();
@@ -2384,20 +2394,16 @@ impl OobeWindowView {
                 .count();
             let count_text = format!("{preset_count} / {total}");
             let rest_bg = if is_active {
-                theme.accent_subtle_bg.alpha(if theme.palette.is_light {
-                    0.50
-                } else {
-                    0.36
-                })
+                theme
+                    .accent_subtle_bg
+                    .alpha(if theme.palette.is_light { 0.50 } else { 0.36 })
             } else {
                 theme.components.control_bg
             };
             let hover_bg = if is_active {
-                theme.accent_subtle_bg.alpha(if theme.palette.is_light {
-                    0.65
-                } else {
-                    0.48
-                })
+                theme
+                    .accent_subtle_bg
+                    .alpha(if theme.palette.is_light { 0.65 } else { 0.48 })
             } else {
                 theme.components.control_hover
             };
@@ -2496,11 +2502,7 @@ impl OobeWindowView {
                             div()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(if is_active {
-                                    icon_color
-                                } else {
-                                    muted_color
-                                })
+                                .text_color(if is_active { icon_color } else { muted_color })
                                 .child(count_text.clone()),
                         );
                     if let Some(p) = probe {
@@ -2950,27 +2952,29 @@ impl OobeWindowView {
 
         let mut summary_group = SettingsGroup::new(ct)
             .motion(policy)
-            .child(self.render_summary_row(
-                SummaryRowSpec {
-                    id: "oobe-summary-edit-lang",
-                    probe_key: "s4-row-lang",
-                    icon: IconName::Globe,
-                    label: i18n.t("oobe.summary.language.title").into_owned(),
-                    value: div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(lang_value)
-                        .into_any_element(),
-                    target_step: OobeStep::Language,
-                    open_appearance_customize: false,
-                },
-                ctx.interactive,
-                change_label.clone(),
-                cx,
-            ))
+            .child(
+                self.render_summary_row(
+                    SummaryRowSpec {
+                        id: "oobe-summary-edit-lang",
+                        probe_key: "s4-row-lang",
+                        icon: IconName::Globe,
+                        label: i18n.t("oobe.summary.language.title").into_owned(),
+                        value: div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(lang_value)
+                            .into_any_element(),
+                        target_step: OobeStep::Language,
+                        open_appearance_customize: false,
+                    },
+                    ctx.interactive,
+                    change_label.clone(),
+                    cx,
+                ),
+            )
             .child(self.render_summary_row(
                 SummaryRowSpec {
                     id: "oobe-summary-edit-theme",
@@ -2985,27 +2989,29 @@ impl OobeWindowView {
                 change_label.clone(),
                 cx,
             ))
-            .child(self.render_summary_row(
-                SummaryRowSpec {
-                    id: "oobe-summary-edit-plugins",
-                    probe_key: "s4-row-features",
-                    icon: IconName::Layers,
-                    label: i18n.t("oobe.summary.plugins.title").into_owned(),
-                    value: div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(features_text)
-                        .into_any_element(),
-                    target_step: OobeStep::Plugins,
-                    open_appearance_customize: false,
-                },
-                ctx.interactive,
-                change_label.clone(),
-                cx,
-            ));
+            .child(
+                self.render_summary_row(
+                    SummaryRowSpec {
+                        id: "oobe-summary-edit-plugins",
+                        probe_key: "s4-row-features",
+                        icon: IconName::Layers,
+                        label: i18n.t("oobe.summary.plugins.title").into_owned(),
+                        value: div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(features_text)
+                            .into_any_element(),
+                        target_step: OobeStep::Plugins,
+                        open_appearance_customize: false,
+                    },
+                    ctx.interactive,
+                    change_label.clone(),
+                    cx,
+                ),
+            );
 
         if self.state.motion_plugin_enabled {
             let preset_name = i18n
@@ -3013,41 +3019,38 @@ impl OobeWindowView {
                     self.state.effective_motion_preset(),
                 ))
                 .into_owned();
-            summary_group = summary_group.child(self.render_summary_row(
-                SummaryRowSpec {
-                    id: "oobe-summary-edit-motion",
-                    probe_key: "s4-row-motion",
-                    icon: IconName::Sliders,
-                    label: i18n.t("oobe.summary.motion.title").into_owned(),
-                    value: div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(preset_name)
-                        .into_any_element(),
-                    target_step: OobeStep::ThemeAndColors,
-                    open_appearance_customize: true,
-                },
-                ctx.interactive,
-                change_label,
-                cx,
-            ));
+            summary_group = summary_group.child(
+                self.render_summary_row(
+                    SummaryRowSpec {
+                        id: "oobe-summary-edit-motion",
+                        probe_key: "s4-row-motion",
+                        icon: IconName::Sliders,
+                        label: i18n.t("oobe.summary.motion.title").into_owned(),
+                        value: div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(preset_name)
+                            .into_any_element(),
+                        target_step: OobeStep::ThemeAndColors,
+                        open_appearance_customize: true,
+                    },
+                    ctx.interactive,
+                    change_label,
+                    cx,
+                ),
+            );
         }
 
-        let header = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .text_size(px(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(i18n.t("oobe.step.4.title").into_owned()),
-            );
+        let header = div().w_full().flex().flex_col().gap(px(4.0)).child(
+            div()
+                .text_size(px(22.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text)
+                .child(i18n.t("oobe.step.4.title").into_owned()),
+        );
 
         div()
             .relative()
@@ -3058,17 +3061,19 @@ impl OobeWindowView {
             .gap(px(20.0))
             .when_some(self.probe_layer("s4-column"), ParentElement::child)
             .child(self.wrap_stagger(ctx.stagger_id("oobe-s4-head", 0), 0, 6.0, ctx, header))
-            .child(self.wrap_stagger(
-                ctx.stagger_id("oobe-s4-group", 1),
-                1,
-                8.0,
-                ctx,
-                div()
-                    .relative()
-                    .w_full()
-                    .when_some(self.probe_layer("s4-summary-group"), ParentElement::child)
-                    .child(summary_group),
-            ))
+            .child(
+                self.wrap_stagger(
+                    ctx.stagger_id("oobe-s4-group", 1),
+                    1,
+                    8.0,
+                    ctx,
+                    div()
+                        .relative()
+                        .w_full()
+                        .when_some(self.probe_layer("s4-summary-group"), ParentElement::child)
+                        .child(summary_group),
+                ),
+            )
             .into_any_element()
     }
 
@@ -3268,9 +3273,18 @@ impl Render for OobeWindowView {
             allow_stagger: true,
             epoch,
         };
-        let in_layer = div().size_full().min_h_0().opacity(in_alpha).child(
-            self.render_step_layer(self.state.step, in_ctx, preview_colors, &i18n, window, cx),
-        );
+        let in_layer = div()
+            .size_full()
+            .min_h_0()
+            .opacity(in_alpha)
+            .child(self.render_step_layer(
+                self.state.step,
+                in_ctx,
+                preview_colors,
+                &i18n,
+                window,
+                cx,
+            ));
 
         step_stage = step_stage.child(PrepaintMotionElement::new(
             in_layer,
@@ -3887,25 +3901,28 @@ mod tests {
                 });
                 cx.run_until_parked();
 
-                let draw_and_check = |step_label: &str, win: &mut WindowHandle<OobeWindowView>, cx: &mut gpui::TestAppContext| {
-                    probe.borrow_mut().clear();
-                    cx.update_window((*win).into(), |_, window, cx| window.draw(cx).clear(cx))
-                        .unwrap();
-                    let ctx_tag = format!("{step_label} @ {win_w}x{win_h} {locale:?}");
-                    let map = probe.borrow();
-                    let titlebar = map.get("titlebar").expect(&ctx_tag);
-                    assert!(
-                        (f32::from(titlebar.size.height) - OOBE_TITLEBAR_HEIGHT).abs() <= 1.5,
-                        "{ctx_tag}: titlebar height mismatch {}",
-                        f32::from(titlebar.size.height)
-                    );
-                    let footer = map.get("footer").expect(&ctx_tag);
-                    assert!(
-                        f32::from(footer.size.height) >= 54.0,
-                        "{ctx_tag}: footer height collapsed {}",
-                        f32::from(footer.size.height)
-                    );
-                };
+                let draw_and_check =
+                    |step_label: &str,
+                     win: &mut WindowHandle<OobeWindowView>,
+                     cx: &mut gpui::TestAppContext| {
+                        probe.borrow_mut().clear();
+                        cx.update_window((*win).into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+                        let ctx_tag = format!("{step_label} @ {win_w}x{win_h} {locale:?}");
+                        let map = probe.borrow();
+                        let titlebar = map.get("titlebar").expect(&ctx_tag);
+                        assert!(
+                            (f32::from(titlebar.size.height) - OOBE_TITLEBAR_HEIGHT).abs() <= 1.5,
+                            "{ctx_tag}: titlebar height mismatch {}",
+                            f32::from(titlebar.size.height)
+                        );
+                        let footer = map.get("footer").expect(&ctx_tag);
+                        assert!(
+                            f32::from(footer.size.height) >= 54.0,
+                            "{ctx_tag}: footer height collapsed {}",
+                            f32::from(footer.size.height)
+                        );
+                    };
 
                 // Step 1: Language
                 let mut win = win;
@@ -4014,7 +4031,12 @@ mod tests {
                     let map = probe.borrow();
                     let col = map["s4-column"];
                     assert!(f32::from(col.size.width) <= 561.0);
-                    for key in ["s4-row-lang", "s4-row-theme", "s4-row-features", "s4-row-motion"] {
+                    for key in [
+                        "s4-row-lang",
+                        "s4-row-theme",
+                        "s4-row-features",
+                        "s4-row-motion",
+                    ] {
                         let b = map[key];
                         assert!(
                             f32::from(b.size.width) >= 400.0,

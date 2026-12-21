@@ -236,16 +236,17 @@ impl ContainersSharedState {
                 self.config.selected_kube_namespace.clone(),
                 self.config.all_namespaces,
             ),
-            DiscoverySource::Remote(r) => self.remote_kube_selections.get(&r.session_id).map_or(
-                (None, None, false),
-                |sel| {
-                    (
-                        sel.selected_context.clone(),
-                        sel.selected_namespace.clone(),
-                        sel.all_namespaces,
-                    )
-                },
-            ),
+            DiscoverySource::Remote(r) => {
+                self.remote_kube_selections
+                    .get(&r.session_id)
+                    .map_or((None, None, false), |sel| {
+                        (
+                            sel.selected_context.clone(),
+                            sel.selected_namespace.clone(),
+                            sel.all_namespaces,
+                        )
+                    })
+            }
         }
     }
 
@@ -484,7 +485,8 @@ pub fn spawn_background_discovery_for_source(
             };
 
             handle.spawn(async move {
-                let discovered = discover_remote_all(sid, runner.as_ref(), &config, &kube_sel).await;
+                let discovered =
+                    discover_remote_all(sid, runner.as_ref(), &config, &kube_sel).await;
                 {
                     let mut st = shared.write();
                     let still_valid = st.active

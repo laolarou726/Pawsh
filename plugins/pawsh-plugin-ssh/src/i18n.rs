@@ -600,15 +600,9 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("settings.use_system_store_title", "使用系统凭据管理器"),
         ("settings.save_by_default_title", "默认勾选保存凭据"),
         ("settings.verify_windows_title", "需要 Windows Hello 验证"),
-        (
-            "settings.verify_windows_desc",
-            "未配置时回退至 DPAPI。",
-        ),
+        ("settings.verify_windows_desc", "未配置时回退至 DPAPI。"),
         ("settings.verify_other_title", "系统身份验证"),
-        (
-            "settings.verify_other_desc",
-            "使用系统钥匙串解锁提示。",
-        ),
+        ("settings.verify_other_desc", "使用系统钥匙串解锁提示。"),
         ("settings.agents_heading", "已发现的 SSH 代理"),
         (
             "settings.agents_empty",
@@ -837,7 +831,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
         ("editor.label_tag", "颜色标签"),
         ("editor.favorite", "收藏"),
         ("editor.sync_ssh_config_title", "同步到 ~/.ssh/config"),
-        ("editor.sync_ssh_config_desc", "写入 {file}（Host '{alias}'）"),
+        (
+            "editor.sync_ssh_config_desc",
+            "写入 {file}（Host '{alias}'）",
+        ),
         ("editor.saved_in_vault", "已保存于 {vault}"),
         ("editor.clear", "清除"),
         ("editor.undo", "撤销"),

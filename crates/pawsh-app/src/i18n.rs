@@ -228,7 +228,10 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
         ),
         ("plugins.summary.active", "{active} of {total} active"),
         ("plugins.pure_core.title", "Pure Core Mode"),
-        ("plugins.pure_core.desc", "No optional plugins in this build."),
+        (
+            "plugins.pure_core.desc",
+            "No optional plugins in this build.",
+        ),
         ("plugins.error_prefix", "Error: {reason}"),
         ("plugins.cap.transport", "Transport"),
         ("plugins.cap.layout", "Layout"),
@@ -831,10 +834,7 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "快捷命令与主机启动器",
         ),
         ("plugins.meta.pawsh.motion.name", "流畅动效"),
-        (
-            "plugins.meta.pawsh.motion.desc",
-            "界面过渡与光标动画",
-        ),
+        ("plugins.meta.pawsh.motion.desc", "界面过渡与光标动画"),
         ("plugins.meta.pawsh.telemetry.name", "系统信息监控"),
         (
             "plugins.meta.pawsh.telemetry.desc",
@@ -866,15 +866,9 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "本地、远程与 SOCKS5 端口转发",
         ),
         ("plugins.meta.pawsh.sftp.name", "SFTP 文件传输"),
-        (
-            "plugins.meta.pawsh.sftp.desc",
-            "双栏 SFTP 浏览与传输队列",
-        ),
+        ("plugins.meta.pawsh.sftp.desc", "双栏 SFTP 浏览与传输队列"),
         ("plugins.meta.pawsh.scp.name", "拖放 SFTP 传输"),
-        (
-            "plugins.meta.pawsh.scp.desc",
-            "拖放文件到 SSH 窗格上传",
-        ),
+        ("plugins.meta.pawsh.scp.desc", "拖放文件到 SSH 窗格上传"),
         ("plugins.meta.pawsh.env_isolation.name", "环境视觉隔离"),
         (
             "plugins.meta.pawsh.env_isolation.desc",
@@ -891,10 +885,7 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "回滚搜索，支持正则与全词匹配",
         ),
         ("plugins.meta.pawsh.minimap.name", "滚动条与小地图"),
-        (
-            "plugins.meta.pawsh.minimap.desc",
-            "带搜索标记的回滚小地图",
-        ),
+        ("plugins.meta.pawsh.minimap.desc", "带搜索标记的回滚小地图"),
         ("plugins.meta.pawsh.notifications.name", "命令完成通知"),
         (
             "plugins.meta.pawsh.notifications.desc",
@@ -936,10 +927,7 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "支持十六进制视图的串口终端",
         ),
         ("plugins.meta.pawsh.telnet.name", "Telnet 与原始 TCP"),
-        (
-            "plugins.meta.pawsh.telnet.desc",
-            "Telnet 与原始 TCP 会话",
-        ),
+        ("plugins.meta.pawsh.telnet.desc", "Telnet 与原始 TCP 会话"),
         (
             "plugins.meta.pawsh.containers.name",
             "Docker / Podman / Kubernetes 容器",
@@ -949,18 +937,12 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "附着 Docker、Podman 与 Kubernetes 终端",
         ),
         ("plugins.meta.pawsh.mosh.name", "Mosh 漫游会话"),
-        (
-            "plugins.meta.pawsh.mosh.desc",
-            "SSH 引导的 UDP 漫游会话",
-        ),
+        ("plugins.meta.pawsh.mosh.desc", "SSH 引导的 UDP 漫游会话"),
         (
             "plugins.meta.pawsh.mux.name",
             "终端复用器 (tmux -CC 与 Pawsh Mux)",
         ),
-        (
-            "plugins.meta.pawsh.mux.desc",
-            "tmux -CC 与 Pawsh Mux 会话",
-        ),
+        ("plugins.meta.pawsh.mux.desc", "tmux -CC 与 Pawsh Mux 会话"),
         (
             "plugins.meta.pawsh.external_runtime.name",
             "外部插件运行时 (WASM / Lua)",

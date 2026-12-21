@@ -68,10 +68,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "settings.osc.critical_always.title",
             "Always Deliver Critical Alerts",
         ),
-        (
-            "settings.osc.critical_always.subtitle",
-            "Even when focused",
-        ),
+        ("settings.osc.critical_always.subtitle", "Even when focused"),
         (
             "settings.osc.cooldown.title",
             "Per-Session Rate-Limit Cooldown",

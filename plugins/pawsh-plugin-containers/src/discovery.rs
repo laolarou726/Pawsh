@@ -944,7 +944,11 @@ fn parse_oci_section(
             Err(err) => (true, Some(err), Vec::new()),
         }
     } else if let Some(body) = sections.get(err_marker) {
-        (true, Some(first_non_empty_line(body, "command failed")), Vec::new())
+        (
+            true,
+            Some(first_non_empty_line(body, "command failed")),
+            Vec::new(),
+        )
     } else {
         (false, None, Vec::new())
     }
@@ -953,7 +957,9 @@ fn parse_oci_section(
 /// Parses output emitted by [`build_remote_kube_contexts_command`].
 ///
 /// Returns `(recognized, available, error, contexts)`.
-pub fn parse_remote_kube_contexts_probe(raw: &str) -> (bool, bool, Option<String>, Vec<KubeContext>) {
+pub fn parse_remote_kube_contexts_probe(
+    raw: &str,
+) -> (bool, bool, Option<String>, Vec<KubeContext>) {
     let sections = split_sentinel_sections(raw);
     if sections.is_empty() {
         return (false, false, None, Vec::new());
@@ -1424,9 +1430,8 @@ CURRENT   NAME            CLUSTER         AUTHINFO        NAMESPACE
             _session_id: SessionId,
             command: &'a str,
             _timeout: Duration,
-        ) -> std::pin::Pin<
-            Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>,
-        > {
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>>
+        {
             let res = (self.handler)(command);
             Box::pin(async move { res })
         }
@@ -1461,7 +1466,9 @@ permission denied connecting to podman socket\n"
 {{\"apiVersion\":\"v1\",\"kind\":\"List\",\"items\":[{{\"metadata\":{{\"name\":\"api-0\",\"namespace\":\"billing\"}},\"spec\":{{\"containers\":[{{\"name\":\"app\"}}]}},\"status\":{{\"phase\":\"Running\",\"containerStatuses\":[{{\"name\":\"app\",\"ready\":true,\"state\":{{\"running\":{{}}}}}}]}}}}]}}\n"
                     ))
                 } else {
-                    Err(TransportError::ConnectionFailed(format!("unexpected cmd: {cmd}")))
+                    Err(TransportError::ConnectionFailed(format!(
+                        "unexpected cmd: {cmd}"
+                    )))
                 }
             }),
         };
@@ -1520,7 +1527,9 @@ permission denied connecting to podman socket\n"
             supported: Some(sid),
             handler: Box::new(|cmd| {
                 if cmd.contains(MARKER_DOCKER_MISSING) {
-                    Ok(format!("{MARKER_DOCKER_MISSING}\n{MARKER_PODMAN_MISSING}\n"))
+                    Ok(format!(
+                        "{MARKER_DOCKER_MISSING}\n{MARKER_PODMAN_MISSING}\n"
+                    ))
                 } else {
                     Ok(format!("{MARKER_K8S_MISSING}\n"))
                 }

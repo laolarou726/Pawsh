@@ -454,7 +454,10 @@ fn summarize_row(
 /// `(color, flags)` runs, bridging isolated 1-bin gaps only when flanking bins share the exact
 /// same `(color, flags)`, and coalescing lowest-cost adjacent pairs when a line exceeds
 /// [`MAX_MINIMAP_RUNS`].
-fn build_minimap_runs(bins: &[BinSample; MINIMAP_BINS], out: &mut [MinimapRun; MAX_MINIMAP_RUNS]) -> u8 {
+fn build_minimap_runs(
+    bins: &[BinSample; MINIMAP_BINS],
+    out: &mut [MinimapRun; MAX_MINIMAP_RUNS],
+) -> u8 {
     let mut eff = *bins;
     for b in 1..(MINIMAP_BINS - 1) {
         if !eff[b].occupied
@@ -844,19 +847,23 @@ mod tests {
         // ASCII row: "status " (0..7) + "ERROR" (7..12) + " ok" (13..15)
         let ascii_runs = snap1.buckets[0].runs();
         assert!(
-            ascii_runs.iter().any(|r| r.color == PackedColor::rgb(RgbColor::new(248, 113, 113))
-                && r.start_bin == 7
-                && r.end_bin == 12
-                && r.is_bold()),
+            ascii_runs.iter().any(
+                |r| r.color == PackedColor::rgb(RgbColor::new(248, 113, 113))
+                    && r.start_bin == 7
+                    && r.end_bin == 12
+                    && r.is_bold()
+            ),
             "expected highlighted ASCII ERROR run, got {ascii_runs:?}"
         );
         // CJK row: "中文" occupies cols 0..4, " " col 4, "ERROR" occupies cols 5..10
         let cjk_runs = snap1.buckets[1].runs();
         assert!(
-            cjk_runs.iter().any(|r| r.color == PackedColor::rgb(RgbColor::new(248, 113, 113))
-                && r.start_bin == 5
-                && r.end_bin == 10
-                && r.is_bold()),
+            cjk_runs.iter().any(
+                |r| r.color == PackedColor::rgb(RgbColor::new(248, 113, 113))
+                    && r.start_bin == 5
+                    && r.end_bin == 10
+                    && r.is_bold()
+            ),
             "expected highlighted CJK ERROR run at cols 5..10, got {cjk_runs:?}"
         );
 
@@ -873,10 +880,12 @@ mod tests {
         };
         let snap3 = engine.sample_minimap_with_highlighter(64, Some(&hl_blue));
         assert!(!Arc::ptr_eq(&snap1, &snap3));
-        assert!(snap3.buckets[0]
-            .runs()
-            .iter()
-            .any(|r| r.color == PackedColor::rgb(RgbColor::new(56, 189, 248))));
+        assert!(
+            snap3.buckets[0]
+                .runs()
+                .iter()
+                .any(|r| r.color == PackedColor::rgb(RgbColor::new(56, 189, 248)))
+        );
     }
 
     #[test]

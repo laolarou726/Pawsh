@@ -539,7 +539,11 @@ impl ContainerTargetSpec {
             } => {
                 let short: String = container_id.chars().take(12).collect();
                 match host {
-                    Some(h) => format!("{} {} · {h} · {short}", runtime.display_name(), mode.as_str()),
+                    Some(h) => format!(
+                        "{} {} · {h} · {short}",
+                        runtime.display_name(),
+                        mode.as_str()
+                    ),
                     None => format!("{} {} · {short}", runtime.display_name(), mode.as_str()),
                 }
             }
@@ -980,17 +984,25 @@ mod tests {
             ports: Vec::new(),
             compose_project: None,
         };
-        let exec_spec = info.to_target_spec_for_source(ContainerSessionMode::Exec, &cfg, Some(&remote));
+        let exec_spec =
+            info.to_target_spec_for_source(ContainerSessionMode::Exec, &cfg, Some(&remote));
         assert_eq!(exec_spec.remote_session_id(), Some(remote_sid));
         assert_eq!(exec_spec.remote_label(), Some("prod-1"));
         assert_eq!(exec_spec.display_label(), "web-app @ prod-1");
-        assert_eq!(exec_spec.display_subtitle(), "Docker exec · prod-1 · a1b2c3d4e5f6");
+        assert_eq!(
+            exec_spec.display_subtitle(),
+            "Docker exec · prod-1 · a1b2c3d4e5f6"
+        );
 
-        let logs_spec = info.to_target_spec_for_source(ContainerSessionMode::Logs, &cfg, Some(&remote));
+        let logs_spec =
+            info.to_target_spec_for_source(ContainerSessionMode::Logs, &cfg, Some(&remote));
         assert_eq!(logs_spec.display_label(), "web-app (logs) @ prod-1");
 
         let st = exec_spec.to_session_target();
-        assert_eq!(ContainerTargetSpec::from_session_target(&st).unwrap(), exec_spec);
+        assert_eq!(
+            ContainerTargetSpec::from_session_target(&st).unwrap(),
+            exec_spec
+        );
 
         let pod = KubePodInfo {
             context: "prod-eks".to_string(),
@@ -1006,7 +1018,10 @@ mod tests {
             pod.to_target_spec_for_source(None, ContainerSessionMode::Exec, &cfg, Some(&remote));
         assert_eq!(pod_spec.remote_session_id(), Some(remote_sid));
         assert_eq!(pod_spec.display_label(), "api-0/app @ prod-1");
-        assert_eq!(pod_spec.display_subtitle(), "k8s exec · prod-1 · prod-eks/payments");
+        assert_eq!(
+            pod_spec.display_subtitle(),
+            "k8s exec · prod-1 · prod-eks/payments"
+        );
 
         // Legacy TOML missing the new fields defaults both to `true`.
         let legacy_val: toml::Value = toml::from_str("sidebar_open = true\n").unwrap();

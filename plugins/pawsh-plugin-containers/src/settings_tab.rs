@@ -243,11 +243,8 @@ pub fn render_containers_settings_tab(
         .flex_col()
         .gap(px(14.0))
         .child(
-            SectionHeader::new(
-                view.t("containers.settings.sec_runtimes").into_owned(),
-                ct,
-            )
-            .trailing(scope_badge),
+            SectionHeader::new(view.t("containers.settings.sec_runtimes").into_owned(), ct)
+                .trailing(scope_badge),
         )
         .child(
             Card::new(ct)

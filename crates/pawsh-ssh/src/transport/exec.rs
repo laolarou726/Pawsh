@@ -348,7 +348,9 @@ async fn wait_cancelled(cancel_rx: &mut watch::Receiver<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credentials::{CredentialKey, CredentialStore, InMemoryCredentialStore, SecretString};
+    use crate::credentials::{
+        CredentialKey, CredentialStore, InMemoryCredentialStore, SecretString,
+    };
     use crate::known_hosts::KnownHostsStore;
     use crate::session::{SshClient, SshConnectOptions};
     use crate::types::{SshAuthMethod, SshProfile};
@@ -402,11 +404,7 @@ mod tests {
     impl server::Handler for ExecMockConn {
         type Error = russh::Error;
 
-        async fn auth_password(
-            &mut self,
-            user: &str,
-            password: &str,
-        ) -> Result<Auth, Self::Error> {
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
             if user == "tester" && password == "pw" {
                 Ok(Auth::Accept)
             } else {
@@ -590,7 +588,10 @@ mod tests {
         let mut disconnected = false;
         let mut output = Vec::new();
 
-        pty_transport.resize(TerminalSize::new(132, 42)).await.unwrap();
+        pty_transport
+            .resize(TerminalSize::new(132, 42))
+            .await
+            .unwrap();
         pty_transport.write(b"quit\n").await.unwrap();
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

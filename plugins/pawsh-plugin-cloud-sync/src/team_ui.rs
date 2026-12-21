@@ -78,12 +78,7 @@ pub fn render_team_vaults_section(
             .on_click(dispatch(sink, CloudSyncMessage::OpenNewTeamVaultEditor)),
         );
 
-    let mut root = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(header);
+    let mut root = div().w_full().flex().flex_col().gap(px(8.0)).child(header);
 
     if snap.team_vaults.is_empty() {
         root = root.child(

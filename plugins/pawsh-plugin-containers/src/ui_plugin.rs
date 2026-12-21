@@ -835,14 +835,16 @@ mod tests {
         assert_eq!(shared.read().pinned_source.as_ref(), Some(&remote_src));
 
         // Remote kube changes stay ephemeral and do NOT overwrite persisted local config.
-        let ctx_actions = ui.process_message(ContainersUiMsg::SelectKubeContext("stg-ctx".to_string()));
+        let ctx_actions =
+            ui.process_message(ContainersUiMsg::SelectKubeContext("stg-ctx".to_string()));
         assert!(
             !ctx_actions
                 .iter()
                 .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
         );
-        let ns_actions =
-            ui.process_message(ContainersUiMsg::SelectKubeNamespace(Some("apps".to_string())));
+        let ns_actions = ui.process_message(ContainersUiMsg::SelectKubeNamespace(Some(
+            "apps".to_string(),
+        )));
         assert!(
             !ns_actions
                 .iter()

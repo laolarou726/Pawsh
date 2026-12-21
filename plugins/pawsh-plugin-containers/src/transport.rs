@@ -550,9 +550,8 @@ mod tests {
             _session_id: SessionId,
             _command: &'a str,
             _timeout: std::time::Duration,
-        ) -> std::pin::Pin<
-            Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>,
-        > {
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>>
+        {
             Box::pin(async { Ok(String::new()) })
         }
 

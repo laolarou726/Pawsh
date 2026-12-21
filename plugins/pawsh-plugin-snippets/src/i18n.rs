@@ -71,10 +71,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
         ("tooltip.edit", "Edit Snippet"),
         ("tooltip.delete", "Delete Snippet"),
         ("quick_run.title", "Quick Run Snippet"),
-        (
-            "quick_run.subtitle",
-            "Enter runs · Shift+Enter inserts",
-        ),
+        ("quick_run.subtitle", "Enter runs · Shift+Enter inserts"),
         ("quick_run.placeholder", "Type to search snippets…"),
         ("quick_run.vars_badge", "{count} var(s)"),
         ("quick_run.empty", "No snippets match your query."),

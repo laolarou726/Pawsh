@@ -33,7 +33,10 @@ const ZH_CN: &[(&str, &str)] = &[
     ("minimap.settings.width", "小地图宽度"),
     ("minimap.settings.opacity", "不透明度"),
     ("minimap.settings.reserve_space", "预留右侧空间"),
-    ("minimap.settings.reserve_space_desc", "让文本避开小地图区域"),
+    (
+        "minimap.settings.reserve_space_desc",
+        "让文本避开小地图区域",
+    ),
     ("minimap.settings.search_markers", "显示搜索匹配标记"),
     ("minimap.settings.decrease", "减小宽度"),
     ("minimap.settings.increase", "增大宽度"),

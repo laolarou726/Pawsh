@@ -57,9 +57,7 @@ use pawsh_motion::{MotionPolicy, PageTransitionController, PresencePhase};
 use pawsh_plugin_api::{CommandRegistry, GuardSeverity, ServiceRegistry};
 use pawsh_term::LocalProfileCatalog;
 use pawsh_ui::motion::{MotionPreset, MotionSettings};
-use pawsh_ui::{
-    ResolvedTheme, UiExtensionRegistry, WorkspaceRenderView, host_action_sink,
-};
+use pawsh_ui::{ResolvedTheme, UiExtensionRegistry, WorkspaceRenderView, host_action_sink};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -120,9 +118,7 @@ fn temp_config_dir(tag: &str) -> PathBuf {
 }
 
 #[gpui::test]
-fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(
-    cx: &mut TestAppContext,
-) {
+fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(cx: &mut TestAppContext) {
     struct RowProbeHarness {
         locale: Locale,
         theme: Arc<ResolvedTheme>,
@@ -142,7 +138,10 @@ fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(
                 (
                     "ws-closed-history-seg",
                     "core.workspace.closed_history.title",
-                    [10, 20, 50, 100].into_iter().map(|n| n.to_string()).collect(),
+                    [10, 20, 50, 100]
+                        .into_iter()
+                        .map(|n| n.to_string())
+                        .collect(),
                 ),
                 (
                     "ws-quake-edge-seg",
@@ -157,7 +156,10 @@ fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(
                 (
                     "ws-quake-height-seg",
                     "core.workspace.quake.height.label",
-                    [30, 40, 50, 65].into_iter().map(|p| format!("{p}%")).collect(),
+                    [30, 40, 50, 65]
+                        .into_iter()
+                        .map(|p| format!("{p}%"))
+                        .collect(),
                 ),
             ];
 
@@ -165,7 +167,8 @@ fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(
             for (seg_id, title_key, labels) in row_specs {
                 let cb = Rc::clone(&self.ctrl_bounds);
                 let rb = Rc::clone(&self.row_bounds);
-                let items: Vec<SegmentedItem> = labels.into_iter().map(SegmentedItem::new).collect();
+                let items: Vec<SegmentedItem> =
+                    labels.into_iter().map(SegmentedItem::new).collect();
                 let seg = div()
                     .relative()
                     .flex_shrink_0()
@@ -191,10 +194,14 @@ fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(
                     .relative()
                     .w_full()
                     .child(
-                        SettingRow::new(format!("{seg_id}-row"), i18n.t(title_key).into_owned(), ct)
-                            .indent(seg_id != "ws-closed-history-seg")
-                            .control(seg)
-                            .motion(motion),
+                        SettingRow::new(
+                            format!("{seg_id}-row"),
+                            i18n.t(title_key).into_owned(),
+                            ct,
+                        )
+                        .indent(seg_id != "ws-closed-history-seg")
+                        .control(seg)
+                        .motion(motion),
                     )
                     .child(
                         canvas(
@@ -321,9 +328,7 @@ fn workspace_tab_compact_segmented_rows_preserve_label_width_and_height(
 }
 
 #[gpui::test]
-fn core_and_plugin_preferences_tabs_render_cleanly_in_en_zh_and_themes(
-    cx: &mut TestAppContext,
-) {
+fn core_and_plugin_preferences_tabs_render_cleanly_in_en_zh_and_themes(cx: &mut TestAppContext) {
     struct PrefsHarness {
         active_tab: String,
         locale: Locale,
@@ -641,9 +646,13 @@ fn close_confirm_and_command_guard_modals_clamp_cleanly_on_long_content(cx: &mut
                         tab_id: TabId::new(),
                         pane_id: PaneId::new(),
                         session_id: SessionId::new(),
-                        title: "deploy@prod-web-01.internal.us-east-1.example.com — Long Session Title".to_string(),
+                        title:
+                            "deploy@prod-web-01.internal.us-east-1.example.com — Long Session Title"
+                                .to_string(),
                         is_remote: true,
-                        running_command: Some("tail -f /var/log/nginx/production-access.log".to_string()),
+                        running_command: Some(
+                            "tail -f /var/log/nginx/production-access.log".to_string(),
+                        ),
                     },
                     CloseConfirmSessionItem {
                         tab_id: TabId::new(),

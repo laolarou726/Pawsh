@@ -309,12 +309,11 @@ impl Element for MinimapElement {
                             ));
                         }
                     } else if bucket.occupancy_mask != 0 {
-                        let color = bucket
-                            .dominant_color
-                            .map_or(fallback_bar_color, |rgb| {
-                                rgb_to_hsla(rgb, (0.88 * alpha).clamp(0.08, 1.0))
-                            });
-                        let run_count = extract_mask_runs(bucket.occupancy_mask, &mut fallback_runs);
+                        let color = bucket.dominant_color.map_or(fallback_bar_color, |rgb| {
+                            rgb_to_hsla(rgb, (0.88 * alpha).clamp(0.08, 1.0))
+                        });
+                        let run_count =
+                            extract_mask_runs(bucket.occupancy_mask, &mut fallback_runs);
                         for &(start_bit, end_bit) in &fallback_runs[..run_count] {
                             let x0 = inner_x + (f32::from(start_bit) / 64.0) * inner_w;
                             let x1 = inner_x + (f32::from(end_bit) / 64.0) * inner_w;
@@ -538,7 +537,9 @@ mod tests {
 
     #[test]
     fn resolve_minimap_run_color_adapts_to_theme_bold_dim_and_rgb() {
-        use pawsh_core::{MINIMAP_RUN_BG_ONLY, MINIMAP_RUN_BOLD, MINIMAP_RUN_DIM, PackedColor, RgbColor};
+        use pawsh_core::{
+            MINIMAP_RUN_BG_ONLY, MINIMAP_RUN_BOLD, MINIMAP_RUN_DIM, PackedColor, RgbColor,
+        };
 
         let dark = ResolvedTheme::core_default();
         let light = ResolvedTheme::core_light_default();
@@ -546,11 +547,17 @@ mod tests {
         // DefaultFg uses theme.term_fg on both dark and light themes.
         let def_run = MinimapRun::new(0, 10, PackedColor::DEFAULT_FG, 0);
         let def_dark = resolve_minimap_run_color(def_run, &dark, true, 1.0);
-        assert_eq!((def_dark.h, def_dark.s, def_dark.l), (dark.term_fg.h, dark.term_fg.s, dark.term_fg.l));
+        assert_eq!(
+            (def_dark.h, def_dark.s, def_dark.l),
+            (dark.term_fg.h, dark.term_fg.s, dark.term_fg.l)
+        );
         assert!((def_dark.a - 0.46).abs() < 1e-4);
 
         let def_light = resolve_minimap_run_color(def_run, &light, true, 1.0);
-        assert_eq!((def_light.h, def_light.s, def_light.l), (light.term_fg.h, light.term_fg.s, light.term_fg.l));
+        assert_eq!(
+            (def_light.h, def_light.s, def_light.l),
+            (light.term_fg.h, light.term_fg.s, light.term_fg.l)
+        );
 
         let def_bold = resolve_minimap_run_color(
             MinimapRun::new(0, 10, PackedColor::DEFAULT_FG, MINIMAP_RUN_BOLD),
@@ -575,7 +582,10 @@ mod tests {
             true,
             1.0,
         );
-        assert_eq!((red_normal.h, red_normal.s, red_normal.l), (dark.ansi[1].h, dark.ansi[1].s, dark.ansi[1].l));
+        assert_eq!(
+            (red_normal.h, red_normal.s, red_normal.l),
+            (dark.ansi[1].h, dark.ansi[1].s, dark.ansi[1].l)
+        );
         assert!((red_normal.a - 0.88).abs() < 1e-4);
 
         let red_bold_bright = resolve_minimap_run_color(
@@ -584,7 +594,10 @@ mod tests {
             true,
             1.0,
         );
-        assert_eq!((red_bold_bright.h, red_bold_bright.s, red_bold_bright.l), (dark.ansi[9].h, dark.ansi[9].s, dark.ansi[9].l));
+        assert_eq!(
+            (red_bold_bright.h, red_bold_bright.s, red_bold_bright.l),
+            (dark.ansi[9].h, dark.ansi[9].s, dark.ansi[9].l)
+        );
         assert!((red_bold_bright.a - 0.96).abs() < 1e-4);
 
         let red_bold_nobright = resolve_minimap_run_color(
@@ -593,7 +606,14 @@ mod tests {
             false,
             1.0,
         );
-        assert_eq!((red_bold_nobright.h, red_bold_nobright.s, red_bold_nobright.l), (dark.ansi[1].h, dark.ansi[1].s, dark.ansi[1].l));
+        assert_eq!(
+            (
+                red_bold_nobright.h,
+                red_bold_nobright.s,
+                red_bold_nobright.l
+            ),
+            (dark.ansi[1].h, dark.ansi[1].s, dark.ansi[1].l)
+        );
 
         // 24-bit RGB with DIM and BG_ONLY alpha attenuation.
         let rgb = RgbColor::new(10, 200, 50);
@@ -604,7 +624,10 @@ mod tests {
             true,
             1.0,
         );
-        assert_eq!((rgb_dim.h, rgb_dim.s, rgb_dim.l), (expected_rgb.h, expected_rgb.s, expected_rgb.l));
+        assert_eq!(
+            (rgb_dim.h, rgb_dim.s, rgb_dim.l),
+            (expected_rgb.h, expected_rgb.s, expected_rgb.l)
+        );
         assert!((rgb_dim.a - 0.88 * 0.62).abs() < 1e-4);
 
         let rgb_bg = resolve_minimap_run_color(

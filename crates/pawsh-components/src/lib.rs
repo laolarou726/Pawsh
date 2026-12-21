@@ -1342,9 +1342,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn setting_row_with_compact_segmented_control_preserves_label_width(
-        cx: &mut TestAppContext,
-    ) {
+    fn setting_row_with_compact_segmented_control_preserves_label_width(cx: &mut TestAppContext) {
         use gpui::{Bounds, Pixels, canvas};
         use std::cell::RefCell;
 
@@ -1354,7 +1352,11 @@ mod tests {
         }
 
         impl Render for RowHarness {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 let theme = ComponentTheme::dark_default();
                 let policy = MotionPolicy::instant();
                 let rb = Rc::clone(&self.row_bounds);
@@ -1442,9 +1444,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn compact_segmented_control_aligns_pill_to_variable_width_segments(
-        cx: &mut TestAppContext,
-    ) {
+    fn compact_segmented_control_aligns_pill_to_variable_width_segments(cx: &mut TestAppContext) {
         use gpui::{Bounds, Pixels};
         use std::cell::RefCell;
 
@@ -1454,7 +1454,11 @@ mod tests {
         }
 
         impl Render for SegHarness {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 let theme = ComponentTheme::dark_default();
                 div().p(px(16.0)).flex().items_center().child(
                     SegmentedControl::new(
@@ -1539,9 +1543,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn modal_max_height_clamps_card_and_keeps_header_and_footer_intact(
-        cx: &mut TestAppContext,
-    ) {
+    fn modal_max_height_clamps_card_and_keeps_header_and_footer_intact(cx: &mut TestAppContext) {
         use gpui::{Bounds, Pixels, canvas};
         use std::cell::RefCell;
 
@@ -1551,7 +1553,11 @@ mod tests {
         }
 
         impl Render for ModalClampHarness {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 let theme = ComponentTheme::dark_default();
                 let hb = Rc::clone(&self.header_bounds);
                 let fb = Rc::clone(&self.footer_bounds);
@@ -1562,9 +1568,7 @@ mod tests {
                     .h(px(28.0))
                     .flex()
                     .justify_end()
-                    .child(
-                        Button::new("modal-ok", "OK", &theme).motion(MotionPolicy::instant()),
-                    )
+                    .child(Button::new("modal-ok", "OK", &theme).motion(MotionPolicy::instant()))
                     .child(
                         canvas(
                             move |bounds, _, _| *fb.borrow_mut() = Some(bounds),
@@ -1574,21 +1578,17 @@ mod tests {
                         .inset_0(),
                     );
 
-                let header_probe = div()
-                    .relative()
-                    .w_full()
-                    .h(px(800.0))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| *hb.borrow_mut() = Some(bounds),
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(10.0)),
-                    );
+                let header_probe = div().relative().w_full().h(px(800.0)).child(
+                    canvas(
+                        move |bounds, _, _| *hb.borrow_mut() = Some(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(10.0)),
+                );
 
                 div().size_full().relative().child(
                     Modal::new("clamp-modal", &theme)

@@ -609,7 +609,10 @@ pub fn render_settings_tab(
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         s_core(
-                            HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeCore),
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::ToggleScopeCore,
+                            ),
                             window,
                             cx,
                         );
@@ -689,10 +692,7 @@ pub fn render_settings_tab(
         .motion(motion)
         .on_toggle(move |window, cx| {
             s_vault(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    CloudSyncMessage::ToggleScopeEncryptedVault,
-                ),
+                HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeEncryptedVault),
                 window,
                 cx,
             );

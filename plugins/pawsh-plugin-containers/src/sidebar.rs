@@ -225,12 +225,10 @@ pub fn render_containers_sidebar(
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.accent)
                         .truncate()
-                        .child(
-                            view.t_args(
-                                "containers.sidebar.remote_banner",
-                                &[("host", remote.label.as_str())],
-                            ),
-                        ),
+                        .child(view.t_args(
+                            "containers.sidebar.remote_banner",
+                            &[("host", remote.label.as_str())],
+                        )),
                 ),
         );
     }

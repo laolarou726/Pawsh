@@ -780,7 +780,9 @@ fn render_bullet_section(
     for (idx, item) in items.iter().enumerate() {
         col = col.child(
             div()
-                .id(SharedString::from(format!("ai-sum-item-{section_id}-{idx}")))
+                .id(SharedString::from(format!(
+                    "ai-sum-item-{section_id}-{idx}"
+                )))
                 .text_size(px(11.5))
                 .text_color(ct.text)
                 .child(format!("• {item}")),

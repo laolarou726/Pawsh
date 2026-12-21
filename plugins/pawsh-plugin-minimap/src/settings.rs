@@ -102,30 +102,25 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(14.0))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_end()
-                .child(
-                    Button::new(
-                        "minimap-settings-reset",
-                        view.t("minimap.settings.reset").into_owned(),
-                        comp,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .icon(IconName::RotateCcw)
-                    .disabled(is_default)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        s_reset(
-                            HostAction::plugin_message(PLUGIN_ID, MinimapMessage::ResetDefaults),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
+            div().w_full().flex().items_center().justify_end().child(
+                Button::new(
+                    "minimap-settings-reset",
+                    view.t("minimap.settings.reset").into_owned(),
+                    comp,
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .icon(IconName::RotateCcw)
+                .disabled(is_default)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    s_reset(
+                        HostAction::plugin_message(PLUGIN_ID, MinimapMessage::ResetDefaults),
+                        window,
+                        cx,
+                    );
+                }),
+            ),
         )
         .child(Divider::horizontal(comp))
         .child(

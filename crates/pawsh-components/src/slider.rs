@@ -593,10 +593,7 @@ impl Slider {
     }
 
     #[cfg(test)]
-    fn with_bounds_probe(
-        mut self,
-        probe: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
-    ) -> Self {
+    fn with_bounds_probe(mut self, probe: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>) -> Self {
         self.test_bounds = Some(probe);
         self
     }
@@ -947,7 +944,11 @@ mod tests {
         }
 
         impl Render for SliderLayoutHarness {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 let theme = ComponentTheme::dark_default();
                 let policy = MotionPolicy::instant();
                 let pick: SliderPickHandler = Rc::new(|_, _, _| {});

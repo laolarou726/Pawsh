@@ -1465,7 +1465,12 @@ mod tests {
         assert!(!r.is_bg_only());
         assert_eq!(r.bin_len(), 14);
 
-        let bg = MinimapRun::new(0, 6, PackedColor::rgb(RgbColor::new(10, 20, 30)), MINIMAP_RUN_BG_ONLY);
+        let bg = MinimapRun::new(
+            0,
+            6,
+            PackedColor::rgb(RgbColor::new(10, 20, 30)),
+            MINIMAP_RUN_BG_ONLY,
+        );
         assert!(!bg.is_bold());
         assert!(!bg.is_dim());
         assert!(bg.is_bg_only());

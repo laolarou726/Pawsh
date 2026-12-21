@@ -855,12 +855,7 @@ fn resolve_settings_page_header(
             .iter()
             .find(|t| t.id == other)
             .map_or_else(
-                || {
-                    (
-                        Some(IconSource::from(IconName::Sliders)),
-                        other.to_string(),
-                    )
-                },
+                || (Some(IconSource::from(IconName::Sliders)), other.to_string()),
                 |t| {
                     (
                         t.icon_path.as_ref().map(|p| IconSource::from(p.clone())),

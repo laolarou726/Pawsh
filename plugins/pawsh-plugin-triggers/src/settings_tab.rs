@@ -263,12 +263,10 @@ fn render_tester_section(
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
-                        .child(
-                            div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
-                                view.t("triggers.section.tester").into_owned(),
-                                ct,
-                            )),
-                        )
+                        .child(div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
+                            view.t("triggers.section.tester").into_owned(),
+                            ct,
+                        )))
                         .child(
                             div().flex_shrink_0().child(
                                 Button::new(

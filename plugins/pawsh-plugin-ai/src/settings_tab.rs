@@ -66,26 +66,21 @@ pub fn render_settings_tab(
     let provider = cfg.provider;
 
     let mut root = div().w_full().flex().flex_col().gap(px(14.0)).child(
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_end()
-            .child(
-                Button::new(
-                    "ai-settings-open-assistant",
-                    view.t("ai.action.open_assistant").into_owned(),
-                    ct,
-                )
-                .variant(ButtonVariant::Primary)
-                .size(ControlSize::Sm)
-                .icon(IconName::Sparkles)
-                .motion(motion)
-                .on_click(dispatch(
-                    sink,
-                    AiMessage::OpenOverlay(AiOverlayMode::GenerateCommand),
-                )),
-            ),
+        div().w_full().flex().items_center().justify_end().child(
+            Button::new(
+                "ai-settings-open-assistant",
+                view.t("ai.action.open_assistant").into_owned(),
+                ct,
+            )
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Sparkles)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                AiMessage::OpenOverlay(AiOverlayMode::GenerateCommand),
+            )),
+        ),
     );
 
     if let Some(fb) = &snap.feedback {
@@ -225,31 +220,28 @@ pub fn render_settings_tab(
         )
     };
 
-    let mut cred_card = Card::new(ct)
-        .gap(10.0)
-        .motion(motion)
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(6.0))
-                .child(
-                    Badge::new(key_badge_label, ct)
-                        .tone(key_badge_tone)
-                        .size(ControlSize::Sm),
+    let mut cred_card = Card::new(ct).gap(10.0).motion(motion).child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(
+                Badge::new(key_badge_label, ct)
+                    .tone(key_badge_tone)
+                    .size(ControlSize::Sm),
+            )
+            .child(
+                Badge::new(
+                    view.t_args("ai.keychain.backend", &[("backend", &snap.vault_backend)]),
+                    ct,
                 )
-                .child(
-                    Badge::new(
-                        view.t_args("ai.keychain.backend", &[("backend", &snap.vault_backend)]),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                ),
-        );
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+            ),
+    );
 
     if provider.supports_api_key() {
         let key_field = &snap.inputs.settings_api_key;

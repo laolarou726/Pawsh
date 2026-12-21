@@ -211,19 +211,14 @@ pub fn render_settings_tab(
         }
     }
 
-    let root = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            SectionHeader::new(
-                view.t("env_isolation.settings.section.visuals")
-                    .into_owned(),
-                ct,
-            )
-            .icon(IconName::Layers),
-        );
+    let root = div().w_full().flex().flex_col().gap(px(10.0)).child(
+        SectionHeader::new(
+            view.t("env_isolation.settings.section.visuals")
+                .into_owned(),
+            ct,
+        )
+        .icon(IconName::Layers),
+    );
 
     let visuals_group = SettingsGroup::new(ct)
         .motion(motion)

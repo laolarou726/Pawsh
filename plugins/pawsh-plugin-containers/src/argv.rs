@@ -314,11 +314,14 @@ pub fn remote_binary_name(configured: &str, default_name: &str) -> String {
     {
         return default_name.to_string();
     }
-    if std::path::Path::new(trimmed).extension().is_some_and(|ext| {
-        ext.eq_ignore_ascii_case("exe")
-            || ext.eq_ignore_ascii_case("cmd")
-            || ext.eq_ignore_ascii_case("bat")
-    }) {
+    if std::path::Path::new(trimmed)
+        .extension()
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("exe")
+                || ext.eq_ignore_ascii_case("cmd")
+                || ext.eq_ignore_ascii_case("bat")
+        })
+    {
         return default_name.to_string();
     }
     match validate_shell_path(trimmed) {
@@ -591,7 +594,10 @@ mod tests {
         };
         assert_eq!(remote_binary_name(&cfg.docker_binary, "docker"), "docker");
         assert_eq!(remote_binary_name(&cfg.podman_binary, "podman"), "podman");
-        assert_eq!(remote_binary_name(&cfg.kubectl_binary, "kubectl"), "kubectl");
+        assert_eq!(
+            remote_binary_name(&cfg.kubectl_binary, "kubectl"),
+            "kubectl"
+        );
         assert_eq!(remote_binary_name("nerdctl", "docker"), "nerdctl");
         assert_eq!(remote_binary_name("docker;id", "docker"), "docker");
 

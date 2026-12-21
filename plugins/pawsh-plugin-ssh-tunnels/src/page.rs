@@ -15,8 +15,8 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{PortConflictHint, TunnelConfig, TunnelSpec, TunnelState};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, DrawerContainer,
-    DrawerDock, EmptyState, IconButton, SectionHeader, SegmentedControl, SegmentedItem,
-    SettingRow, SettingsGroup, StatusDot, TextInput, ToggleRow, TooltipView,
+    DrawerDock, EmptyState, IconButton, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
+    SettingsGroup, StatusDot, TextInput, ToggleRow, TooltipView,
 };
 use pawsh_ui::motion::{
     MotionChannel, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset, lerp_hsla,

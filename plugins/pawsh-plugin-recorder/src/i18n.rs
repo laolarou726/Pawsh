@@ -203,10 +203,7 @@ const ZH_CN: &[(&str, &str)] = &[
     ("recorder.idle.2s", "2 秒"),
     ("recorder.idle.5s", "5 秒"),
     ("recorder.toggle.record_input", "录制键盘输入事件"),
-    (
-        "recorder.toggle.record_input_desc",
-        "可能误录输入的密码。",
-    ),
+    ("recorder.toggle.record_input_desc", "可能误录输入的密码。"),
     ("recorder.status.recording", "录制中 {time}"),
     ("recorder.status.paused", "已暂停 {time}"),
     ("recorder.status.autolog", "日志"),

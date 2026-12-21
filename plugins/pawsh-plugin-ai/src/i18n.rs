@@ -21,10 +21,7 @@ const EN: &[(&str, &str)] = &[
         "e.g. gpt-4o-mini / claude-sonnet-4-20250514 / llama3.2",
     ),
     ("ai.placeholder.base_url", "https://api.openai.com/v1"),
-    (
-        "ai.placeholder.api_key",
-        "Stored in OS Keychain",
-    ),
+    ("ai.placeholder.api_key", "Stored in OS Keychain"),
     ("ai.keychain.stored", "Key stored in OS Keychain"),
     ("ai.keychain.missing", "No API key stored"),
     (
@@ -182,9 +179,15 @@ const ZH_CN: &[(&str, &str)] = &[
         "ai.toggle.allow_http",
         "允许不安全的 HTTP（仅限受信任局域网）",
     ),
-    ("ai.toggle.allow_http_desc", "始终允许 localhost / 127.0.0.1。"),
+    (
+        "ai.toggle.allow_http_desc",
+        "始终允许 localhost / 127.0.0.1。",
+    ),
     ("ai.toggle.os_verify", "读取 API 密钥时要求系统验证"),
-    ("ai.toggle.os_verify_desc", "支持时触发 Windows Hello / Touch ID。"),
+    (
+        "ai.toggle.os_verify_desc",
+        "支持时触发 Windows Hello / Touch ID。",
+    ),
     ("ai.toggle.include_cwd", "附带当前工作目录（CWD）上下文"),
     ("ai.toggle.failed_badge", "命令失败时显示「诊断并修复」徽章"),
     ("ai.overlay.title", "AI 终端助手"),

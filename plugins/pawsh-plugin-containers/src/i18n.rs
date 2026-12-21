@@ -36,10 +36,7 @@ pub const BUNDLE_EN: TranslationBundle = TranslationBundle::new(
             "No containers or pods match \"{query}\"",
         ),
         ("sidebar.empty_title", "No container runtimes detected"),
-        (
-            "sidebar.empty_desc",
-            "Install Docker, Podman, or kubectl.",
-        ),
+        ("sidebar.empty_desc", "Install Docker, Podman, or kubectl."),
         ("sidebar.source_local", "Local"),
         ("sidebar.source_auto", "Auto"),
         ("sidebar.remote_banner", "Remote: {host}"),
@@ -138,21 +135,12 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "未找到与 \"{query}\" 匹配的容器或 Pod",
         ),
         ("sidebar.empty_title", "未检测到容器运行时"),
-        (
-            "sidebar.empty_desc",
-            "请先安装 Docker、Podman 或 kubectl。",
-        ),
+        ("sidebar.empty_desc", "请先安装 Docker、Podman 或 kubectl。"),
         ("sidebar.source_local", "本地"),
         ("sidebar.source_auto", "自动"),
         ("sidebar.remote_banner", "远程：{host}"),
-        (
-            "sidebar.remote_not_installed",
-            "未在远程主机上检测到 {cli}",
-        ),
-        (
-            "sidebar.remote_empty_title",
-            "远程主机上未检测到容器运行时",
-        ),
+        ("sidebar.remote_not_installed", "未在远程主机上检测到 {cli}"),
+        ("sidebar.remote_empty_title", "远程主机上未检测到容器运行时"),
         (
             "sidebar.remote_empty_desc",
             "未在 {host} 上检测到 Docker、Podman 或 kubectl。请在远程主机安装或切换回本地。",
@@ -195,14 +183,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "settings.all_namespaces_title",
             "查询所有 Kubernetes 命名空间",
         ),
-        (
-            "settings.remote_discovery_title",
-            "远程 SSH 会话容器发现",
-        ),
-        (
-            "settings.follow_remote_title",
-            "跟随当前活动远程会话",
-        ),
+        ("settings.remote_discovery_title", "远程 SSH 会话容器发现"),
+        ("settings.follow_remote_title", "跟随当前活动远程会话"),
     ],
 );
 

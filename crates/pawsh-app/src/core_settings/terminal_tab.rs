@@ -552,7 +552,11 @@ fn render_clipboard_section(
     group = group.child(
         SettingRow::new(
             "term-osc52-read-policy-row",
-            bilingual(locale, "OSC 52 Clipboard Read Policy", "OSC 52 剪贴板读取策略"),
+            bilingual(
+                locale,
+                "OSC 52 Clipboard Read Policy",
+                "OSC 52 剪贴板读取策略",
+            ),
             comp,
         )
         .control(osc52_read_segmented)
@@ -1612,17 +1616,13 @@ fn render_font_fallback_section(
                                             .truncate()
                                             .child(family_label),
                                     )
-                                    .child(
-                                        div().flex_shrink_0().child(
-                                            Badge::new(role_label, &comp_copy).tone(
-                                                if is_primary {
-                                                    Tone::Accent
-                                                } else {
-                                                    Tone::Neutral
-                                                },
-                                            ),
-                                        ),
-                                    ),
+                                    .child(div().flex_shrink_0().child(
+                                        Badge::new(role_label, &comp_copy).tone(if is_primary {
+                                            Tone::Accent
+                                        } else {
+                                            Tone::Neutral
+                                        }),
+                                    )),
                             ),
                     )
                     .child(

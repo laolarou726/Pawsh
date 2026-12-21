@@ -148,8 +148,11 @@ impl RenderOnce for Switch {
             theme.track_off_bg()
         };
         let on_bg = if disabled {
-            lerp_hsla(theme.track_off_bg(), theme.accent, 0.25)
-                .alpha(if theme.is_light { 0.65 } else { 0.60 })
+            lerp_hsla(theme.track_off_bg(), theme.accent, 0.25).alpha(if theme.is_light {
+                0.65
+            } else {
+                0.60
+            })
         } else {
             theme.accent
         };

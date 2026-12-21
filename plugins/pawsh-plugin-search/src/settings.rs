@@ -56,30 +56,25 @@ pub fn render_settings_tab(
         .flex_col()
         .gap(px(14.0))
         .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_end()
-                .child(
-                    Button::new(
-                        "search-settings-reset",
-                        view.t("search.settings.reset").into_owned(),
-                        comp,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .icon(IconName::RotateCcw)
-                    .disabled(is_default)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        s_reset(
-                            HostAction::plugin_message(PLUGIN_ID, SearchMessage::ResetDefaults),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
+            div().w_full().flex().items_center().justify_end().child(
+                Button::new(
+                    "search-settings-reset",
+                    view.t("search.settings.reset").into_owned(),
+                    comp,
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .icon(IconName::RotateCcw)
+                .disabled(is_default)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    s_reset(
+                        HostAction::plugin_message(PLUGIN_ID, SearchMessage::ResetDefaults),
+                        window,
+                        cx,
+                    );
+                }),
+            ),
         )
         .child(SectionHeader::new(
             view.t("search.settings.defaults_section").into_owned(),

@@ -185,11 +185,8 @@ pub fn render_settings_tab(
                 .flex_col()
                 .gap(px(6.0))
                 .child(
-                    SectionHeader::new(
-                        view.t("tabs.settings.watermark.opacity").into_owned(),
-                        ct,
-                    )
-                    .trailing(op_pct),
+                    SectionHeader::new(view.t("tabs.settings.watermark.opacity").into_owned(), ct)
+                        .trailing(op_pct),
                 )
                 .child(
                     Slider::new("tabs-settings-wm-op-slider", op_norm, ct, op_pick).motion(motion),

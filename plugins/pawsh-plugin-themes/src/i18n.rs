@@ -190,7 +190,10 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TranslationBundle::new(
             "import.detected_summary",
             "识别为 {format} · 终端对比度 {term}:1 · 界面 {ui}:1",
         ),
-        ("import.adjusted_slots", "已调整 {count} 个界面槽位以提高对比度"),
+        (
+            "import.adjusted_slots",
+            "已调整 {count} 个界面槽位以提高对比度",
+        ),
         (
             "import.warning.low_term",
             "终端前景/背景对比度（{ratio}:1）低于 WCAG 2.1 AA（4.5:1）",
