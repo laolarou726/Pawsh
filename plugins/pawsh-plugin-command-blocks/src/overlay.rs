@@ -220,7 +220,12 @@ pub(crate) fn resolve_pill_horizontal_budget(
     } else {
         420.0
     };
-    (pill_right, max_pill_w, show_action_labels, show_timestamp_compact)
+    (
+        pill_right,
+        max_pill_w,
+        show_action_labels,
+        show_timestamp_compact,
+    )
 }
 
 /// Computes `(top_px, height_px)` in grid-local coordinates (`0.0 == grid_top`) for a block's

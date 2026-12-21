@@ -597,55 +597,55 @@ impl PawshWorkbench {
         // Observe cross-window global updates (live locale + appearance/motion sync across sibling windows).
         let global_sub = cx.has_global::<AppSharedContext>().then(|| {
             cx.observe_global::<AppSharedContext>(|this, cx| {
-                    let (
-                        locale_rev,
-                        appearance_rev,
+                let (
+                    locale_rev,
+                    appearance_rev,
+                    shared_motion,
+                    shared_ui_reduce,
+                    shared_system_accent,
+                    shared_configs,
+                ) = {
+                    let shared = cx.global::<AppSharedContext>();
+                    let appearance_changed =
+                        shared.appearance_revision != this.last_seen_appearance_rev;
+                    let configs = if appearance_changed {
+                        shared
+                            .shared_plugin_configs
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    (
+                        shared.locale_revision,
+                        shared.appearance_revision,
+                        shared.shared_motion_policy,
+                        shared.ui_reduce_motion,
+                        shared.shared_system_accent,
+                        configs,
+                    )
+                };
+                if locale_rev != this.last_seen_locale_rev {
+                    this.last_seen_locale_rev = locale_rev;
+                    this.ui_extensions.refresh_settings_tabs();
+                    let active_locale = global_i18n().locale();
+                    let _ = this
+                        .plugin_host
+                        .dispatch_host_event(&HostEvent::LocaleChanged(active_locale));
+                }
+                if appearance_rev != this.last_seen_appearance_rev {
+                    this.last_seen_appearance_rev = appearance_rev;
+                    this.apply_cross_window_appearance_sync(
                         shared_motion,
                         shared_ui_reduce,
                         shared_system_accent,
                         shared_configs,
-                    ) = {
-                        let shared = cx.global::<AppSharedContext>();
-                        let appearance_changed =
-                            shared.appearance_revision != this.last_seen_appearance_rev;
-                        let configs = if appearance_changed {
-                            shared
-                                .shared_plugin_configs
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect::<Vec<_>>()
-                        } else {
-                            Vec::new()
-                        };
-                        (
-                            shared.locale_revision,
-                            shared.appearance_revision,
-                            shared.shared_motion_policy,
-                            shared.ui_reduce_motion,
-                            shared.shared_system_accent,
-                            configs,
-                        )
-                    };
-                    if locale_rev != this.last_seen_locale_rev {
-                        this.last_seen_locale_rev = locale_rev;
-                        this.ui_extensions.refresh_settings_tabs();
-                        let active_locale = global_i18n().locale();
-                        let _ = this
-                            .plugin_host
-                            .dispatch_host_event(&HostEvent::LocaleChanged(active_locale));
-                    }
-                    if appearance_rev != this.last_seen_appearance_rev {
-                        this.last_seen_appearance_rev = appearance_rev;
-                        this.apply_cross_window_appearance_sync(
-                            shared_motion,
-                            shared_ui_reduce,
-                            shared_system_accent,
-                            shared_configs,
-                            cx,
-                        );
-                    }
-                    cx.notify();
-                })
+                        cx,
+                    );
+                }
+                cx.notify();
+            })
         });
 
         // Single unified low-frequency control event pump across all sessions (never PTY output!).

@@ -423,17 +423,17 @@ mod windows_impl {
                 )
             };
             if status != ERROR_SUCCESS || hkey.is_invalid() {
-                tracing::debug!(code = status.0, key = label, "failed to open registry key for accent watching");
+                tracing::debug!(
+                    code = status.0,
+                    key = label,
+                    "failed to open registry key for accent watching"
+                );
                 return None;
             }
             let key = OwnedRegKey(hkey);
             let event = OwnedEvent::new_auto_reset()?;
             let watch = Self { event, key, label };
-            if watch.arm() {
-                Some(watch)
-            } else {
-                None
-            }
+            if watch.arm() { Some(watch) } else { None }
         }
 
         fn arm(&self) -> bool {
@@ -450,7 +450,11 @@ mod windows_impl {
             if status == ERROR_SUCCESS {
                 true
             } else {
-                tracing::debug!(code = status.0, key = self.label, "RegNotifyChangeKeyValue failed");
+                tracing::debug!(
+                    code = status.0,
+                    key = self.label,
+                    "RegNotifyChangeKeyValue failed"
+                );
                 false
             }
         }
@@ -552,7 +556,8 @@ mod windows_impl {
         let mut colorization: u32 = 0;
         let mut opaque_blend = BOOL(0);
         // SAFETY: Both pointers refer to valid initialized stack locals.
-        if unsafe { DwmGetColorizationColor(&raw mut colorization, &raw mut opaque_blend) }.is_ok() {
+        if unsafe { DwmGetColorizationColor(&raw mut colorization, &raw mut opaque_blend) }.is_ok()
+        {
             Some(parse_windows_argb_colorization(colorization))
         } else {
             None
@@ -762,8 +767,9 @@ mod windows_impl {
 
             let timeout_ms = compute_timeout_ms(&rechecks);
             // SAFETY: Every handle in `wait_handles` stays valid for the duration of this wait.
-            let wait =
-                unsafe { MsgWaitForMultipleObjects(Some(&wait_handles), false, timeout_ms, QS_ALLINPUT) };
+            let wait = unsafe {
+                MsgWaitForMultipleObjects(Some(&wait_handles), false, timeout_ms, QS_ALLINPUT)
+            };
 
             let base = WAIT_OBJECT_0.0;
             let count = wait_handles.len() as u32;
@@ -800,7 +806,10 @@ mod windows_impl {
                 }
                 check_and_emit(&mut last_accent, &mut on_change);
             } else {
-                tracing::debug!(wait = wait.0, "MsgWaitForMultipleObjects returned unexpected status");
+                tracing::debug!(
+                    wait = wait.0,
+                    "MsgWaitForMultipleObjects returned unexpected status"
+                );
                 break;
             }
         }
@@ -949,9 +958,13 @@ mod linux_impl {
     pub(super) fn detect() -> Option<RgbColor> {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
         if desktop.to_ascii_lowercase().contains("kde") {
-            detect_kde().or_else(detect_gnome).or_else(detect_xdg_portal)
+            detect_kde()
+                .or_else(detect_gnome)
+                .or_else(detect_xdg_portal)
         } else {
-            detect_gnome().or_else(detect_kde).or_else(detect_xdg_portal)
+            detect_gnome()
+                .or_else(detect_kde)
+                .or_else(detect_xdg_portal)
         }
     }
 }

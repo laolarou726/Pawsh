@@ -142,7 +142,14 @@ fn downsample_2x_rgb(src: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize
     (dst, hw, hh)
 }
 
-fn blend_upsampled_halo(primary: &mut [f32], halo: &[f32], w: usize, h: usize, hw: usize, hh: usize) {
+fn blend_upsampled_halo(
+    primary: &mut [f32],
+    halo: &[f32],
+    w: usize,
+    h: usize,
+    hw: usize,
+    hh: usize,
+) {
     const HALO_WEIGHT: f32 = 0.22;
     const PRIMARY_WEIGHT: f32 = 1.0 - HALO_WEIGHT;
     let max_hx = (hw - 1) as f32;
@@ -1204,8 +1211,14 @@ mod tests {
 
         let pw = (w + 2) as usize;
         let ph = (h + 2) as usize;
-        assert_eq!(dark_img.size(0), size((pw as i32).into(), (ph as i32).into()));
-        assert_eq!(light_img.size(0), size((pw as i32).into(), (ph as i32).into()));
+        assert_eq!(
+            dark_img.size(0),
+            size((pw as i32).into(), (ph as i32).into())
+        );
+        assert_eq!(
+            light_img.size(0),
+            size((pw as i32).into(), (ph as i32).into())
+        );
 
         let dark_bytes = dark_img.as_bytes(0).unwrap();
         let light_bytes = light_img.as_bytes(0).unwrap();
@@ -1222,7 +1235,11 @@ mod tests {
         // Edge texels replicate nearest interior texel within ±1 LSB triangular dither.
         let get_px = |buf: &[u8], x: usize, y: usize| -> [i16; 3] {
             let i = (y * pw + x) * 4;
-            [i16::from(buf[i]), i16::from(buf[i + 1]), i16::from(buf[i + 2])]
+            [
+                i16::from(buf[i]),
+                i16::from(buf[i + 1]),
+                i16::from(buf[i + 2]),
+            ]
         };
         for x in 0..pw {
             let sx = x.clamp(1, w as usize);
