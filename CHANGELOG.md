@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
+### Highlights
+
+Introduces bilingual release notes embedded into the About tab and release manifests, migrates drag-and-drop transfers to pipelined recursive SFTP, upgrades IntelliSense to an async non-blocking completion engine with prompt-derived CWD path resolution, and polishes UI craft with hover motion transitions, linear-light vibrant backdrop blur, and authoritative WinRT/XDG system accent tracking.
+
+### Added
+
+- **Embedded Bilingual Release Notes & Manifest Archive**: `CHANGELOG.md` / `CHANGELOG_CN.md` extraction (`scripts/extract-release-notes.py`), build-time What's New notes in the About tab (`build.rs` + `release_notes.rs`), localized GitHub Release notes, `release-notes.json` archive, and website notification hook.
+- **Pipelined Recursive SFTP Multi-Path Uploads**: Added `SftpClient::upload_paths` and `SftpTransferSummary` in `pawsh-ssh`, migrating `pawsh.scp` drag-and-drop file and folder uploads to pipelined SFTP.
+- **Async IntelliSense Engine (`pawsh.intellisense`)**: Non-blocking completion worker with lock-free `PromptSnapshot` CWD hints from `pawsh-term`, chained completions after accept, richer command specs, and improved history/path scoring.
+- **Hover Motion & Vibrant Acrylic Blur**: Added `HoverMotionElement` in `pawsh-motion` and linear-light dual-scale `build_vibrant_backdrop_image_padded` (`1/2`-scale adaptive-throttled blur) across `pawsh-components`, `pawsh-app`, and built-in plugins.
+- **Authoritative System Accent Tracking**: WinRT `UISettings::GetColorValue(Accent)` + live `ColorValuesChanged`/Win32/registry listener on Windows and XDG Desktop Portal accent detection on Linux.
+
+### Changed
+
+- Upgraded `TerminalCanvasCache` row slots to `Arc::ptr_eq` immutable row identity checks for lower idle/partial-frame overhead, and added OSC 133 `clear-all` active prompt invalidation.
+- Regenerated full-bleed Windows `.ico` / `256x256` icon assets and added `--target` filtering to `scripts/generate-icons.py`.
+- Polished titlebar, plugin windows, OOBE, terminal settings, and built-in plugin hover transitions.
+
 ## [0.4.0] - 2026-12-21
 
 ### Highlights

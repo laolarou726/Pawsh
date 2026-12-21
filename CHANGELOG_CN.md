@@ -8,6 +8,26 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
+### 亮点
+
+内置中英双语更新日志并直接呈现在**关于**设置页与发布清单中；将拖拽上传全面迁移至流水线递归 SFTP；升级智能补全为异步非阻塞引擎并支持基于提示符的工作目录路径补全；同时引入悬停微交互动效、线性光照生动毛玻璃模糊以及 Windows WinRT / Linux XDG 系统强调色实时监听。
+
+### 新增
+
+- **双语内嵌更新日志与发布归档**：新增 `CHANGELOG.md` / `CHANGELOG_CN.md` 自动提取脚本（`scripts/extract-release-notes.py`）、编译期嵌入**关于**页的“更新内容”展示（`build.rs` + `release_notes.rs`）、双语 GitHub Release 说明、`release-notes.json` 归档与官网发布通知钩子。
+- **流水线递归 SFTP 多路径上传**：在 `pawsh-ssh` 中新增 `SftpClient::upload_paths` 与 `SftpTransferSummary`，并将 `pawsh.scp` 拖拽文件/文件夹上传全面迁移至流水线 SFTP。
+- **异步智能补全引擎 (`pawsh.intellisense`)**：基于 `pawsh-term` 无锁 `PromptSnapshot` 工作目录提示的非阻塞补全工作器，支持接受补全后链式触发、大幅扩充命令规范以及更精准的历史与路径排序。
+- **悬停动效与生动亚克力模糊**：在 `pawsh-motion` 中新增 `HoverMotionElement`，并在 `pawsh-components`、`pawsh-app` 与内置插件中引入线性光照双尺度 `build_vibrant_backdrop_image_padded`（`1/2` 比例自适应节流模糊）。
+- **系统强调色精准实时跟踪**：Windows 端优先采用 WinRT `UISettings::GetColorValue(Accent)` 及 `ColorValuesChanged`/Win32/注册表联合监听，Linux 端新增 XDG Desktop Portal 强调色检测。
+
+### 改进
+
+- 将 `TerminalCanvasCache` 行缓存槽位升级为基于 `Arc::ptr_eq` 不可变行身份校验以降低空闲与局部重绘开销，并补全 OSC 133 清屏时的活动提示符失效处理。
+- 重新生成全出血 Windows `.ico` 与 `256x256` 图标资源，并为 `scripts/generate-icons.py` 新增 `--target` 平台筛选参数。
+- 全面打磨标题栏、独立插件窗口、OOBE 向导、终端设置页及各内置插件的悬停过渡体验。
+
 ## [0.4.0] - 2026-12-21
 
 ### 亮点
