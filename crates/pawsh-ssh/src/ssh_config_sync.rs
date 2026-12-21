@@ -644,9 +644,20 @@ impl SshConfigSync {
         assign_if_changed!(username, external.username.clone());
         assign_if_changed!(identity_file, external.identity_file.clone());
         assign_if_changed!(identity_files, external.identity_files.clone());
+        assign_if_changed!(certificate_files, external.certificate_files.clone());
         assign_if_changed!(agent, external.agent.clone());
         assign_if_changed!(jump_host, external.jump_host.clone());
+        assign_if_changed!(proxy_command, external.proxy_command.clone());
         assign_if_changed!(forward_agent, external.forward_agent);
+        assign_if_changed!(forward_x11, external.forward_x11);
+        assign_if_changed!(forward_x11_trusted, external.forward_x11_trusted);
+        assign_if_changed!(set_env, external.set_env.clone());
+        assign_if_changed!(send_env, external.send_env.clone());
+        assign_if_changed!(gssapi_authentication, external.gssapi_authentication);
+        assign_if_changed!(
+            gssapi_delegate_credentials,
+            external.gssapi_delegate_credentials
+        );
         assign_if_changed!(keepalive_interval_secs, external.keepalive_interval_secs);
         assign_if_changed!(keepalive_max, external.keepalive_max);
         assign_if_changed!(tunnels, external.tunnels.clone());

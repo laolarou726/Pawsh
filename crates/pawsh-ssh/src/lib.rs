@@ -7,6 +7,9 @@
 
 pub mod agent;
 pub mod credentials;
+pub mod importers;
+pub mod intellisense;
+pub mod key_manager;
 pub mod known_hosts;
 pub mod prompts;
 pub mod reconnect;
@@ -30,6 +33,21 @@ pub use credentials::{
     CredentialReadOptions, CredentialStore, InMemoryCredentialStore, SecretString,
     SystemCredentialStore, VaultStatus,
 };
+pub use importers::{
+    ImportError, ImportReport, ImportSourceFormat, ImportWarning, ImportedAuthHint, ImportedHost,
+    detect_import_format, import_from_path, import_from_str,
+};
+pub use intellisense::{
+    DEFAULT_COMPLETION_MAX_ENTRIES, DEFAULT_HISTORY_MAX_BYTES, DEFAULT_HISTORY_MAX_ENTRIES,
+    RemoteCompletionEntry, RemoteDirListOptions, RemoteDirListing, RemoteHistoryEntry,
+    RemoteHistoryOptions, RemoteShellKind, list_remote_dir_entries, load_remote_shell_history,
+    parse_bash_history, parse_fish_history, parse_zsh_history, parse_zsh_history_bytes,
+};
+pub use key_manager::{
+    CopyIdOutcome, GeneratedKeyPair, KeyAlgorithmSpec, KeyManagerError, PrivateKeyFileInfo,
+    PublicKeyInfo, SshKeyManager, append_authorized_key_idempotent, authorized_keys_contains_key,
+    certificate_path_for, fingerprint_md5, public_key_path_for,
+};
 pub use known_hosts::{HostKeyVerification, KnownHostMatch, KnownHostsError, KnownHostsStore};
 pub use prompts::SshPromptBroker;
 pub use reconnect::{
@@ -44,12 +62,18 @@ pub use session::{
     SshConnectOptions, SshHandleGeneration, SshRegistryEvent, SshSessionRegistry,
 };
 pub use sftp::{
-    FileAttributes, SFTP_PROTOCOL_VERSION, ServerVersion, SftpBinding, SftpClient, SftpDirEntry,
-    SftpError, SftpFileKind, SftpMetadata, SftpTransferSummary, TransferCancelToken,
-    TransferProgress, join_remote_path, validate_sftp_entry_name,
+    ConflictDecision, ConflictTargetInfo, DEFAULT_REMOTE_EDIT_MAX_BYTES, DEFAULT_SEARCH_MAX_DEPTH,
+    DEFAULT_SEARCH_MAX_FILE_BYTES, DEFAULT_SEARCH_MAX_RESULTS, FileAttributes, RemoteContentMatch,
+    RemoteEditUploadOutcome, RemoteFileEditSession, RemoteSearchMatch, RemoteSearchOptions,
+    RemoteSearchPattern, RemoteSearchReport, ResumableTransferResult, SFTP_PROTOCOL_VERSION,
+    ServerVersion, SftpBinding, SftpClient, SftpDirEntry, SftpError, SftpFileKind, SftpMetadata,
+    SftpTransferSummary, SimpleRegex, TransferCancelToken, TransferConflictPolicy,
+    TransferProgress, evaluate_conflict, generate_non_colliding_path, generate_renamed_candidate,
+    join_remote_path, resolve_local_conflict, resolve_remote_conflict, search_remote,
+    validate_sftp_entry_name,
 };
 pub use ssh_config::{
-    SshConfigError, SshConfigLoadResult, SshConfigLoader, SshConfigWatchSnapshot,
+    SshConfigContext, SshConfigError, SshConfigLoadResult, SshConfigLoader, SshConfigWatchSnapshot,
 };
 pub use ssh_config_sync::{
     SshConfigDocument, SshConfigSync, SshConfigSyncError, derive_ssh_config_alias,
@@ -62,11 +86,18 @@ pub use telemetry::{
 };
 pub use transport::{
     DEFAULT_CONNECT_TIMEOUT, SshTransport,
+    gssapi::{GssapiProvider, KRB5_MECH_OID_DER, UnsupportedGssapiProvider},
     jump::{
         JumpHop, JumpHostResolver, MAX_JUMP_HOPS, NoopJumpHostResolver, ProfileJumpHostResolver,
         parse_jump_chain, resolve_jump_chain,
     },
     proxy::{PrefixedStream, SshByteStream, dial_tcp_raw, dial_with_proxy},
+    proxy_command::{ProxyCommandStream, expand_proxy_command, expand_proxy_command_with_alias},
+    x11::{
+        X11DisplayTarget, X11ForwardingConfig, X11LocalStream, connect_x11_target,
+        generate_x11_cookie_hex, parse_x11_display, resolve_channel_env_vars,
+        resolve_process_env_vars,
+    },
 };
 pub use tunnels::{
     ActiveConnectionGuard, CountingIo, PortConflictHint, Socks5ConnectTarget, TunnelConfig,

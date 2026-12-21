@@ -1,0 +1,423 @@
+//! OpenSSH X11 forwarding (`ForwardX11` / `ForwardX11Trusted`) local display resolution,
+//! incoming X11 channel proxy stream, and `SetEnv` / `SendEnv` environment variable resolution.
+
+use crate::ssh_config::glob_match_ci;
+use russh::keys::key::safe_rng;
+use russh::keys::ssh_key::rand_core::Rng;
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::io;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+
+/// Local X11 display server target resolved from `$DISPLAY`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum X11DisplayTarget {
+    /// TCP X11 listener (`127.0.0.1:6000 + display_num` or explicit remote host).
+    Tcp { host: String, port: u16 },
+    /// Unix domain socket (e.g. `/tmp/.X11-unix/X0` or macOS XQuartz launchd socket).
+    UnixSocket { path: PathBuf },
+}
+
+/// Active X11 forwarding parameters attached to an SSH session & channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct X11ForwardingConfig {
+    pub display: String,
+    pub screen: u32,
+    pub target: X11DisplayTarget,
+    pub auth_protocol: String,
+    pub auth_cookie_hex: String,
+    pub trusted: bool,
+}
+
+impl X11ForwardingConfig {
+    /// Resolves X11 forwarding configuration from `display` (or `$DISPLAY`, falling back to `:0`).
+    pub fn from_display(display: Option<&str>, trusted: bool) -> Option<Self> {
+        let raw = display
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                std::env::var("DISPLAY")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| ":0".to_string());
+
+        let (target, screen) = parse_x11_display(&raw)?;
+        Some(Self {
+            display: raw,
+            screen,
+            target,
+            auth_protocol: "MIT-MAGIC-COOKIE-1".to_string(),
+            auth_cookie_hex: generate_x11_cookie_hex(),
+            trusted,
+        })
+    }
+}
+
+/// Parses an X11 `DISPLAY` string (`:0`, `:0.1`, `unix:0`, `localhost:10.0`, `[::1]:0.0`, or
+/// macOS launchd `/private/tmp/...:0`) into a local [`X11DisplayTarget`] and screen number.
+pub fn parse_x11_display(display: &str) -> Option<(X11DisplayTarget, u32)> {
+    let trimmed = display.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // macOS XQuartz launchd socket paths look like `/private/tmp/com.apple.launchd.../org.xquartz:0`
+    // (or with an optional `.screen` suffix such as `:0.1`, where the socket path itself omits `.1`).
+    if trimmed.starts_with('/') {
+        let (path_part, screen) = if let Some((base, suffix)) = trimmed.rsplit_once(':') {
+            if let Some((disp, scr)) = suffix.split_once('.') {
+                let scr_num = scr.parse::<u32>().ok()?;
+                (format!("{base}:{disp}"), scr_num)
+            } else {
+                (trimmed.to_string(), 0)
+            }
+        } else {
+            (trimmed.to_string(), 0)
+        };
+        return Some((
+            X11DisplayTarget::UnixSocket {
+                path: PathBuf::from(path_part),
+            },
+            screen,
+        ));
+    }
+
+    let (host_part, display_and_screen) = if let Some(rest) = trimmed.strip_prefix('[') {
+        let (ipv6, after) = rest.split_once(']')?;
+        let after_colon = after.strip_prefix(':')?;
+        (ipv6, after_colon)
+    } else {
+        trimmed.rsplit_once(':')?
+    };
+
+    let (display_str, screen_str) = match display_and_screen.split_once('.') {
+        Some((d, s)) => (d, Some(s)),
+        None => (display_and_screen, None),
+    };
+    let display_num = display_str.parse::<u16>().ok()?;
+    let screen = match screen_str {
+        Some(s) => s.parse::<u32>().ok()?,
+        None => 0,
+    };
+    let port = 6000u16.checked_add(display_num)?;
+
+    let host_clean = host_part.trim();
+    if host_clean.is_empty() || host_clean.eq_ignore_ascii_case("unix") {
+        #[cfg(unix)]
+        {
+            return Some((
+                X11DisplayTarget::UnixSocket {
+                    path: PathBuf::from(format!("/tmp/.X11-unix/X{display_num}")),
+                },
+                screen,
+            ));
+        }
+        #[cfg(not(unix))]
+        {
+            return Some((
+                X11DisplayTarget::Tcp {
+                    host: "127.0.0.1".to_string(),
+                    port,
+                },
+                screen,
+            ));
+        }
+    }
+
+    let tcp_host = if host_clean.eq_ignore_ascii_case("localhost") {
+        "127.0.0.1".to_string()
+    } else {
+        host_clean.to_string()
+    };
+    Some((
+        X11DisplayTarget::Tcp {
+            host: tcp_host,
+            port,
+        },
+        screen,
+    ))
+}
+
+/// Generates a cryptographically random 128-bit MIT-MAGIC-COOKIE-1 encoded as 32 lowercase hex chars.
+pub fn generate_x11_cookie_hex() -> String {
+    let mut bytes = [0u8; 16];
+    let mut rng = safe_rng();
+    rng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(32);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Unified async stream connecting an incoming SSH `"x11"` channel to a local TCP or Unix X11 server.
+pub enum X11LocalStream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(tokio::net::UnixStream),
+}
+
+impl AsyncRead for X11LocalStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for X11LocalStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+/// Dials the local X11 display server described by `target`.
+pub async fn connect_x11_target(target: &X11DisplayTarget) -> io::Result<X11LocalStream> {
+    match target {
+        X11DisplayTarget::Tcp { host, port } => {
+            let addr = crate::transport::proxy::format_socket_addr(host, *port);
+            let tcp = TcpStream::connect(&addr).await?;
+            let _ = tcp.set_nodelay(true);
+            Ok(X11LocalStream::Tcp(tcp))
+        }
+        X11DisplayTarget::UnixSocket { path } => {
+            #[cfg(unix)]
+            {
+                let unix = tokio::net::UnixStream::connect(path).await?;
+                Ok(X11LocalStream::Unix(unix))
+            }
+            #[cfg(not(unix))]
+            {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "Unix domain X11 socket '{}' is unsupported on this platform",
+                        path.display()
+                    ),
+                ))
+            }
+        }
+    }
+}
+
+/// Resolves OpenSSH `SetEnv` and `SendEnv` directives against `local_env` into an ordered list of
+/// `(name, value)` pairs to transmit via SSH `env` channel requests before starting a shell.
+///
+/// Honors OpenSSH `SendEnv -pattern` removals and gives explicit `SetEnv` entries precedence over
+/// `SendEnv` entries with the same variable name.
+pub fn resolve_channel_env_vars<'a, I>(
+    set_env: &[(String, String)],
+    send_env: &[String],
+    local_env: I,
+) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    // Build effective SendEnv pattern list honoring `-pattern` removals per ssh_config(5).
+    let mut active_patterns: Vec<String> = Vec::new();
+    for raw_pat in send_env {
+        let pat = raw_pat.trim();
+        if pat.is_empty() {
+            continue;
+        }
+        if let Some(neg) = pat.strip_prefix('-') {
+            active_patterns.retain(|existing| !glob_match_ci(neg, existing));
+        } else if !active_patterns.iter().any(|p| p == pat) {
+            active_patterns.push(pat.to_string());
+        }
+    }
+
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // Explicit SetEnv pairs take precedence (first occurrence wins, matching OpenSSH).
+    for (k, v) in set_env {
+        let key = k.trim();
+        if key.is_empty() || key.contains('=') || key.contains('\0') {
+            continue;
+        }
+        if seen.insert(key.to_string()) {
+            out.push((key.to_string(), v.clone()));
+        }
+    }
+
+    if !active_patterns.is_empty() {
+        let mut matched_local: Vec<(String, String)> = local_env
+            .into_iter()
+            .filter(|(k, _)| {
+                !k.is_empty()
+                    && !seen.contains(*k)
+                    && active_patterns.iter().any(|pat| glob_match_ci(pat, k))
+            })
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        matched_local.sort_by(|a, b| a.0.cmp(&b.0));
+        for (k, v) in matched_local {
+            if seen.insert(k.clone()) {
+                out.push((k, v));
+            }
+        }
+    }
+
+    out
+}
+
+/// Resolves `SetEnv` and `SendEnv` against the current process environment (`std::env::vars()`).
+pub fn resolve_process_env_vars(
+    set_env: &[(String, String)],
+    send_env: &[String],
+) -> Vec<(String, String)> {
+    let vars: Vec<(String, String)> = std::env::vars().collect();
+    resolve_channel_env_vars(
+        set_env,
+        send_env,
+        vars.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tcp_ipv6_and_unix_x11_displays() {
+        assert_eq!(
+            parse_x11_display("localhost:10.2"),
+            Some((
+                X11DisplayTarget::Tcp {
+                    host: "127.0.0.1".into(),
+                    port: 6010,
+                },
+                2
+            ))
+        );
+        assert_eq!(
+            parse_x11_display("192.168.1.9:0"),
+            Some((
+                X11DisplayTarget::Tcp {
+                    host: "192.168.1.9".into(),
+                    port: 6000,
+                },
+                0
+            ))
+        );
+        assert_eq!(
+            parse_x11_display("[::1]:1.0"),
+            Some((
+                X11DisplayTarget::Tcp {
+                    host: "::1".into(),
+                    port: 6001,
+                },
+                0
+            ))
+        );
+        assert_eq!(
+            parse_x11_display("/private/tmp/com.apple.launchd.abc/org.xquartz:0"),
+            Some((
+                X11DisplayTarget::UnixSocket {
+                    path: PathBuf::from("/private/tmp/com.apple.launchd.abc/org.xquartz:0"),
+                },
+                0
+            ))
+        );
+
+        let local = parse_x11_display(":0.1").unwrap();
+        assert_eq!(local.1, 1);
+        #[cfg(unix)]
+        assert_eq!(
+            local.0,
+            X11DisplayTarget::UnixSocket {
+                path: PathBuf::from("/tmp/.X11-unix/X0"),
+            }
+        );
+        #[cfg(not(unix))]
+        assert_eq!(
+            local.0,
+            X11DisplayTarget::Tcp {
+                host: "127.0.0.1".into(),
+                port: 6000,
+            }
+        );
+
+        assert!(parse_x11_display("").is_none());
+        assert!(parse_x11_display("invalid").is_none());
+    }
+
+    #[test]
+    fn generates_distinct_32_hex_x11_cookies() {
+        let a = generate_x11_cookie_hex();
+        let b = generate_x11_cookie_hex();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn resolves_set_env_and_send_env_with_globs_negation_and_precedence() {
+        let set_env = vec![
+            ("FOO".to_string(), "explicit".to_string()),
+            ("LANG".to_string(), "C.UTF-8".to_string()),
+        ];
+        let send_env = vec![
+            "LANG".to_string(),
+            "LC_*".to_string(),
+            "COLORTERM".to_string(),
+            "-COLORTERM".to_string(),
+        ];
+        let local = [
+            ("LANG", "en_US.UTF-8"),
+            ("LC_ALL", "en_US.UTF-8"),
+            ("LC_CTYPE", "UTF-8"),
+            ("COLORTERM", "truecolor"),
+            ("PATH", "/usr/bin"),
+        ];
+
+        let resolved = resolve_channel_env_vars(&set_env, &send_env, local);
+        assert_eq!(
+            resolved,
+            vec![
+                ("FOO".to_string(), "explicit".to_string()),
+                ("LANG".to_string(), "C.UTF-8".to_string()),
+                ("LC_ALL".to_string(), "en_US.UTF-8".to_string()),
+                ("LC_CTYPE".to_string(), "UTF-8".to_string()),
+            ]
+        );
+    }
+}

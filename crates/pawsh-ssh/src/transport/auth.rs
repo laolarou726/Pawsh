@@ -17,12 +17,14 @@ use crate::credentials::{
 use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
 use crate::ssh_config::expand_tilde;
+use crate::transport::gssapi::{GssapiProvider, UnsupportedGssapiProvider};
 use crate::transport::handler::PawshClientHandler;
 use crate::types::{AuthPromptKind, SshAuthMethod, SshPluginEvent, SshProfile};
 use pawsh_core::{SessionControlEvent, SessionId, TransportError};
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{Certificate, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
 use russh::{MethodKind, MethodSet};
+use ssh_key::certificate::CertType;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -208,6 +210,7 @@ pub(crate) async fn authenticate_handle(
                 handle,
                 session_id,
                 profile,
+                &expanded,
                 key,
                 fido2_provider,
                 &mut rsa_cache,
@@ -308,6 +311,7 @@ pub(crate) async fn authenticate_handle(
                     handle,
                     session_id,
                     profile,
+                    &p,
                     key,
                     fido2_provider,
                     &mut rsa_cache,
@@ -377,6 +381,18 @@ pub(crate) async fn authenticate_handle(
             .await
         }
         SshAuthMethod::Auto => {
+            if profile.gssapi_authentication {
+                let gssapi = UnsupportedGssapiProvider;
+                if let Err(err) =
+                    gssapi.init_context(&profile.host, profile.gssapi_delegate_credentials)
+                {
+                    tracing::debug!(
+                        host = %profile.host,
+                        %err,
+                        "GSSAPIAuthentication enabled on profile but unavailable in pure-Rust build; continuing with agent/key/password auth"
+                    );
+                }
+            }
             let mut remaining: Option<MethodSet> = None;
 
             // 1. Try all discovered SSH Agents (System / 1Password / Pageant / IdentityAgent).
@@ -443,6 +459,7 @@ pub(crate) async fn authenticate_handle(
                         handle,
                         session_id,
                         profile,
+                        &key_path,
                         key,
                         fido2_provider,
                         &mut rsa_cache,
@@ -578,16 +595,59 @@ fn complete_partial_auth<'a>(
     })
 }
 
+/// Discovers and loads an OpenSSH user [`Certificate`] matching `key` from explicit
+/// `CertificateFile` paths or OpenSSH's default `<key_path>-cert.pub` companion file.
+pub(crate) fn load_matching_user_certificate(
+    key_path: &Path,
+    key: &PrivateKey,
+    explicit_cert_files: &[PathBuf],
+) -> Option<Certificate> {
+    let home = dirs::home_dir();
+    let expected_pubkey = key.public_key().key_data();
+    let mut candidates: Vec<PathBuf> = Vec::with_capacity(explicit_cert_files.len() + 1);
+    for cert_path in explicit_cert_files {
+        candidates.push(expand_tilde(&cert_path.to_string_lossy(), home.as_deref()));
+    }
+    candidates.push(crate::key_manager::certificate_path_for(key_path));
+
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(cert) = Certificate::from_openssh(contents.trim()) else {
+            tracing::debug!(path = %path.display(), "skipping unparseable OpenSSH certificate file");
+            continue;
+        };
+        if cert.cert_type() != CertType::User {
+            tracing::debug!(
+                path = %path.display(),
+                "skipping non-user OpenSSH certificate during user authentication"
+            );
+            continue;
+        }
+        if cert.public_key() == expected_pubkey {
+            return Some(cert);
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn authenticate_with_loaded_key(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,
     profile: &SshProfile,
+    key_path: &Path,
     key: PrivateKey,
     fido2_provider: &Arc<dyn Fido2Provider>,
     rsa_cache: &mut RsaHashCache,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<AuthAttemptOutcome, TransportError> {
+    let matching_cert = load_matching_user_certificate(key_path, &key, &profile.certificate_files);
+
     if let Some(sk_handle) = SecurityKeyHandle::from_private_key(&key) {
         let pubkey = sk_handle.public_key.clone();
         let mut signer = HardwareKeySigner::new(
@@ -599,6 +659,26 @@ async fn authenticate_with_loaded_key(
             None,
             control_tx.clone(),
         );
+        if let Some(cert) = matching_cert {
+            let cert_res = handle
+                .authenticate_certificate_with(&profile.username, cert, None, &mut signer)
+                .await
+                .map_err(|err| {
+                    TransportError::AuthFailed(format!(
+                        "FIDO2 hardware key certificate auth error: {err}"
+                    ))
+                })?;
+            match map_auth_result(cert_res) {
+                outcome @ (AuthAttemptOutcome::Authenticated
+                | AuthAttemptOutcome::PartialSuccess(_)) => return Ok(outcome),
+                AuthAttemptOutcome::Failed(ref rem)
+                    if !method_allowed(rem.as_ref(), MethodKind::PublicKey) =>
+                {
+                    return Ok(AuthAttemptOutcome::Failed(rem.clone()));
+                }
+                AuthAttemptOutcome::Failed(_) => {}
+            }
+        }
         let res = handle
             .authenticate_publickey_with(&profile.username, pubkey, None, &mut signer)
             .await
@@ -613,7 +693,34 @@ async fn authenticate_with_loaded_key(
     } else {
         None
     };
-    let key_with_hash = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
+    let key_arc = Arc::new(key);
+
+    if let Some(cert) = matching_cert {
+        let key_with_hash = PrivateKeyWithHashAlg::new(Arc::clone(&key_arc), hash_alg);
+        let cert_res = handle
+            .authenticate_openssh_cert(&profile.username, key_with_hash, cert)
+            .await
+            .map_err(|err| {
+                TransportError::AuthFailed(format!("OpenSSH certificate auth error: {err}"))
+            })?;
+        match map_auth_result(cert_res) {
+            outcome @ (AuthAttemptOutcome::Authenticated
+            | AuthAttemptOutcome::PartialSuccess(_)) => return Ok(outcome),
+            AuthAttemptOutcome::Failed(ref rem)
+                if !method_allowed(rem.as_ref(), MethodKind::PublicKey) =>
+            {
+                return Ok(AuthAttemptOutcome::Failed(rem.clone()));
+            }
+            AuthAttemptOutcome::Failed(_) => {
+                tracing::debug!(
+                    path = %key_path.display(),
+                    "OpenSSH certificate rejected; falling back to bare public key"
+                );
+            }
+        }
+    }
+
+    let key_with_hash = PrivateKeyWithHashAlg::new(key_arc, hash_alg);
     let res = handle
         .authenticate_publickey(&profile.username, key_with_hash)
         .await

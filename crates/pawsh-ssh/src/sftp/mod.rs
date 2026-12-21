@@ -2,10 +2,28 @@
 //! and standalone connections (`connect_standalone`) over `russh` channels.
 
 pub mod client;
+pub mod conflict;
 pub mod protocol;
+pub mod remote_edit;
+pub mod search;
 
-pub use client::{SftpClient, SftpTransferSummary, validate_sftp_entry_name};
+pub use client::{
+    ResumableTransferResult, SftpClient, SftpTransferSummary, validate_sftp_entry_name,
+};
+pub use conflict::{
+    ConflictDecision, ConflictTargetInfo, TransferConflictPolicy, evaluate_conflict,
+    generate_non_colliding_path, generate_renamed_candidate, resolve_local_conflict,
+    resolve_remote_conflict,
+};
 pub use protocol::{FileAttributes, SFTP_PROTOCOL_VERSION, ServerVersion};
+pub use remote_edit::{
+    DEFAULT_REMOTE_EDIT_MAX_BYTES, RemoteEditUploadOutcome, RemoteFileEditSession,
+};
+pub use search::{
+    DEFAULT_SEARCH_MAX_DEPTH, DEFAULT_SEARCH_MAX_FILE_BYTES, DEFAULT_SEARCH_MAX_RESULTS,
+    RemoteContentMatch, RemoteSearchMatch, RemoteSearchOptions, RemoteSearchPattern,
+    RemoteSearchReport, SimpleRegex, search_remote,
+};
 
 use pawsh_core::{SessionId, TransportError};
 use std::sync::Arc;

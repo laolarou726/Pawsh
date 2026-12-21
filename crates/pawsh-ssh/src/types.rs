@@ -317,14 +317,39 @@ pub struct SshProfile {
     pub identity_files: Vec<PathBuf>,
     #[serde(default)]
     pub jump_host: Option<String>,
+    /// Optional OpenSSH `ProxyCommand` subprocess template (`%h`, `%p`, `%r`, `%n`, `%%`)
+    /// for AWS SSM, `cloudflared`, Tailscale, Teleport, and custom bastions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<String>,
     /// Optional HTTP CONNECT or SOCKS5 proxy for the outer TCP connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyConfig>,
+    /// Explicit OpenSSH `CertificateFile` paths paired with private keys (supplementing automatic `*-cert.pub`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certificate_files: Vec<PathBuf>,
     /// SSH agent preference (Auto / System / 1Password / custom `IdentityAgent` / Disabled).
     #[serde(default)]
     pub agent: SshAgentPreference,
     #[serde(default)]
     pub forward_agent: bool,
+    /// OpenSSH `ForwardX11` directive enabling X11 channel forwarding on interactive sessions.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward_x11: bool,
+    /// OpenSSH `ForwardX11Trusted` directive.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward_x11_trusted: bool,
+    /// OpenSSH `SetEnv` explicit `NAME=VALUE` pairs sent on SSH channel startup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_env: Vec<(String, String)>,
+    /// OpenSSH `SendEnv` local environment variable glob patterns (including `-pattern` removals).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub send_env: Vec<String>,
+    /// OpenSSH `GSSAPIAuthentication` preference (parsed cleanly; pure-Rust build uses [`crate::transport::gssapi::GssapiProvider`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gssapi_authentication: bool,
+    /// OpenSSH `GSSAPIDelegateCredentials` preference.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gssapi_delegate_credentials: bool,
     #[serde(default = "default_keepalive_secs")]
     pub keepalive_interval_secs: Option<u64>,
     /// Maximum unanswered keepalives before declaring connection dead (`ServerAliveCountMax`, default `3`).
@@ -369,6 +394,11 @@ fn default_ssh_port() -> u16 {
     22
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // Required by serde `skip_serializing_if`
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[allow(clippy::unnecessary_wraps)] // Required by serde `default = "..."` for Option<u64>
 fn default_keepalive_secs() -> Option<u64> {
     Some(30)
@@ -390,9 +420,17 @@ impl SshProfile {
             identity_file: None,
             identity_files: Vec::new(),
             jump_host: None,
+            proxy_command: None,
             proxy: None,
+            certificate_files: Vec::new(),
             agent: SshAgentPreference::Auto,
             forward_agent: false,
+            forward_x11: false,
+            forward_x11_trusted: false,
+            set_env: Vec::new(),
+            send_env: Vec::new(),
+            gssapi_authentication: false,
+            gssapi_delegate_credentials: false,
             keepalive_interval_secs: default_keepalive_secs(),
             keepalive_max: None,
             reconnect: None,

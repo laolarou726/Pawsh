@@ -3,9 +3,12 @@
 
 pub(crate) mod auth;
 pub(crate) mod channel;
+pub(crate) mod gssapi;
 pub(crate) mod handler;
 pub(crate) mod jump;
 pub(crate) mod proxy;
+pub(crate) mod proxy_command;
+pub(crate) mod x11;
 
 use crate::agent::{Fido2Provider, SystemFido2Provider};
 use crate::credentials::{CredentialPolicy, CredentialStore, SystemCredentialStore};

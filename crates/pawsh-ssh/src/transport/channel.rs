@@ -19,6 +19,8 @@ use crate::transport::auth::{SessionAuthCache, authenticate_handle};
 use crate::transport::handler::PawshClientHandler;
 use crate::transport::jump::{JumpHostResolver, resolve_jump_chain};
 use crate::transport::proxy::{SshByteStream, dial_with_proxy};
+use crate::transport::proxy_command::ProxyCommandStream;
+use crate::transport::x11::{X11ForwardingConfig, resolve_process_env_vars};
 use crate::types::{AuthPromptKind, AuthResponse, ProxyConfig, SshPluginEvent, SshProfile};
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -287,6 +289,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
         let channel = match open_interactive_shell(
             &active_gen.handle,
             &profile,
+            active_gen.x11_forwarding.as_ref(),
             current_size,
             is_first_connect,
         )
@@ -534,6 +537,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
 async fn open_interactive_shell(
     handle: &Handle<PawshClientHandler>,
     profile: &SshProfile,
+    x11_forwarding: Option<&X11ForwardingConfig>,
     size: TerminalSize,
     run_startup_command: bool,
 ) -> Result<russh::Channel<client::Msg>, TransportError> {
@@ -543,6 +547,25 @@ async fn open_interactive_shell(
 
     if profile.forward_agent {
         let _ = channel.agent_forward(false).await;
+    }
+
+    if let Some(x11) = x11_forwarding {
+        let _ = channel
+            .request_x11(
+                false,
+                false,
+                &x11.auth_protocol,
+                &x11.auth_cookie_hex,
+                x11.screen,
+            )
+            .await;
+    }
+
+    // Transmit OpenSSH `SetEnv` and `SendEnv` variables before starting the remote shell.
+    if !profile.set_env.is_empty() || !profile.send_env.is_empty() {
+        for (name, value) in resolve_process_env_vars(&profile.set_env, &profile.send_env) {
+            let _ = channel.set_env(false, name, value).await;
+        }
     }
 
     channel
@@ -1166,39 +1189,60 @@ pub(crate) async fn establish_authenticated_generation(
     // Step 1: Dial & authenticate each jump hop in outer-to-inner order.
     for (idx, hop_profile) in jump_profiles.iter().enumerate() {
         let stream: SshByteStream = if idx == 0 {
-            let proxy_cfg = hop_profile.proxy.as_ref().or(profile.proxy.as_ref());
-            let proxy_pw = if let Some(pc) = proxy_cfg {
-                resolve_proxy_password(
-                    pc,
-                    session_id,
-                    credential_store,
-                    credential_policy,
-                    prompts,
-                    control_tx,
-                    auth_cache,
-                    silent_mode,
-                )
-                .await?
-            } else {
-                None
-            };
-            tokio::select! {
-                res = dial_with_proxy(
+            if let Some(proxy_cmd) = hop_profile
+                .proxy_command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+            {
+                match ProxyCommandStream::spawn(
+                    proxy_cmd,
                     &hop_profile.host,
                     hop_profile.port,
-                    proxy_cfg,
-                    proxy_pw.as_ref(),
-                    connect_timeout,
-                ) => match res {
-                    Ok(s) => s,
+                    &hop_profile.username,
+                    hop_profile.ssh_config_alias.as_deref(),
+                ) {
+                    Ok(proc_stream) => SshByteStream::ProxyCommand(Box::new(proc_stream)),
                     Err(e) => {
                         disconnect_handles_lifo(&jump_handles).await;
                         return Err(e);
                     }
-                },
-                () = wait_cancelled(cancel_rx) => {
-                    disconnect_handles_lifo(&jump_handles).await;
-                    return Err(TransportError::Closed);
+                }
+            } else {
+                let proxy_cfg = hop_profile.proxy.as_ref().or(profile.proxy.as_ref());
+                let proxy_pw = if let Some(pc) = proxy_cfg {
+                    resolve_proxy_password(
+                        pc,
+                        session_id,
+                        credential_store,
+                        credential_policy,
+                        prompts,
+                        control_tx,
+                        auth_cache,
+                        silent_mode,
+                    )
+                    .await?
+                } else {
+                    None
+                };
+                tokio::select! {
+                    res = dial_with_proxy(
+                        &hop_profile.host,
+                        hop_profile.port,
+                        proxy_cfg,
+                        proxy_pw.as_ref(),
+                        connect_timeout,
+                    ) => match res {
+                        Ok(s) => s,
+                        Err(e) => {
+                            disconnect_handles_lifo(&jump_handles).await;
+                            return Err(e);
+                        }
+                    },
+                    () = wait_cancelled(cancel_rx) => {
+                        disconnect_handles_lifo(&jump_handles).await;
+                        return Err(TransportError::Closed);
+                    }
                 }
             }
         } else {
@@ -1239,11 +1283,12 @@ pub(crate) async fn establish_authenticated_generation(
             control_tx: control_tx.clone(),
             disconnect_reason: Arc::new(Mutex::new(None)),
             remote_forwards: Arc::new(RemoteForwardRegistry::new()),
+            x11_forwarding: None,
             silent_banner: true,
         };
 
         let mut hop_handle = tokio::select! {
-            res = client::connect_stream(build_russh_config(hop_profile), stream, hop_handler) => {
+            res = client::connect_stream(build_russh_config(hop_profile, known_hosts), stream, hop_handler) => {
                 match res {
                     Ok(h) => h,
                     Err(err) => {
@@ -1296,7 +1341,7 @@ pub(crate) async fn establish_authenticated_generation(
         jump_handles.push(hop_handle);
     }
 
-    // Step 2: Dial target host (either through the innermost jump handle or via direct/proxy TCP).
+    // Step 2: Dial target host (via jump handle, ProxyCommand subprocess, or direct/proxy TCP).
     let target_stream: SshByteStream = if let Some(last_jump) = jump_handles.last() {
         let direct = tokio::select! {
             res = last_jump.channel_open_direct_tcpip(
@@ -1320,6 +1365,20 @@ pub(crate) async fn establish_authenticated_generation(
             }
         };
         SshByteStream::Channel(direct.into_stream())
+    } else if let Some(proxy_cmd) = profile
+        .proxy_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+    {
+        let proc_stream = ProxyCommandStream::spawn(
+            proxy_cmd,
+            &profile.host,
+            profile.port,
+            &profile.username,
+            profile.ssh_config_alias.as_deref(),
+        )?;
+        SshByteStream::ProxyCommand(Box::new(proc_stream))
     } else {
         let proxy_pw = if let Some(ref pc) = profile.proxy {
             resolve_proxy_password(
@@ -1348,6 +1407,11 @@ pub(crate) async fn establish_authenticated_generation(
         }
     };
 
+    let x11_forwarding = profile
+        .forward_x11
+        .then(|| X11ForwardingConfig::from_display(None, profile.forward_x11_trusted))
+        .flatten();
+
     let target_handler = PawshClientHandler {
         session_id,
         host: profile.host.clone(),
@@ -1360,11 +1424,12 @@ pub(crate) async fn establish_authenticated_generation(
         control_tx: control_tx.clone(),
         disconnect_reason,
         remote_forwards,
+        x11_forwarding: x11_forwarding.clone(),
         silent_banner: silent_mode,
     };
 
     let mut target_handle = tokio::select! {
-        res = client::connect_stream(build_russh_config(profile), target_stream, target_handler) => {
+        res = client::connect_stream(build_russh_config(profile, known_hosts), target_stream, target_handler) => {
             match res {
                 Ok(h) => h,
                 Err(err) => {
@@ -1414,7 +1479,12 @@ pub(crate) async fn establish_authenticated_generation(
         return Err(err);
     }
 
-    Ok(SshHandleGeneration::new(epoch, target_handle, jump_handles))
+    Ok(SshHandleGeneration::new(
+        epoch,
+        target_handle,
+        jump_handles,
+        x11_forwarding,
+    ))
 }
 
 async fn disconnect_handles_lifo(handles: &[Handle<PawshClientHandler>]) {
@@ -1425,12 +1495,17 @@ async fn disconnect_handles_lifo(handles: &[Handle<PawshClientHandler>]) {
     }
 }
 
-fn build_russh_config(profile: &SshProfile) -> Arc<RusshConfig> {
+fn build_russh_config(profile: &SshProfile, known_hosts: &KnownHostsStore) -> Arc<RusshConfig> {
     let keepalive_interval = profile
         .keepalive_interval_secs
         .filter(|&secs| secs > 0)
         .map(Duration::from_secs);
     let keepalive_max = profile.keepalive_max.unwrap_or(3).max(1);
+
+    let mut preferred = russh::Preferred::default();
+    if known_hosts.has_cert_authority_for(&profile.host, profile.port) {
+        preferred.host_key_certificates.clone_from(&preferred.key);
+    }
 
     Arc::new(RusshConfig {
         client_id: SshId::Standard(Cow::Borrowed(concat!(
@@ -1440,6 +1515,7 @@ fn build_russh_config(profile: &SshProfile) -> Arc<RusshConfig> {
         keepalive_interval,
         keepalive_max,
         nodelay: true,
+        preferred,
         ..Default::default()
     })
 }

@@ -6,6 +6,7 @@ use crate::known_hosts::{HostKeyVerification, KnownHostsStore};
 use crate::prompts::SshPromptBroker;
 use crate::session::RemoteForwardRegistry;
 use crate::transport::proxy::format_socket_addr;
+use crate::transport::x11::{X11ForwardingConfig, connect_x11_target};
 use crate::tunnels::CountingIo;
 use crate::types::{HostKeyDecision, HostKeyStatus};
 use bytes::Bytes;
@@ -56,6 +57,8 @@ pub(crate) struct PawshClientHandler {
     pub(crate) control_tx: mpsc::UnboundedSender<SessionControlEvent>,
     pub(crate) disconnect_reason: Arc<Mutex<Option<String>>>,
     pub(crate) remote_forwards: Arc<RemoteForwardRegistry>,
+    /// Active X11 forwarding display target for server-initiated `"x11"` channels.
+    pub(crate) x11_forwarding: Option<X11ForwardingConfig>,
     /// When `true` (silent reconnect), suppress auth banners to avoid cluttering terminal scrollback.
     pub(crate) silent_banner: bool,
 }
@@ -82,7 +85,7 @@ impl Handler for PawshClientHandler {
         let pubkey = server_public_key.public_key();
         let verification = self
             .known_hosts
-            .verify_public_key(&self.host, self.port, &pubkey)
+            .verify_server_key(&self.host, self.port, server_public_key)
             .map_err(|err| {
                 SshHandlerError::HostKeyRejected(format!(
                     "failed to verify known_hosts for {}:{}: {err}",
@@ -92,6 +95,21 @@ impl Handler for PawshClientHandler {
 
         match verification {
             HostKeyVerification::Trusted => Ok(true),
+            HostKeyVerification::Revoked {
+                fingerprint,
+                key_type,
+            } => Err(SshHandlerError::HostKeyRejected(format!(
+                "host key for {}:{} ({key_type} {fingerprint}) is marked @revoked in known_hosts",
+                self.host, self.port
+            ))),
+            HostKeyVerification::CertificateInvalid {
+                reason,
+                fingerprint,
+                key_type,
+            } => Err(SshHandlerError::HostKeyRejected(format!(
+                "host certificate for {}:{} ({key_type} {fingerprint}) failed verification: {reason}",
+                self.host, self.port
+            ))),
             HostKeyVerification::Unknown {
                 fingerprint,
                 key_type,
@@ -198,6 +216,47 @@ impl Handler for PawshClientHandler {
         }
 
         reply.reject(ChannelOpenFailure::ConnectFailed).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        channel: Channel<Msg>,
+        originator_address: &str,
+        originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let Some(ref x11_cfg) = self.x11_forwarding else {
+            tracing::debug!(
+                originator_address,
+                originator_port,
+                "rejecting unexpected x11 channel when ForwardX11 is disabled"
+            );
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+
+        match connect_x11_target(&x11_cfg.target).await {
+            Ok(mut local_x11) => {
+                reply.accept().await;
+                let mut channel_stream = channel.into_stream();
+                tokio::spawn(async move {
+                    let _ =
+                        tokio::io::copy_bidirectional(&mut channel_stream, &mut local_x11).await;
+                });
+            }
+            Err(err) => {
+                tracing::debug!(
+                    display = %x11_cfg.display,
+                    %err,
+                    "failed to connect to local X11 server for forwarded channel"
+                );
+                reply.reject(ChannelOpenFailure::ConnectFailed).await;
+            }
+        }
         Ok(())
     }
 

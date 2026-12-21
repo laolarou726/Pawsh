@@ -22,12 +22,16 @@ use pawsh_ssh::sftp::protocol::{
     write_packet,
 };
 use pawsh_ssh::{
-    CredentialKey, InMemoryCredentialStore, KnownHostsStore, MockFido2Provider,
-    ProfileJumpHostResolver, ProxyConfig, ProxyKind, ReconnectNoticeState, ReconnectPolicy,
-    RemoteTelemetryHandle, RemoteTelemetryStatus, ScpClient, SecurityKeyHandle, SftpBinding,
-    SftpClient, SftpError, SshAuthMethod, SshClient, SshConnectOptions, SshPluginEvent, SshProfile,
-    SshSessionRegistry, SshTransport, SystemLifecycleMonitor, TransferCancelToken, TunnelConfig,
-    TunnelManager, TunnelSpec, collect_once,
+    ConflictDecision, ConflictTargetInfo, CopyIdOutcome, CredentialKey, InMemoryCredentialStore,
+    KeyAlgorithmSpec, KnownHostsStore, MockFido2Provider, ProfileJumpHostResolver, ProxyConfig,
+    ProxyKind, ReconnectNoticeState, ReconnectPolicy, RemoteDirListOptions,
+    RemoteEditUploadOutcome, RemoteFileEditSession, RemoteHistoryOptions, RemoteSearchOptions,
+    RemoteSearchPattern, RemoteShellKind, RemoteTelemetryHandle, RemoteTelemetryStatus, ScpClient,
+    SecurityKeyHandle, SftpBinding, SftpClient, SftpError, SshAuthMethod, SshClient,
+    SshConnectOptions, SshKeyManager, SshPluginEvent, SshProfile, SshSessionRegistry, SshTransport,
+    SystemLifecycleMonitor, TransferCancelToken, TransferConflictPolicy, TunnelConfig,
+    TunnelManager, TunnelSpec, certificate_path_for, collect_once, list_remote_dir_entries,
+    load_remote_shell_history, resolve_remote_conflict,
 };
 use russh::server::{self, Auth, Msg as ServerMsg, Server as _, Session as ServerSession};
 use russh::{Channel, ChannelId, MethodKind, MethodSet};
@@ -66,12 +70,15 @@ fn temp_dir(label: &str) -> PathBuf {
 struct FullMockServer {
     password: Option<String>,
     allowed_pubkey: Option<PublicKey>,
+    allowed_user_ca: Option<PublicKey>,
     sftp_root: Option<PathBuf>,
     allow_telemetry: bool,
     scp_missing: bool,
     drop_first_shell_after_ms: Option<u64>,
     shell_count: Arc<AtomicU32>,
     connection_count: Arc<AtomicU32>,
+    observed_env: Arc<Mutex<Vec<(String, String)>>>,
+    observed_x11: Arc<Mutex<Vec<(String, String, u32)>>>,
 }
 
 impl FullMockServer {
@@ -79,12 +86,15 @@ impl FullMockServer {
         Self {
             password: Some(pw.to_string()),
             allowed_pubkey: None,
+            allowed_user_ca: None,
             sftp_root: None,
             allow_telemetry: true,
             scp_missing: false,
             drop_first_shell_after_ms: None,
             shell_count: Arc::new(AtomicU32::new(0)),
             connection_count: Arc::new(AtomicU32::new(0)),
+            observed_env: Arc::new(Mutex::new(Vec::new())),
+            observed_x11: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -151,6 +161,58 @@ impl server::Handler for FullMockConn {
                 partial_success: false,
             })
         }
+    }
+
+    async fn auth_openssh_certificate(
+        &mut self,
+        user: &str,
+        certificate: &ssh_key::Certificate,
+    ) -> Result<Auth, Self::Error> {
+        if user == "tester"
+            && let Some(ref ca) = self.cfg.allowed_user_ca
+            && certificate.signature_key() == ca.key_data()
+            && certificate.valid_principals().iter().any(|p| p == user)
+        {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: false,
+            })
+        }
+    }
+
+    async fn env_request(
+        &mut self,
+        channel: ChannelId,
+        variable_name: &str,
+        variable_value: &str,
+        session: &mut ServerSession,
+    ) -> Result<(), Self::Error> {
+        self.cfg
+            .observed_env
+            .lock()
+            .push((variable_name.to_string(), variable_value.to_string()));
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn x11_request(
+        &mut self,
+        channel: ChannelId,
+        _single_connection: bool,
+        x11_auth_protocol: &str,
+        x11_auth_cookie: &str,
+        x11_screen_number: u32,
+        session: &mut ServerSession,
+    ) -> Result<(), Self::Error> {
+        self.cfg.observed_x11.lock().push((
+            x11_auth_protocol.to_string(),
+            x11_auth_cookie.to_string(),
+            x11_screen_number,
+        ));
+        session.channel_success(channel)?;
+        Ok(())
     }
 
     async fn channel_open_session(
@@ -395,15 +457,24 @@ async fn spawn_server(
     server_key: PrivateKey,
     mock: FullMockServer,
 ) -> (u16, tokio::task::JoinHandle<()>) {
+    spawn_server_with_certs(server_key, Vec::new(), mock).await
+}
+
+async fn spawn_server_with_certs(
+    server_key: PrivateKey,
+    certificates: Vec<ssh_key::Certificate>,
+    mock: FullMockServer,
+) -> (u16, tokio::task::JoinHandle<()>) {
     let mut methods = MethodSet::empty();
     if mock.password.is_some() {
         methods.push(MethodKind::Password);
     }
-    if mock.allowed_pubkey.is_some() {
+    if mock.allowed_pubkey.is_some() || mock.allowed_user_ca.is_some() {
         methods.push(MethodKind::PublicKey);
     }
     let config = Arc::new(server::Config {
         keys: vec![server_key],
+        certificates,
         methods,
         auth_rejection_time: Duration::from_millis(5),
         ..Default::default()
@@ -652,7 +723,13 @@ where
                 if ext == EXT_POSIX_RENAME {
                     let old = r.read_str().unwrap_or_default();
                     let new = r.read_str().unwrap_or_default();
-                    match fs::rename(resolve(&old), resolve(&new)) {
+                    let old_p = resolve(&old);
+                    let new_p = resolve(&new);
+                    #[cfg(windows)]
+                    if new_p.exists() {
+                        let _ = fs::remove_file(&new_p);
+                    }
+                    match fs::rename(&old_p, &new_p) {
                         Ok(()) => status_pkt(req_id, SSH_FX_OK, "ok"),
                         Err(e) => status_pkt(req_id, 4, &e.to_string()),
                     }
@@ -1701,6 +1778,445 @@ async fn sftp_drag_upload_paths_and_target_dir_resolution_work_without_exec() {
 
     sftp.close().await.unwrap();
     live.disconnect().await;
+    ssh_handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ============================================================================
+// Wave 1 Upgrades: Resumable SFTP, Conflict Policy, Remote Edit, Search,
+// ssh-copy-id, Remote IntelliSense, OpenSSH Certs, SetEnv/SendEnv & X11
+// ============================================================================
+
+#[tokio::test]
+async fn sftp_resumable_transfers_conflict_policy_remote_edit_search_copy_id_and_intellisense() {
+    let dir = temp_dir("wave1-sftp");
+    let sftp_root = dir.join("remote");
+    let local_dir = dir.join("local");
+    fs::create_dir_all(sftp_root.join("project").join("src")).unwrap();
+    fs::create_dir_all(sftp_root.join("project").join("deep").join("l2")).unwrap();
+    fs::create_dir_all(sftp_root.join(".local").join("share").join("fish")).unwrap();
+    fs::create_dir_all(&local_dir).unwrap();
+
+    // Seed remote files for search, remote edit, and IntelliSense history.
+    fs::write(
+        sftp_root.join("project").join("src").join("main.rs"),
+        b"fn main() {\n    println!(\"ERROR [503]: upstream timeout\");\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        sftp_root.join("project").join("src").join("binary.dat"),
+        b"\x00\x01\x02ERROR [503]: binary\x00",
+    )
+    .unwrap();
+    fs::write(
+        sftp_root
+            .join("project")
+            .join("deep")
+            .join("l2")
+            .join("nested.rs"),
+        b"ERROR [503]: too deep\n",
+    )
+    .unwrap();
+    fs::write(
+        sftp_root.join("project").join(".hidden.rs"),
+        b"ERROR [503]: hidden\n",
+    )
+    .unwrap();
+    fs::write(
+        sftp_root.join(".zsh_history"),
+        b": 1700000100:0;cargo test\n: 1700000200:0;git status\n",
+    )
+    .unwrap();
+    fs::write(
+        sftp_root.join(".bash_history"),
+        b"#1700000150\nkubectl get pods\n",
+    )
+    .unwrap();
+    fs::write(
+        sftp_root
+            .join(".local")
+            .join("share")
+            .join("fish")
+            .join("fish_history"),
+        b"- cmd: systemctl status nginx\n  when: 1700000250\n",
+    )
+    .unwrap();
+
+    let srv_key =
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+    let mut mock_srv = FullMockServer::password("wave1-pw");
+    mock_srv.sftp_root = Some(sftp_root.clone());
+    let (ssh_port, ssh_handle) = spawn_server(srv_key.clone(), mock_srv).await;
+
+    let kh = build_trusted_store(&dir, &[(ssh_port, srv_key.public_key())]);
+    let cred_store = store_with_passwords(&[(ssh_port, "tester", "wave1-pw")]);
+    let mut profile = SshProfile::new("wave1-host", "127.0.0.1", "tester");
+    profile.port = ssh_port;
+    profile.auth = SshAuthMethod::Password;
+
+    let live = SshClient::connect(
+        profile,
+        SshConnectOptions {
+            known_hosts: kh,
+            credential_store: cred_store,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let sftp = SftpClient::from_live_session(live.clone()).await.unwrap();
+    let cancel = TransferCancelToken::new();
+
+    // 1. Resumable upload with partial-size verification
+    let full_payload: Vec<u8> = (0..(100 * 1024)).map(|i| ((i * 31) % 251) as u8).collect();
+    let local_src = local_dir.join("upload.bin");
+    fs::write(&local_src, &full_payload).unwrap();
+    let partial_len = 40 * 1024usize;
+    fs::write(sftp_root.join("upload.bin"), &full_payload[..partial_len]).unwrap();
+
+    // Explicit offset exceeding remote partial size fails partial-size verification.
+    let bad_off = sftp
+        .upload_file_resumable(
+            &local_src,
+            "/upload.bin",
+            Some((partial_len + 1024) as u64),
+            &cancel,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_off, SftpError::Protocol(_)));
+
+    // Auto-resume uploads only the remaining tail bytes.
+    let up_res = sftp
+        .upload_file_resumable(&local_src, "/upload.bin", None, &cancel, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(up_res.resumed_from_offset, partial_len as u64);
+    assert_eq!(
+        up_res.bytes_transferred,
+        (full_payload.len() - partial_len) as u64
+    );
+    assert!(!up_res.skipped);
+    assert_eq!(
+        fs::read(sftp_root.join("upload.bin")).unwrap(),
+        full_payload
+    );
+
+    // Re-running resumable upload when already complete skips cleanly.
+    let up_skip = sftp
+        .upload_file_resumable(&local_src, "/upload.bin", None, &cancel, |_| {})
+        .await
+        .unwrap();
+    assert!(up_skip.skipped);
+    assert_eq!(up_skip.bytes_transferred, 0);
+
+    // 2. Resumable download with partial-size verification
+    let local_dst = local_dir.join("download.bin");
+    let dl_partial = 36 * 1024usize;
+    fs::write(&local_dst, &full_payload[..dl_partial]).unwrap();
+    let dl_res = sftp
+        .download_file_resumable("/upload.bin", &local_dst, None, &cancel, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(dl_res.resumed_from_offset, dl_partial as u64);
+    assert_eq!(
+        dl_res.bytes_transferred,
+        (full_payload.len() - dl_partial) as u64
+    );
+    assert!(!dl_res.skipped);
+    assert_eq!(fs::read(&local_dst).unwrap(), full_payload);
+
+    // 3. Remote conflict resolution policy over live SFTP
+    let conflict_rename = resolve_remote_conflict(
+        &sftp,
+        TransferConflictPolicy::Rename,
+        ConflictTargetInfo::new(100, Some(1_800_000_000)),
+        "/upload.bin",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        conflict_rename,
+        ConflictDecision::RenameTo("/upload (1).bin".to_string())
+    );
+
+    // 4. Remote File Edit Helper (fetch, hash check, atomic upload)
+    let mut edit = RemoteFileEditSession::fetch(
+        &sftp,
+        "/project/src/main.rs",
+        Some(&dir),
+        1024 * 1024,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert!(!edit.has_local_changes().unwrap());
+    assert_eq!(
+        edit.upload_if_modified(&sftp, false, &cancel)
+            .await
+            .unwrap(),
+        RemoteEditUploadOutcome::Unchanged
+    );
+
+    fs::write(edit.local_path(), b"fn main() { println!(\"updated\"); }\n").unwrap();
+    assert!(edit.has_local_changes().unwrap());
+    let uploaded = edit.upload_if_modified(&sftp, true, &cancel).await.unwrap();
+    assert!(matches!(
+        uploaded,
+        RemoteEditUploadOutcome::Uploaded {
+            bytes_written: 35,
+            ..
+        }
+    ));
+    assert!(!edit.has_local_changes().unwrap());
+    assert_eq!(
+        fs::read_to_string(sftp_root.join("project").join("src").join("main.rs")).unwrap(),
+        "fn main() { println!(\"updated\"); }\n"
+    );
+    let temp_edit_path = edit.local_path().to_path_buf();
+    edit.cleanup().unwrap();
+    assert!(!temp_edit_path.exists());
+
+    // 5. Bounded Recursive Remote Search (glob + regex + max_depth + binary skip)
+    fs::write(
+        sftp_root.join("project").join("src").join("main.rs"),
+        b"fn main() {\n    println!(\"ERROR [503]: upstream timeout\");\n}\n",
+    )
+    .unwrap();
+    let search_opts = RemoteSearchOptions::new("/project")
+        .with_filename_pattern(RemoteSearchPattern::Glob {
+            pattern: "*.rs".into(),
+            case_sensitive: false,
+        })
+        .with_content_pattern(RemoteSearchPattern::Regex {
+            pattern: r"ERROR\s+\[\d{3}\]:\s+upstream".into(),
+            case_sensitive: true,
+        })
+        .with_max_depth(1)
+        .with_max_results(50);
+    let report = sftp.search(&search_opts, &cancel).await.unwrap();
+    assert!(!report.cancelled);
+    assert_eq!(report.matches.len(), 1);
+    assert_eq!(report.matches[0].path, "/project/src/main.rs");
+    assert_eq!(report.matches[0].line_matches.len(), 1);
+    assert_eq!(report.matches[0].line_matches[0].line_number, 2);
+
+    // 6. One-click idempotent ssh-copy-id via SFTP
+    let generated = SshKeyManager::generate(KeyAlgorithmSpec::Ed25519, "ci@pawsh", None).unwrap();
+    let pubkey = PublicKey::from_openssh(&generated.public_key_openssh).unwrap();
+    assert_eq!(
+        SshKeyManager::copy_id(&live, &pubkey).await.unwrap(),
+        CopyIdOutcome::Added
+    );
+    assert_eq!(
+        SshKeyManager::copy_id(&live, &pubkey).await.unwrap(),
+        CopyIdOutcome::AlreadyPresent
+    );
+    let auth_keys = fs::read_to_string(sftp_root.join(".ssh").join("authorized_keys")).unwrap();
+    assert_eq!(auth_keys.lines().count(), 1);
+    assert!(auth_keys.contains("ci@pawsh"));
+
+    // 7. Remote SSH IntelliSense helpers (bounded dir listing + multi-shell history loader)
+    let dir_list = list_remote_dir_entries(
+        &sftp,
+        "/project/src",
+        &RemoteDirListOptions {
+            max_entries: 1,
+            include_hidden: false,
+            prefix_filter: None,
+        },
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dir_list.entries.len(), 1);
+    assert!(dir_list.truncated);
+
+    let history = load_remote_shell_history(
+        &sftp,
+        &RemoteHistoryOptions {
+            shell: RemoteShellKind::Auto,
+            max_bytes_per_file: 64 * 1024,
+            max_entries: 10,
+            deduplicate: true,
+        },
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(history.len(), 4);
+    // Ordered newest timestamp first across Fish (250), Zsh (200), Bash (150), Zsh (100).
+    assert_eq!(history[0].command, "systemctl status nginx");
+    assert_eq!(history[1].command, "git status");
+    assert_eq!(history[2].command, "kubectl get pods");
+    assert_eq!(history[3].command, "cargo test");
+
+    sftp.close().await.unwrap();
+    live.disconnect().await;
+    ssh_handle.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn openssh_user_and_host_certificates_setenv_x11_and_revoked_host_rejection() {
+    use ssh_key::certificate::{self, CertType};
+
+    let dir = temp_dir("wave1-certs-x11");
+    let mut rng = russh::keys::key::safe_rng();
+
+    // Generate Host CA + Host Key + Host Cert, and User CA + User Key + User Cert.
+    let host_ca = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+    let server_key = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+    let user_ca = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+    let user_key = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut host_cert_builder = certificate::Builder::new_with_random_nonce(
+        &mut rng,
+        server_key.public_key(),
+        now.saturating_sub(60),
+        now + 3600,
+    )
+    .unwrap();
+    host_cert_builder.cert_type(CertType::Host).unwrap();
+    host_cert_builder.valid_principal("127.0.0.1").unwrap();
+    let host_cert = host_cert_builder.sign(&host_ca).unwrap();
+
+    let mut user_cert_builder = certificate::Builder::new_with_random_nonce(
+        &mut rng,
+        user_key.public_key(),
+        now.saturating_sub(60),
+        now + 3600,
+    )
+    .unwrap();
+    user_cert_builder.cert_type(CertType::User).unwrap();
+    user_cert_builder.valid_principal("tester").unwrap();
+    let user_cert = user_cert_builder.sign(&user_ca).unwrap();
+
+    // Write private key + companion `-cert.pub` file on disk.
+    let user_key_path = dir.join("id_ed25519_certuser");
+    let user_cert_path = certificate_path_for(&user_key_path);
+    fs::write(
+        &user_key_path,
+        user_key.to_openssh(ssh_key::LineEnding::LF).unwrap(),
+    )
+    .unwrap();
+    fs::write(&user_cert_path, user_cert.to_openssh().unwrap()).unwrap();
+
+    // Server accepts ONLY user certificates signed by `user_ca` (no password / bare key).
+    let mut mock = FullMockServer::password("unused");
+    mock.password = None;
+    mock.allowed_user_ca = Some(user_ca.public_key().clone());
+    let observed_env = Arc::clone(&mock.observed_env);
+    let observed_x11 = Arc::clone(&mock.observed_x11);
+    let (ssh_port, ssh_handle) =
+        spawn_server_with_certs(server_key.clone(), vec![host_cert], mock).await;
+
+    // Trust Host CA via `@cert-authority` in known_hosts (no host key prompt needed!).
+    let kh_path = dir.join("known_hosts");
+    fs::write(
+        &kh_path,
+        format!(
+            "@cert-authority [127.0.0.1]:{ssh_port} {}\n",
+            host_ca.public_key().to_openssh().unwrap()
+        ),
+    )
+    .unwrap();
+    let kh = KnownHostsStore::at_path(&kh_path);
+
+    let mut profile = SshProfile::new("cert-box", "127.0.0.1", "tester");
+    profile.port = ssh_port;
+    profile.auth = SshAuthMethod::PrivateKey {
+        path: user_key_path.clone(),
+        passphrase_protected: false,
+    };
+    profile.forward_x11 = true;
+    profile.forward_x11_trusted = true;
+    profile.set_env = vec![("PAWSH_ROLE".into(), "ops".into())];
+
+    let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile.clone(), kh)
+        .with_credential_store(Arc::new(InMemoryCredentialStore::new()));
+    let mut streams = transport.start(TerminalSize::new(80, 24)).await.unwrap();
+
+    let mut connected = false;
+    let mut output_buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !(connected && output_buf.windows(7).any(|w| w == b"SHELL#1")) {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !rem.is_zero(),
+            "timed out waiting for cert auth session shell"
+        );
+        tokio::select! {
+            ctrl = tokio::time::timeout(rem, streams.control_rx.recv()) => {
+                if let Some(ev) = ctrl.unwrap() {
+                    match ev {
+                        SessionControlEvent::StateChanged(ConnectionState::Connected) => connected = true,
+                        SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                            panic!("cert auth failed unexpectedly: {error}");
+                        }
+                        SessionControlEvent::PluginEvent(pe) => {
+                            panic!("unexpected interactive prompt during cert auth: {}", pe.kind);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            data = tokio::time::timeout(rem, streams.output_rx.recv()) => {
+                if let Some(chunk) = data.unwrap() {
+                    output_buf.extend_from_slice(&chunk);
+                }
+            }
+        }
+    }
+
+    // Verify SetEnv and X11 forwarding request reached the server.
+    assert!(
+        observed_env
+            .lock()
+            .iter()
+            .any(|(k, v)| k == "PAWSH_ROLE" && v == "ops"),
+        "expected PAWSH_ROLE SetEnv on server"
+    );
+    assert!(
+        !observed_x11.lock().is_empty(),
+        "expected X11 forwarding request on server"
+    );
+    assert_eq!(observed_x11.lock()[0].0, "MIT-MAGIC-COOKIE-1");
+
+    transport.close().await.unwrap();
+
+    // Now mark the host key as `@revoked` and verify connection is unconditionally rejected.
+    let revoked_kh_path = dir.join("known_hosts_revoked");
+    fs::write(
+        &revoked_kh_path,
+        format!(
+            "@cert-authority [127.0.0.1]:{ssh_port} {}\n@revoked [127.0.0.1]:{ssh_port} {}\n",
+            host_ca.public_key().to_openssh().unwrap(),
+            server_key.public_key().to_openssh().unwrap()
+        ),
+    )
+    .unwrap();
+    let revoked_err = SshClient::connect(
+        profile,
+        SshConnectOptions {
+            known_hosts: KnownHostsStore::at_path(&revoked_kh_path),
+            credential_store: Arc::new(InMemoryCredentialStore::new()),
+            ..Default::default()
+        },
+    )
+    .await
+    .err()
+    .expect("revoked server host key must be rejected");
+    assert!(
+        revoked_err.to_string().contains("@revoked"),
+        "expected @revoked error, got: {revoked_err}"
+    );
+
     ssh_handle.abort();
     let _ = fs::remove_dir_all(&dir);
 }

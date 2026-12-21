@@ -10,6 +10,7 @@ use crate::transport::auth::SessionAuthCache;
 use crate::transport::channel::{EstablishParams, establish_authenticated_generation};
 use crate::transport::handler::PawshClientHandler;
 use crate::transport::jump::{JumpHostResolver, ProfileJumpHostResolver};
+use crate::transport::x11::X11ForwardingConfig;
 use crate::tunnels::TunnelCounters;
 use crate::types::{ProfileId, SshProfile};
 use bytes::Bytes;
@@ -116,6 +117,7 @@ pub struct SshHandleGeneration {
     pub epoch: u64,
     pub(crate) handle: Arc<Handle<PawshClientHandler>>,
     pub(crate) jump_handles: Vec<Arc<Handle<PawshClientHandler>>>,
+    pub(crate) x11_forwarding: Option<X11ForwardingConfig>,
 }
 
 impl SshHandleGeneration {
@@ -123,11 +125,13 @@ impl SshHandleGeneration {
         epoch: u64,
         handle: Handle<PawshClientHandler>,
         jump_handles: Vec<Handle<PawshClientHandler>>,
+        x11_forwarding: Option<X11ForwardingConfig>,
     ) -> Self {
         Self {
             epoch,
             handle: Arc::new(handle),
             jump_handles: jump_handles.into_iter().map(Arc::new).collect(),
+            x11_forwarding,
         }
     }
 

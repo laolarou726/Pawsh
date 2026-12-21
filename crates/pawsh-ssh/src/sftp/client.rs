@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -40,6 +40,19 @@ pub struct SftpTransferSummary {
     pub bytes_transferred: u64,
     pub files_transferred: usize,
     pub directories_created: usize,
+}
+
+/// Result returned by offset-resumable SFTP upload and download operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResumableTransferResult {
+    /// Bytes actually sent or received during this invocation (excluding previously transferred prefix).
+    pub bytes_transferred: u64,
+    /// Verified byte offset from which the transfer resumed (`0` for a fresh transfer).
+    pub resumed_from_offset: u64,
+    /// Total file size in bytes.
+    pub total_bytes: u64,
+    /// `true` when the destination already held the full file length and no bytes were transferred.
+    pub skipped: bool,
 }
 
 type PendingMap = Arc<Mutex<HashMap<u32, oneshot::Sender<Result<RawPacket, SftpError>>>>>;
@@ -386,6 +399,110 @@ impl SftpClient {
         Ok(out)
     }
 
+    /// Streams directory entries from remote `path` with strict `max_entries` cap, optional hidden
+    /// entry filtering, optional prefix filter, and cooperative cancellation.
+    ///
+    /// Returns `(entries, truncated)` where `truncated` is `true` if more matching entries existed
+    /// beyond `max_entries`.
+    pub async fn list_dir_bounded(
+        &self,
+        path: &str,
+        max_entries: usize,
+        include_hidden: bool,
+        prefix_filter: Option<&str>,
+        cancel: &TransferCancelToken,
+    ) -> Result<(Vec<SftpDirEntry>, bool), SftpError> {
+        if cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
+        }
+        if max_entries == 0 {
+            return Ok((Vec::new(), true));
+        }
+
+        let handle = self.opendir(path).await?;
+        let mut out = Vec::new();
+        let mut truncated = false;
+        let prefix_lower = prefix_filter.map(str::to_ascii_lowercase);
+
+        let read_result: Result<(), SftpError> = async {
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(SftpError::Cancelled);
+                }
+                let t = self.transport.read().await;
+                let id = t.alloc_id();
+                let mut w = PacketWriter::new(SSH_FXP_READDIR);
+                w.write_u32(id);
+                w.write_bytes(&handle);
+                let resp = t.request(id, w.finish()).await?;
+                drop(t);
+
+                if resp.packet_type == SSH_FXP_STATUS {
+                    let status = parse_status_payload(&resp.payload)?;
+                    if status.code == SSH_FX_EOF {
+                        break;
+                    }
+                    return Err(SftpError::Status {
+                        code: status.code,
+                        message: status.message,
+                    });
+                }
+
+                for entry in parse_name_response(&resp)? {
+                    if cancel.is_cancelled() {
+                        return Err(SftpError::Cancelled);
+                    }
+                    if entry.filename == "." || entry.filename == ".." {
+                        continue;
+                    }
+                    if validate_sftp_entry_name(&entry.filename).is_err() {
+                        continue;
+                    }
+                    if !include_hidden && entry.filename.starts_with('.') {
+                        continue;
+                    }
+                    if let Some(ref pfx) = prefix_lower
+                        && !entry.filename.to_ascii_lowercase().starts_with(pfx)
+                    {
+                        continue;
+                    }
+                    if out.len() >= max_entries {
+                        truncated = true;
+                        return Ok(());
+                    }
+                    let metadata = SftpMetadata::from_attrs(&entry.attrs, Some(&entry.longname));
+                    let full_path = join_remote_path(path, &entry.filename);
+                    out.push(SftpDirEntry {
+                        name: entry.filename,
+                        path: full_path,
+                        longname: entry.longname,
+                        metadata,
+                    });
+                }
+            }
+            Ok(())
+        }
+        .await;
+
+        let _ = self.close_handle(&handle).await;
+        read_result?;
+
+        out.sort_by(|a, b| {
+            let a_dir = a.metadata.kind == SftpFileKind::Directory;
+            let b_dir = b.metadata.kind == SftpFileKind::Directory;
+            b_dir
+                .cmp(&a_dir)
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        Ok((out, truncated))
+    }
+
     pub async fn mkdir(&self, path: &str, mode: Option<u32>) -> Result<(), SftpError> {
         let t = self.transport.read().await;
         let id = t.alloc_id();
@@ -533,11 +650,22 @@ impl SftpClient {
 
     /// Writes `bytes` to `remote_path` (creating or truncating).
     pub async fn write_file_bytes(&self, remote_path: &str, bytes: &[u8]) -> Result<(), SftpError> {
+        self.write_file_bytes_with_attrs(remote_path, bytes, FileAttributes::default())
+            .await
+    }
+
+    /// Writes `bytes` to `remote_path` (creating or truncating) with explicit [`FileAttributes`].
+    pub async fn write_file_bytes_with_attrs(
+        &self,
+        remote_path: &str,
+        bytes: &[u8],
+        attrs: FileAttributes,
+    ) -> Result<(), SftpError> {
         let handle = self
             .open_file(
                 remote_path,
                 SSH_FXF_WRITE | SSH_FXF_CREAT | SSH_FXF_TRUNC,
-                FileAttributes::default(),
+                attrs,
             )
             .await?;
 
@@ -563,6 +691,296 @@ impl SftpClient {
 
         let _ = self.close_handle(&handle).await;
         res
+    }
+
+    /// Reads up to the last `max_bytes` of `remote_path` (seeking near EOF via `stat`), honoring
+    /// cooperative cancellation. Ideal for bounded remote shell history or log tail inspection.
+    pub async fn read_file_tail_bytes(
+        &self,
+        remote_path: &str,
+        max_bytes: usize,
+        cancel: &TransferCancelToken,
+    ) -> Result<Vec<u8>, SftpError> {
+        if cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
+        }
+        if max_bytes == 0 {
+            return Ok(Vec::new());
+        }
+
+        let meta = self.stat(remote_path).await?;
+        let start_offset = meta.size.saturating_sub(max_bytes as u64);
+
+        let handle = self
+            .open_file(remote_path, SSH_FXF_READ, FileAttributes::default())
+            .await?;
+        let mut out = Vec::new();
+        let mut offset = start_offset;
+
+        let res: Result<(), SftpError> = async {
+            while out.len() < max_bytes {
+                if cancel.is_cancelled() {
+                    return Err(SftpError::Cancelled);
+                }
+                let want = SFTP_CHUNK_SIZE.min(max_bytes - out.len()) as u32;
+                let t = self.transport.read().await;
+                let id = t.alloc_id();
+                let mut w = PacketWriter::new(SSH_FXP_READ);
+                w.write_u32(id);
+                w.write_bytes(&handle);
+                w.write_u64(offset);
+                w.write_u32(want);
+                let resp = t.request(id, w.finish()).await?;
+                drop(t);
+
+                if resp.packet_type == SSH_FXP_STATUS {
+                    let st = parse_status_payload(&resp.payload)?;
+                    if st.code == SSH_FX_EOF {
+                        break;
+                    }
+                    return Err(SftpError::Status {
+                        code: st.code,
+                        message: st.message,
+                    });
+                }
+                let data = parse_data_response(&resp)?;
+                if data.is_empty() {
+                    break;
+                }
+                offset += data.len() as u64;
+                out.extend_from_slice(&data);
+            }
+            Ok(())
+        }
+        .await;
+
+        let _ = self.close_handle(&handle).await;
+        res?;
+        Ok(out)
+    }
+
+    /// Runs a bounded recursive remote filename and/or text content search over SFTP.
+    pub async fn search(
+        &self,
+        options: &crate::sftp::search::RemoteSearchOptions,
+        cancel: &TransferCancelToken,
+    ) -> Result<crate::sftp::search::RemoteSearchReport, SftpError> {
+        crate::sftp::search::search_remote(self, options, cancel).await
+    }
+
+    /// Offset-resumable pipelined upload from `local_path` to `remote_path` with partial-size
+    /// verification, progress callbacks, and cooperative cancellation.
+    ///
+    /// - When `resume_offset` is `None`, automatically probes `stat(remote_path)`:
+    ///   - If remote length equals local length, returns `skipped: true` immediately.
+    ///   - If `0 < remote_len < local_len`, opens without `SSH_FXF_TRUNC` and resumes writing at
+    ///     `remote_len` with explicit SFTP write offsets.
+    ///   - If remote is missing or larger than local, starts cleanly at offset `0`.
+    /// - When `resume_offset` is `Some(offset)`, verifies `offset <= local_len` and
+    ///   `offset <= remote_len` before seeking and resuming.
+    pub async fn upload_file_resumable<F>(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        resume_offset: Option<u64>,
+        cancel: &TransferCancelToken,
+        mut on_progress: F,
+    ) -> Result<ResumableTransferResult, SftpError>
+    where
+        F: FnMut(TransferProgress),
+    {
+        if cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
+        }
+
+        let mut local_file = tokio::fs::File::open(local_path).await?;
+        let total_bytes = local_file.metadata().await?.len();
+        let item_label = local_path.file_name().map_or_else(
+            || remote_path.to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+
+        let remote_existing_size = match self.stat(remote_path).await {
+            Ok(meta) if meta.is_file() => Some(meta.size),
+            Ok(_) => {
+                return Err(SftpError::Protocol(format!(
+                    "remote destination '{remote_path}' exists and is not a regular file"
+                )));
+            }
+            Err(err) if err.is_not_found() => None,
+            Err(err) => return Err(err),
+        };
+
+        let start_offset = match resume_offset {
+            Some(explicit) => {
+                if explicit > total_bytes {
+                    return Err(SftpError::Protocol(format!(
+                        "resume offset {explicit} exceeds local file size {total_bytes}"
+                    )));
+                }
+                if explicit > 0 {
+                    let remote_len = remote_existing_size.ok_or_else(|| {
+                        SftpError::Protocol(format!(
+                            "cannot resume upload from offset {explicit}: remote file '{remote_path}' does not exist"
+                        ))
+                    })?;
+                    if explicit > remote_len {
+                        return Err(SftpError::Protocol(format!(
+                            "partial-size verification failed: requested resume offset {explicit} exceeds remote partial size {remote_len}"
+                        )));
+                    }
+                    if remote_len > total_bytes {
+                        return Err(SftpError::Protocol(format!(
+                            "partial-size verification failed: remote file size {remote_len} exceeds local file size {total_bytes}"
+                        )));
+                    }
+                }
+                explicit
+            }
+            None => match remote_existing_size {
+                Some(remote_len) if remote_len == total_bytes && total_bytes > 0 => {
+                    on_progress(TransferProgress {
+                        bytes_transferred: total_bytes,
+                        total_bytes,
+                        current_item: item_label,
+                        items_completed: 1,
+                        items_total: 1,
+                    });
+                    return Ok(ResumableTransferResult {
+                        bytes_transferred: 0,
+                        resumed_from_offset: total_bytes,
+                        total_bytes,
+                        skipped: true,
+                    });
+                }
+                Some(remote_len) if remote_len > 0 && remote_len < total_bytes => remote_len,
+                _ => 0,
+            },
+        };
+
+        if start_offset == total_bytes && total_bytes > 0 {
+            on_progress(TransferProgress {
+                bytes_transferred: total_bytes,
+                total_bytes,
+                current_item: item_label,
+                items_completed: 1,
+                items_total: 1,
+            });
+            return Ok(ResumableTransferResult {
+                bytes_transferred: 0,
+                resumed_from_offset: start_offset,
+                total_bytes,
+                skipped: true,
+            });
+        }
+
+        if start_offset > 0 {
+            local_file
+                .seek(std::io::SeekFrom::Start(start_offset))
+                .await?;
+        }
+
+        // Resume opens with WRITE | CREAT (NO TRUNCATE!) and writes explicit SFTP offsets.
+        let pflags = if start_offset > 0 {
+            SSH_FXF_WRITE | SSH_FXF_CREAT
+        } else {
+            SSH_FXF_WRITE | SSH_FXF_CREAT | SSH_FXF_TRUNC
+        };
+        let handle = self
+            .open_file(remote_path, pflags, FileAttributes::default())
+            .await?;
+
+        on_progress(TransferProgress {
+            bytes_transferred: start_offset,
+            total_bytes,
+            current_item: item_label.clone(),
+            items_completed: 0,
+            items_total: 1,
+        });
+
+        let mut inflight: VecDeque<(u64, oneshot::Receiver<Result<RawPacket, SftpError>>)> =
+            VecDeque::with_capacity(SFTP_PIPELINE_DEPTH);
+        let mut send_offset = start_offset;
+        let mut acked_offset = start_offset;
+        let mut buf = vec![0u8; SFTP_CHUNK_SIZE];
+
+        let transfer_res: Result<(), SftpError> = async {
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(SftpError::Cancelled);
+                }
+
+                let n = local_file.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+
+                let rx = {
+                    let t = self.transport.read().await;
+                    let id = t.alloc_id();
+                    let mut w = PacketWriter::with_capacity(SSH_FXP_WRITE, handle.len() + n + 24);
+                    w.write_u32(id);
+                    w.write_bytes(&handle);
+                    w.write_u64(send_offset);
+                    w.write_bytes(&buf[..n]);
+                    t.send_request(id, w.finish()).await?
+                };
+                send_offset += n as u64;
+                inflight.push_back((n as u64, rx));
+
+                if inflight.len() >= SFTP_PIPELINE_DEPTH
+                    && let Some((chunk_len, rx)) = inflight.pop_front()
+                {
+                    let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                    expect_ok_status(&pkt)?;
+                    acked_offset += chunk_len;
+                    on_progress(TransferProgress {
+                        bytes_transferred: acked_offset,
+                        total_bytes,
+                        current_item: item_label.clone(),
+                        items_completed: 0,
+                        items_total: 1,
+                    });
+                }
+            }
+
+            while let Some((chunk_len, rx)) = inflight.pop_front() {
+                if cancel.is_cancelled() {
+                    return Err(SftpError::Cancelled);
+                }
+                let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                expect_ok_status(&pkt)?;
+                acked_offset += chunk_len;
+                on_progress(TransferProgress {
+                    bytes_transferred: acked_offset,
+                    total_bytes,
+                    current_item: item_label.clone(),
+                    items_completed: 0,
+                    items_total: 1,
+                });
+            }
+
+            Ok(())
+        }
+        .await;
+
+        let _ = self.close_handle(&handle).await;
+        transfer_res?;
+
+        on_progress(TransferProgress {
+            bytes_transferred: acked_offset,
+            total_bytes: total_bytes.max(acked_offset),
+            current_item: item_label,
+            items_completed: 1,
+            items_total: 1,
+        });
+
+        Ok(ResumableTransferResult {
+            bytes_transferred: acked_offset.saturating_sub(start_offset),
+            resumed_from_offset: start_offset,
+            total_bytes: total_bytes.max(acked_offset),
+            skipped: false,
+        })
     }
 
     /// Pipelined upload from `local_path` to `remote_path` with progress callbacks & cancellation.
@@ -1099,6 +1517,227 @@ impl SftpClient {
             items_total: 1,
         });
         Ok(written_bytes)
+    }
+
+    /// Offset-resumable pipelined download from `remote_path` to `local_path` with partial-size
+    /// verification, progress callbacks, and cooperative cancellation.
+    ///
+    /// Unlike [`Self::download_file`], cancelling a resumable download flushes and retains the
+    /// partially downloaded local file so a subsequent call can resume cleanly from the verified offset.
+    pub async fn download_file_resumable<F>(
+        &self,
+        remote_path: &str,
+        local_path: &Path,
+        resume_offset: Option<u64>,
+        cancel: &TransferCancelToken,
+        mut on_progress: F,
+    ) -> Result<ResumableTransferResult, SftpError>
+    where
+        F: FnMut(TransferProgress),
+    {
+        type InflightRead = (u64, usize, oneshot::Receiver<Result<RawPacket, SftpError>>);
+        if cancel.is_cancelled() {
+            return Err(SftpError::Cancelled);
+        }
+
+        let remote_meta = self.stat(remote_path).await?;
+        let total_bytes = remote_meta.size;
+        let item_label = remote_path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(remote_path)
+            .to_string();
+
+        let local_existing_size = match tokio::fs::metadata(local_path).await {
+            Ok(meta) => Some(meta.len()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(SftpError::Io(err)),
+        };
+
+        let start_offset = match resume_offset {
+            Some(explicit) => {
+                if explicit > total_bytes {
+                    return Err(SftpError::Protocol(format!(
+                        "resume offset {explicit} exceeds remote file size {total_bytes}"
+                    )));
+                }
+                if explicit > 0 {
+                    let local_len = local_existing_size.ok_or_else(|| {
+                        SftpError::Protocol(format!(
+                            "cannot resume download from offset {explicit}: local file '{}' does not exist",
+                            local_path.display()
+                        ))
+                    })?;
+                    if explicit > local_len {
+                        return Err(SftpError::Protocol(format!(
+                            "partial-size verification failed: requested resume offset {explicit} exceeds local partial size {local_len}"
+                        )));
+                    }
+                }
+                explicit
+            }
+            None => match local_existing_size {
+                Some(local_len) if local_len == total_bytes && total_bytes > 0 => {
+                    on_progress(TransferProgress {
+                        bytes_transferred: total_bytes,
+                        total_bytes,
+                        current_item: item_label,
+                        items_completed: 1,
+                        items_total: 1,
+                    });
+                    return Ok(ResumableTransferResult {
+                        bytes_transferred: 0,
+                        resumed_from_offset: total_bytes,
+                        total_bytes,
+                        skipped: true,
+                    });
+                }
+                Some(local_len) if local_len > 0 && local_len < total_bytes => local_len,
+                _ => 0,
+            },
+        };
+
+        if start_offset == total_bytes && total_bytes > 0 {
+            on_progress(TransferProgress {
+                bytes_transferred: total_bytes,
+                total_bytes,
+                current_item: item_label,
+                items_completed: 1,
+                items_total: 1,
+            });
+            return Ok(ResumableTransferResult {
+                bytes_transferred: 0,
+                resumed_from_offset: start_offset,
+                total_bytes,
+                skipped: true,
+            });
+        }
+
+        let handle = self
+            .open_file(remote_path, SSH_FXF_READ, FileAttributes::default())
+            .await?;
+
+        let mut local_file = if start_offset > 0 {
+            let mut f = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(local_path)
+                .await?;
+            f.set_len(start_offset).await?;
+            f.seek(std::io::SeekFrom::Start(start_offset)).await?;
+            f
+        } else {
+            tokio::fs::File::create(local_path).await?
+        };
+
+        on_progress(TransferProgress {
+            bytes_transferred: start_offset,
+            total_bytes,
+            current_item: item_label.clone(),
+            items_completed: 0,
+            items_total: 1,
+        });
+
+        let mut inflight: VecDeque<InflightRead> = VecDeque::with_capacity(SFTP_PIPELINE_DEPTH);
+        let mut next_req_offset = start_offset;
+        let mut written_offset = start_offset;
+        let mut reached_eof = false;
+
+        let transfer_res: Result<(), SftpError> = async {
+            while !reached_eof || !inflight.is_empty() {
+                if cancel.is_cancelled() {
+                    return Err(SftpError::Cancelled);
+                }
+
+                while !reached_eof && inflight.len() < SFTP_PIPELINE_DEPTH {
+                    if total_bytes > 0 && next_req_offset > total_bytes && !inflight.is_empty() {
+                        break;
+                    }
+                    let rx = {
+                        let t = self.transport.read().await;
+                        let id = t.alloc_id();
+                        let mut w = PacketWriter::new(SSH_FXP_READ);
+                        w.write_u32(id);
+                        w.write_bytes(&handle);
+                        w.write_u64(next_req_offset);
+                        w.write_u32(SFTP_CHUNK_SIZE as u32);
+                        t.send_request(id, w.finish()).await?
+                    };
+                    inflight.push_back((next_req_offset, SFTP_CHUNK_SIZE, rx));
+                    next_req_offset += SFTP_CHUNK_SIZE as u64;
+                }
+
+                let Some((req_offset, req_len, rx)) = inflight.pop_front() else {
+                    break;
+                };
+                let pkt = rx.await.map_err(|_| SftpError::Closed)??;
+                if pkt.packet_type == SSH_FXP_STATUS {
+                    let status = parse_status_payload(&pkt.payload)?;
+                    if status.code == SSH_FX_EOF {
+                        reached_eof = true;
+                        inflight.clear();
+                        break;
+                    }
+                    return Err(SftpError::Status {
+                        code: status.code,
+                        message: status.message,
+                    });
+                }
+
+                let data = parse_data_response(&pkt)?;
+                if data.is_empty() {
+                    reached_eof = true;
+                    inflight.clear();
+                    break;
+                }
+
+                if req_offset != written_offset {
+                    return Err(SftpError::Protocol(format!(
+                        "SFTP resumable read offset mismatch: expected {written_offset}, got {req_offset}"
+                    )));
+                }
+
+                local_file.write_all(&data).await?;
+                written_offset += data.len() as u64;
+                on_progress(TransferProgress {
+                    bytes_transferred: written_offset,
+                    total_bytes: total_bytes.max(written_offset),
+                    current_item: item_label.clone(),
+                    items_completed: 0,
+                    items_total: 1,
+                });
+
+                if data.len() < req_len {
+                    inflight.clear();
+                    next_req_offset = written_offset;
+                    if total_bytes > 0 && written_offset >= total_bytes {
+                        reached_eof = true;
+                    }
+                }
+            }
+            local_file.flush().await?;
+            Ok(())
+        }
+        .await;
+
+        let _ = local_file.flush().await;
+        let _ = self.close_handle(&handle).await;
+        transfer_res?;
+
+        on_progress(TransferProgress {
+            bytes_transferred: written_offset,
+            total_bytes: total_bytes.max(written_offset),
+            current_item: item_label,
+            items_completed: 1,
+            items_total: 1,
+        });
+
+        Ok(ResumableTransferResult {
+            bytes_transferred: written_offset.saturating_sub(start_offset),
+            resumed_from_offset: start_offset,
+            total_bytes: total_bytes.max(written_offset),
+            skipped: false,
+        })
     }
 
     /// Gracefully closes the SFTP channel (and disconnects the underlying SSH session if standalone).

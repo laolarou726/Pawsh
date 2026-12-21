@@ -1,11 +1,14 @@
 use crate::ssh_config::glob_match_ci;
-use ssh_key::known_hosts::{Entry, HostPatterns};
-use ssh_key::{HashAlg, PublicKey};
+use russh::keys::PublicKeyOrCertificate;
+use ssh_key::certificate::CertType;
+use ssh_key::known_hosts::{Entry, HostPatterns, Marker};
+use ssh_key::{Certificate, Fingerprint, HashAlg, PublicKey};
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -19,12 +22,15 @@ pub enum KnownHostMatch {
     Unknown,
     /// Host exists in `known_hosts`, but presented a different key fingerprint.
     Mismatch { expected_fingerprint: String },
+    /// Host key matched an `@revoked` entry in `known_hosts` and MUST be rejected.
+    Revoked,
 }
 
-/// Rich outcome of verifying a server's [`ssh_key::PublicKey`] against `known_hosts`.
+/// Rich outcome of verifying a server's [`ssh_key::PublicKey`] or [`ssh_key::Certificate`]
+/// against `known_hosts` (including `@cert-authority` and `@revoked` markers).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostKeyVerification {
-    /// Host key matches an existing trusted entry in `known_hosts`.
+    /// Host key (or CA-signed host certificate) matches a trusted entry in `known_hosts`.
     Trusted,
     /// No entry exists yet for this host/port.
     Unknown {
@@ -35,6 +41,17 @@ pub enum HostKeyVerification {
     Mismatch {
         expected_fingerprint: String,
         actual_fingerprint: String,
+        key_type: String,
+    },
+    /// Host key or signing CA key matched an `@revoked` entry and MUST be rejected unconditionally.
+    Revoked {
+        fingerprint: String,
+        key_type: String,
+    },
+    /// Server presented an OpenSSH host certificate that failed CA/validity/principal verification.
+    CertificateInvalid {
+        reason: String,
+        fingerprint: String,
         key_type: String,
     },
 }
@@ -93,7 +110,157 @@ impl KnownHostsStore {
         }
     }
 
-    /// Verifies a server's [`PublicKey`] against stored `known_hosts` entries.
+    /// Returns `true` if `known_hosts` contains at least one `@cert-authority` entry matching `(host, port)`.
+    pub fn has_cert_authority_for(&self, host: &str, port: u16) -> bool {
+        let Ok(contents) = std::fs::read_to_string(&self.path) else {
+            return false;
+        };
+        contents.lines().any(|raw_line| {
+            parse_known_hosts_entry(raw_line).is_some_and(|entry| {
+                entry.marker() == Some(&Marker::CertAuthority)
+                    && host_patterns_match(entry.host_patterns(), host, port)
+            })
+        })
+    }
+
+    /// Verifies a server's [`PublicKeyOrCertificate`] against `known_hosts`, honoring `@revoked`
+    /// markers first, `@cert-authority` host certificates second, and standard host key entries third.
+    pub fn verify_server_key(
+        &self,
+        host: &str,
+        port: u16,
+        server_key: &PublicKeyOrCertificate,
+    ) -> Result<HostKeyVerification, KnownHostsError> {
+        match server_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => {
+                self.verify_public_key(host, port, key)
+            }
+            PublicKeyOrCertificate::Certificate(cert) => {
+                self.verify_certificate(host, port, cert, None)
+            }
+        }
+    }
+
+    /// Verifies a server's OpenSSH host [`Certificate`] against `@revoked` and `@cert-authority`
+    /// markers in `known_hosts`, checking revocation, certificate type (`Host`), critical options,
+    /// principal hostname match, CA trust, cryptographic signature, and validity time window.
+    ///
+    /// Pass `now_unix: None` to use the current system wall clock, or `Some(ts)` for deterministic tests.
+    pub fn verify_certificate(
+        &self,
+        host: &str,
+        port: u16,
+        cert: &Certificate,
+        now_unix: Option<u64>,
+    ) -> Result<HostKeyVerification, KnownHostsError> {
+        let host_pubkey = PublicKey::new(cert.public_key().clone(), "");
+        let key_type = cert.algorithm().as_str().to_string();
+        let host_fp = Self::fingerprint_sha256(&host_pubkey);
+        let ca_fp = cert.signature_key().fingerprint(HashAlg::Sha256);
+
+        let contents = match std::fs::read_to_string(&self.path) {
+            Ok(c) => c,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(HostKeyVerification::Unknown {
+                    fingerprint: host_fp,
+                    key_type,
+                });
+            }
+            Err(source) => {
+                return Err(KnownHostsError::Io {
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        };
+
+        let mut trusted_cas: Vec<Fingerprint> = Vec::new();
+        for raw_line in contents.lines() {
+            let Some(entry) = parse_known_hosts_entry(raw_line) else {
+                continue;
+            };
+            if !host_patterns_match(entry.host_patterns(), host, port) {
+                continue;
+            }
+            match entry.marker() {
+                Some(Marker::Revoked) => {
+                    let entry_fp = Self::fingerprint_sha256(entry.public_key());
+                    let entry_fp_typed = entry.public_key().fingerprint(HashAlg::Sha256);
+                    if entry_fp == host_fp || entry_fp_typed == ca_fp {
+                        return Ok(HostKeyVerification::Revoked {
+                            fingerprint: host_fp,
+                            key_type,
+                        });
+                    }
+                }
+                Some(Marker::CertAuthority) => {
+                    trusted_cas.push(entry.public_key().fingerprint(HashAlg::Sha256));
+                }
+                None => {}
+            }
+        }
+
+        if cert.cert_type() != CertType::Host {
+            return Ok(HostKeyVerification::CertificateInvalid {
+                reason: "certificate is not an OpenSSH host certificate".to_string(),
+                fingerprint: host_fp,
+                key_type,
+            });
+        }
+
+        if !cert.critical_options().is_empty() {
+            return Ok(HostKeyVerification::CertificateInvalid {
+                reason: "host certificate contains unsupported critical options".to_string(),
+                fingerprint: host_fp,
+                key_type,
+            });
+        }
+
+        let principals = cert.valid_principals();
+        let principal_ok = principals.is_empty()
+            || principals
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(host) || glob_match_ci(p, host));
+        if !principal_ok {
+            return Ok(HostKeyVerification::CertificateInvalid {
+                reason: format!("host certificate principals {principals:?} do not match '{host}'"),
+                fingerprint: host_fp,
+                key_type,
+            });
+        }
+
+        let unix_now = now_unix.unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        });
+
+        if !trusted_cas.is_empty() {
+            if cert.validate_at(unix_now, &trusted_cas).is_ok() {
+                return Ok(HostKeyVerification::Trusted);
+            }
+            // If the signing CA was actually one of our trusted CAs, surface a specific validity/signature error.
+            if trusted_cas.iter().any(|fp| fp == &ca_fp) {
+                let reason = if unix_now < cert.valid_after() {
+                    "host certificate is not yet valid".to_string()
+                } else if unix_now >= cert.valid_before() {
+                    "host certificate has expired".to_string()
+                } else {
+                    "host certificate signature verification failed".to_string()
+                };
+                return Ok(HostKeyVerification::CertificateInvalid {
+                    reason,
+                    fingerprint: host_fp,
+                    key_type,
+                });
+            }
+        }
+
+        // Fall back to verifying the underlying host public key against non-marker entries.
+        self.verify_public_key(host, port, &host_pubkey)
+    }
+
+    /// Verifies a server's [`PublicKey`] against stored `known_hosts` entries (honoring `@revoked`).
     pub fn verify_public_key(
         &self,
         host: &str,
@@ -104,6 +271,10 @@ impl KnownHostsStore {
         let actual_fingerprint = Self::fingerprint_sha256(server_key);
         match self.verify(host, port, &key_type, &actual_fingerprint)? {
             KnownHostMatch::Matched => Ok(HostKeyVerification::Trusted),
+            KnownHostMatch::Revoked => Ok(HostKeyVerification::Revoked {
+                fingerprint: actual_fingerprint,
+                key_type,
+            }),
             KnownHostMatch::Unknown => Ok(HostKeyVerification::Unknown {
                 fingerprint: actual_fingerprint,
                 key_type,
@@ -119,6 +290,9 @@ impl KnownHostsStore {
     }
 
     /// Verifies a server host key's SHA-256 fingerprint against stored entries.
+    ///
+    /// Always checks `@revoked` entries first so a revoked key is never trusted even if an older
+    /// matching entry also exists in the file.
     pub fn verify(
         &self,
         host: &str,
@@ -139,6 +313,7 @@ impl KnownHostsStore {
             }
         };
 
+        let mut matched_trusted = false;
         let mut same_alg_expected: Option<String> = None;
         let mut any_alg_expected: Option<String> = None;
 
@@ -146,10 +321,6 @@ impl KnownHostsStore {
             let Some(entry) = parse_known_hosts_entry(raw_line) else {
                 continue;
             };
-            // Skip `@cert-authority` and `@revoked` marker lines.
-            if entry.marker().is_some() {
-                continue;
-            }
             if !host_patterns_match(entry.host_patterns(), host, port) {
                 continue;
             }
@@ -159,19 +330,37 @@ impl KnownHostsStore {
             let stored_alg_val = stored_key.algorithm();
             let stored_alg = stored_alg_val.as_str();
 
-            if stored_fp == fingerprint_sha256 && (key_type.is_empty() || stored_alg == key_type) {
-                return Ok(KnownHostMatch::Matched);
+            match entry.marker() {
+                Some(Marker::Revoked) => {
+                    if stored_fp == fingerprint_sha256
+                        && (key_type.is_empty() || stored_alg == key_type)
+                    {
+                        return Ok(KnownHostMatch::Revoked);
+                    }
+                    continue;
+                }
+                Some(Marker::CertAuthority) => {
+                    // `@cert-authority` trusts certificates signed by this CA, not the bare CA key.
+                    continue;
+                }
+                None => {}
             }
 
-            if stored_alg == key_type && same_alg_expected.is_none() {
-                same_alg_expected = Some(stored_fp.clone());
-            }
-            if any_alg_expected.is_none() {
-                any_alg_expected = Some(stored_fp);
+            if stored_fp == fingerprint_sha256 && (key_type.is_empty() || stored_alg == key_type) {
+                matched_trusted = true;
+            } else {
+                if stored_alg == key_type && same_alg_expected.is_none() {
+                    same_alg_expected = Some(stored_fp.clone());
+                }
+                if any_alg_expected.is_none() {
+                    any_alg_expected = Some(stored_fp);
+                }
             }
         }
 
-        if let Some(expected_fingerprint) = same_alg_expected.or(any_alg_expected) {
+        if matched_trusted {
+            Ok(KnownHostMatch::Matched)
+        } else if let Some(expected_fingerprint) = same_alg_expected.or(any_alg_expected) {
             Ok(KnownHostMatch::Mismatch {
                 expected_fingerprint,
             })
@@ -698,7 +887,7 @@ mod tests {
             HostKeyVerification::Mismatch { .. }
         ));
 
-        // Markers skipped
+        // `@cert-authority` does not trust the bare CA key directly, while `@revoked` actively rejects.
         assert!(matches!(
             store
                 .verify_public_key("app.ca.example", 22, &key_a)
@@ -709,7 +898,107 @@ mod tests {
             store
                 .verify_public_key("revoked.example", 22, &key_a)
                 .unwrap(),
+            HostKeyVerification::Revoked { .. }
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verifies_cert_authority_host_certificates_and_revoked_markers() {
+        use ssh_key::{Algorithm, PrivateKey, certificate};
+
+        let dir = unique_temp_dir("cert-auth");
+        let kh_path = dir.join("known_hosts");
+        let mut rng = russh::keys::key::safe_rng();
+
+        let ca_priv = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+        let other_ca_priv = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+        let host_priv = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+
+        let now = 1_700_000_500u64;
+        let mut builder = certificate::Builder::new_with_random_nonce(
+            &mut rng,
+            host_priv.public_key(),
+            1_700_000_000,
+            1_700_010_000,
+        )
+        .unwrap();
+        builder.serial(1).unwrap();
+        builder.key_id("app.ca.example-host").unwrap();
+        builder.cert_type(CertType::Host).unwrap();
+        builder.valid_principal("app.ca.example").unwrap();
+        let host_cert = builder.sign(&ca_priv).unwrap();
+
+        let ca_pub_str = ca_priv.public_key().to_openssh().unwrap();
+        let content = format!("@cert-authority *.ca.example {ca_pub_str}\n");
+        fs::write(&kh_path, &content).unwrap();
+
+        let store = KnownHostsStore::at_path(&kh_path);
+
+        // 1. Valid host certificate within window for matching principal -> Trusted
+        assert_eq!(
+            store
+                .verify_certificate("app.ca.example", 22, &host_cert, Some(now))
+                .unwrap(),
+            HostKeyVerification::Trusted
+        );
+
+        // 2. Expired certificate -> CertificateInvalid
+        assert!(matches!(
+            store
+                .verify_certificate("app.ca.example", 22, &host_cert, Some(1_800_000_000))
+                .unwrap(),
+            HostKeyVerification::CertificateInvalid { .. }
+        ));
+
+        // 3. Principal mismatch -> CertificateInvalid
+        assert!(matches!(
+            store
+                .verify_certificate("other.ca.example", 22, &host_cert, Some(now))
+                .unwrap(),
+            HostKeyVerification::CertificateInvalid { .. }
+        ));
+
+        // 4. Certificate signed by an untrusted CA -> Unknown
+        let mut bad_builder = certificate::Builder::new_with_random_nonce(
+            &mut rng,
+            host_priv.public_key(),
+            1_700_000_000,
+            1_700_010_000,
+        )
+        .unwrap();
+        bad_builder.cert_type(CertType::Host).unwrap();
+        bad_builder.valid_principal("app.ca.example").unwrap();
+        let untrusted_cert = bad_builder.sign(&other_ca_priv).unwrap();
+        assert!(matches!(
+            store
+                .verify_certificate("app.ca.example", 22, &untrusted_cert, Some(now))
+                .unwrap(),
             HostKeyVerification::Unknown { .. }
+        ));
+
+        // 5. Revoking the host key overrides @cert-authority trust -> Revoked
+        let host_pub_str = host_priv.public_key().to_openssh().unwrap();
+        fs::write(
+            &kh_path,
+            format!("{content}@revoked *.ca.example {host_pub_str}\n"),
+        )
+        .unwrap();
+        assert!(matches!(
+            store
+                .verify_certificate("app.ca.example", 22, &host_cert, Some(now))
+                .unwrap(),
+            HostKeyVerification::Revoked { .. }
+        ));
+
+        // 6. Revoking the CA key also revokes certificates signed by that CA -> Revoked
+        fs::write(&kh_path, format!("{content}@revoked * {ca_pub_str}\n")).unwrap();
+        assert!(matches!(
+            store
+                .verify_certificate("app.ca.example", 22, &host_cert, Some(now))
+                .unwrap(),
+            HostKeyVerification::Revoked { .. }
         ));
 
         let _ = fs::remove_dir_all(&dir);

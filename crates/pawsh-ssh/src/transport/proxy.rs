@@ -79,6 +79,7 @@ pub enum SshByteStream {
     Tcp(TcpStream),
     PrefixedTcp(PrefixedStream<TcpStream>),
     Channel(ChannelStream<russh::client::Msg>),
+    ProxyCommand(Box<crate::transport::proxy_command::ProxyCommandStream>),
 }
 
 impl AsyncRead for SshByteStream {
@@ -91,6 +92,7 @@ impl AsyncRead for SshByteStream {
             Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
             Self::PrefixedTcp(s) => Pin::new(s).poll_read(cx, buf),
             Self::Channel(s) => Pin::new(s).poll_read(cx, buf),
+            Self::ProxyCommand(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
 }
@@ -105,6 +107,7 @@ impl AsyncWrite for SshByteStream {
             Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
             Self::PrefixedTcp(s) => Pin::new(s).poll_write(cx, buf),
             Self::Channel(s) => Pin::new(s).poll_write(cx, buf),
+            Self::ProxyCommand(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
 
@@ -113,6 +116,7 @@ impl AsyncWrite for SshByteStream {
             Self::Tcp(s) => Pin::new(s).poll_flush(cx),
             Self::PrefixedTcp(s) => Pin::new(s).poll_flush(cx),
             Self::Channel(s) => Pin::new(s).poll_flush(cx),
+            Self::ProxyCommand(s) => Pin::new(s).poll_flush(cx),
         }
     }
 
@@ -121,6 +125,7 @@ impl AsyncWrite for SshByteStream {
             Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
             Self::PrefixedTcp(s) => Pin::new(s).poll_shutdown(cx),
             Self::Channel(s) => Pin::new(s).poll_shutdown(cx),
+            Self::ProxyCommand(s) => Pin::new(s).poll_shutdown(cx),
         }
     }
 }

@@ -76,6 +76,40 @@ fn file_stamp(path: &Path) -> Option<(u64, u64, u32)> {
     Some((meta.len(), modified.0, modified.1))
 }
 
+/// Optional evaluation context for [`SshConfigLoader`] (home directory for `~/` expansion
+/// and local OS username for `Match localuser ...` evaluation).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshConfigContext {
+    pub home_dir: Option<PathBuf>,
+    pub local_user: Option<String>,
+}
+
+impl SshConfigContext {
+    pub fn from_system() -> Self {
+        Self {
+            home_dir: dirs::home_dir(),
+            local_user: Some(default_os_username()),
+        }
+    }
+
+    pub fn with_home(home_dir: Option<PathBuf>) -> Self {
+        Self {
+            home_dir,
+            local_user: Some(default_os_username()),
+        }
+    }
+
+    pub fn with_home_and_local_user(
+        home_dir: Option<PathBuf>,
+        local_user: impl Into<String>,
+    ) -> Self {
+        Self {
+            home_dir,
+            local_user: Some(local_user.into()),
+        }
+    }
+}
+
 /// Parses OpenSSH client config files (`~/.ssh/config`) into Pawsh [`SshProfile`] entries.
 pub struct SshConfigLoader;
 
@@ -114,7 +148,7 @@ impl SshConfigLoader {
             source,
         })?;
         let base_dir = path.parent();
-        let home_dir = dirs::home_dir();
+        let ctx = SshConfigContext::from_system();
         let mut active_files = HashSet::new();
         if let Ok(canon) = std::fs::canonicalize(path) {
             active_files.insert(canon);
@@ -128,7 +162,7 @@ impl SshConfigLoader {
         parse_blocks(
             &contents,
             base_dir,
-            home_dir.as_deref(),
+            ctx.home_dir.as_deref(),
             Some(path),
             0,
             &mut active_files,
@@ -141,7 +175,7 @@ impl SshConfigLoader {
         dedup_paths(&mut watched_dirs);
         Ok(SshConfigLoadResult {
             main_path: path.to_path_buf(),
-            profiles: build_profiles(&blocks, home_dir.as_deref()),
+            profiles: build_profiles(&blocks, &ctx),
             watched_files,
             watched_dirs,
         })
@@ -183,6 +217,13 @@ impl SshConfigLoader {
     /// Parses raw OpenSSH config text using an explicit home directory for `~/` expansion
     /// (useful for deterministic unit testing).
     pub fn parse_str_with_home(contents: &str, home_dir: Option<&Path>) -> Vec<SshProfile> {
+        let ctx = SshConfigContext::with_home(home_dir.map(Path::to_path_buf));
+        Self::parse_str_with_context(contents, &ctx)
+    }
+
+    /// Parses raw OpenSSH config text using an explicit [`SshConfigContext`] (home directory and
+    /// local OS username for deterministic `Match localuser` evaluation).
+    pub fn parse_str_with_context(contents: &str, ctx: &SshConfigContext) -> Vec<SshProfile> {
         let mut active_files = HashSet::new();
         let mut watched_files = Vec::new();
         let mut watched_dirs = Vec::new();
@@ -190,7 +231,7 @@ impl SshConfigLoader {
         parse_blocks(
             contents,
             None,
-            home_dir,
+            ctx.home_dir.as_deref(),
             None,
             0,
             &mut active_files,
@@ -199,7 +240,44 @@ impl SshConfigLoader {
             &mut watched_dirs,
             &mut blocks,
         );
-        build_profiles(&blocks, home_dir)
+        build_profiles(&blocks, ctx)
+    }
+
+    /// Evaluates raw OpenSSH config text for an arbitrary target `alias` (even if `alias` is not
+    /// listed as a concrete `Host` entry and only matches wildcards or `Match` blocks).
+    pub fn resolve_host_config(
+        contents: &str,
+        alias: &str,
+        ctx: &SshConfigContext,
+    ) -> Option<SshProfile> {
+        let trimmed = alias.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut active_files = HashSet::new();
+        let mut watched_files = Vec::new();
+        let mut watched_dirs = Vec::new();
+        let mut blocks = Vec::new();
+        parse_blocks(
+            contents,
+            None,
+            ctx.home_dir.as_deref(),
+            None,
+            0,
+            &mut active_files,
+            &[],
+            &mut watched_files,
+            &mut watched_dirs,
+            &mut blocks,
+        );
+        let mut id_counts = HashMap::new();
+        Some(resolve_single_profile(
+            trimmed,
+            None,
+            &blocks,
+            ctx,
+            &mut id_counts,
+        ))
     }
 }
 
@@ -208,27 +286,260 @@ fn dedup_paths(paths: &mut Vec<PathBuf>) {
     paths.retain(|p| seen.insert(p.clone()));
 }
 
-/// A parsed `Host` (or implicit global) configuration block.
+/// Criterion inside an OpenSSH `Match` block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MatchCriterion {
+    All,
+    Host {
+        negated: bool,
+        patterns: Vec<String>,
+    },
+    OriginalHost {
+        negated: bool,
+        patterns: Vec<String>,
+    },
+    User {
+        negated: bool,
+        patterns: Vec<String>,
+    },
+    LocalUser {
+        negated: bool,
+        patterns: Vec<String>,
+    },
+    /// Unsupported or intentionally disabled runtime criteria (such as `exec`) evaluate to `false`.
+    Unsupported,
+}
+
+/// Parsed OpenSSH `Match` header expression (all criteria are ANDed together).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MatchCondition {
+    canonical: bool,
+    criteria: Vec<MatchCriterion>,
+}
+
+/// Evaluation state tracked while resolving OpenSSH blocks top-to-bottom for a host alias.
+struct MatchEvalState<'a> {
+    original_host: &'a str,
+    effective_host: &'a str,
+    effective_user: &'a str,
+    local_user: &'a str,
+    canonical_pass: bool,
+}
+
+impl MatchCondition {
+    fn parse(tokens: &[String]) -> Self {
+        if tokens.is_empty() {
+            return Self {
+                canonical: false,
+                criteria: vec![MatchCriterion::Unsupported],
+            };
+        }
+
+        let mut canonical = false;
+        let mut criteria = Vec::new();
+        let mut idx = 0usize;
+
+        while idx < tokens.len() {
+            let raw_tok = tokens[idx].as_str();
+            let (kw_raw, inline_arg) = match raw_tok.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (raw_tok, None),
+            };
+            let (negated, kw_core) = match kw_raw.strip_prefix('!') {
+                Some(rest) => (true, rest.to_ascii_lowercase()),
+                None => (false, kw_raw.to_ascii_lowercase()),
+            };
+
+            match kw_core.as_str() {
+                "all" if !negated && inline_arg.is_none() => {
+                    criteria.push(MatchCriterion::All);
+                    idx += 1;
+                }
+                "canonical" | "final" if !negated && inline_arg.is_none() => {
+                    canonical = true;
+                    idx += 1;
+                }
+                "host" | "originalhost" | "user" | "localuser" => {
+                    let arg_val = if let Some(v) = inline_arg {
+                        idx += 1;
+                        Some(v)
+                    } else if idx + 1 < tokens.len() {
+                        let v = tokens[idx + 1].as_str();
+                        idx += 2;
+                        Some(v)
+                    } else {
+                        idx += 1;
+                        None
+                    };
+                    let Some(arg) = arg_val else {
+                        criteria.push(MatchCriterion::Unsupported);
+                        continue;
+                    };
+                    let patterns: Vec<String> = arg
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect();
+                    if patterns.is_empty() {
+                        criteria.push(MatchCriterion::Unsupported);
+                        continue;
+                    }
+                    let crit = match kw_core.as_str() {
+                        "host" => MatchCriterion::Host { negated, patterns },
+                        "originalhost" => MatchCriterion::OriginalHost { negated, patterns },
+                        "user" => MatchCriterion::User { negated, patterns },
+                        _ => MatchCriterion::LocalUser { negated, patterns },
+                    };
+                    criteria.push(crit);
+                }
+                "exec" | "localnetwork" | "tagged" => {
+                    // Consume optional argument token so subsequent tokens don't misparse, and
+                    // safely disable the block (never shell-exec during static config parsing).
+                    if inline_arg.is_none() && idx + 1 < tokens.len() {
+                        idx += 2;
+                    } else {
+                        idx += 1;
+                    }
+                    criteria.push(MatchCriterion::Unsupported);
+                }
+                _ => {
+                    idx += 1;
+                    criteria.push(MatchCriterion::Unsupported);
+                }
+            }
+        }
+
+        if criteria.is_empty() && canonical {
+            criteria.push(MatchCriterion::All);
+        }
+
+        Self {
+            canonical,
+            criteria,
+        }
+    }
+
+    fn matches(&self, state: &MatchEvalState<'_>) -> bool {
+        if self.canonical != state.canonical_pass {
+            return false;
+        }
+        if self.criteria.is_empty() {
+            return false;
+        }
+        for crit in &self.criteria {
+            let hit = match crit {
+                MatchCriterion::All => true,
+                MatchCriterion::Host { negated, patterns } => {
+                    let m = match_comma_pattern_list(patterns, state.effective_host);
+                    if *negated { !m } else { m }
+                }
+                MatchCriterion::OriginalHost { negated, patterns } => {
+                    let m = match_comma_pattern_list(patterns, state.original_host);
+                    if *negated { !m } else { m }
+                }
+                MatchCriterion::User { negated, patterns } => {
+                    let m = match_comma_pattern_list(patterns, state.effective_user);
+                    if *negated { !m } else { m }
+                }
+                MatchCriterion::LocalUser { negated, patterns } => {
+                    let m = match_comma_pattern_list(patterns, state.local_user);
+                    if *negated { !m } else { m }
+                }
+                MatchCriterion::Unsupported => false,
+            };
+            if !hit {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Evaluates an OpenSSH `Match` comma-separated pattern list (`*.prod,!db.prod` or `!root`).
+///
+/// If only negated patterns appear (`!root`), OpenSSH treats the list as matching anything NOT
+/// matched by a negated pattern. When positive patterns are present, at least one positive pattern
+/// must match and no negated pattern may match.
+fn match_comma_pattern_list(patterns: &[String], candidate: &str) -> bool {
+    let mut has_positive = false;
+    let mut matched_positive = false;
+    for pat in patterns {
+        if let Some(neg) = pat.strip_prefix('!') {
+            if glob_match_ci(neg, candidate) {
+                return false;
+            }
+        } else {
+            has_positive = true;
+            if glob_match_ci(pat, candidate) {
+                matched_positive = true;
+            }
+        }
+    }
+    if has_positive {
+        matched_positive
+    } else {
+        !patterns.is_empty()
+    }
+}
+
+/// Scope predicate guarding a parsed OpenSSH config block or conditional `Include`.
+#[derive(Clone, Debug)]
+enum BlockScope {
+    Global,
+    Host(Vec<String>),
+    Match(MatchCondition),
+}
+
+impl BlockScope {
+    fn is_canonical(&self) -> bool {
+        matches!(self, Self::Match(cond) if cond.canonical)
+    }
+
+    fn matches_as_guard(&self, state: &MatchEvalState<'_>) -> bool {
+        match self {
+            Self::Global => true,
+            Self::Host(patterns) => pattern_list_matches(patterns, state.original_host),
+            Self::Match(cond) => {
+                let guard_state = MatchEvalState {
+                    canonical_pass: cond.canonical,
+                    ..*state
+                };
+                cond.matches(&guard_state)
+            }
+        }
+    }
+}
+
+/// A parsed `Host`, `Match`, or implicit global configuration block.
 #[derive(Clone, Debug)]
 struct HostBlock {
-    /// Positive and negative patterns on this block's `Host` directive.
-    /// Empty means unconditional global scope (before the first `Host`/`Match`).
-    patterns: Vec<String>,
-    /// Optional enclosing `Host` pattern groups inherited from a conditional `Include`.
-    enclosing_guards: Vec<Vec<String>>,
+    /// Scope header (`Global`, `Host ...`, or `Match ...`).
+    scope: BlockScope,
+    /// Optional enclosing `Host`/`Match` scopes inherited from a conditional `Include`.
+    enclosing_guards: Vec<BlockScope>,
     /// Source OpenSSH config file where this block originated.
     source_file: Option<PathBuf>,
-    /// Directives inside this block that should be ignored (e.g. non-`all` `Match` block).
+    /// Directives inside this block that should be ignored (e.g. empty `Host` header).
     disabled: bool,
     host_name: Option<String>,
     user: Option<String>,
     port: Option<u16>,
     identity_files: Vec<String>,
+    certificate_files: Vec<String>,
     identity_agent: Option<String>,
     identities_only: Option<bool>,
     forward_agent: Option<bool>,
+    forward_x11: Option<bool>,
+    forward_x11_trusted: Option<bool>,
     #[allow(clippy::option_option)] // Tri-state: unset / explicitly `none` / jump spec
     proxy_jump: Option<Option<String>>,
+    #[allow(clippy::option_option)] // Tri-state: unset / explicitly `none` / command string
+    proxy_command: Option<Option<String>>,
+    set_env: Vec<(String, String)>,
+    send_env: Vec<String>,
+    gssapi_authentication: Option<bool>,
+    gssapi_delegate_credentials: Option<bool>,
     server_alive_interval: Option<u64>,
     server_alive_count_max: Option<usize>,
     local_forwards: Vec<String>,
@@ -237,9 +548,9 @@ struct HostBlock {
 }
 
 impl HostBlock {
-    fn global(enclosing_guards: Vec<Vec<String>>, source_file: Option<PathBuf>) -> Self {
+    fn global(enclosing_guards: Vec<BlockScope>, source_file: Option<PathBuf>) -> Self {
         Self {
-            patterns: Vec::new(),
+            scope: BlockScope::Global,
             enclosing_guards,
             source_file,
             disabled: false,
@@ -247,10 +558,18 @@ impl HostBlock {
             user: None,
             port: None,
             identity_files: Vec::new(),
+            certificate_files: Vec::new(),
             identity_agent: None,
             identities_only: None,
             forward_agent: None,
+            forward_x11: None,
+            forward_x11_trusted: None,
             proxy_jump: None,
+            proxy_command: None,
+            set_env: Vec::new(),
+            send_env: Vec::new(),
+            gssapi_authentication: None,
+            gssapi_delegate_credentials: None,
             server_alive_interval: None,
             server_alive_count_max: None,
             local_forwards: Vec::new(),
@@ -259,37 +578,51 @@ impl HostBlock {
         }
     }
 
-    fn with_patterns(
-        patterns: Vec<String>,
-        enclosing_guards: Vec<Vec<String>>,
+    fn with_scope(
+        scope: BlockScope,
+        enclosing_guards: Vec<BlockScope>,
         source_file: Option<PathBuf>,
     ) -> Self {
         Self {
-            patterns,
+            scope,
             ..Self::global(enclosing_guards, source_file)
         }
     }
 
-    fn disabled(enclosing_guards: Vec<Vec<String>>, source_file: Option<PathBuf>) -> Self {
+    fn disabled(enclosing_guards: Vec<BlockScope>, source_file: Option<PathBuf>) -> Self {
         Self {
             disabled: true,
             ..Self::global(enclosing_guards, source_file)
         }
     }
 
-    fn matches(&self, alias: &str) -> bool {
+    fn is_canonical_pass_block(&self) -> bool {
+        self.scope.is_canonical() || self.enclosing_guards.iter().any(BlockScope::is_canonical)
+    }
+
+    fn matches(&self, state: &MatchEvalState<'_>) -> bool {
         if self.disabled {
             return false;
         }
+        if self.is_canonical_pass_block() != state.canonical_pass {
+            return false;
+        }
         for guard in &self.enclosing_guards {
-            if !pattern_list_matches(guard, alias) {
+            if !guard.matches_as_guard(state) {
                 return false;
             }
         }
-        if self.patterns.is_empty() {
-            return true;
+        match &self.scope {
+            BlockScope::Global => true,
+            BlockScope::Host(patterns) => pattern_list_matches(patterns, state.original_host),
+            BlockScope::Match(cond) => {
+                let eval = MatchEvalState {
+                    canonical_pass: cond.canonical,
+                    ..*state
+                };
+                cond.matches(&eval)
+            }
         }
-        pattern_list_matches(&self.patterns, alias)
     }
 }
 
@@ -301,7 +634,7 @@ fn parse_blocks(
     current_file: Option<&Path>,
     depth: usize,
     active_files: &mut HashSet<PathBuf>,
-    enclosing_guards: &[Vec<String>],
+    enclosing_guards: &[BlockScope],
     watched_files: &mut Vec<PathBuf>,
     watched_dirs: &mut Vec<PathBuf>,
     out: &mut Vec<HostBlock>,
@@ -322,8 +655,8 @@ fn parse_blocks(
                 current = if patterns.is_empty() {
                     HostBlock::disabled(enclosing_guards.to_vec(), source_file.clone())
                 } else {
-                    HostBlock::with_patterns(
-                        patterns,
+                    HostBlock::with_scope(
+                        BlockScope::Host(patterns),
                         enclosing_guards.to_vec(),
                         source_file.clone(),
                     )
@@ -332,16 +665,12 @@ fn parse_blocks(
             "match" => {
                 out.push(current);
                 let tokens = split_shell_tokens(&value);
-                if tokens.len() == 1 && tokens[0].eq_ignore_ascii_case("all") {
-                    current = HostBlock::with_patterns(
-                        vec!["*".to_string()],
-                        enclosing_guards.to_vec(),
-                        source_file.clone(),
-                    );
-                } else {
-                    // Unsupported conditional Match blocks do not bleed into previous Host blocks.
-                    current = HostBlock::disabled(enclosing_guards.to_vec(), source_file.clone());
-                }
+                let condition = MatchCondition::parse(&tokens);
+                current = HostBlock::with_scope(
+                    BlockScope::Match(condition),
+                    enclosing_guards.to_vec(),
+                    source_file.clone(),
+                );
             }
             "include" => {
                 if current.disabled || depth >= MAX_INCLUDE_DEPTH {
@@ -353,10 +682,10 @@ fn parse_blocks(
                 // Flush the current block before inserting included blocks so file-order
                 // first-match-wins precedence is preserved.
                 let mut child_guards = enclosing_guards.to_vec();
-                if !current.patterns.is_empty() {
-                    child_guards.push(current.patterns.clone());
+                if !matches!(current.scope, BlockScope::Global) {
+                    child_guards.push(current.scope.clone());
                 }
-                let resume_patterns = current.patterns.clone();
+                let resume_scope = current.scope.clone();
                 let resume_disabled = current.disabled;
                 out.push(current);
 
@@ -397,12 +726,12 @@ fn parse_blocks(
                     }
                 }
 
-                // Resume a fresh continuation block with the same enclosing patterns.
+                // Resume a fresh continuation block with the same enclosing scope.
                 current = if resume_disabled {
                     HostBlock::disabled(enclosing_guards.to_vec(), source_file.clone())
                 } else {
-                    HostBlock::with_patterns(
-                        resume_patterns,
+                    HostBlock::with_scope(
+                        resume_scope,
                         enclosing_guards.to_vec(),
                         source_file.clone(),
                     )
@@ -448,6 +777,9 @@ fn apply_directive(block: &mut HostBlock, kw: &str, raw_value: &str) {
         "identityfile" => {
             block.identity_files.push(val);
         }
+        "certificatefile" => {
+            block.certificate_files.push(val);
+        }
         "identityagent" => {
             if block.identity_agent.is_none() {
                 block.identity_agent = Some(val);
@@ -463,6 +795,16 @@ fn apply_directive(block: &mut HostBlock, kw: &str, raw_value: &str) {
                 block.forward_agent = parse_ssh_bool(&val);
             }
         }
+        "forwardx11" => {
+            if block.forward_x11.is_none() {
+                block.forward_x11 = parse_ssh_bool(&val);
+            }
+        }
+        "forwardx11trusted" => {
+            if block.forward_x11_trusted.is_none() {
+                block.forward_x11_trusted = parse_ssh_bool(&val);
+            }
+        }
         "proxyjump" => {
             if block.proxy_jump.is_none() {
                 if val.eq_ignore_ascii_case("none") {
@@ -470,6 +812,43 @@ fn apply_directive(block: &mut HostBlock, kw: &str, raw_value: &str) {
                 } else {
                     block.proxy_jump = Some(Some(val));
                 }
+            }
+        }
+        "proxycommand" => {
+            if block.proxy_command.is_none() {
+                if val.eq_ignore_ascii_case("none") {
+                    block.proxy_command = Some(None);
+                } else {
+                    // Preserve interior arguments/quoting verbatim for ProxyCommand execution.
+                    block.proxy_command = Some(Some(raw_value.trim().to_string()));
+                }
+            }
+        }
+        "setenv" => {
+            for tok in split_shell_tokens(raw_value) {
+                if let Some((k, v)) = tok.split_once('=') {
+                    let key = k.trim();
+                    if !key.is_empty() {
+                        block.set_env.push((key.to_string(), v.to_string()));
+                    }
+                }
+            }
+        }
+        "sendenv" => {
+            for tok in split_shell_tokens(raw_value) {
+                if !tok.is_empty() {
+                    block.send_env.push(tok);
+                }
+            }
+        }
+        "gssapiauthentication" => {
+            if block.gssapi_authentication.is_none() {
+                block.gssapi_authentication = parse_ssh_bool(&val);
+            }
+        }
+        "gssapidelegatecredentials" => {
+            if block.gssapi_delegate_credentials.is_none() {
+                block.gssapi_delegate_credentials = parse_ssh_bool(&val);
             }
         }
         "serveraliveinterval" => {
@@ -500,43 +879,109 @@ fn apply_directive(block: &mut HostBlock, kw: &str, raw_value: &str) {
     }
 }
 
-fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfile> {
+fn build_profiles(blocks: &[HostBlock], ctx: &SshConfigContext) -> Vec<SshProfile> {
     // Collect unique concrete host aliases in order of first appearance.
     let mut concrete_hosts: Vec<(String, Option<PathBuf>)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let local_user = ctx.local_user.clone().unwrap_or_else(default_os_username);
 
     for block in blocks {
         if block.disabled {
             continue;
         }
-        for pat in &block.patterns {
-            if is_concrete_host_alias(pat) && seen.insert(pat.clone()) {
-                concrete_hosts.push((pat.clone(), block.source_file.clone()));
+        if let BlockScope::Host(ref patterns) = block.scope {
+            for pat in patterns {
+                if !is_concrete_host_alias(pat) {
+                    continue;
+                }
+                if !block.enclosing_guards.is_empty() {
+                    let probe = MatchEvalState {
+                        original_host: pat,
+                        effective_host: pat,
+                        effective_user: &local_user,
+                        local_user: &local_user,
+                        canonical_pass: false,
+                    };
+                    if !block
+                        .enclosing_guards
+                        .iter()
+                        .all(|g| g.matches_as_guard(&probe))
+                    {
+                        continue;
+                    }
+                }
+                if seen.insert(pat.clone()) {
+                    concrete_hosts.push((pat.clone(), block.source_file.clone()));
+                }
             }
         }
     }
 
-    let default_user = default_os_username();
     let mut profiles = Vec::with_capacity(concrete_hosts.len());
     let mut id_counts: HashMap<String, usize> = HashMap::new();
 
     for (alias, source_file) in concrete_hosts {
-        let mut host_name: Option<String> = None;
-        let mut user: Option<String> = None;
-        let mut port: Option<u16> = None;
-        let mut identity_files_raw: Vec<String> = Vec::new();
-        let mut identity_agent: Option<String> = None;
-        let mut identities_only: Option<bool> = None;
-        let mut forward_agent: Option<bool> = None;
-        let mut proxy_jump: Option<Option<String>> = None;
-        let mut server_alive_interval: Option<u64> = None;
-        let mut server_alive_count_max: Option<usize> = None;
-        let mut local_forwards: Vec<String> = Vec::new();
-        let mut remote_forwards: Vec<String> = Vec::new();
-        let mut dynamic_forwards: Vec<String> = Vec::new();
+        profiles.push(resolve_single_profile(
+            &alias,
+            source_file,
+            blocks,
+            ctx,
+            &mut id_counts,
+        ));
+    }
 
+    profiles
+}
+
+fn resolve_single_profile(
+    alias: &str,
+    source_file: Option<PathBuf>,
+    blocks: &[HostBlock],
+    ctx: &SshConfigContext,
+    id_counts: &mut HashMap<String, usize>,
+) -> SshProfile {
+    let local_user = ctx.local_user.clone().unwrap_or_else(default_os_username);
+    let home_dir = ctx.home_dir.as_deref();
+
+    let mut host_name: Option<String> = None;
+    let mut user: Option<String> = None;
+    let mut port: Option<u16> = None;
+    let mut identity_files_raw: Vec<String> = Vec::new();
+    let mut certificate_files_raw: Vec<String> = Vec::new();
+    let mut identity_agent: Option<String> = None;
+    let mut identities_only: Option<bool> = None;
+    let mut forward_agent: Option<bool> = None;
+    let mut forward_x11: Option<bool> = None;
+    let mut forward_x11_trusted: Option<bool> = None;
+    let mut proxy_jump: Option<Option<String>> = None;
+    let mut proxy_command: Option<Option<String>> = None;
+    let mut set_env: Vec<(String, String)> = Vec::new();
+    let mut send_env: Vec<String> = Vec::new();
+    let mut gssapi_authentication: Option<bool> = None;
+    let mut gssapi_delegate_credentials: Option<bool> = None;
+    let mut server_alive_interval: Option<u64> = None;
+    let mut server_alive_count_max: Option<usize> = None;
+    let mut local_forwards: Vec<String> = Vec::new();
+    let mut remote_forwards: Vec<String> = Vec::new();
+    let mut dynamic_forwards: Vec<String> = Vec::new();
+
+    // OpenSSH two-pass evaluation: Pass 1 evaluates normal Host & Match blocks;
+    // Pass 2 evaluates `Match canonical` / `Match final` blocks with resolved HostName/User.
+    for canonical_pass in [false, true] {
         for block in blocks {
-            if !block.matches(&alias) {
+            let eff_host_owned = host_name
+                .as_deref()
+                .map(|h| expand_hostname_tokens(h, alias));
+            let eff_host = eff_host_owned.as_deref().unwrap_or(alias);
+            let eff_user = user.as_deref().unwrap_or(&local_user);
+            let state = MatchEvalState {
+                original_host: alias,
+                effective_host: eff_host,
+                effective_user: eff_user,
+                local_user: &local_user,
+                canonical_pass,
+            };
+            if !block.matches(&state) {
                 continue;
             }
             if host_name.is_none() {
@@ -553,6 +998,11 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
                     identity_files_raw.push(id_file.clone());
                 }
             }
+            for cert_file in &block.certificate_files {
+                if !certificate_files_raw.contains(cert_file) {
+                    certificate_files_raw.push(cert_file.clone());
+                }
+            }
             if identity_agent.is_none() {
                 identity_agent.clone_from(&block.identity_agent);
             }
@@ -562,8 +1012,29 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
             if forward_agent.is_none() {
                 forward_agent = block.forward_agent;
             }
+            if forward_x11.is_none() {
+                forward_x11 = block.forward_x11;
+            }
+            if forward_x11_trusted.is_none() {
+                forward_x11_trusted = block.forward_x11_trusted;
+            }
             if proxy_jump.is_none() {
                 proxy_jump.clone_from(&block.proxy_jump);
+            }
+            if proxy_command.is_none() {
+                proxy_command.clone_from(&block.proxy_command);
+            }
+            for (k, v) in &block.set_env {
+                if !set_env.iter().any(|(ek, _)| ek == k) {
+                    set_env.push((k.clone(), v.clone()));
+                }
+            }
+            send_env.extend(block.send_env.iter().cloned());
+            if gssapi_authentication.is_none() {
+                gssapi_authentication = block.gssapi_authentication;
+            }
+            if gssapi_delegate_credentials.is_none() {
+                gssapi_delegate_credentials = block.gssapi_delegate_credentials;
             }
             if server_alive_interval.is_none() {
                 server_alive_interval = block.server_alive_interval;
@@ -575,124 +1046,145 @@ fn build_profiles(blocks: &[HostBlock], home_dir: Option<&Path>) -> Vec<SshProfi
             remote_forwards.extend(block.remote_forwards.iter().cloned());
             dynamic_forwards.extend(block.dynamic_forwards.iter().cloned());
         }
-
-        let resolved_host = match host_name {
-            Some(h) => expand_hostname_tokens(&h, &alias),
-            None => alias.clone(),
-        };
-        let resolved_port = port.unwrap_or(22);
-        let resolved_user = user.unwrap_or_else(|| default_user.clone());
-
-        let expanded_identities: Vec<PathBuf> = identity_files_raw
-            .into_iter()
-            .map(|raw| {
-                let tokenized = expand_path_tokens(
-                    &raw,
-                    &alias,
-                    &resolved_host,
-                    resolved_port,
-                    &resolved_user,
-                    home_dir,
-                );
-                expand_tilde(&tokenized, home_dir)
-            })
-            .collect();
-        let expanded_identity = expanded_identities.first().cloned();
-
-        let agent = match identity_agent {
-            None => SshAgentPreference::Auto,
-            Some(raw) if raw.eq_ignore_ascii_case("none") => SshAgentPreference::Disabled,
-            Some(raw) if raw.eq_ignore_ascii_case("ssh_auth_sock") => SshAgentPreference::System,
-            Some(raw) => {
-                let expanded = expand_tilde(&raw, home_dir);
-                SshAgentPreference::CustomPath { path: expanded }
-            }
-        };
-
-        let auth = if identities_only == Some(true)
-            && let Some(ref path) = expanded_identity
-        {
-            SshAuthMethod::PrivateKey {
-                path: path.clone(),
-                passphrase_protected: false,
-            }
-        } else {
-            SshAuthMethod::Auto
-        };
-
-        let keepalive_interval_secs = match server_alive_interval {
-            Some(0) => None,
-            Some(secs) => Some(secs),
-            None => Some(30),
-        };
-
-        let slug_base = format!("ssh-config:{alias}");
-        let count = id_counts.entry(slug_base.clone()).or_insert(0);
-        *count += 1;
-        let profile_id = if *count == 1 {
-            ProfileId::from_slug(slug_base)
-        } else {
-            ProfileId::from_slug(format!("{slug_base}-{}", *count))
-        };
-
-        let mut tunnels = Vec::new();
-        for (idx, raw) in local_forwards.iter().enumerate() {
-            if let Some(spec) = parse_local_or_remote_forward(raw, true) {
-                tunnels.push(TunnelConfig {
-                    id: TunnelId::from_slug(format!("{}:L:{idx}", profile_id.as_str())),
-                    name: format!("{alias} {}", spec.summary()),
-                    profile_id: profile_id.clone(),
-                    spec,
-                    auto_start: false,
-                    notes: None,
-                });
-            }
-        }
-        for (idx, raw) in remote_forwards.iter().enumerate() {
-            if let Some(spec) = parse_local_or_remote_forward(raw, false) {
-                tunnels.push(TunnelConfig {
-                    id: TunnelId::from_slug(format!("{}:R:{idx}", profile_id.as_str())),
-                    name: format!("{alias} {}", spec.summary()),
-                    profile_id: profile_id.clone(),
-                    spec,
-                    auto_start: false,
-                    notes: None,
-                });
-            }
-        }
-        for (idx, raw) in dynamic_forwards.iter().enumerate() {
-            if let Some(spec) = parse_dynamic_forward(raw) {
-                tunnels.push(TunnelConfig {
-                    id: TunnelId::from_slug(format!("{}:D:{idx}", profile_id.as_str())),
-                    name: format!("{alias} {}", spec.summary()),
-                    profile_id: profile_id.clone(),
-                    spec,
-                    auto_start: false,
-                    notes: None,
-                });
-            }
-        }
-
-        let mut profile = SshProfile::new(alias.clone(), resolved_host, resolved_user);
-        profile.id = profile_id;
-        profile.port = resolved_port;
-        profile.auth = auth;
-        profile.identity_file = expanded_identity;
-        profile.identity_files = expanded_identities;
-        profile.agent = agent;
-        profile.jump_host = proxy_jump.flatten();
-        profile.forward_agent = forward_agent.unwrap_or(false);
-        profile.keepalive_interval_secs = keepalive_interval_secs;
-        profile.keepalive_max = server_alive_count_max;
-        profile.tunnels = tunnels;
-        profile.source = SshProfileSource::ImportedSshConfig;
-        profile.ssh_config_alias = Some(alias);
-        profile.ssh_config_file = source_file;
-        profile.sync_with_ssh_config = true;
-        profiles.push(profile);
     }
 
-    profiles
+    let resolved_host = match host_name {
+        Some(h) => expand_hostname_tokens(&h, alias),
+        None => alias.to_string(),
+    };
+    let resolved_port = port.unwrap_or(22);
+    let resolved_user = user.unwrap_or(local_user);
+
+    let expanded_identities: Vec<PathBuf> = identity_files_raw
+        .into_iter()
+        .map(|raw| {
+            let tokenized = expand_path_tokens(
+                &raw,
+                alias,
+                &resolved_host,
+                resolved_port,
+                &resolved_user,
+                home_dir,
+            );
+            expand_tilde(&tokenized, home_dir)
+        })
+        .collect();
+    let expanded_identity = expanded_identities.first().cloned();
+
+    let expanded_certs: Vec<PathBuf> = certificate_files_raw
+        .into_iter()
+        .map(|raw| {
+            let tokenized = expand_path_tokens(
+                &raw,
+                alias,
+                &resolved_host,
+                resolved_port,
+                &resolved_user,
+                home_dir,
+            );
+            expand_tilde(&tokenized, home_dir)
+        })
+        .collect();
+
+    let agent = match identity_agent {
+        None => SshAgentPreference::Auto,
+        Some(raw) if raw.eq_ignore_ascii_case("none") => SshAgentPreference::Disabled,
+        Some(raw) if raw.eq_ignore_ascii_case("ssh_auth_sock") => SshAgentPreference::System,
+        Some(raw) => {
+            let expanded = expand_tilde(&raw, home_dir);
+            SshAgentPreference::CustomPath { path: expanded }
+        }
+    };
+
+    let auth = if identities_only == Some(true)
+        && let Some(ref path) = expanded_identity
+    {
+        SshAuthMethod::PrivateKey {
+            path: path.clone(),
+            passphrase_protected: false,
+        }
+    } else {
+        SshAuthMethod::Auto
+    };
+
+    let keepalive_interval_secs = match server_alive_interval {
+        Some(0) => None,
+        Some(secs) => Some(secs),
+        None => Some(30),
+    };
+
+    let slug_base = format!("ssh-config:{alias}");
+    let count = id_counts.entry(slug_base.clone()).or_insert(0);
+    *count += 1;
+    let profile_id = if *count == 1 {
+        ProfileId::from_slug(slug_base)
+    } else {
+        ProfileId::from_slug(format!("{slug_base}-{}", *count))
+    };
+
+    let mut tunnels = Vec::new();
+    for (idx, raw) in local_forwards.iter().enumerate() {
+        if let Some(spec) = parse_local_or_remote_forward(raw, true) {
+            tunnels.push(TunnelConfig {
+                id: TunnelId::from_slug(format!("{}:L:{idx}", profile_id.as_str())),
+                name: format!("{alias} {}", spec.summary()),
+                profile_id: profile_id.clone(),
+                spec,
+                auto_start: false,
+                notes: None,
+            });
+        }
+    }
+    for (idx, raw) in remote_forwards.iter().enumerate() {
+        if let Some(spec) = parse_local_or_remote_forward(raw, false) {
+            tunnels.push(TunnelConfig {
+                id: TunnelId::from_slug(format!("{}:R:{idx}", profile_id.as_str())),
+                name: format!("{alias} {}", spec.summary()),
+                profile_id: profile_id.clone(),
+                spec,
+                auto_start: false,
+                notes: None,
+            });
+        }
+    }
+    for (idx, raw) in dynamic_forwards.iter().enumerate() {
+        if let Some(spec) = parse_dynamic_forward(raw) {
+            tunnels.push(TunnelConfig {
+                id: TunnelId::from_slug(format!("{}:D:{idx}", profile_id.as_str())),
+                name: format!("{alias} {}", spec.summary()),
+                profile_id: profile_id.clone(),
+                spec,
+                auto_start: false,
+                notes: None,
+            });
+        }
+    }
+
+    let mut profile = SshProfile::new(alias.to_string(), resolved_host, resolved_user);
+    profile.id = profile_id;
+    profile.port = resolved_port;
+    profile.auth = auth;
+    profile.identity_file = expanded_identity;
+    profile.identity_files = expanded_identities;
+    profile.certificate_files = expanded_certs;
+    profile.agent = agent;
+    profile.jump_host = proxy_jump.flatten();
+    profile.proxy_command = proxy_command.flatten();
+    profile.forward_agent = forward_agent.unwrap_or(false);
+    profile.forward_x11 = forward_x11.unwrap_or(false);
+    profile.forward_x11_trusted = forward_x11_trusted.unwrap_or(false);
+    profile.set_env = set_env;
+    profile.send_env = send_env;
+    profile.gssapi_authentication = gssapi_authentication.unwrap_or(false);
+    profile.gssapi_delegate_credentials = gssapi_delegate_credentials.unwrap_or(false);
+    profile.keepalive_interval_secs = keepalive_interval_secs;
+    profile.keepalive_max = server_alive_count_max;
+    profile.tunnels = tunnels;
+    profile.source = SshProfileSource::ImportedSshConfig;
+    profile.ssh_config_alias = Some(alias.to_string());
+    profile.ssh_config_file = source_file;
+    profile.sync_with_ssh_config = true;
+    profile
 }
 
 pub(crate) fn is_concrete_host_alias(pattern: &str) -> bool {
@@ -1282,5 +1774,108 @@ Host *
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].port, 2222);
         assert_eq!(profiles[0].username, "dev");
+    }
+
+    #[test]
+    fn evaluates_conditional_match_criteria_and_new_openssh_directives() {
+        let cfg = r"
+Host prod-web
+    HostName web01.prod.internal
+    User deploy
+
+Host prod-db
+    HostName db01.prod.internal
+    User postgres
+
+Host dev-box
+    HostName dev01.lab.local
+    User alice
+
+Match host *.prod.internal,!db01.prod.internal user deploy
+    Port 2222
+    ProxyCommand cloudflared access ssh --hostname %h --port %p
+    CertificateFile ~/.ssh/%n-cert.pub
+    ForwardX11 yes
+    ForwardX11Trusted yes
+    SetEnv FOO=bar APP_ENV=production
+    SendEnv LANG LC_*
+
+Match originalhost prod-db localuser alice
+    Port 5432
+    GSSAPIAuthentication yes
+    GSSAPIDelegateCredentials yes
+
+Match canonical host *.lab.local !user root
+    Port 2201
+    SetEnv LAB=1
+
+Match all
+    SendEnv COLORTERM
+    Port 2299
+";
+        let ctx =
+            SshConfigContext::with_home_and_local_user(Some(PathBuf::from("/home/alice")), "alice");
+        let profiles = SshConfigLoader::parse_str_with_context(cfg, &ctx);
+        assert_eq!(profiles.len(), 3);
+
+        let web = &profiles[0];
+        assert_eq!(web.name, "prod-web");
+        assert_eq!(web.port, 2222);
+        assert_eq!(
+            web.proxy_command.as_deref(),
+            Some("cloudflared access ssh --hostname %h --port %p")
+        );
+        assert_eq!(
+            web.certificate_files,
+            vec![PathBuf::from("/home/alice/.ssh/prod-web-cert.pub")]
+        );
+        assert!(web.forward_x11);
+        assert!(web.forward_x11_trusted);
+        assert_eq!(
+            web.set_env,
+            vec![
+                ("FOO".into(), "bar".into()),
+                ("APP_ENV".into(), "production".into())
+            ]
+        );
+        assert_eq!(web.send_env, vec!["LANG", "LC_*", "COLORTERM"]);
+        assert!(!web.gssapi_authentication);
+
+        let db = &profiles[1];
+        assert_eq!(db.name, "prod-db");
+        assert_eq!(db.port, 5432);
+        assert_eq!(db.proxy_command, None); // negated in first Match
+        assert!(db.gssapi_authentication);
+        assert!(db.gssapi_delegate_credentials);
+
+        let dev = &profiles[2];
+        assert_eq!(dev.name, "dev-box");
+        // Pass 1 hits `Match all` (Port 2299) before Pass 2 `Match canonical`,
+        // so first-match-wins keeps Port 2299 while Pass 2 still fills unset SetEnv LAB=1!
+        assert_eq!(dev.port, 2299);
+        assert_eq!(dev.set_env, vec![("LAB".into(), "1".into())]);
+    }
+
+    #[test]
+    fn match_localuser_respects_context_and_proxy_command_none_clears() {
+        let cfg = r"
+Host ssm-box
+    HostName i-012345
+    ProxyCommand none
+
+Match host i-* localuser ops
+    ProxyCommand aws ssm start-session --target %h
+
+Match host i-* localuser !ops
+    Port 2200
+";
+        let ctx_ops = SshConfigContext::with_home_and_local_user(None, "ops");
+        let p_ops = SshConfigLoader::parse_str_with_context(cfg, &ctx_ops);
+        assert_eq!(p_ops[0].proxy_command, None); // explicit `ProxyCommand none` won
+        assert_eq!(p_ops[0].port, 22);
+
+        let ctx_bob = SshConfigContext::with_home_and_local_user(None, "bob");
+        let p_bob = SshConfigLoader::parse_str_with_context(cfg, &ctx_bob);
+        assert_eq!(p_bob[0].port, 2200); // `!ops` matched bob!
     }
 }
