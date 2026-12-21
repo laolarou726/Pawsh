@@ -39,6 +39,95 @@ pub fn no_ligature_font_features() -> FontFeatures {
     ]))
 }
 
+/// Parses a single OpenType feature token (e.g. `"calt"`, `"+ss01"`, `"-liga"`, `"zero=1"`,
+/// `"dlig=0"`) into `(4-char tag, enabled_value)`.
+#[must_use]
+pub fn parse_opentype_feature_token(raw: &str) -> Option<(String, u32)> {
+    let token = raw.trim();
+    if token.is_empty() {
+        return None;
+    }
+    let (tag_str, value) = if let Some(rest) = token.strip_prefix('-') {
+        (rest.trim(), 0u32)
+    } else if let Some(rest) = token.strip_prefix('+') {
+        (rest.trim(), 1u32)
+    } else if let Some((lhs, rhs)) = token.split_once('=') {
+        let parsed = rhs.trim().parse::<u32>().ok()?;
+        (lhs.trim(), parsed)
+    } else {
+        (token, 1u32)
+    };
+    if tag_str.len() != 4 || !tag_str.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return None;
+    }
+    Some((tag_str.to_string(), value))
+}
+
+/// Splits a comma/whitespace-separated OpenType feature list (e.g. `"calt, liga, ss01"`)
+/// into deduplicated canonical tokens, filtering out malformed tags.
+#[must_use]
+pub fn parse_font_features_list(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for piece in raw.split([',', ';', ' ', '\t', '\n', '\r']) {
+        let trimmed = piece.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((tag, val)) = parse_opentype_feature_token(trimmed) {
+            let canonical = match val {
+                0 => format!("-{tag}"),
+                1 => tag,
+                n => format!("{tag}={n}"),
+            };
+            if seen.insert(canonical.clone()) {
+                out.push(canonical);
+            }
+        }
+    }
+    out
+}
+
+/// Builds GPUI [`FontFeatures`] from `TerminalSettings.font_ligatures` and `font_features`.
+///
+/// - When `ligatures_enabled == false`, explicitly disables standard/contextual ligatures
+///   (`calt=0`, `liga=0`, `clig=0`, `dlig=0`, `hlig=0`) while preserving any non-ligature
+///   stylistic features requested in `raw_features`.
+/// - When `ligatures_enabled == true`, enables `calt=1` and `liga=1` by default and applies
+///   all valid OpenType feature tags in `raw_features` (allowing explicit overrides such as `-liga`).
+#[must_use]
+pub fn build_font_features(ligatures_enabled: bool, raw_features: &[String]) -> FontFeatures {
+    const LIGATURE_TAGS: [&str; 5] = ["calt", "liga", "clig", "dlig", "hlig"];
+    let mut entries: Vec<(String, u32)> = Vec::new();
+
+    if ligatures_enabled {
+        entries.push(("calt".to_string(), 1));
+        entries.push(("liga".to_string(), 1));
+    } else {
+        for tag in LIGATURE_TAGS {
+            entries.push((tag.to_string(), 0));
+        }
+    }
+
+    for raw in raw_features {
+        for piece in raw.split([',', ';', ' ', '\t']) {
+            let Some((tag, val)) = parse_opentype_feature_token(piece) else {
+                continue;
+            };
+            if !ligatures_enabled && LIGATURE_TAGS.contains(&tag.as_str()) {
+                continue;
+            }
+            if let Some(existing) = entries.iter_mut().find(|(t, _)| *t == tag) {
+                existing.1 = val;
+            } else {
+                entries.push((tag, val));
+            }
+        }
+    }
+
+    FontFeatures(Arc::new(entries))
+}
+
 /// Builds the space-separated printable ASCII (`0x20..=0x7E`) probe string where slot `i`
 /// lives at byte index `i * 2` and every non-space glyph is isolated by `' '` on both sides.
 pub fn build_isolated_ascii_probe() -> String {
@@ -134,14 +223,28 @@ pub struct FontConfigKey {
     pub chain: Vec<String>,
     pub font_size_bits: u32,
     pub line_height_bits: u32,
+    pub ligatures_enabled: bool,
+    pub font_features: Vec<String>,
 }
 
 impl FontConfigKey {
     pub fn new(chain: Vec<String>, font_size: f32, line_height: f32) -> Self {
+        Self::with_ligatures(chain, font_size, line_height, false, Vec::new())
+    }
+
+    pub fn with_ligatures(
+        chain: Vec<String>,
+        font_size: f32,
+        line_height: f32,
+        ligatures_enabled: bool,
+        font_features: Vec<String>,
+    ) -> Self {
         Self {
             chain,
             font_size_bits: font_size.to_bits(),
             line_height_bits: line_height.to_bits(),
+            ligatures_enabled,
+            font_features,
         }
     }
 }
@@ -290,9 +393,19 @@ pub fn resolve_window_font_plan(
 
 /// Builds a GPUI [`Font`] from a [`ResolvedFontPlan`] with the requested bold/italic styling.
 pub fn font_from_plan(plan: &ResolvedFontPlan, bold: bool, italic: bool) -> Font {
+    font_from_plan_with_features(plan, bold, italic, FontFeatures::default())
+}
+
+/// Builds a GPUI [`Font`] from a [`ResolvedFontPlan`] with explicit OpenType [`FontFeatures`].
+pub fn font_from_plan_with_features(
+    plan: &ResolvedFontPlan,
+    bold: bool,
+    italic: bool,
+    features: FontFeatures,
+) -> Font {
     Font {
         family: SharedString::from(plan.primary_family.clone()),
-        features: FontFeatures::default(),
+        features,
         fallbacks: (!plan.fallback_families.is_empty())
             .then(|| FontFallbacks::from_fonts(plan.fallback_families.clone())),
         weight: if bold {
@@ -417,16 +530,34 @@ impl ResolvedFontBundle {
         line_height_mult: f32,
         window: &Window,
     ) -> Arc<Self> {
+        Self::resolve_with_features(user_chain, font_size, line_height_mult, false, &[], window)
+    }
+
+    /// Resolves fonts, metrics, baseline alignment, OpenType ligature/feature settings, and the
+    /// 4×95 ASCII glyph atlas once via GPUI.
+    ///
+    /// When `ligatures_enabled == false`, Tier 1 zero-shaping ASCII direct painting stays active;
+    /// when `ligatures_enabled == true`, rows use Tier 2 shaped rendering with the requested
+    /// OpenType features (`calt`, `liga`, `ss01`, etc.).
+    pub fn resolve_with_features(
+        user_chain: &[String],
+        font_size: f32,
+        line_height_mult: f32,
+        ligatures_enabled: bool,
+        font_features: &[String],
+        window: &Window,
+    ) -> Arc<Self> {
         let clamped_size = font_size.clamp(9.0, 32.0);
         let line_height = (clamped_size * line_height_mult.clamp(1.0, 1.8)).ceil();
         let text_system = window.text_system();
         let plan = resolve_window_font_plan(user_chain, text_system);
+        let resolved_features = build_font_features(ligatures_enabled, font_features);
 
         let fonts = [
-            font_from_plan(&plan, false, false),
-            font_from_plan(&plan, true, false),
-            font_from_plan(&plan, false, true),
-            font_from_plan(&plan, true, true),
+            font_from_plan_with_features(&plan, false, false, resolved_features.clone()),
+            font_from_plan_with_features(&plan, true, false, resolved_features.clone()),
+            font_from_plan_with_features(&plan, false, true, resolved_features.clone()),
+            font_from_plan_with_features(&plan, true, true, resolved_features),
         ];
         let font_ids = [
             text_system.resolve_font(&fonts[0]),
@@ -531,7 +662,7 @@ impl ResolvedFontBundle {
             strikethrough_y_offset,
             ascii_atlas,
             ascii_atlas_ready: atlas_ok,
-            ligatures_enabled: false,
+            ligatures_enabled,
         })
     }
 
@@ -705,5 +836,58 @@ mod tests {
         assert_eq!(slots[(b'<' - ASCII_ATLAS_START) as usize], Some(b'<'));
         assert_eq!(slots[(b'=' - ASCII_ATLAS_START) as usize], Some(b'='));
         assert_eq!(slots[gt_slot], Some(b'>'));
+    }
+
+    #[test]
+    fn ligature_font_features_resolve_cleanly_for_disabled_and_enabled_modes() {
+        // Disabled: standard/contextual ligatures explicitly turned off; stylistic tags still allowed.
+        let off = build_font_features(false, &["calt".to_string(), "ss01".to_string()]);
+        let off_list = off.tag_value_list();
+        assert!(off_list.iter().any(|(t, v)| t == "calt" && *v == 0));
+        assert!(off_list.iter().any(|(t, v)| t == "liga" && *v == 0));
+        assert!(off_list.iter().any(|(t, v)| t == "ss01" && *v == 1));
+
+        // Enabled with empty features: defaults to calt=1 & liga=1.
+        let on_default = build_font_features(true, &[]);
+        let on_def_list = on_default.tag_value_list();
+        assert!(on_def_list.iter().any(|(t, v)| t == "calt" && *v == 1));
+        assert!(on_def_list.iter().any(|(t, v)| t == "liga" && *v == 1));
+
+        // Enabled with custom tags & overrides (including comma-separated and `-liga`).
+        let on_custom = build_font_features(
+            true,
+            &[
+                "ss01, zero".to_string(),
+                "-liga".to_string(),
+                "invalid_tag".to_string(),
+            ],
+        );
+        let on_list = on_custom.tag_value_list();
+        assert!(on_list.iter().any(|(t, v)| t == "calt" && *v == 1));
+        assert!(on_list.iter().any(|(t, v)| t == "liga" && *v == 0));
+        assert!(on_list.iter().any(|(t, v)| t == "ss01" && *v == 1));
+        assert!(on_list.iter().any(|(t, v)| t == "zero" && *v == 1));
+        assert!(!on_list.iter().any(|(t, _)| t == "invalid_tag"));
+
+        // CSV parser normalizes and deduplicates tags cleanly.
+        assert_eq!(
+            parse_font_features_list("calt, liga, ss01, +ss01, -dlig, bad, zero=1"),
+            vec!["calt", "liga", "ss01", "-dlig", "zero"]
+        );
+
+        // Cache key distinguishes ligature toggle & feature list changes.
+        let k1 =
+            FontConfigKey::with_ligatures(vec!["JetBrains Mono".into()], 13.5, 1.28, false, vec![]);
+        let k2 =
+            FontConfigKey::with_ligatures(vec!["JetBrains Mono".into()], 13.5, 1.28, true, vec![]);
+        let k3 = FontConfigKey::with_ligatures(
+            vec!["JetBrains Mono".into()],
+            13.5,
+            1.28,
+            true,
+            vec!["ss01".into()],
+        );
+        assert_ne!(k1, k2);
+        assert_ne!(k2, k3);
     }
 }

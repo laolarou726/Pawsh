@@ -17,6 +17,7 @@
 //!   dedicated `grapheme_lru` (cap 1024).
 
 use crate::terminal_pane::font_plan::{ASCII_ATLAS_END, ASCII_ATLAS_START, ResolvedFontBundle};
+use crate::terminal_pane::vector_glyphs::is_vector_geometry_char;
 use gpui::{Hsla, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black};
 use lru::LruCache;
 use pawsh_core::{
@@ -177,6 +178,18 @@ pub enum SegmentStride {
     Natural,
 }
 
+/// Single cell-aligned vector geometry glyph (Box Drawing, Block Elements, Shades, Braille,
+/// or Powerline) painted directly via exact GPUI quads/paths without font shaping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VectorGlyphDraw {
+    pub col: u16,
+    pub ch: char,
+    pub fg: Hsla,
+    pub underline_kind: u8,
+    pub underline_color: Hsla,
+    pub strikeout: bool,
+}
+
 /// A pre-shaped Tier 2 segment anchored at `start_col` within its row.
 #[derive(Clone, Debug)]
 pub struct CachedShapedSegment<TLine> {
@@ -195,10 +208,11 @@ pub enum CachedRowVisual<TLine> {
         glyphs: Box<[AsciiGlyphDraw]>,
         decorations: Box<[DecorationSpan]>,
     },
-    /// Tier 2 shaped row for non-ASCII, CJK wide, icon, combining, or ligature content.
+    /// Tier 2 shaped row for non-ASCII, CJK wide, icon, combining, vector geometry, or ligature content.
     Shaped {
         bg_spans: Box<[BgSpan]>,
         segments: Box<[CachedShapedSegment<TLine>]>,
+        vector_glyphs: Box<[VectorGlyphDraw]>,
     },
 }
 
@@ -498,6 +512,7 @@ pub struct TerminalCanvasCache<TLine> {
     scratch_glyphs: Vec<AsciiGlyphDraw>,
     scratch_decs: Vec<DecorationSpan>,
     scratch_segments: Vec<CachedShapedSegment<TLine>>,
+    scratch_vector_glyphs: Vec<VectorGlyphDraw>,
     scratch_text: String,
     scratch_run_plans: Vec<(RunStyleKey, usize)>,
     scratch_text_runs: Vec<TextRun>,
@@ -527,6 +542,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             scratch_glyphs: Vec::with_capacity(200),
             scratch_decs: Vec::with_capacity(8),
             scratch_segments: Vec::with_capacity(16),
+            scratch_vector_glyphs: Vec::with_capacity(32),
             scratch_text: String::with_capacity(256),
             scratch_run_plans: Vec::with_capacity(16),
             scratch_text_runs: Vec::with_capacity(16),
@@ -1052,6 +1068,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
     ) -> CachedRowVisual<TLine> {
         self.scratch_bg.clear();
         self.scratch_segments.clear();
+        self.scratch_vector_glyphs.clear();
         self.scratch_text.clear();
         self.scratch_run_plans.clear();
         self.scratch_text_runs.clear();
@@ -1140,6 +1157,33 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 && !has_zw
                 && !cell.flags.intersects(DECORATION_FLAG_MASK)
                 && !hl_style.is_some_and(|s| s.underline);
+
+            // Direct cell-aligned vector geometry path (Box Drawing, Block Elements, Shades,
+            // Braille, Powerline): zero font shaping, zero glyph gaps or baseline drift!
+            if !has_zw && !is_wide && is_vector_geometry_char(ch) {
+                flush_active_segment(
+                    &mut active_seg,
+                    &mut self.scratch_text,
+                    &mut self.scratch_run_plans,
+                    &mut self.scratch_text_runs,
+                    &mut self.scratch_segments,
+                    fonts,
+                    shaper,
+                    stats,
+                );
+                if !cell.flags.contains(CellFlags::HIDDEN) {
+                    let style_key = resolve_run_style_key(cell, row, fg, theme, hl_style);
+                    self.scratch_vector_glyphs.push(VectorGlyphDraw {
+                        col: col_u16,
+                        ch,
+                        fg,
+                        underline_kind: style_key.underline_kind,
+                        underline_color: style_key.underline_color,
+                        strikeout: style_key.strikeout,
+                    });
+                }
+                continue;
+            }
 
             // Isolated grapheme path: PUA/Nerd Font icons or combining/ZWJ clusters.
             if is_icon || has_zw {
@@ -1266,13 +1310,17 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             self.scratch_bg.push(span);
         }
 
-        if self.scratch_bg.is_empty() && self.scratch_segments.is_empty() {
+        if self.scratch_bg.is_empty()
+            && self.scratch_segments.is_empty()
+            && self.scratch_vector_glyphs.is_empty()
+        {
             return CachedRowVisual::Blank;
         }
 
         CachedRowVisual::Shaped {
             bg_spans: self.scratch_bg.as_slice().into(),
             segments: self.scratch_segments.as_slice().into(),
+            vector_glyphs: self.scratch_vector_glyphs.as_slice().into(),
         }
     }
 }
@@ -2001,13 +2049,22 @@ mod tests {
                     }
                 }
             }
-            CachedRowVisual::Shaped { segments, .. } => {
+            CachedRowVisual::Shaped {
+                segments,
+                vector_glyphs,
+                ..
+            } => {
                 for seg in segments {
                     for (col, ch) in (seg.start_col as usize..).zip(seg.line.as_ref().chars()) {
                         if col >= cols {
                             break;
                         }
                         buf[col] = ch;
+                    }
+                }
+                for vg in vector_glyphs {
+                    if let Some(slot) = buf.get_mut(vg.col as usize) {
+                        *slot = vg.ch;
                     }
                 }
             }
@@ -2309,5 +2366,74 @@ mod tests {
             ascii_visual_row_text(&prep.cache.prepared_rows()[3], 20),
             "alpha"
         );
+    }
+
+    #[test]
+    fn vector_geometry_cells_bypass_text_shaping_and_coexist_with_text_segments() {
+        let theme = ResolvedTheme::core_default();
+        let mut prep = HeadlessPanePrep::new();
+
+        // Row 0: pure Box Drawing + Block + Shade + Braille + Powerline -> 0 shape_calls!
+        let pure_chars = ['┌', '─', '┐', '█', '▒', '⣿', '\u{E0B0}', '\u{E0B2}'];
+        let mut pure_cells = vec![CompactCell::blank(); 20];
+        for (i, &ch) in pure_chars.iter().enumerate() {
+            pure_cells[i].ch = ch;
+        }
+        // Row 1: mixed border + label -> 1 text segment ("hi") + 2 vector border glyphs ('│')
+        let mut mixed_cells = vec![CompactCell::blank(); 20];
+        mixed_cells[0].ch = '│';
+        mixed_cells[1].ch = 'h';
+        mixed_cells[2].ch = 'i';
+        mixed_cells[3].ch = '│';
+
+        let snap = TerminalSnapshot {
+            size: TerminalSize::new(20, 2),
+            rows: vec![
+                make_row_from_cells(pure_cells, 1),
+                make_row_from_cells(mixed_cells, 2),
+            ]
+            .into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::empty(),
+            display_offset: 0,
+            history_size: 0,
+            title: None,
+            selection: None,
+            generation: 1,
+            damaged_rows_hint: 0b11,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
+        };
+
+        let stats = prep.prepare_frame(&snap, &theme, true);
+        assert_eq!(stats.tier2_builds, 2);
+        // Only the "hi" text span in Row 1 is shaped!
+        assert_eq!(stats.shape_calls, 1);
+
+        let CachedRowVisual::Shaped {
+            segments: s0,
+            vector_glyphs: vg0,
+            ..
+        } = prep.cache.prepared_rows()[0].as_ref()
+        else {
+            panic!("expected Shaped row 0");
+        };
+        assert!(s0.is_empty());
+        assert_eq!(vg0.len(), pure_chars.len());
+
+        let CachedRowVisual::Shaped {
+            segments: s1,
+            vector_glyphs: vg1,
+            ..
+        } = prep.cache.prepared_rows()[1].as_ref()
+        else {
+            panic!("expected Shaped row 1");
+        };
+        assert_eq!(s1.len(), 1);
+        assert_eq!(s1[0].start_col, 1);
+        assert_eq!(vg1.len(), 2);
+        assert_eq!((vg1[0].col, vg1[0].ch), (0, '│'));
+        assert_eq!((vg1[1].col, vg1[1].ch), (3, '│'));
     }
 }

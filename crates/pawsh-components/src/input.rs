@@ -1659,7 +1659,7 @@ impl RenderOnce for TextInput {
                                 div()
                                     .flex_shrink_0()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
+                                        cx.stop_propagation();
                                     })
                                     .child(btn)
                                     .motion_enter(
@@ -1675,7 +1675,7 @@ impl RenderOnce for TextInput {
                                 div()
                                     .flex_shrink_0()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
+                                        cx.stop_propagation();
                                     })
                                     .child(extra),
                             );

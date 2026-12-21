@@ -103,6 +103,8 @@ enum StripState {
     #[default]
     Ground,
     SawEsc,
+    /// Skips the single trailing byte of a 3-byte ESC sequence (e.g. `ESC ( B`, `ESC ) 0`, `ESC # 8`).
+    SkipOne,
     InCsi,
     InOsc {
         saw_esc: bool,
@@ -174,13 +176,16 @@ impl LineAccumulator {
                 b'P' | b'_' | b'^' | b'X' => {
                     self.esc_state = StripState::InDcsOrStr { saw_esc: false };
                 }
-                // 2-byte ESC sequence (e.g. ESC 7, ESC 8, ESC c) or charset designator.
+                // 3-byte ESC charset designator / DEC line attribute (e.g. `ESC ( B`, `ESC ) 0`, `ESC # 8`):
+                // skip the 1-byte designator that follows before returning to Ground.
                 b'(' | b')' | b'*' | b'+' | b'#' => {
-                    // Consume next byte as charset id by returning to Ground after ignoring.
-                    self.esc_state = StripState::Ground;
+                    self.esc_state = StripState::SkipOne;
                 }
                 _ => self.esc_state = StripState::Ground,
             },
+            StripState::SkipOne => {
+                self.esc_state = StripState::Ground;
+            }
             StripState::InCsi => {
                 if (0x40..=0x7E).contains(&b) {
                     self.esc_state = StripState::Ground;
@@ -456,5 +461,22 @@ mod tests {
         hub.observe_bytes(b"after drop\n", sz, 100);
         assert!(!hub.has_raw_output_observers());
         assert!(!hub.has_line_observers());
+    }
+
+    #[test]
+    fn line_observer_skips_charset_designator_byte_after_esc_paren() {
+        let hub = ObserverHub::new(SessionId::new());
+        let mut sub = hub.subscribe_line(16);
+        let sz = TerminalSize::new(80, 24);
+
+        // `tput sgr0` emits `\x1b(B\x1b[m`; `B` must NOT leak into plain text, even across chunk splits.
+        hub.observe_bytes(b"hello\x1b(B\x1b[m world\x1b)0!\n", sz, 0);
+        hub.observe_bytes(b"split\x1b(", sz, 1);
+        hub.observe_bytes(b"Btail\x1b#8end\n", sz, 1);
+
+        let l1 = sub.rx.try_recv().expect("line 1");
+        assert_eq!(l1.text, "hello world!");
+        let l2 = sub.rx.try_recv().expect("line 2");
+        assert_eq!(l2.text, "splittailend");
     }
 }

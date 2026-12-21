@@ -4,31 +4,54 @@
 
 pub mod canvas;
 pub mod font_plan;
+pub mod hyperlinks;
 pub mod input;
+pub mod modes;
+pub mod paste_guard;
 pub mod prep;
+pub mod vector_glyphs;
 
 use canvas::{SelectionEndCallback, TerminalCanvas};
 use font_plan::{CellMetrics, FontConfigKey, ResolvedFontBundle, pixel_to_cell};
 use gpui::{
     Bounds, ClipboardItem, Context, ElementId, ExternalPaths, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, ScrollDelta, ScrollEvent, ShapedLine, SharedString, StatefulInteractiveElement,
-    Styled, Task, TouchPhase, Window, div, point, px,
+    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine,
+    SharedString, StatefulInteractiveElement, Styled, Task, TouchPhase, Window, div, point, px,
 };
-use input::ScrollAccumulator;
-use pawsh_config::{RightClickAction, TerminalSettings};
+use hyperlinks::{
+    HoveredLink, format_link_target, is_link_activation_modifier, link_context_menu_labels,
+    link_tooltip_action_hint, open_link_target,
+};
+use input::{ScrollAccumulator, key_down_to_terminal_input, key_up_to_terminal_input};
+use modes::{
+    hint_match_to_openable_target, hints_mode_copy, is_hints_mode_toggle_shortcut,
+    is_vi_mode_toggle_shortcut, osc52_prompt_copy, vi_cursor_viewport_pos, vi_mode_help_text,
+    vi_mode_pill_label,
+};
+use paste_guard::{
+    PendingPastePrompt, format_line_count_badge, is_protected_environment, paste_modal_copy,
+};
+use pawsh_components::{Badge, Button, ButtonVariant, ControlSize, Tone};
+use pawsh_config::{ClipboardReadPolicy, RightClickAction, TerminalSettings};
 use pawsh_core::{
-    CommandBlockVisualSpan, CursorBlinkStyle, EnvironmentVisualStyle,
+    ClipboardLoadRequest, CommandBlockVisualSpan, CursorBlinkStyle, EnvironmentVisualStyle,
+    KeyCode, KeyEventKind, KittyKeyboardFlags, Locale, Modifiers as TermModifiers,
     MouseButton as TermMouseButton, MouseEventKind, PaneId, RgbColor, RowHighlighter, SessionId,
-    SessionWatermark, TerminalInputEvent, TerminalModeFlags, TerminalSize, TerminalSnapshot,
+    SessionWatermark, TerminalInputEvent, TerminalModeFlags, TerminalProtocolEvent, TerminalSize,
+    TerminalSnapshot, global_i18n,
 };
 use pawsh_motion::{
-    SmoothScrollAxis, SpringPreset, SpringValue, lerp_hsla, schedule_frame_wake,
+    SmoothScrollAxis, SmoothScrollExt, SpringPreset, SpringValue, lerp_hsla, schedule_frame_wake,
     with_hover_motion_cx,
 };
 use pawsh_plugin_api::{CommandId, HookFlags, HostAction, SearchOverlayStore};
-use pawsh_term::PromptSnapshot;
 use pawsh_term::worker::SessionWorkerHandle;
+use pawsh_term::{
+    DetectedLink, HintInputOutcome, HintMatch, HintScanConfig, HintSession, PromptSnapshot,
+    ViKeyOutcome, ViModeState, ViSearchDirection, ViSelectionMode, link_at_cell,
+    scan_viewport_hints,
+};
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, IconName, MotionPolicy, ResolvedTheme,
     WhenExt, render_icon, rgb_to_hsla,
@@ -36,6 +59,7 @@ use pawsh_ui::{
 use prep::TerminalCanvasCache;
 use rustc_hash::FxHasher;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
@@ -52,6 +76,12 @@ const SCROLLBAR_IDLE_FADE_DELAY: Duration = Duration::from_millis(900);
 
 /// Hit-strip width (px) along the right edge of the terminal canvas for scrollbar hover/drag.
 const SCROLLBAR_HIT_WIDTH_PX: f32 = 14.0;
+
+/// Maximum queued OSC 52 clipboard-read confirmation requests retained per pane.
+const MAX_PENDING_CLIPBOARD_LOADS: usize = 8;
+
+/// Auto-dismiss duration for transient in-pane feedback pills (copy/yank/link/hint status).
+const FEEDBACK_BANNER_TTL: Duration = Duration::from_millis(2200);
 
 /// Resolves the effective [`CursorBlinkStyle`] honoring user terminal settings, GPUI/OS
 /// `reduce_motion`, and the active [`MotionPolicy`].
@@ -340,6 +370,22 @@ pub struct TerminalPaneView {
     last_cursor_sig: CursorSignature,
     last_minimap_sig: MinimapSignature,
     last_overlay_scroll_pos: f32,
+
+    // Wave 2: VT query metric sync, clickable hyperlinks, OSC 52 prompt, paste guard, Vi & Hints
+    last_synced_theme_gen: u64,
+    last_synced_cell_px: Option<(u16, u16)>,
+    hovered_link: Option<HoveredLink>,
+    last_hover_cell: Option<(u16, u16)>,
+    last_hover_mod: bool,
+    context_menu_link: Option<DetectedLink>,
+    pending_clipboard_loads: VecDeque<ClipboardLoadRequest>,
+    pending_paste: Option<PendingPastePrompt>,
+    explicit_protected_env: bool,
+    vi_state: Option<ViModeState>,
+    vi_search_status: Option<(bool, usize)>,
+    hint_session: Option<HintSession>,
+    pane_feedback_banner: Option<String>,
+    feedback_clear_task: Option<Task<()>>,
 }
 
 impl TerminalPaneView {
@@ -424,6 +470,20 @@ impl TerminalPaneView {
             last_cursor_sig: initial_cursor_sig,
             last_minimap_sig: initial_minimap_sig,
             last_overlay_scroll_pos: 0.0,
+            last_synced_theme_gen: 0,
+            last_synced_cell_px: None,
+            hovered_link: None,
+            last_hover_cell: None,
+            last_hover_mod: false,
+            context_menu_link: None,
+            pending_clipboard_loads: VecDeque::new(),
+            pending_paste: None,
+            explicit_protected_env: false,
+            vi_state: None,
+            vi_search_status: None,
+            hint_session: None,
+            pane_feedback_banner: None,
+            feedback_clear_task: None,
         };
         view.sync_blink_timer(cx);
         view
@@ -775,7 +835,18 @@ impl TerminalPaneView {
         self.worker = Some(worker);
         self.initial_layout_done = false;
         self.pending_resize = None;
+        self.last_synced_theme_gen = 0;
+        self.last_synced_cell_px = None;
+        self.hovered_link = None;
+        self.last_hover_cell = None;
+        self.context_menu_link = None;
+        self.pending_clipboard_loads.clear();
+        self.pending_paste = None;
+        self.vi_state = None;
+        self.vi_search_status = None;
+        self.hint_session = None;
         self.cache.borrow_mut().clear();
+        self.sync_worker_protocol_metrics();
 
         let task = cx.spawn(async move |this, cx| {
             loop {
@@ -862,6 +933,18 @@ impl TerminalPaneView {
             self.cursor_phase_start = Instant::now();
             self.sync_blink_timer(cx);
         }
+        self.sync_worker_protocol_metrics();
+        match self.terminal_settings.clipboard_read_policy {
+            ClipboardReadPolicy::Disabled => {
+                self.pending_clipboard_loads.clear();
+            }
+            ClipboardReadPolicy::Allow => {
+                while !self.pending_clipboard_loads.is_empty() {
+                    let _ = self.approve_pending_clipboard_load(cx);
+                }
+            }
+            ClipboardReadPolicy::Prompt => {}
+        }
         cx.notify();
     }
 
@@ -915,23 +998,622 @@ impl TerminalPaneView {
         self.suppress_scroll = suppress;
     }
 
-    /// Encodes and forwards a keyboard/text/paste/mouse event to the live PTY worker.
+    /// Synchronizes the active [`pawsh_core::ThemePalette`] and measured cell pixel size into
+    /// the bound [`SessionWorkerHandle`] for VT queries (OSC 10/11/12 & CSI 14t/16t/18t).
+    fn sync_worker_protocol_metrics(&mut self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        if self.last_synced_theme_gen != self.theme.theme_gen {
+            worker.set_theme_palette(&self.theme.palette);
+            self.last_synced_theme_gen = self.theme.theme_gen;
+        }
+        let metrics = self.current_metrics();
+        let cw = metrics.cell_width.round().max(1.0) as u16;
+        let ch = metrics.line_height.round().max(1.0) as u16;
+        if self.last_synced_cell_px != Some((cw, ch)) {
+            worker.set_cell_pixel_size(cw, ch);
+            self.last_synced_cell_px = Some((cw, ch));
+        }
+    }
+
+    /// Shows a lightweight auto-dismissing in-pane status banner (e.g. copy/yank/link status).
+    fn show_feedback_banner(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.pane_feedback_banner = Some(msg.into());
+        self.feedback_clear_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FEEDBACK_BANNER_TTL).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.pane_feedback_banner = None;
+                pane.feedback_clear_task = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Configures whether this pane is running inside a protected environment (e.g. `PROD`/`STAGING`)
+    /// for multi-line paste safety guards.
+    pub fn set_protected_env(&mut self, protected: bool) {
+        self.explicit_protected_env = protected;
+    }
+
+    /// Returns `true` when this pane is in a protected environment (`PROD`/`STAGING` or explicit flag).
+    #[inline]
+    #[must_use]
+    pub fn is_protected_env(&self) -> bool {
+        is_protected_environment(self.active_env_style.as_ref(), self.explicit_protected_env)
+    }
+
+    /// Handles a typed [`TerminalProtocolEvent`] delivered for this pane's session.
+    ///
+    /// Returns `true` if handled directly by this pane (e.g. `ClipboardLoad`).
+    pub fn handle_protocol_event(
+        &mut self,
+        event: &TerminalProtocolEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let TerminalProtocolEvent::ClipboardLoad(req) = event {
+            self.handle_clipboard_load_request(req.clone(), cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Enforces `TerminalSettings.clipboard_read_policy` for an incoming OSC 52 clipboard read query.
+    pub fn handle_clipboard_load_request(
+        &mut self,
+        request: ClipboardLoadRequest,
+        cx: &mut Context<Self>,
+    ) {
+        match self.terminal_settings.clipboard_read_policy {
+            ClipboardReadPolicy::Disabled => {
+                tracing::debug!(
+                    session_id = %self.session_id,
+                    request_id = request.id,
+                    target = ?request.target,
+                    "dropped OSC 52 clipboard read request (clipboard_read_policy = disabled)"
+                );
+            }
+            ClipboardReadPolicy::Allow => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                if let Some(worker) = &self.worker {
+                    worker.respond_clipboard_load(&request, &text);
+                }
+            }
+            ClipboardReadPolicy::Prompt => {
+                if self.pending_clipboard_loads.len() >= MAX_PENDING_CLIPBOARD_LOADS {
+                    self.pending_clipboard_loads.pop_front();
+                }
+                self.pending_clipboard_loads.push_back(request);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Returns `true` when an OSC 52 clipboard-read confirmation prompt is awaiting user approval.
+    #[inline]
+    #[must_use]
+    pub fn has_pending_clipboard_load(&self) -> bool {
+        !self.pending_clipboard_loads.is_empty()
+    }
+
+    /// Approves the oldest queued OSC 52 clipboard-read prompt once and sends clipboard text to PTY.
+    pub fn approve_pending_clipboard_load(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(request) = self.pending_clipboard_loads.pop_front() else {
+            return false;
+        };
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        if let Some(worker) = &self.worker {
+            worker.respond_clipboard_load(&request, &text);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Denies and discards the oldest queued OSC 52 clipboard-read prompt.
+    pub fn deny_pending_clipboard_load(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(request) = self.pending_clipboard_loads.pop_front() else {
+            return false;
+        };
+        tracing::debug!(
+            session_id = %self.session_id,
+            request_id = request.id,
+            "user denied OSC 52 clipboard read request"
+        );
+        cx.notify();
+        true
+    }
+
+    /// Returns `true` when a multi-line paste confirmation modal is currently displayed.
+    #[inline]
+    #[must_use]
+    pub fn has_pending_paste(&self) -> bool {
+        self.pending_paste.is_some()
+    }
+
+    /// Confirms and forwards the pending multi-line paste verbatim to the PTY.
+    pub fn confirm_pending_paste(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(prompt) = self.pending_paste.take() else {
+            return false;
+        };
+        if !prompt.text.is_empty() {
+            self.send_input_raw(&TerminalInputEvent::Paste(prompt.text), cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Confirms and forwards the pending multi-line paste joined cleanly onto a single line.
+    pub fn confirm_pending_paste_single_line(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(prompt) = self.pending_paste.take() else {
+            return false;
+        };
+        let single = prompt.single_line_text();
+        if !single.is_empty() {
+            self.send_input_raw(&TerminalInputEvent::Paste(single), cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Cancels and discards the pending multi-line paste modal without writing to the PTY.
+    pub fn cancel_pending_paste(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pending_paste.take().is_some() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns `true` when Vi / Copy Mode is active in this pane.
+    #[inline]
+    #[must_use]
+    pub fn is_vi_mode(&self) -> bool {
+        self.vi_state.as_ref().is_some_and(|s| s.active)
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(SessionWorkerHandle::is_vi_mode)
+    }
+
+    /// Enters Vi / Copy Mode on this pane.
+    pub fn enter_vi_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(worker) = self.worker.clone() else {
+            return;
+        };
+        self.hint_session = None;
+        self.pane_context_menu = None;
+        worker.enter_vi_mode();
+        self.snapshot = worker.latest_snapshot();
+        self.vi_state = Some(worker.vi_state());
+        self.vi_search_status = None;
+        self.snap_scroll_to_snapshot();
+        cx.notify();
+    }
+
+    /// Exits Vi / Copy Mode on this pane.
+    pub fn exit_vi_mode(&mut self, cx: &mut Context<Self>) {
+        if let Some(worker) = self.worker.clone() {
+            worker.exit_vi_mode();
+            self.snapshot = worker.latest_snapshot();
+        }
+        self.vi_state = None;
+        self.vi_search_status = None;
+        self.snap_scroll_to_snapshot();
+        cx.notify();
+    }
+
+    /// Toggles Vi / Copy Mode and returns the resulting active state.
+    pub fn toggle_vi_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_vi_mode() {
+            self.exit_vi_mode(cx);
+            false
+        } else {
+            self.enter_vi_mode(cx);
+            self.is_vi_mode()
+        }
+    }
+
+    /// Returns `true` when Quick Select / Hints overlay mode is active in this pane.
+    #[inline]
+    #[must_use]
+    pub fn is_hints_mode(&self) -> bool {
+        self.hint_session.is_some()
+    }
+
+    /// Scans the visible viewport for URLs/IPs/paths/SHAs/UUIDs and activates Quick Select / Hints mode.
+    pub fn enter_hints_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_vi_mode() {
+            self.exit_vi_mode(cx);
+        }
+        self.pane_context_menu = None;
+        let hints =
+            scan_viewport_hints(&self.snapshot, &HintScanConfig::default()).unwrap_or_default();
+        if hints.is_empty() {
+            let msg = match global_i18n().locale() {
+                Locale::ZhCn => "当前视口未检测到可快速选择的目标",
+                Locale::En => "No selectable URLs, paths, IPs, SHAs, or UUIDs in viewport",
+            };
+            self.show_feedback_banner(msg, cx);
+            return false;
+        }
+        self.hint_session = Some(HintSession::new(hints));
+        cx.notify();
+        true
+    }
+
+    /// Exits Quick Select / Hints overlay mode.
+    pub fn exit_hints_mode(&mut self, cx: &mut Context<Self>) {
+        if self.hint_session.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Toggles Quick Select / Hints overlay mode and returns whether it is now active.
+    pub fn toggle_hints_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.hint_session.is_some() {
+            self.exit_hints_mode(cx);
+            false
+        } else {
+            self.enter_hints_mode(cx)
+        }
+    }
+
+    fn activate_hint_match(
+        &mut self,
+        hint: &HintMatch,
+        open_if_link: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.hint_session = None;
+        let locale = global_i18n().locale();
+        if open_if_link && let Some(target) = hint_match_to_openable_target(hint) {
+            let cwd = self.active_cwd();
+            match open_link_target(&target, cwd.as_deref()) {
+                Ok(()) => {
+                    let msg = match locale {
+                        Locale::ZhCn => format!("已打开：{}", hint.text),
+                        Locale::En => format!("Opened: {}", hint.text),
+                    };
+                    self.show_feedback_banner(msg, cx);
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, text = %hint.text, "failed to open hint link");
+                }
+            }
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(hint.text.clone()));
+        let msg = match locale {
+            Locale::ZhCn => format!("已复制：{}", hint.text),
+            Locale::En => format!("Copied: {}", hint.text),
+        };
+        self.show_feedback_banner(msg, cx);
+    }
+
+    fn active_cwd(&self) -> Option<String> {
+        self.snapshot
+            .cwd
+            .as_deref()
+            .map(str::to_string)
+            .or_else(|| self.worker.as_ref().and_then(SessionWorkerHandle::cwd))
+    }
+
+    fn dispatch_vi_key(&mut self, code: KeyCode, mods: TermModifiers, cx: &mut Context<Self>) {
+        let Some(worker) = self.worker.clone() else {
+            return;
+        };
+        let outcome = worker.vi_handle_key(code, mods);
+        self.snapshot = worker.latest_snapshot();
+        self.snap_scroll_to_snapshot();
+        match outcome {
+            ViKeyOutcome::Yanked(text) => {
+                self.vi_state = None;
+                self.vi_search_status = None;
+                if text.is_empty() {
+                    cx.notify();
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    let msg = match global_i18n().locale() {
+                        Locale::ZhCn => "已从 Vi 模式复制选区",
+                        Locale::En => "Yanked selection to clipboard",
+                    };
+                    self.show_feedback_banner(msg, cx);
+                }
+            }
+            ViKeyOutcome::Exited => {
+                self.vi_state = None;
+                self.vi_search_status = None;
+                cx.notify();
+            }
+            ViKeyOutcome::SearchPromptOpened(_) => {
+                self.vi_state = Some(worker.vi_state());
+                self.vi_search_status = None;
+                cx.notify();
+            }
+            ViKeyOutcome::SearchExecuted { found, match_count } => {
+                self.vi_state = Some(worker.vi_state());
+                self.vi_search_status = Some((found, match_count));
+                cx.notify();
+            }
+            ViKeyOutcome::Handled | ViKeyOutcome::Ignored => {
+                let state = worker.vi_state();
+                self.vi_state = state.active.then_some(state);
+                cx.notify();
+            }
+        }
+    }
+
+    fn dispatch_hints_input(&mut self, event: &TerminalInputEvent, cx: &mut Context<Self>) {
+        match event {
+            TerminalInputEvent::Text(text) => {
+                for ch in text.chars() {
+                    if ch == '\x1b' {
+                        self.exit_hints_mode(cx);
+                        return;
+                    }
+                    let shift_held = ch.is_ascii_uppercase();
+                    let outcome = self.hint_session.as_mut().map(|s| s.push_char(ch));
+                    match outcome {
+                        Some(HintInputOutcome::Matched(hint)) => {
+                            self.activate_hint_match(&hint, shift_held, cx);
+                            return;
+                        }
+                        Some(HintInputOutcome::Narrowed(_) | HintInputOutcome::NoMatch) => {
+                            cx.notify();
+                        }
+                        None => return,
+                    }
+                }
+            }
+            TerminalInputEvent::Key { code, modifiers } => {
+                self.dispatch_hints_key(*code, *modifiers, cx);
+            }
+            TerminalInputEvent::KeyEvent(ev) if ev.kind != KeyEventKind::Release => {
+                self.dispatch_hints_key(ev.code, ev.modifiers, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn dispatch_hints_key(&mut self, code: KeyCode, mods: TermModifiers, cx: &mut Context<Self>) {
+        match code {
+            KeyCode::Escape => self.exit_hints_mode(cx),
+            KeyCode::Backspace => {
+                if let Some(session) = &mut self.hint_session {
+                    session.pop_char();
+                    cx.notify();
+                }
+            }
+            KeyCode::Char(ch) if !mods.intersects(TermModifiers::CTRL | TermModifiers::ALT) => {
+                let shift_held = mods.contains(TermModifiers::SHIFT) || ch.is_ascii_uppercase();
+                let outcome = self.hint_session.as_mut().map(|s| s.push_char(ch));
+                match outcome {
+                    Some(HintInputOutcome::Matched(hint)) => {
+                        self.activate_hint_match(&hint, shift_held, cx);
+                    }
+                    Some(HintInputOutcome::Narrowed(_) | HintInputOutcome::NoMatch) => {
+                        cx.notify();
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn dispatch_paste_modal_input(&mut self, event: &TerminalInputEvent, cx: &mut Context<Self>) {
+        let editing = self.pending_paste.as_ref().is_some_and(|p| p.editing);
+        match event {
+            TerminalInputEvent::Text(text) => {
+                if editing && let Some(prompt) = &mut self.pending_paste {
+                    prompt.push_str(text);
+                    cx.notify();
+                }
+            }
+            TerminalInputEvent::Key { code, modifiers } => {
+                self.dispatch_paste_modal_key(*code, *modifiers, cx);
+            }
+            TerminalInputEvent::KeyEvent(ev) if ev.kind != KeyEventKind::Release => {
+                self.dispatch_paste_modal_key(ev.code, ev.modifiers, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn dispatch_paste_modal_key(
+        &mut self,
+        code: KeyCode,
+        mods: TermModifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let editing = self.pending_paste.as_ref().is_some_and(|p| p.editing);
+        match code {
+            KeyCode::Escape => {
+                self.cancel_pending_paste(cx);
+            }
+            KeyCode::Enter if !editing || mods.contains(TermModifiers::CTRL) => {
+                self.confirm_pending_paste(cx);
+            }
+            KeyCode::Enter if editing => {
+                if let Some(prompt) = &mut self.pending_paste {
+                    prompt.push_str("\n");
+                    cx.notify();
+                }
+            }
+            KeyCode::Backspace if editing => {
+                if let Some(prompt) = &mut self.pending_paste
+                    && prompt.pop_char()
+                {
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Handles a raw GPUI [`KeyDownEvent`], supporting Kitty repeat (`is_held`) and platform
+    /// Vi (`Cmd/Ctrl+Shift+Space`) & Quick Select Hints (`Cmd/Ctrl+Shift+O`) toggle chords.
+    pub fn send_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let ks = &event.keystroke;
+        let mods = gpui_to_term_modifiers(ks.modifiers);
+        let key_lower = ks.key.as_str();
+        if !event.is_held {
+            if key_lower == "space" && is_vi_mode_toggle_shortcut(KeyCode::Char(' '), mods) {
+                self.toggle_vi_mode(cx);
+                return true;
+            }
+            if key_lower.eq_ignore_ascii_case("o")
+                && is_hints_mode_toggle_shortcut(KeyCode::Char('o'), mods)
+            {
+                self.toggle_hints_mode(cx);
+                return true;
+            }
+        }
+        if let Some(input_ev) = key_down_to_terminal_input(event) {
+            self.send_input(&input_ev, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Forwards a GPUI [`KeyUpEvent`] as a Kitty `KeyEventKind::Release` event when the bound
+    /// session has enabled `KittyKeyboardFlags::REPORT_EVENT_TYPES`.
+    pub fn send_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) -> bool {
+        if self.pending_paste.is_some() || self.hint_session.is_some() || self.is_vi_mode() {
+            return false;
+        }
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        if !worker
+            .kitty_keyboard_flags()
+            .contains(KittyKeyboardFlags::REPORT_EVENT_TYPES)
+        {
+            return false;
+        }
+        if let Some(input_ev) = key_up_to_terminal_input(event) {
+            self.send_input_raw(&input_ev, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Encodes and forwards a keyboard/text/paste/mouse event to the live PTY worker,
+    /// intercepting in-pane Vi/Copy Mode, Quick Select Hints, and Multi-Line Paste Safety Guard.
     ///
     /// Lock-free on the hot path (`display_offset == 0`): reads the mirrored `TermMode`
     /// atomics directly via [`SessionWorkerHandle::encode_input`] without touching the
     /// engine mutex even during high-bandwidth output floods!
     pub fn send_input(&mut self, event: &TerminalInputEvent, cx: &mut Context<Self>) {
+        // 1. Check in-pane Vi / Hints toggle chords (Ctrl+Shift+Space / Ctrl+Shift+O).
+        match event {
+            TerminalInputEvent::Key { code, modifiers } => {
+                if is_vi_mode_toggle_shortcut(*code, *modifiers) {
+                    self.toggle_vi_mode(cx);
+                    return;
+                }
+                if is_hints_mode_toggle_shortcut(*code, *modifiers) {
+                    self.toggle_hints_mode(cx);
+                    return;
+                }
+            }
+            TerminalInputEvent::KeyEvent(ev) if ev.kind == KeyEventKind::Press => {
+                if is_vi_mode_toggle_shortcut(ev.code, ev.modifiers) {
+                    self.toggle_vi_mode(cx);
+                    return;
+                }
+                if is_hints_mode_toggle_shortcut(ev.code, ev.modifiers) {
+                    self.toggle_hints_mode(cx);
+                    return;
+                }
+            }
+            _ => {}
+        }
+
+        // 2. Active multi-line paste confirmation modal absorbs keyboard input.
+        if self.pending_paste.is_some() {
+            self.dispatch_paste_modal_input(event, cx);
+            return;
+        }
+
+        // 3. Active Quick Select / Hints overlay absorbs keyboard input.
+        if self.hint_session.is_some() {
+            self.dispatch_hints_input(event, cx);
+            return;
+        }
+
+        // 4. Active Vi / Copy Mode absorbs keyboard & printable text input.
+        if self.is_vi_mode() {
+            match event {
+                TerminalInputEvent::Text(text) => {
+                    for ch in text.chars() {
+                        self.dispatch_vi_key(KeyCode::Char(ch), TermModifiers::empty(), cx);
+                        if !self.is_vi_mode() {
+                            break;
+                        }
+                    }
+                    return;
+                }
+                TerminalInputEvent::Key { code, modifiers } => {
+                    self.dispatch_vi_key(*code, *modifiers, cx);
+                    return;
+                }
+                TerminalInputEvent::KeyEvent(ev) => {
+                    if ev.kind != KeyEventKind::Release {
+                        self.dispatch_vi_key(ev.code, ev.modifiers, cx);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // 5. Multi-Line Paste Safety Guard interception for every paste entry point.
+        if let TerminalInputEvent::Paste(text) = event {
+            let bracketed = self
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.mode_flags().contains(TerminalModeFlags::BRACKETED_PASTE));
+            let protected = self.is_protected_env();
+            if self
+                .terminal_settings
+                .paste_safety
+                .should_confirm(text, bracketed, protected)
+            {
+                self.pending_paste =
+                    Some(PendingPastePrompt::new(text.clone(), bracketed, protected));
+                cx.notify();
+                return;
+            }
+        }
+
+        self.send_input_raw(event, cx);
+    }
+
+    fn send_input_raw(&mut self, event: &TerminalInputEvent, cx: &mut Context<Self>) {
         let Some(worker) = self.worker.clone() else {
             return;
         };
 
-        let resets_scroll = matches!(
-            event,
+        let resets_scroll = match event {
             TerminalInputEvent::Key { .. }
-                | TerminalInputEvent::Text(_)
-                | TerminalInputEvent::Paste(_)
-                | TerminalInputEvent::RawBytes(_)
-        );
+            | TerminalInputEvent::Text(_)
+            | TerminalInputEvent::Paste(_)
+            | TerminalInputEvent::RawBytes(_) => true,
+            TerminalInputEvent::KeyEvent(ev) => ev.kind != KeyEventKind::Release,
+            _ => false,
+        };
 
         let had_subpixel_scroll =
             resets_scroll && (self.scroll_axis.current > 0.0 || self.scroll_axis.target > 0.0);
@@ -1038,14 +1720,29 @@ impl TerminalPaneView {
         self.send_input(&TerminalInputEvent::Paste(text), cx);
     }
 
-    /// Dismisses the inline terminal right-click context menu if currently open.
+    /// Dismisses the active inline pane overlay (context menu -> paste confirmation ->
+    /// OSC 52 clipboard read banner -> Quick Select Hints -> Vi / Copy Mode `Escape`).
     pub fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
         if self.pane_context_menu.take().is_some() {
+            self.context_menu_link = None;
             cx.notify();
-            true
-        } else {
-            false
+            return true;
         }
+        if self.cancel_pending_paste(cx) {
+            return true;
+        }
+        if self.deny_pending_clipboard_load(cx) {
+            return true;
+        }
+        if self.hint_session.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.is_vi_mode() {
+            self.dispatch_vi_key(KeyCode::Escape, TermModifiers::empty(), cx);
+            return true;
+        }
+        false
     }
 
     /// Scrolls the viewport so monotonic `abs_line` is visible (centering it when off-screen).
@@ -1492,10 +2189,12 @@ impl TerminalPaneView {
 
     fn ensure_font_bundle(&mut self, window: &Window) -> Arc<ResolvedFontBundle> {
         let chain = self.terminal_settings.font_chain();
-        let key = FontConfigKey::new(
+        let key = FontConfigKey::with_ligatures(
             chain,
             self.terminal_settings.font_size,
             self.terminal_settings.line_height,
+            self.terminal_settings.font_ligatures,
+            self.terminal_settings.font_features.clone(),
         );
         if self.font_key.as_ref() == Some(&key)
             && let Some(bundle) = &self.font_bundle
@@ -1503,14 +2202,17 @@ impl TerminalPaneView {
             return Arc::clone(bundle);
         }
 
-        let bundle = ResolvedFontBundle::resolve(
+        let bundle = ResolvedFontBundle::resolve_with_features(
             &key.chain,
             self.terminal_settings.font_size,
             self.terminal_settings.line_height,
+            self.terminal_settings.font_ligatures,
+            &self.terminal_settings.font_features,
             window,
         );
         self.font_key = Some(key);
         self.font_bundle = Some(Arc::clone(&bundle));
+        self.sync_worker_protocol_metrics();
         bundle
     }
 
@@ -1609,6 +2311,7 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         self.pane_context_menu = None;
+        self.context_menu_link = None;
         (self.action_sink)(HostAction::FocusPane(self.pane_id), window, cx);
         (self.action_sink)(HostAction::ClosePopover, window, cx);
 
@@ -1616,6 +2319,24 @@ impl TerminalPaneView {
         let Some(worker) = self.worker.clone() else {
             return;
         };
+
+        // Cmd+Click (macOS) / Ctrl+Click (Windows/Linux) opens OSC 8 links, bare URLs, or file paths.
+        if is_link_activation_modifier(event.modifiers)
+            && !self.is_in_scrollbar_zone(event.position)
+            && let Some(link) = link_at_cell(&self.snapshot, col as usize, row as usize)
+        {
+            let cwd = self.active_cwd();
+            if let Err(err) = open_link_target(&link.target, cwd.as_deref()) {
+                tracing::warn!(error = %err, target = %format_link_target(&link.target), "rejected or failed hyperlink open");
+                let locale = global_i18n().locale();
+                let msg = match locale {
+                    Locale::ZhCn => format!("无法打开链接：{err}"),
+                    Locale::En => format!("Cannot open link: {err}"),
+                };
+                self.show_feedback_banner(msg, cx);
+            }
+            return;
+        }
 
         // Lock-free atomic read of terminal mouse reporting flags!
         let mode = worker.mode_flags();
@@ -1724,6 +2445,7 @@ impl TerminalPaneView {
                     event.position.x - bounds.origin.x,
                     event.position.y - bounds.origin.y,
                 );
+                self.context_menu_link = link_at_cell(&self.snapshot, col as usize, row as usize);
                 self.pane_context_menu = Some(local);
                 if should_sync_context_menu_backdrop_blur(true, self.theme.components.acrylic_blur)
                     && let Some(cb) = &self.on_overlay_sync
@@ -1858,10 +2580,43 @@ impl TerminalPaneView {
         }
 
         if !self.dragging_selection {
+            let mut dirty = false;
             let hovered = self.is_in_scrollbar_zone(event.position);
             if hovered != self.scrollbar_hovered {
                 self.scrollbar_hovered = hovered;
                 self.sync_scrollbar_targets(cx);
+                dirty = true;
+            }
+
+            // Track hovered clickable hyperlink cell span (cached per cell + modifier to stay O(0) on intra-cell moves).
+            let mod_active = is_link_activation_modifier(event.modifiers);
+            if hovered {
+                if self.hovered_link.take().is_some() {
+                    self.last_hover_cell = None;
+                    dirty = true;
+                }
+            } else {
+                let cell = self.local_cell_for_window_pos(event.position);
+                if self.last_hover_cell != Some(cell) || self.last_hover_mod != mod_active {
+                    self.last_hover_cell = Some(cell);
+                    self.last_hover_mod = mod_active;
+                    let next_hover = link_at_cell(&self.snapshot, cell.0 as usize, cell.1 as usize)
+                        .map(|link| {
+                            let display_target = format_link_target(&link.target);
+                            HoveredLink {
+                                link,
+                                display_target,
+                                modifier_active: mod_active,
+                            }
+                        });
+                    if self.hovered_link != next_hover {
+                        self.hovered_link = next_hover;
+                        dirty = true;
+                    }
+                }
+            }
+
+            if dirty {
                 cx.notify();
             }
             return;
@@ -2029,21 +2784,39 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme.as_ref();
+        let locale = global_i18n().locale();
         let bounds = self.bounds_cell.get();
         let pane_w = f32::from(bounds.size.width).max(220.0);
         let pane_h = f32::from(bounds.size.height).max(200.0);
-        let menu_w = 196.0f32;
-        let menu_h = 176.0f32;
+        let has_link = self.context_menu_link.is_some();
+        let menu_w = 212.0f32;
+        let menu_h = if has_link { 286.0f32 } else { 232.0f32 };
 
         let x = f32::from(local_pos.x).clamp(6.0, (pane_w - menu_w - 6.0).max(6.0));
         let y = f32::from(local_pos.y).clamp(6.0, (pane_h - menu_h - 6.0).max(6.0));
 
         let has_sel = self.has_selection();
-        let (copy_hint, paste_hint, find_hint) = if cfg!(target_os = "macos") {
-            ("⌘C", "⌘V", "⌘F")
+        let (copy_hint, paste_hint, find_hint, vi_hint, hints_hint) = if cfg!(target_os = "macos") {
+            ("⌘C", "⌘V", "⌘F", "⌘⇧Space", "⌘⇧O")
         } else {
-            ("Ctrl+Shift+C", "Ctrl+Shift+V", "Ctrl+Shift+F")
+            (
+                "Ctrl+Shift+C",
+                "Ctrl+Shift+V",
+                "Ctrl+Shift+F",
+                "Ctrl+Shift+Space",
+                "Ctrl+Shift+O",
+            )
         };
+
+        let vi_label = match locale {
+            Locale::ZhCn => "Vi / 复制模式",
+            Locale::En => "Vi / Copy Mode",
+        };
+        let hints_label = match locale {
+            Locale::ZhCn => "快速选择提示",
+            Locale::En => "Quick Select Hints",
+        };
+        let (open_link_label, copy_link_label) = link_context_menu_labels(locale);
 
         let copy_row = context_menu_item(
             ("pane-ctx-copy", self.pane_id.as_u64()),
@@ -2111,6 +2884,34 @@ impl TerminalPaneView {
             }),
         );
 
+        let vi_row = context_menu_item(
+            ("pane-ctx-vi", self.pane_id.as_u64()),
+            IconName::Terminal,
+            vi_label.to_string(),
+            Some(vi_hint),
+            true,
+            theme,
+            cx.listener(|this, _, _, cx| {
+                this.pane_context_menu = None;
+                this.context_menu_link = None;
+                this.toggle_vi_mode(cx);
+            }),
+        );
+
+        let hints_row = context_menu_item(
+            ("pane-ctx-hints", self.pane_id.as_u64()),
+            IconName::Sparkles,
+            hints_label.to_string(),
+            Some(hints_hint),
+            true,
+            theme,
+            cx.listener(|this, _, _, cx| {
+                this.pane_context_menu = None;
+                this.context_menu_link = None;
+                this.toggle_hints_mode(cx);
+            }),
+        );
+
         let clear_row = context_menu_item(
             ("pane-ctx-clear", self.pane_id.as_u64()),
             IconName::Trash,
@@ -2120,12 +2921,13 @@ impl TerminalPaneView {
             theme,
             cx.listener(|this, _, _, cx| {
                 this.pane_context_menu = None;
+                this.context_menu_link = None;
                 this.clear_scrollback(cx);
             }),
         );
 
         let ct = &theme.components;
-        let surface = div()
+        let mut surface = div()
             .id(("terminal-pane-context-menu", self.pane_id.as_u64()))
             .relative()
             .w_full()
@@ -2158,12 +2960,60 @@ impl TerminalPaneView {
                         .h(px(1.0))
                         .bg(ct.specular_rim),
                 )
-            })
+            });
+
+        if let Some(link) = self.context_menu_link.clone() {
+            let link_open = link.clone();
+            let link_copy = format_link_target(&link.target);
+            let open_row = context_menu_item(
+                ("pane-ctx-open-link", self.pane_id.as_u64()),
+                IconName::ChevronRight,
+                open_link_label.to_string(),
+                None,
+                true,
+                theme,
+                cx.listener(move |this, _, _, cx| {
+                    this.pane_context_menu = None;
+                    this.context_menu_link = None;
+                    let cwd = this.active_cwd();
+                    if let Err(err) = open_link_target(&link_open.target, cwd.as_deref()) {
+                        let msg = match global_i18n().locale() {
+                            Locale::ZhCn => format!("无法打开链接：{err}"),
+                            Locale::En => format!("Cannot open link: {err}"),
+                        };
+                        this.show_feedback_banner(msg, cx);
+                    }
+                    cx.notify();
+                }),
+            );
+            let copy_link_row = context_menu_item(
+                ("pane-ctx-copy-link", self.pane_id.as_u64()),
+                IconName::Copy,
+                copy_link_label.to_string(),
+                None,
+                true,
+                theme,
+                cx.listener(move |this, _, _, cx| {
+                    this.pane_context_menu = None;
+                    this.context_menu_link = None;
+                    cx.write_to_clipboard(ClipboardItem::new_string(link_copy.clone()));
+                    cx.notify();
+                }),
+            );
+            surface = surface
+                .child(open_row)
+                .child(copy_link_row)
+                .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(ct.border_divider));
+        }
+
+        surface = surface
             .child(copy_row)
             .child(paste_row)
             .child(select_all_row)
             .child(div().w_full().h(px(1.0)).my(px(3.0)).bg(ct.border_divider))
             .child(find_row)
+            .child(vi_row)
+            .child(hints_row)
             .child(clear_row);
 
         div()
@@ -2172,6 +3022,685 @@ impl TerminalPaneView {
             .top(px(y))
             .w(px(menu_w))
             .child(surface)
+            .into_any_element()
+    }
+
+    fn render_hovered_link_tooltip(&self, hovered: &HoveredLink) -> gpui::AnyElement {
+        let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let locale = global_i18n().locale();
+        let hint = link_tooltip_action_hint(locale, hovered.modifier_active);
+        let bounds = self.bounds_cell.get();
+        let pane_h = f32::from(bounds.size.height);
+        let metrics = self.current_metrics();
+        let padding = theme.surface_style.terminal_padding;
+        let link_y = padding + hovered.link.row as f32 * metrics.line_height;
+        // Anchor at bottom-left unless the hovered link sits near the bottom edge.
+        let place_top = pane_h > 80.0 && link_y > pane_h - 56.0;
+
+        let pill = div()
+            .max_w(px(460.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(ct.popover_bg)
+            .border_1()
+            .border_color(if hovered.modifier_active {
+                theme.accent
+            } else {
+                ct.border_overlay
+            })
+            .shadow(ct.popover_shadow(&self.motion))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.text)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(hovered.display_target.clone()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if hovered.modifier_active {
+                        theme.accent
+                    } else {
+                        theme.text_muted
+                    })
+                    .whitespace_nowrap()
+                    .child(hint),
+            );
+
+        let mut wrapper = div().absolute().left(px(10.0)).right(px(10.0)).flex();
+        if place_top {
+            wrapper = wrapper.top(px(8.0));
+        } else {
+            wrapper = wrapper.bottom(px(8.0));
+        }
+        wrapper.child(pill).into_any_element()
+    }
+
+    fn render_osc52_prompt_banner(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let locale = global_i18n().locale();
+        let copy = osc52_prompt_copy(locale);
+        let queued = self.pending_clipboard_loads.len();
+
+        let weak_allow = cx.weak_entity();
+        let allow_btn = Button::new(("osc52-allow", self.pane_id.as_u64()), copy.allow_once, ct)
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Xs)
+            .motion(self.motion)
+            .on_click(move |_window, cx| {
+                let _ = weak_allow.update(cx, |this, cx| {
+                    let _ = this.approve_pending_clipboard_load(cx);
+                });
+            });
+
+        let weak_deny = cx.weak_entity();
+        let deny_btn = Button::new(("osc52-deny", self.pane_id.as_u64()), copy.deny, ct)
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .motion(self.motion)
+            .on_click(move |_window, cx| {
+                let _ = weak_deny.update(cx, |this, cx| {
+                    let _ = this.deny_pending_clipboard_load(cx);
+                });
+            });
+
+        let mut title_row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(render_icon(IconName::ShieldAlert, 13.0, ct.warning))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(copy.title),
+            );
+        if queued > 1 {
+            title_row = title_row.child(Badge::new(format!("+{queued}"), ct).tone(Tone::Warning));
+        }
+
+        div()
+            .absolute()
+            .top(px(10.0))
+            .left(px(12.0))
+            .right(px(12.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id(("osc52-prompt-banner", self.pane_id.as_u64()))
+                    .w_full()
+                    .max_w(px(520.0))
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .rounded(px(ct.radius_md))
+                    .bg(ct.popover_bg)
+                    .border_1()
+                    .border_color(ct.warning)
+                    .shadow(ct.popover_shadow(&self.motion))
+                    .occlude()
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(title_row)
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text_muted)
+                                    .child(copy.subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(deny_btn)
+                            .child(allow_btn),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_paste_guard_modal(
+        &self,
+        prompt: &PendingPastePrompt,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let locale = global_i18n().locale();
+        let copy = paste_modal_copy(locale);
+        let line_badge = format_line_count_badge(locale, prompt.line_count);
+        let accent_tone = if prompt.protected_env {
+            Tone::Danger
+        } else {
+            Tone::Warning
+        };
+        let header_color = if prompt.protected_env {
+            ct.danger
+        } else {
+            ct.warning
+        };
+
+        let mut header_badges = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(Badge::new(line_badge, ct).tone(accent_tone));
+        if prompt.protected_env {
+            header_badges =
+                header_badges.child(Badge::new(copy.protected_badge, ct).tone(Tone::Danger));
+        }
+
+        let weak_edit = cx.weak_entity();
+        let edit_btn = Button::new(
+            ("paste-guard-edit", self.pane_id.as_u64()),
+            if prompt.editing {
+                copy.edit_toggle_on
+            } else {
+                copy.edit_toggle_off
+            },
+            ct,
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Xs)
+        .motion(self.motion)
+        .on_click(move |_window, cx| {
+            let _ = weak_edit.update(cx, |this, cx| {
+                if let Some(p) = &mut this.pending_paste {
+                    p.editing = !p.editing;
+                    cx.notify();
+                }
+            });
+        });
+
+        let weak_cancel = cx.weak_entity();
+        let cancel_btn = Button::new(
+            ("paste-guard-cancel", self.pane_id.as_u64()),
+            copy.btn_cancel,
+            ct,
+        )
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Sm)
+        .motion(self.motion)
+        .on_click(move |_window, cx| {
+            let _ = weak_cancel.update(cx, |this, cx| {
+                let _ = this.cancel_pending_paste(cx);
+            });
+        });
+
+        let weak_single = cx.weak_entity();
+        let single_btn = Button::new(
+            ("paste-guard-single", self.pane_id.as_u64()),
+            copy.btn_paste_single,
+            ct,
+        )
+        .variant(ButtonVariant::Secondary)
+        .size(ControlSize::Sm)
+        .motion(self.motion)
+        .on_click(move |_window, cx| {
+            let _ = weak_single.update(cx, |this, cx| {
+                let _ = this.confirm_pending_paste_single_line(cx);
+            });
+        });
+
+        let weak_paste = cx.weak_entity();
+        let paste_btn = Button::new(
+            ("paste-guard-confirm", self.pane_id.as_u64()),
+            copy.btn_paste,
+            ct,
+        )
+        .variant(if prompt.protected_env {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Primary
+        })
+        .size(ControlSize::Sm)
+        .motion(self.motion)
+        .on_click(move |_window, cx| {
+            let _ = weak_paste.update(cx, |this, cx| {
+                let _ = this.confirm_pending_paste(cx);
+            });
+        });
+
+        let preview_display = if prompt.editing {
+            format!("{}▏", prompt.text)
+        } else {
+            prompt.text.clone()
+        };
+
+        let preview_box = div()
+            .id(("paste-guard-preview", self.pane_id.as_u64()))
+            .w_full()
+            .max_h(px(180.0))
+            .overflow_y_scroll()
+            .p(px(9.0))
+            .rounded(px(6.0))
+            .bg(rgb_to_hsla(theme.palette.colors.term_bg, 0.96))
+            .border_1()
+            .border_color(if prompt.editing {
+                theme.accent
+            } else {
+                theme.subtle_border
+            })
+            .text_size(px(11.5))
+            .text_color(theme.text)
+            .child(preview_display)
+            .smooth_scroll();
+
+        let single_preview = div()
+            .w_full()
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(5.0))
+            .bg(theme.control_bg)
+            .border_1()
+            .border_color(theme.divider_hairline)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_muted)
+                    .child(copy.single_line_label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.text)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(prompt.single_line_preview.clone()),
+            );
+
+        let card = div()
+            .id(("paste-guard-modal", self.pane_id.as_u64()))
+            .w_full()
+            .max_w(px(520.0))
+            .p(px(14.0))
+            .rounded(px(10.0))
+            .bg(theme.modal_bg)
+            .border_1()
+            .border_color(if prompt.protected_env {
+                ct.danger
+            } else {
+                theme.overlay_border
+            })
+            .shadow(ct.modal_shadow(&self.motion))
+            .occlude()
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(render_icon(IconName::ShieldAlert, 15.0, header_color))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(copy.title),
+                            )
+                            .child(header_badges),
+                    )
+                    .child(edit_btn),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(if prompt.protected_env {
+                        copy.subtitle_protected
+                    } else {
+                        copy.subtitle_normal
+                    }),
+            )
+            .child(preview_box)
+            .child(single_preview)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .child(cancel_btn)
+                    .child(single_btn)
+                    .child(paste_btn),
+            );
+
+        div()
+            .id(("paste-guard-scrim", self.pane_id.as_u64()))
+            .absolute()
+            .inset_0()
+            .px(px(16.0))
+            .py(px(16.0))
+            .bg(theme.modal_scrim)
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    let _ = this.cancel_pending_paste(cx);
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(card)
+            .into_any_element()
+    }
+
+    fn render_vi_status_overlay(&self, state: &ViModeState) -> gpui::AnyElement {
+        let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let locale = global_i18n().locale();
+        let pill_label = vi_mode_pill_label(state.selection_mode);
+        let pill_tone = match state.selection_mode {
+            ViSelectionMode::None => Tone::Accent,
+            ViSelectionMode::Char | ViSelectionMode::Line | ViSelectionMode::Block => Tone::Warning,
+        };
+
+        let mut bar = div()
+            .w_full()
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(ct.popover_bg)
+            .border_1()
+            .border_color(theme.accent)
+            .shadow(ct.popover_shadow(&self.motion))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0));
+
+        let mut left = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .min_w(px(0.0))
+            .flex_1()
+            .child(Badge::new(pill_label, ct).tone(pill_tone));
+
+        if state.search_input_active {
+            let prefix = match state.search_direction {
+                ViSearchDirection::Forward => "/",
+                ViSearchDirection::Backward => "?",
+            };
+            left = left.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(theme.control_bg)
+                    .border_1()
+                    .border_color(theme.accent)
+                    .text_size(px(11.5))
+                    .text_color(theme.text)
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(format!("{prefix}{}▏", state.search_query)),
+            );
+        } else {
+            if let Some(count) = state.count_prefix {
+                left = left.child(Badge::new(format!("{count}"), ct).tone(Tone::Neutral));
+            }
+            if let Some((found, match_count)) = self.vi_search_status
+                && !state.search_query.is_empty()
+            {
+                let status_str = if found {
+                    match locale {
+                        Locale::ZhCn => format!("/{} ({match_count} 项匹配)", state.search_query),
+                        Locale::En => format!("/{} ({match_count} matches)", state.search_query),
+                    }
+                } else {
+                    match locale {
+                        Locale::ZhCn => format!("/{} (未找到)", state.search_query),
+                        Locale::En => format!("/{} (not found)", state.search_query),
+                    }
+                };
+                left = left.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(if found { theme.accent } else { ct.danger })
+                        .whitespace_nowrap()
+                        .child(status_str),
+                );
+            } else {
+                left = left.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(vi_mode_help_text(locale)),
+                );
+            }
+        }
+
+        let coords = format!("Ln {}, Col {}", state.cursor.line + 1, state.cursor.col + 1);
+        bar = bar.child(left).child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(10.5))
+                .text_color(theme.text_muted)
+                .whitespace_nowrap()
+                .child(coords),
+        );
+
+        div()
+            .absolute()
+            .left(px(8.0))
+            .right(px(8.0))
+            .bottom(px(8.0))
+            .child(bar)
+            .into_any_element()
+    }
+
+    fn render_hints_overlay(
+        &self,
+        session: &HintSession,
+        scroll_offset_y: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let locale = global_i18n().locale();
+        let (title, help) = hints_mode_copy(locale);
+        let metrics = self.current_metrics();
+        let padding = theme.surface_style.terminal_padding;
+        let typed = session.typed();
+        let matching = session.matching_hints();
+        let match_count = matching.len();
+
+        let badge_bg = rgb_to_hsla(theme.palette.ansi.yellow, 0.96);
+        let badge_fg = rgb_to_hsla(RgbColor::new(16, 18, 24), 1.0);
+        let typed_fg = rgb_to_hsla(theme.palette.ansi.red, 1.0);
+        let span_hl = rgb_to_hsla(theme.palette.colors.accent, 0.18);
+
+        let mut layer = div().absolute().inset_0();
+
+        for (idx, hint) in matching.into_iter().enumerate() {
+            let hx = padding + hint.start_col as f32 * metrics.cell_width;
+            let hy = padding + scroll_offset_y + hint.row as f32 * metrics.line_height;
+            let span_w = ((hint.end_col.saturating_sub(hint.start_col)).max(1) as f32
+                * metrics.cell_width)
+                .max(metrics.cell_width);
+
+            // Subtle highlight behind matched token
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(px(hx))
+                    .top(px(hy))
+                    .w(px(span_w))
+                    .h(px(metrics.line_height))
+                    .rounded(px(2.0))
+                    .bg(span_hl),
+            );
+
+            // High-contrast 1–2 letter hint badge positioned at token start
+            let remaining = hint.label.strip_prefix(typed).unwrap_or(&hint.label);
+            let hint_owned = hint.clone();
+            let badge = div()
+                .id((
+                    "pane-hint-badge",
+                    (self.pane_id.as_u64() << 16) | idx as u64,
+                ))
+                .absolute()
+                .left(px(hx))
+                .top(px((hy - 1.0).max(0.0)))
+                .px(px(4.0))
+                .h(px(metrics.line_height.max(15.0)))
+                .rounded(px(3.0))
+                .bg(badge_bg)
+                .border_1()
+                .border_color(badge_fg.alpha(0.35))
+                .flex()
+                .items_center()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::BOLD)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.activate_hint_match(&hint_owned, ev.modifiers.shift, cx);
+                    }),
+                )
+                .when(!typed.is_empty(), |d| {
+                    d.child(div().text_color(typed_fg).child(typed.to_ascii_uppercase()))
+                })
+                .child(
+                    div()
+                        .text_color(badge_fg)
+                        .child(remaining.to_ascii_uppercase()),
+                );
+
+            layer = layer.child(badge);
+        }
+
+        // Bottom hints mode status pill
+        let prefix_display = if typed.is_empty() {
+            format!("{match_count}")
+        } else {
+            format!("\"{}\" ({match_count})", typed.to_ascii_uppercase())
+        };
+        layer = layer.child(
+            div()
+                .absolute()
+                .left(px(8.0))
+                .right(px(8.0))
+                .bottom(px(8.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(ct.popover_bg)
+                .border_1()
+                .border_color(theme.accent)
+                .shadow(ct.popover_shadow(&self.motion))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .min_w(px(0.0))
+                        .flex_1()
+                        .child(Badge::new(title, ct).tone(Tone::Warning))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(10.5))
+                                .text_color(theme.text_muted)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(help),
+                        ),
+                )
+                .child(Badge::new(prefix_display, ct).tone(Tone::Neutral)),
+        );
+
+        layer.into_any_element()
+    }
+
+    fn render_feedback_banner(&self, message: &str) -> gpui::AnyElement {
+        let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        div()
+            .absolute()
+            .top(px(10.0))
+            .right(px(12.0))
+            .max_w(px(360.0))
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(ct.popover_bg)
+            .border_1()
+            .border_color(theme.accent)
+            .shadow(ct.popover_shadow(&self.motion))
+            .text_size(px(11.0))
+            .text_color(theme.text)
+            .whitespace_nowrap()
+            .truncate()
+            .child(message.to_string())
             .into_any_element()
     }
 
@@ -2623,6 +4152,19 @@ impl Render for TerminalPaneView {
                 cb
             });
 
+        let hovered_link_span = self.hovered_link.as_ref().map(|h| {
+            (
+                h.link.row,
+                h.link.start_col,
+                h.link.end_col,
+                h.modifier_active,
+            )
+        });
+        let vi_cursor = self
+            .vi_state
+            .as_ref()
+            .and_then(|st| vi_cursor_viewport_pos(st, &self.snapshot));
+
         let canvas = TerminalCanvas::new(
             ElementId::from(("terminal-canvas", self.pane_id.as_u64())),
             Arc::clone(&self.snapshot),
@@ -2643,6 +4185,8 @@ impl Render for TerminalPaneView {
         .content_right_inset(self.custom_scrollbar_inset_px)
         .hide_scrollbar(self.custom_scrollbar_active)
         .search_matches(search_matches)
+        .hovered_link(hovered_link_span)
+        .vi_cursor(vi_cursor)
         .scrollbar_right_inset(scrollbar_right_inset)
         .scrollbar_opacity(scrollbar_alpha)
         .scrollbar_width(scrollbar_width)
@@ -2665,6 +4209,10 @@ impl Render for TerminalPaneView {
 
         let drag_border_color = self.theme.accent;
         let drag_bg_tint = rgb_to_hsla(self.theme.palette.colors.accent, 0.06);
+        let pointer_link_active = self
+            .hovered_link
+            .as_ref()
+            .is_some_and(|h| h.modifier_active);
 
         let mut root = div()
             .id(ElementId::from(("terminal-pane", self.pane_id.as_u64())))
@@ -2673,6 +4221,8 @@ impl Render for TerminalPaneView {
             .overflow_hidden()
             .cursor(if self.scrollbar_hovered || self.scrollbar_dragging {
                 gpui::CursorStyle::Arrow
+            } else if pointer_link_active {
+                gpui::CursorStyle::PointingHand
             } else {
                 gpui::CursorStyle::IBeam
             })
@@ -2686,11 +4236,22 @@ impl Render for TerminalPaneView {
             ))
             .on_drop::<ExternalPaths>(cx.listener(Self::on_external_paths_drop))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                let mut dirty = false;
                 if !*hovered && this.scrollbar_hovered && !this.scrollbar_dragging {
                     this.scrollbar_hovered = false;
                     this.sync_scrollbar_targets(cx);
+                    dirty = true;
+                }
+                if !*hovered && this.hovered_link.take().is_some() {
+                    this.last_hover_cell = None;
+                    dirty = true;
+                }
+                if dirty {
                     cx.notify();
                 }
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _window, cx| {
+                this.send_key_up(event, cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
@@ -2711,6 +4272,28 @@ impl Render for TerminalPaneView {
             )
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .child(canvas);
+
+        if let Some(session) = &self.hint_session {
+            root = root.child(self.render_hints_overlay(session, scroll_offset_y, cx));
+        } else if let Some(vi_state) = &self.vi_state
+            && vi_state.active
+        {
+            root = root.child(self.render_vi_status_overlay(vi_state));
+        } else if let Some(hovered) = &self.hovered_link {
+            root = root.child(self.render_hovered_link_tooltip(hovered));
+        }
+
+        if let Some(msg) = &self.pane_feedback_banner {
+            root = root.child(self.render_feedback_banner(msg));
+        }
+
+        if !self.pending_clipboard_loads.is_empty() {
+            root = root.child(self.render_osc52_prompt_banner(cx));
+        }
+
+        if let Some(prompt) = &self.pending_paste {
+            root = root.child(self.render_paste_guard_modal(prompt, cx));
+        }
 
         if let Some(menu_pos) = self.pane_context_menu {
             root = root.child(self.render_context_menu(menu_pos, cx));
@@ -3026,5 +4609,245 @@ mod overlay_sync_tests {
         assert!(!should_sync_context_menu_backdrop_blur(false, true));
         assert!(!should_sync_context_menu_backdrop_blur(true, false));
         assert!(should_sync_context_menu_backdrop_blur(true, true));
+    }
+
+    #[gpui::test]
+    fn pane_handles_osc52_policies_paste_guard_vi_mode_and_hints_end_to_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::size;
+        use parking_lot::Mutex;
+        use pawsh_core::{
+            ClipboardTarget, LocalShellConfig, SessionControlEvent, SessionTarget,
+            SessionTransport, TransportError, TransportStreams,
+        };
+        use pawsh_term::worker::WorkerConfig;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::atomic::AtomicU64;
+        use tokio::sync::mpsc;
+
+        struct CaptureTransport {
+            session_id: SessionId,
+            target: SessionTarget,
+            out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+            ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+            writes: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+
+        impl SessionTransport for CaptureTransport {
+            fn session_id(&self) -> SessionId {
+                self.session_id
+            }
+            fn target(&self) -> &SessionTarget {
+                &self.target
+            }
+            fn start<'life0, 'async_trait>(
+                &'life0 mut self,
+                _initial_size: TerminalSize,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<TransportStreams, TransportError>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                let out_rx = self.out_rx.lock().take();
+                let ctrl_rx = self.ctrl_rx.lock().take();
+                Box::pin(async move {
+                    Ok(TransportStreams {
+                        output_rx: out_rx.ok_or(TransportError::Closed)?,
+                        control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                    })
+                })
+            }
+            fn write<'life0, 'life1, 'async_trait>(
+                &'life0 self,
+                data: &'life1 [u8],
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
+                self.writes.lock().push(data.to_vec());
+                Box::pin(async { Ok(()) })
+            }
+            fn resize<'life0, 'async_trait>(
+                &'life0 self,
+                _size: TerminalSize,
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+            fn close<'life0, 'async_trait>(
+                &'life0 self,
+            ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+            where
+                'life0: 'async_trait,
+                Self: 'async_trait,
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let sid = SessionId::new();
+        let pid = PaneId::new();
+        let (out_tx, out_rx) = mpsc::channel(16);
+        let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+        let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let transport = Box::new(CaptureTransport {
+            session_id: sid,
+            target: SessionTarget::local(&LocalShellConfig::default()),
+            out_rx: Mutex::new(Some(out_rx)),
+            ctrl_rx: Mutex::new(Some(ctrl_rx)),
+            writes: Arc::clone(&writes),
+        });
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let dirty_notify = Arc::new(Notify::new());
+        let dn_clone = Arc::clone(&dirty_notify);
+        let worker = SessionWorkerHandle::spawn(
+            rt.handle(),
+            sid,
+            transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(80, 12),
+                ..WorkerConfig::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(move || dn_clone.notify_one()),
+            event_tx,
+        );
+
+        // Seed viewport content with a URL & text for Vi/Hints testing.
+        worker.with_engine(|eng| {
+            eng.process_bytes(b"hello world https://pawsh.dev/docs\r\nsecond line\r\n");
+        });
+
+        let sink: HostActionSink = Rc::new(|_, _, _| {});
+        let theme = Arc::new(ResolvedTheme::core_default());
+        let settings = TerminalSettings {
+            clipboard_read_policy: ClipboardReadPolicy::Prompt,
+            ..TerminalSettings::default()
+        };
+
+        let worker_for_pane = worker.clone();
+        let notify_for_pane = Arc::clone(&dirty_notify);
+        let pane_window = cx.open_window(size(px(800.0), px(400.0)), move |_win, cx| {
+            let mut pane = TerminalPaneView::new(
+                pid,
+                sid,
+                TerminalSize::new(80, 12),
+                Arc::clone(&theme),
+                settings.clone(),
+                true,
+                MotionPolicy::instant(),
+                true,
+                true,
+                sink,
+                None,
+                cx,
+            );
+            pane.bind_worker(worker_for_pane, notify_for_pane, cx);
+            pane
+        });
+        cx.run_until_parked();
+
+        // 1. Multi-line paste safety guard intercepts paste and supports single-line confirmation.
+        pane_window
+            .update(cx, |pane, _win, cx| {
+                pane.paste_text("echo one\necho two\n".to_string(), cx);
+                assert!(pane.has_pending_paste());
+                assert!(pane.confirm_pending_paste_single_line(cx));
+                assert!(!pane.has_pending_paste());
+            })
+            .unwrap();
+
+        // 2. OSC 52 ClipboardLoad under Prompt policy queues banner and replies only on approval.
+        cx.write_to_clipboard(ClipboardItem::new_string("secret-clip".to_string()));
+        let req = ClipboardLoadRequest::new(
+            7,
+            ClipboardTarget::Clipboard,
+            Arc::new(|txt| format!("\x1b]52;c;{txt}\x07")),
+        );
+        pane_window
+            .update(cx, |pane, _win, cx| {
+                assert!(
+                    pane.handle_protocol_event(
+                        &TerminalProtocolEvent::ClipboardLoad(req.clone()),
+                        cx,
+                    )
+                );
+                assert!(pane.has_pending_clipboard_load());
+                assert!(pane.approve_pending_clipboard_load(cx));
+                assert!(!pane.has_pending_clipboard_load());
+            })
+            .unwrap();
+
+        // 3. Vi / Copy Mode toggle, selection, yank to clipboard & exit.
+        pane_window
+            .update(cx, |pane, _win, cx| {
+                assert!(pane.toggle_vi_mode(cx));
+                assert!(pane.is_vi_mode());
+                pane.send_input(&TerminalInputEvent::Text("gg".to_string()), cx);
+                pane.send_input(&TerminalInputEvent::Text("v".to_string()), cx);
+                pane.send_input(&TerminalInputEvent::Text("llll".to_string()), cx);
+                pane.send_input(&TerminalInputEvent::Text("y".to_string()), cx);
+                assert!(!pane.is_vi_mode());
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("hello")
+        );
+
+        // 4. Quick Select / Hints Mode scans viewport URL, typing hint label copies & exits.
+        pane_window
+            .update(cx, |pane, _win, cx| {
+                assert!(pane.toggle_hints_mode(cx));
+                assert!(pane.is_hints_mode());
+                let first_label = pane
+                    .hint_session
+                    .as_ref()
+                    .and_then(|s| s.hints().first())
+                    .map(|h| h.label.clone())
+                    .expect("expected URL hint");
+                pane.send_input(&TerminalInputEvent::Text(first_label), cx);
+                assert!(!pane.is_hints_mode());
+            })
+            .unwrap();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("https://pawsh.dev/docs")
+        );
+
+        // Drain background worker writes cleanly before closing.
+        std::thread::sleep(Duration::from_millis(60));
+        let all_written: Vec<u8> = writes.lock().iter().flatten().copied().collect();
+        let written_str = String::from_utf8_lossy(&all_written);
+        assert!(
+            written_str.contains("echo one echo two"),
+            "expected single-line paste write, got: {written_str:?}"
+        );
+        assert!(
+            written_str.contains("\x1b]52;c;secret-clip\x07"),
+            "expected OSC 52 reply write, got: {written_str:?}"
+        );
+
+        drop(out_tx);
+        worker.close();
     }
 }

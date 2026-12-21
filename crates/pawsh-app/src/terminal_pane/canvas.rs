@@ -18,6 +18,7 @@ use crate::terminal_pane::prep::{
     CachedRowVisual, DecorationKind, FramePrepStats, RowTextShaper, SegmentStride,
     TerminalCanvasCache,
 };
+use crate::terminal_pane::vector_glyphs::paint_vector_glyph;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, FontWeight,
     GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseUpEvent, PaintQuad,
@@ -112,6 +113,8 @@ pub struct TerminalCanvas {
     scroll_pos_lines: Option<f32>,
     overscan_top_row: Option<Arc<TerminalRow>>,
     search_matches: Option<Arc<SearchMatchSnapshot>>,
+    hovered_link: Option<(usize, usize, usize, bool)>,
+    vi_cursor: Option<(usize, usize)>,
     on_selection_end: Option<SelectionEndCallback>,
 }
 
@@ -155,6 +158,8 @@ impl TerminalCanvas {
             scroll_pos_lines: None,
             overscan_top_row: None,
             search_matches: None,
+            hovered_link: None,
+            vi_cursor: None,
             on_selection_end: None,
         }
     }
@@ -206,6 +211,18 @@ impl TerminalCanvas {
 
     pub fn search_matches(mut self, matches: Option<Arc<SearchMatchSnapshot>>) -> Self {
         self.search_matches = matches;
+        self
+    }
+
+    /// Sets the active hovered clickable link span `(row, start_col, end_col, modifier_active)`.
+    pub const fn hovered_link(mut self, link: Option<(usize, usize, usize, bool)>) -> Self {
+        self.hovered_link = link;
+        self
+    }
+
+    /// Sets the active Vi / Copy Mode viewport cursor `(col, row)` rendered even while scrolled back.
+    pub const fn vi_cursor(mut self, cursor: Option<(usize, usize)>) -> Self {
+        self.vi_cursor = cursor;
         self
     }
 
@@ -397,18 +414,31 @@ impl Element for TerminalCanvas {
             }
         }
 
-        let (cursor_quad, cursor_glyph) = build_cursor_visual(
-            &self.snapshot,
-            &self.theme,
-            &self.font_bundle,
-            self.cursor_style,
-            self.cursor_blink,
-            grid_left,
-            effective_grid_top,
-            self.focused,
-            self.cursor_opacity,
-            window,
-        );
+        let (cursor_quad, cursor_glyph) = if let Some((vi_col, vi_row)) = self.vi_cursor {
+            build_vi_cursor_visual(
+                &self.snapshot,
+                &self.theme,
+                &self.font_bundle,
+                vi_col,
+                vi_row,
+                grid_left,
+                effective_grid_top,
+                window,
+            )
+        } else {
+            build_cursor_visual(
+                &self.snapshot,
+                &self.theme,
+                &self.font_bundle,
+                self.cursor_style,
+                self.cursor_blink,
+                grid_left,
+                effective_grid_top,
+                self.focused,
+                self.cursor_opacity,
+                window,
+            )
+        };
 
         let scrollbar_quad = if self.hide_scrollbar {
             None
@@ -628,6 +658,30 @@ impl Element for TerminalCanvas {
                     );
                 }
 
+                // 2.5) Hovered clickable hyperlink underline (zero row-cache invalidation!)
+                if let Some((link_row, start_col, end_col, mod_active)) = self.hovered_link
+                    && link_row < rows.len()
+                    && start_col < end_col
+                {
+                    let lx = grid_left + start_col as f32 * metrics.cell_width;
+                    let lw = px((end_col - start_col) as f32 * metrics.cell_width);
+                    let ly = px(effective_grid_top + link_row as f32 * metrics.line_height)
+                        + underline_y_offset;
+                    let mut ul_color = self.theme.accent;
+                    if !mod_active {
+                        ul_color.a *= 0.58;
+                    }
+                    window.paint_underline(
+                        point(px(lx), ly),
+                        lw,
+                        &UnderlineStyle {
+                            thickness: px(if mod_active { 1.5 } else { 1.0 }),
+                            color: Some(ul_color),
+                            wavy: false,
+                        },
+                    );
+                }
+
                 // 3) Separate cursor layer (never invalidates row caches)
                 if let Some(quad) = prepaint.cursor_quad.take() {
                     window.paint_quad(quad);
@@ -799,7 +853,11 @@ fn paint_row_foreground(
                 }
             }
         }
-        CachedRowVisual::Shaped { segments, .. } => {
+        CachedRowVisual::Shaped {
+            segments,
+            vector_glyphs,
+            ..
+        } => {
             for seg in segments {
                 let sx = grid_left + seg.start_col as f32 * cell_width;
                 let _ = seg.line.paint(
@@ -811,8 +869,126 @@ fn paint_row_foreground(
                     cx,
                 );
             }
+            if !vector_glyphs.is_empty() {
+                let cell_h = f32::from(line_height_px);
+                let row_y_px = px(row_y);
+                let cell_w_px = px(cell_width);
+                for vg in vector_glyphs {
+                    let gx = grid_left + vg.col as f32 * cell_width;
+                    paint_vector_glyph(vg.ch, gx, row_y, cell_width, cell_h, vg.fg, window);
+                    if vg.underline_kind != 0 {
+                        let (thickness, wavy) = match vg.underline_kind {
+                            2 => (2.0, false),
+                            3 => (1.5, true),
+                            _ => (1.0, false),
+                        };
+                        window.paint_underline(
+                            point(px(gx), row_y_px + underline_y_offset),
+                            cell_w_px,
+                            &UnderlineStyle {
+                                thickness: px(thickness),
+                                color: Some(vg.underline_color),
+                                wavy,
+                            },
+                        );
+                    }
+                    if vg.strikeout {
+                        window.paint_strikethrough(
+                            point(px(gx), row_y_px + strikethrough_y_offset),
+                            cell_w_px,
+                            &StrikethroughStyle {
+                                thickness: px(1.0),
+                                color: Some(vg.fg),
+                            },
+                        );
+                    }
+                }
+            }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_vi_cursor_visual(
+    snapshot: &TerminalSnapshot,
+    theme: &ResolvedTheme,
+    font_bundle: &ResolvedFontBundle,
+    col: usize,
+    row: usize,
+    grid_left: f32,
+    grid_top: f32,
+    window: &Window,
+) -> (Option<PaintQuad>, Option<CursorGlyphPaint>) {
+    let cols = snapshot.size.cols as usize;
+    let rows = snapshot.size.rows as usize;
+    if col >= cols || row >= rows {
+        return (None, None);
+    }
+    let metrics = font_bundle.metrics;
+    let cell = snapshot.cell_at(col, row);
+    let cell_w = if cell.is_some_and(|c| c.flags.contains(CellFlags::WIDE_CHAR)) {
+        metrics.cell_width * 2.0
+    } else {
+        metrics.cell_width
+    };
+    let x = grid_left + col as f32 * metrics.cell_width;
+    let y = grid_top + row as f32 * metrics.line_height;
+    let cell_rect = Bounds::new(
+        point(px(x), px(y)),
+        size(px(cell_w), px(metrics.line_height)),
+    );
+
+    let quad = fill(cell_rect, theme.accent);
+    let glyph = cell.and_then(|c| {
+        if c.ch == ' ' || c.ch == '\0' || c.flags.contains(CellFlags::HIDDEN) {
+            return None;
+        }
+        let bold = c.flags.contains(CellFlags::BOLD);
+        let italic = c.flags.contains(CellFlags::ITALIC);
+        let style_idx = ResolvedFontBundle::style_index(bold, italic);
+        let cp = c.ch as u32;
+        if !c.flags.contains(CellFlags::HAS_ZEROWIDTH)
+            && cp > ASCII_ATLAS_START as u32
+            && cp <= ASCII_ATLAS_END as u32
+            && let Some(entry) = font_bundle.ascii_glyph(style_idx, cp as u8)
+        {
+            return Some(CursorGlyphPaint::Direct {
+                origin: point(
+                    px(x),
+                    px(y) + font_bundle.baseline_offset_y + entry.y_offset,
+                ),
+                entry,
+                color: theme.cursor_text,
+            });
+        }
+        let mut text = c.ch.to_string();
+        if c.flags.contains(CellFlags::HAS_ZEROWIDTH)
+            && let Some(zw) = snapshot
+                .row_extra(row, c.extra_idx)
+                .and_then(|e| e.zerowidth.as_deref())
+        {
+            text.push_str(zw);
+        }
+        let run = TextRun {
+            len: text.len(),
+            font: font_bundle.font_for(bold, italic).clone(),
+            color: theme.cursor_text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window.text_system().shape_line(
+            SharedString::from(text),
+            px(metrics.font_size),
+            &[run],
+            None,
+        );
+        Some(CursorGlyphPaint::Shaped {
+            origin: point(px(x), px(y)),
+            line: Box::new(line),
+        })
+    });
+    (Some(quad), glyph)
 }
 
 #[allow(clippy::too_many_arguments)]
