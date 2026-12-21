@@ -113,7 +113,7 @@ pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGr
             SettingsNavGroup::Tools
         }
         "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" | "serial" | "telnet"
-        | "containers" | "mosh" => SettingsNavGroup::Remote,
+        | "containers" | "mosh" | "mux" => SettingsNavGroup::Remote,
         _ => {
             if tab.priority < 40 {
                 SettingsNavGroup::Appearance
@@ -955,6 +955,10 @@ mod tests {
         );
         assert_eq!(
             classify_settings_tab_group(&sample_tab("mosh", 58)),
+            SettingsNavGroup::Remote
+        );
+        assert_eq!(
+            classify_settings_tab_group(&sample_tab("mux", 59)),
             SettingsNavGroup::Remote
         );
         assert_eq!(

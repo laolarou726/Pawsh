@@ -1964,6 +1964,21 @@ impl PawshWorkbench {
             return;
         };
 
+        #[cfg(feature = "external-plugins")]
+        if let Some(ext_host) = self
+            .plugin_host
+            .services()
+            .get::<pawsh_plugin_runtime::ExternalPluginHost>()
+            && ext_host.command_specs().iter().any(|c| c.id == *cmd_id)
+        {
+            if let Err(err) = ext_host.invoke_command(cmd_id, "{}") {
+                tracing::warn!(command = %cmd_id, %err, "external plugin command failed");
+            }
+            self.refresh_highlighter(cx);
+            cx.notify();
+            return;
+        }
+
         let emitted = self.with_render_view(window, cx, |ui_ext, view, window, cx| {
             ui_ext.handle_command(&owner, cmd_id, view, window, cx)
         });

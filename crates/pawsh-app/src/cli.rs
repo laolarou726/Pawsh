@@ -1,9 +1,70 @@
-//! Core CLI flag parser supporting built-in core switches and dynamic plugin-registered flags.
+//! Core CLI flag parser supporting built-in core switches, dynamic plugin-registered flags,
+//! single-instance launch controls (`--reuse-instance` / `--new-instance`), and the headless
+//! `pawsh cli <subcommand>` remote-control interface (`P2.2`).
 
 use pawsh_plugin_api::CliFlagSpec;
 use std::path::PathBuf;
 
-/// Parsed command-line launch options passed to the Pawsh Core workbench.
+/// Cardinal split direction accepted by `pawsh cli split-pane --direction <dir>`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CliSplitDirection {
+    #[default]
+    Right,
+    Down,
+    Left,
+    Up,
+}
+
+impl CliSplitDirection {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "right" | "r" => Some(Self::Right),
+            "down" | "bottom" | "d" => Some(Self::Down),
+            "left" | "l" => Some(Self::Left),
+            "up" | "top" | "u" => Some(Self::Up),
+            _ => None,
+        }
+    }
+}
+
+/// Headless remote-control subcommands parsed under `pawsh cli <subcommand>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CliSubcommand {
+    /// `pawsh cli new-window [--cwd <dir>]`
+    NewWindow { cwd: Option<PathBuf> },
+    /// `pawsh cli new-tab [--cwd <dir>] [--profile <name>] [--cmd <command...>]`
+    NewTab {
+        cwd: Option<PathBuf>,
+        profile: Option<String>,
+        cmd: Option<String>,
+    },
+    /// `pawsh cli split-pane [--direction right|down|left|up] [--cwd <dir>] [--session <id>]`
+    SplitPane {
+        direction: CliSplitDirection,
+        cwd: Option<PathBuf>,
+        session: Option<String>,
+    },
+    /// `pawsh cli send-text [--session <id>] [--no-newline] <text>`
+    SendText {
+        session: Option<String>,
+        no_newline: bool,
+        text: String,
+    },
+    /// `pawsh cli get-text [--session <id>] [--scrollback] [--lines <n>]`
+    GetText {
+        session: Option<String>,
+        scrollback: bool,
+        lines: Option<usize>,
+    },
+    /// `pawsh cli list-sessions [--json]`
+    ListSessions { json: bool },
+    /// `pawsh cli focus-session <id>`
+    FocusSession { session: String },
+    /// `pawsh cli set-theme <name>`
+    SetTheme { name: String },
+}
+
+/// Parsed command-line launch options passed to the Pawsh Core workbench or headless CLI client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CliLaunchOptions {
     /// Optional command sent to the startup local shell immediately after launch (`--cmd`).
@@ -27,8 +88,19 @@ pub struct CliLaunchOptions {
     pub skip_oobe: bool,
     /// Disable automatic background GitHub Release update checks (`--no-update-check`).
     pub no_update_check: bool,
+    /// Reuse a running Pawsh instance over local IPC instead of spawning a new process
+    /// (`--reuse-instance` / `--single-instance`).
+    pub reuse_instance: bool,
+    /// Always launch a fresh Pawsh instance, bypassing single-instance IPC reuse (`--new-instance`).
+    pub new_instance: bool,
     /// Plugin-owned CLI flags forwarded to active plugins via `HostEvent::CliFlag`.
     pub plugin_flags: Vec<(String, Option<String>)>,
+    /// Parsed `pawsh cli <subcommand>` remote-control invocation.
+    pub cli_command: Option<CliSubcommand>,
+    /// True when `pawsh cli --help` / `pawsh cli` usage output was requested.
+    pub cli_help: bool,
+    /// Parse error encountered while parsing `pawsh cli <subcommand>`.
+    pub cli_error: Option<String>,
     /// True when `-V` or `--version` was requested.
     pub show_version: bool,
     /// True when `-h` or `--help` was requested.
@@ -53,10 +125,39 @@ impl CliLaunchOptions {
             is_first_run
         }
     }
+
+    /// Returns `true` when this launch should attempt to forward opening a tab to an already
+    /// running Pawsh instance over local IPC before spawning a new GUI process.
+    #[inline]
+    pub const fn should_try_single_instance_reuse(&self, env_single_instance: bool) -> bool {
+        if self.new_instance
+            || self.show_help
+            || self.show_version
+            || self.cli_help
+            || self.cli_command.is_some()
+            || self.cli_error.is_some()
+            || self.no_plugins
+            || self.force_oobe
+            || self.open_settings
+        {
+            return false;
+        }
+        self.reuse_instance || env_single_instance
+    }
 }
 
-/// Parses raw process arguments (excluding `argv[0]`) using Core switches plus any
-/// plugin-declared [`CliFlagSpec`]s.
+/// Reads the optional `PAWSH_SINGLE_INSTANCE` environment switch (`1` / `true` / `yes` / `on`).
+pub fn env_single_instance_enabled() -> bool {
+    std::env::var("PAWSH_SINGLE_INSTANCE").is_ok_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// Parses raw process arguments (excluding `argv[0]`) using Core switches, `pawsh cli`
+/// subcommands, and any plugin-declared [`CliFlagSpec`]s.
 pub fn parse_cli_args<I, S>(args: I, plugin_flag_specs: &[CliFlagSpec]) -> CliLaunchOptions
 where
     I: IntoIterator<Item = S>,
@@ -66,6 +167,15 @@ where
     let mut explicit_cwd = false;
     let mut positional_only = false;
     let mut iter = args.into_iter().peekable();
+
+    // Fast path: `pawsh cli <subcommand> ...` runs as a headless IPC client.
+    if let Some(first) = iter.peek()
+        && first.as_ref() == "cli"
+    {
+        let _ = iter.next();
+        parse_cli_subcommand(&mut iter, &mut opts);
+        return opts;
+    }
 
     while let Some(raw_arg) = iter.next() {
         let arg = raw_arg.as_ref();
@@ -91,6 +201,12 @@ where
             }
             "--no-update-check" => {
                 opts.no_update_check = true;
+            }
+            "--reuse-instance" | "--single-instance" => {
+                opts.reuse_instance = true;
+            }
+            "--new-instance" => {
+                opts.new_instance = true;
             }
             "--no-plugins" | "--safe-mode" => {
                 opts.no_plugins = true;
@@ -211,16 +327,542 @@ where
     opts
 }
 
-/// Formats CLI usage text combining Core flags and all registered plugin flags.
+fn parse_cli_subcommand<I, S>(iter: &mut std::iter::Peekable<I>, opts: &mut CliLaunchOptions)
+where
+    I: Iterator<Item = S>,
+    S: AsRef<str>,
+{
+    let Some(raw_sub) = iter.next() else {
+        opts.cli_help = true;
+        return;
+    };
+    let sub = raw_sub.as_ref();
+    if matches!(sub, "-h" | "--help" | "help") {
+        opts.cli_help = true;
+        return;
+    }
+
+    let rest: Vec<String> = iter.map(|s| s.as_ref().to_string()).collect();
+    if rest.iter().any(|t| t == "-h" || t == "--help") && sub != "send-text" {
+        opts.cli_help = true;
+        return;
+    }
+
+    match sub {
+        "new-window" => parse_cli_new_window(&rest, opts),
+        "new-tab" => parse_cli_new_tab(&rest, opts),
+        "split-pane" => parse_cli_split_pane(&rest, opts),
+        "send-text" => parse_cli_send_text(&rest, opts),
+        "get-text" => parse_cli_get_text(&rest, opts),
+        "list-sessions" => parse_cli_list_sessions(&rest, opts),
+        "focus-session" => parse_cli_focus_session(&rest, opts),
+        "set-theme" => parse_cli_set_theme(&rest, opts),
+        unknown => {
+            opts.cli_error = Some(format!(
+                "unknown cli subcommand '{unknown}' (run `pawsh cli --help` for usage)"
+            ));
+        }
+    }
+}
+
+fn parse_cli_new_window(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut cwd = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--cwd" | "--working-directory" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!("missing directory argument after '{arg}'"));
+                    return;
+                };
+                if val.trim().is_empty() {
+                    opts.cli_error = Some(format!("empty directory argument after '{arg}'"));
+                    return;
+                }
+                cwd = Some(PathBuf::from(val));
+                i += 2;
+            }
+            _ => {
+                if let Some((flag, val)) = arg.split_once('=')
+                    && matches!(flag, "--cwd" | "--working-directory")
+                {
+                    if val.trim().is_empty() {
+                        opts.cli_error = Some(format!("empty directory argument in '{arg}'"));
+                        return;
+                    }
+                    cwd = Some(PathBuf::from(val));
+                    i += 1;
+                } else {
+                    opts.cli_error = Some(format!("unexpected argument '{arg}' for `new-window`"));
+                    return;
+                }
+            }
+        }
+    }
+    opts.cli_command = Some(CliSubcommand::NewWindow { cwd });
+}
+
+fn is_new_tab_option(token: &str) -> bool {
+    matches!(token, "--cwd" | "--working-directory" | "--profile")
+        || token.starts_with("--cwd=")
+        || token.starts_with("--working-directory=")
+        || token.starts_with("--profile=")
+}
+
+fn parse_cli_new_tab(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut cwd = None;
+    let mut profile = None;
+    let mut cmd_parts: Vec<String> = Vec::new();
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--cwd" | "--working-directory" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!("missing directory argument after '{arg}'"));
+                    return;
+                };
+                if val.trim().is_empty() {
+                    opts.cli_error = Some(format!("empty directory argument after '{arg}'"));
+                    return;
+                }
+                cwd = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "--profile" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some("missing profile name after '--profile'".to_string());
+                    return;
+                };
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    opts.cli_error = Some("empty profile name after '--profile'".to_string());
+                    return;
+                }
+                profile = Some(trimmed.to_string());
+                i += 2;
+            }
+            "--cmd" => {
+                i += 1;
+                let mut verbatim = false;
+                let start_len = cmd_parts.len();
+                while i < args.len() {
+                    let tok = args[i].as_str();
+                    if !verbatim && tok == "--" {
+                        verbatim = true;
+                        i += 1;
+                        continue;
+                    }
+                    if !verbatim && is_new_tab_option(tok) {
+                        break;
+                    }
+                    cmd_parts.push(args[i].clone());
+                    i += 1;
+                }
+                if cmd_parts.len() == start_len {
+                    opts.cli_error = Some("missing command after '--cmd'".to_string());
+                    return;
+                }
+            }
+            _ => {
+                if let Some((flag, val)) = arg.split_once('=') {
+                    match flag {
+                        "--cwd" | "--working-directory" => {
+                            if val.trim().is_empty() {
+                                opts.cli_error =
+                                    Some(format!("empty directory argument in '{arg}'"));
+                                return;
+                            }
+                            cwd = Some(PathBuf::from(val));
+                            i += 1;
+                            continue;
+                        }
+                        "--profile" => {
+                            if val.trim().is_empty() {
+                                opts.cli_error = Some(format!("empty profile name in '{arg}'"));
+                                return;
+                            }
+                            profile = Some(val.trim().to_string());
+                            i += 1;
+                            continue;
+                        }
+                        "--cmd" => {
+                            if val.is_empty() {
+                                opts.cli_error = Some("empty command in '--cmd='".to_string());
+                                return;
+                            }
+                            cmd_parts.push(val.to_string());
+                            i += 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                opts.cli_error = Some(format!("unexpected argument '{arg}' for `new-tab`"));
+                return;
+            }
+        }
+    }
+
+    let cmd = (!cmd_parts.is_empty()).then(|| cmd_parts.join(" "));
+    opts.cli_command = Some(CliSubcommand::NewTab { cwd, profile, cmd });
+}
+
+fn parse_cli_split_pane(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut direction = CliSplitDirection::Right;
+    let mut cwd = None;
+    let mut session = None;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-d" | "--direction" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!(
+                        "missing direction after '{arg}' (expected right|down|left|up)"
+                    ));
+                    return;
+                };
+                let Some(parsed) = CliSplitDirection::parse(val) else {
+                    opts.cli_error = Some(format!(
+                        "invalid split direction '{val}' (expected right|down|left|up)"
+                    ));
+                    return;
+                };
+                direction = parsed;
+                i += 2;
+            }
+            "--cwd" | "--working-directory" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!("missing directory argument after '{arg}'"));
+                    return;
+                };
+                if val.trim().is_empty() {
+                    opts.cli_error = Some(format!("empty directory argument after '{arg}'"));
+                    return;
+                }
+                cwd = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "-s" | "--session" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!("missing session ID after '{arg}'"));
+                    return;
+                };
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    opts.cli_error = Some(format!("empty session ID after '{arg}'"));
+                    return;
+                }
+                session = Some(trimmed.to_string());
+                i += 2;
+            }
+            _ => {
+                if let Some((flag, val)) = arg.split_once('=') {
+                    match flag {
+                        "--direction" => {
+                            let Some(parsed) = CliSplitDirection::parse(val) else {
+                                opts.cli_error = Some(format!(
+                                    "invalid split direction '{val}' (expected right|down|left|up)"
+                                ));
+                                return;
+                            };
+                            direction = parsed;
+                            i += 1;
+                            continue;
+                        }
+                        "--cwd" | "--working-directory" => {
+                            if val.trim().is_empty() {
+                                opts.cli_error =
+                                    Some(format!("empty directory argument in '{arg}'"));
+                                return;
+                            }
+                            cwd = Some(PathBuf::from(val));
+                            i += 1;
+                            continue;
+                        }
+                        "--session" => {
+                            if val.trim().is_empty() {
+                                opts.cli_error = Some(format!("empty session ID in '{arg}'"));
+                                return;
+                            }
+                            session = Some(val.trim().to_string());
+                            i += 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                opts.cli_error = Some(format!("unexpected argument '{arg}' for `split-pane`"));
+                return;
+            }
+        }
+    }
+
+    opts.cli_command = Some(CliSubcommand::SplitPane {
+        direction,
+        cwd,
+        session,
+    });
+}
+
+fn parse_cli_send_text(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut session = None;
+    let mut no_newline = false;
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only {
+            text_parts.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--" => {
+                positional_only = true;
+                i += 1;
+            }
+            "-h" | "--help" if text_parts.is_empty() => {
+                opts.cli_help = true;
+                return;
+            }
+            "-n" | "--no-newline" => {
+                no_newline = true;
+                i += 1;
+            }
+            "-s" | "--session" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!("missing session ID after '{arg}'"));
+                    return;
+                };
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    opts.cli_error = Some(format!("empty session ID after '{arg}'"));
+                    return;
+                }
+                session = Some(trimmed.to_string());
+                i += 2;
+            }
+            _ => {
+                if let Some((flag, val)) = arg.split_once('=')
+                    && flag == "--session"
+                {
+                    if val.trim().is_empty() {
+                        opts.cli_error = Some(format!("empty session ID in '{arg}'"));
+                        return;
+                    }
+                    session = Some(val.trim().to_string());
+                    i += 1;
+                    continue;
+                }
+                if arg.starts_with('-') && text_parts.is_empty() {
+                    opts.cli_error = Some(format!(
+                        "unexpected option '{arg}' for `send-text` (use `--` before text starting with '-')"
+                    ));
+                    return;
+                }
+                text_parts.push(args[i].clone());
+                i += 1;
+            }
+        }
+    }
+
+    if text_parts.is_empty() {
+        opts.cli_error = Some("missing <text> argument for `send-text`".to_string());
+        return;
+    }
+
+    opts.cli_command = Some(CliSubcommand::SendText {
+        session,
+        no_newline,
+        text: text_parts.join(" "),
+    });
+}
+
+fn parse_cli_get_text(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut session = None;
+    let mut scrollback = false;
+    let mut lines = None;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--scrollback" => {
+                scrollback = true;
+                i += 1;
+            }
+            "-s" | "--session" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!("missing session ID after '{arg}'"));
+                    return;
+                };
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    opts.cli_error = Some(format!("empty session ID after '{arg}'"));
+                    return;
+                }
+                session = Some(trimmed.to_string());
+                i += 2;
+            }
+            "-n" | "--lines" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!("missing line count after '{arg}'"));
+                    return;
+                };
+                let Ok(parsed) = val.trim().parse::<usize>() else {
+                    opts.cli_error = Some(format!("invalid line count '{val}' for '{arg}'"));
+                    return;
+                };
+                lines = Some(parsed);
+                i += 2;
+            }
+            _ => {
+                if let Some((flag, val)) = arg.split_once('=') {
+                    match flag {
+                        "--session" => {
+                            if val.trim().is_empty() {
+                                opts.cli_error = Some(format!("empty session ID in '{arg}'"));
+                                return;
+                            }
+                            session = Some(val.trim().to_string());
+                            i += 1;
+                            continue;
+                        }
+                        "--lines" => {
+                            let Ok(parsed) = val.trim().parse::<usize>() else {
+                                opts.cli_error =
+                                    Some(format!("invalid line count '{val}' in '{arg}'"));
+                                return;
+                            };
+                            lines = Some(parsed);
+                            i += 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                opts.cli_error = Some(format!("unexpected argument '{arg}' for `get-text`"));
+                return;
+            }
+        }
+    }
+
+    opts.cli_command = Some(CliSubcommand::GetText {
+        session,
+        scrollback,
+        lines,
+    });
+}
+
+fn parse_cli_list_sessions(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut json = false;
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else {
+            opts.cli_error = Some(format!("unexpected argument '{arg}' for `list-sessions`"));
+            return;
+        }
+    }
+    opts.cli_command = Some(CliSubcommand::ListSessions { json });
+}
+
+fn parse_cli_focus_session(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut session = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if matches!(arg, "-s" | "--session") {
+            let Some(val) = args.get(i + 1) else {
+                opts.cli_error = Some(format!("missing session ID after '{arg}'"));
+                return;
+            };
+            session = Some(val.trim().to_string());
+            i += 2;
+        } else if let Some((flag, val)) = arg.split_once('=')
+            && flag == "--session"
+        {
+            session = Some(val.trim().to_string());
+            i += 1;
+        } else if !arg.starts_with('-') && session.is_none() {
+            session = Some(arg.trim().to_string());
+            i += 1;
+        } else {
+            opts.cli_error = Some(format!("unexpected argument '{arg}' for `focus-session`"));
+            return;
+        }
+    }
+
+    let Some(id) = session.filter(|s| !s.is_empty()) else {
+        opts.cli_error = Some("missing <id> argument for `focus-session`".to_string());
+        return;
+    };
+    opts.cli_command = Some(CliSubcommand::FocusSession { session: id });
+}
+
+fn parse_cli_set_theme(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut parts: Vec<&str> = Vec::new();
+    for arg in args {
+        if arg.starts_with('-') {
+            opts.cli_error = Some(format!("unexpected option '{arg}' for `set-theme`"));
+            return;
+        }
+        parts.push(arg.as_str());
+    }
+    let name = parts.join(" ").trim().to_string();
+    if name.is_empty() {
+        opts.cli_error = Some("missing <name> argument for `set-theme`".to_string());
+        return;
+    }
+    opts.cli_command = Some(CliSubcommand::SetTheme { name });
+}
+
+/// Formats CLI usage text for `pawsh cli --help`.
+pub fn format_cli_help() -> String {
+    String::from(
+        "Pawsh CLI — Remote Control for a Running Pawsh Instance\n\n\
+         USAGE:\n  \
+           pawsh cli <SUBCOMMAND> [OPTIONS]\n\n\
+         SUBCOMMANDS:\n  \
+           new-window [--cwd <dir>]\n                            \
+           Open a new Pawsh window\n  \
+           new-tab [--cwd <dir>] [--profile <name>] [--cmd <command...>]\n                            \
+           Open a new tab in the active Pawsh window\n  \
+           split-pane [--direction right|down|left|up] [--cwd <dir>] [--session <id>]\n                            \
+           Split the target or focused terminal pane\n  \
+           send-text [--session <id>] [--no-newline] <text>\n                            \
+           Write text to the target or focused terminal session\n  \
+           get-text [--session <id>] [--scrollback] [--lines <n>]\n                            \
+           Read plain text from viewport or scrollback buffer\n  \
+           list-sessions [--json]\n                            \
+           List all live sessions across open Pawsh windows\n  \
+           focus-session <id>\n                            \
+           Focus the window, tab, and pane owning <id>\n  \
+           set-theme <name>\n                            \
+           Switch the active Pawsh color theme live\n",
+    )
+}
+
+/// Formats CLI usage text combining Core flags, `pawsh cli` summary, and all registered plugin flags.
 pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
     let mut out = String::from(
         "Pawsh — High-Performance Modular GPU Terminal Emulator\n\n\
          USAGE:\n  \
-           pawsh [OPTIONS] [DIR]\n\n\
+           pawsh [OPTIONS] [DIR]\n  \
+           pawsh cli <SUBCOMMAND> [OPTIONS]\n\n\
          CORE OPTIONS:\n  \
            --cwd <dir>, --working-directory <dir>\n                            \
            Start the initial local shell in <dir>\n  \
            --cmd <command>           Run an initial command in the startup local shell\n  \
+           --reuse-instance          Forward launch to a running Pawsh instance over IPC if available\n  \
+           --new-instance            Always launch a new Pawsh process (bypass single-instance reuse)\n  \
            --no-plugins, --safe-mode Launch with all plugins disabled (pure core terminal)\n  \
            --enable-plugin <id>      Enable a plugin for this session\n  \
            --disable-plugin <id>     Disable a plugin for this session\n  \
@@ -236,7 +878,7 @@ pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
     }
     out.push_str(
         "  -V, --version             Print version\n  \
-         -h, --help                Print help\n",
+         -h, --help                Print help (use `pawsh cli --help` for remote-control commands)\n",
     );
 
     if !plugin_flag_specs.is_empty() {
@@ -321,22 +963,18 @@ mod tests {
             owner: PluginId::new("pawsh.command_palette"),
         }];
 
-        // `--cwd <dir>`
         let a = parse_cli_args(["--cwd", "/srv/project"], &specs);
         assert_eq!(a.initial_cwd, Some(PathBuf::from("/srv/project")));
 
-        // `--cwd=<dir>`
         let b = parse_cli_args(["--cwd=C:\\Users\\dev\\My App"], &specs);
         assert_eq!(b.initial_cwd, Some(PathBuf::from("C:\\Users\\dev\\My App")));
 
-        // `--working-directory <dir>` and `--working-directory=<dir>`
         let c = parse_cli_args(["--working-directory", "/var/log"], &specs);
         assert_eq!(c.initial_cwd, Some(PathBuf::from("/var/log")));
 
         let d = parse_cli_args(["--working-directory=/opt/pawsh"], &specs);
         assert_eq!(d.initial_cwd, Some(PathBuf::from("/opt/pawsh")));
 
-        // Positional directory (including paths containing `=` and after boolean plugin flags)
         let pos = parse_cli_args(["--open-quick-connect", "/tmp/dir=1"], &specs);
         assert_eq!(pos.initial_cwd, Some(PathBuf::from("/tmp/dir=1")));
         assert_eq!(
@@ -344,12 +982,10 @@ mod tests {
             vec![("--open-quick-connect".to_string(), None)]
         );
 
-        // Positional after `--` sentinel (even starting with `-`)
         let dashed = parse_cli_args(["--no-plugins", "--", "-weird-dir"], &specs);
         assert!(dashed.no_plugins);
         assert_eq!(dashed.initial_cwd, Some(PathBuf::from("-weird-dir")));
 
-        // Explicit `--cwd` takes precedence over positional directory in either order
         let explicit_first = parse_cli_args(["--cwd", "/explicit", "/positional"], &specs);
         assert_eq!(explicit_first.initial_cwd, Some(PathBuf::from("/explicit")));
 
@@ -360,14 +996,215 @@ mod tests {
             Some(PathBuf::from("/explicit"))
         );
 
-        // Blank `--cwd=` is ignored without leaking into plugin flags
         let blank = parse_cli_args(["--cwd="], &specs);
         assert_eq!(blank.initial_cwd, None);
         assert_eq!(blank.plugin_flags, Vec::new());
     }
 
     #[test]
-    fn help_formatter_includes_plugin_options() {
+    fn parses_all_pawsh_cli_subcommands_and_options() {
+        // 1. new-window
+        let nw = parse_cli_args(["cli", "new-window", "--cwd", "/srv/app"], &[]);
+        assert_eq!(
+            nw.cli_command,
+            Some(CliSubcommand::NewWindow {
+                cwd: Some(PathBuf::from("/srv/app")),
+            })
+        );
+        assert_eq!(nw.cli_error, None);
+
+        // 2. new-tab with --cwd, --profile, and multi-token --cmd
+        let nt = parse_cli_args(
+            [
+                "cli",
+                "new-tab",
+                "--cwd",
+                "/repo",
+                "--profile",
+                "PowerShell",
+                "--cmd",
+                "git",
+                "status",
+                "-sb",
+            ],
+            &[],
+        );
+        assert_eq!(
+            nt.cli_command,
+            Some(CliSubcommand::NewTab {
+                cwd: Some(PathBuf::from("/repo")),
+                profile: Some("PowerShell".to_string()),
+                cmd: Some("git status -sb".to_string()),
+            })
+        );
+
+        // new-tab with --cmd followed by --cwd
+        let nt2 = parse_cli_args(["cli", "new-tab", "--cmd", "echo hi", "--cwd=/tmp"], &[]);
+        assert_eq!(
+            nt2.cli_command,
+            Some(CliSubcommand::NewTab {
+                cwd: Some(PathBuf::from("/tmp")),
+                profile: None,
+                cmd: Some("echo hi".to_string()),
+            })
+        );
+
+        // 3. split-pane (all 4 directions + defaults)
+        for (raw, expected) in [
+            ("right", CliSplitDirection::Right),
+            ("down", CliSplitDirection::Down),
+            ("left", CliSplitDirection::Left),
+            ("up", CliSplitDirection::Up),
+        ] {
+            let sp = parse_cli_args(
+                [
+                    "cli",
+                    "split-pane",
+                    "--direction",
+                    raw,
+                    "--cwd",
+                    "/work",
+                    "--session",
+                    "abc-123",
+                ],
+                &[],
+            );
+            assert_eq!(
+                sp.cli_command,
+                Some(CliSubcommand::SplitPane {
+                    direction: expected,
+                    cwd: Some(PathBuf::from("/work")),
+                    session: Some("abc-123".to_string()),
+                })
+            );
+        }
+        let sp_default = parse_cli_args(["cli", "split-pane"], &[]);
+        assert_eq!(
+            sp_default.cli_command,
+            Some(CliSubcommand::SplitPane {
+                direction: CliSplitDirection::Right,
+                cwd: None,
+                session: None,
+            })
+        );
+        let sp_bad = parse_cli_args(["cli", "split-pane", "--direction", "diagonal"], &[]);
+        assert!(sp_bad.cli_command.is_none());
+        assert!(sp_bad.cli_error.is_some());
+
+        // 4. send-text (--session, --no-newline, -- sentinel)
+        let st = parse_cli_args(
+            [
+                "cli",
+                "send-text",
+                "--session",
+                "s-42",
+                "--no-newline",
+                "echo hello",
+            ],
+            &[],
+        );
+        assert_eq!(
+            st.cli_command,
+            Some(CliSubcommand::SendText {
+                session: Some("s-42".to_string()),
+                no_newline: true,
+                text: "echo hello".to_string(),
+            })
+        );
+        let st_dash = parse_cli_args(["cli", "send-text", "--", "-la"], &[]);
+        assert_eq!(
+            st_dash.cli_command,
+            Some(CliSubcommand::SendText {
+                session: None,
+                no_newline: false,
+                text: "-la".to_string(),
+            })
+        );
+
+        // 5. get-text (--session, --scrollback, --lines)
+        let gt = parse_cli_args(
+            [
+                "cli",
+                "get-text",
+                "--session=s-7",
+                "--scrollback",
+                "--lines",
+                "50",
+            ],
+            &[],
+        );
+        assert_eq!(
+            gt.cli_command,
+            Some(CliSubcommand::GetText {
+                session: Some("s-7".to_string()),
+                scrollback: true,
+                lines: Some(50),
+            })
+        );
+
+        // 6. list-sessions (--json & table)
+        let ls_json = parse_cli_args(["cli", "list-sessions", "--json"], &[]);
+        assert_eq!(
+            ls_json.cli_command,
+            Some(CliSubcommand::ListSessions { json: true })
+        );
+        let ls_plain = parse_cli_args(["cli", "list-sessions"], &[]);
+        assert_eq!(
+            ls_plain.cli_command,
+            Some(CliSubcommand::ListSessions { json: false })
+        );
+
+        // 7. focus-session
+        let fs = parse_cli_args(["cli", "focus-session", "a1b2c3d4"], &[]);
+        assert_eq!(
+            fs.cli_command,
+            Some(CliSubcommand::FocusSession {
+                session: "a1b2c3d4".to_string(),
+            })
+        );
+
+        // 8. set-theme
+        let theme = parse_cli_args(["cli", "set-theme", "Tokyo", "Night"], &[]);
+        assert_eq!(
+            theme.cli_command,
+            Some(CliSubcommand::SetTheme {
+                name: "Tokyo Night".to_string(),
+            })
+        );
+
+        // Help & error cases
+        let help = parse_cli_args(["cli", "--help"], &[]);
+        assert!(help.cli_help);
+        assert!(help.cli_error.is_none());
+
+        let unknown = parse_cli_args(["cli", "bogus"], &[]);
+        assert!(unknown.cli_error.is_some());
+    }
+
+    #[test]
+    fn parses_reuse_instance_and_new_instance_flags_with_precedence() {
+        let plain = parse_cli_args(["/srv/work"], &[]);
+        assert!(!plain.reuse_instance);
+        assert!(!plain.new_instance);
+        assert!(!plain.should_try_single_instance_reuse(false));
+        assert!(plain.should_try_single_instance_reuse(true));
+
+        let reuse = parse_cli_args(["--reuse-instance", "--cwd", "/srv/work"], &[]);
+        assert!(reuse.reuse_instance);
+        assert!(!reuse.new_instance);
+        assert_eq!(reuse.initial_cwd, Some(PathBuf::from("/srv/work")));
+        assert!(reuse.should_try_single_instance_reuse(false));
+
+        // `--new-instance` strictly overrides both `--reuse-instance` and env setting.
+        let forced_new = parse_cli_args(["--reuse-instance", "--new-instance", "/srv/work"], &[]);
+        assert!(forced_new.reuse_instance);
+        assert!(forced_new.new_instance);
+        assert!(!forced_new.should_try_single_instance_reuse(false));
+        assert!(!forced_new.should_try_single_instance_reuse(true));
+    }
+
+    #[test]
+    fn help_formatter_includes_cli_and_plugin_options() {
         let specs = vec![CliFlagSpec {
             flag: "--theme",
             takes_value: true,
@@ -375,6 +1212,9 @@ mod tests {
             owner: PluginId::new("pawsh.themes"),
         }];
         let help = format_help(&specs);
+        assert!(help.contains("pawsh cli <SUBCOMMAND>"));
+        assert!(help.contains("--reuse-instance"));
+        assert!(help.contains("--new-instance"));
         assert!(help.contains("--cwd <dir>"));
         assert!(help.contains("--working-directory <dir>"));
         assert!(help.contains("--no-plugins"));
@@ -387,6 +1227,23 @@ mod tests {
         assert!(help.contains("--version"));
         assert!(help.contains("--theme <value>"));
         assert!(help.contains("pawsh.themes"));
+
+        let cli_help = format_cli_help();
+        for sub in [
+            "new-window",
+            "new-tab",
+            "split-pane",
+            "send-text",
+            "get-text",
+            "list-sessions",
+            "focus-session",
+            "set-theme",
+        ] {
+            assert!(
+                cli_help.contains(sub),
+                "cli help missing subcommand `{sub}`"
+            );
+        }
     }
 
     #[test]
@@ -420,7 +1277,6 @@ mod tests {
         assert!(!skipped.should_show_oobe(true));
         assert!(!skipped.should_show_oobe(false));
 
-        // Explicit `--oobe` takes precedence over `--skip-oobe`.
         let both = parse_cli_args(["--skip-oobe", "--oobe"], &[]);
         assert!(both.force_oobe);
         assert!(both.skip_oobe);

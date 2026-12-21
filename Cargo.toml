@@ -4,6 +4,7 @@ members = [
     "crates/pawsh-core",
     "crates/pawsh-config",
     "crates/pawsh-plugin-api",
+    "crates/pawsh-plugin-runtime",
     "crates/pawsh-term",
     "crates/pawsh-ssh",
     "crates/pawsh-motion",
@@ -40,6 +41,7 @@ members = [
     "plugins/pawsh-plugin-telnet",
     "plugins/pawsh-plugin-containers",
     "plugins/pawsh-plugin-mosh",
+    "plugins/pawsh-plugin-mux",
 ]
 
 [workspace.package]
@@ -53,6 +55,7 @@ authors = ["Pawsh Contributors"]
 pawsh-core = { path = "crates/pawsh-core" }
 pawsh-config = { path = "crates/pawsh-config" }
 pawsh-plugin-api = { path = "crates/pawsh-plugin-api" }
+pawsh-plugin-runtime = { path = "crates/pawsh-plugin-runtime" }
 pawsh-term = { path = "crates/pawsh-term" }
 pawsh-ssh = { path = "crates/pawsh-ssh" }
 pawsh-motion = { path = "crates/pawsh-motion" }
@@ -90,6 +93,7 @@ pawsh-plugin-serial = { path = "plugins/pawsh-plugin-serial" }
 pawsh-plugin-telnet = { path = "plugins/pawsh-plugin-telnet" }
 pawsh-plugin-containers = { path = "plugins/pawsh-plugin-containers" }
 pawsh-plugin-mosh = { path = "plugins/pawsh-plugin-mosh" }
+pawsh-plugin-mux = { path = "plugins/pawsh-plugin-mux" }
 
 # UI framework (GPUI 0.3 + cross-platform backend; font-kit enables macOS CoreText text rendering,
 # runtime_shaders avoids offline Xcode Metal toolchain requirement on macOS)

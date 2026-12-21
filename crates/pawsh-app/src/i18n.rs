@@ -519,6 +519,22 @@ pub const APP_CORE_EN: TranslationBundle = TranslationBundle::new(
             "plugins.meta.pawsh.mosh.desc",
             "Mobile Shell (Mosh) roaming UDP sessions with automatic SSH bootstrap and resilient reconnection.",
         ),
+        (
+            "plugins.meta.pawsh.mux.name",
+            "Terminal Multiplexer (tmux -CC & Pawsh Mux)",
+        ),
+        (
+            "plugins.meta.pawsh.mux.desc",
+            "iTerm2-style tmux -CC control mode integration and persistent headless pawsh-mux-server client/server sessions.",
+        ),
+        (
+            "plugins.meta.pawsh.external_runtime.name",
+            "External Plugin Runtime (WASM / Lua)",
+        ),
+        (
+            "plugins.meta.pawsh.external_runtime.desc",
+            "Sandboxed pure-Rust WebAssembly & Lua third-party plugin host with live hot-reload from plugins/external/.",
+        ),
         // Plugin tabs & standalone windows
         (
             "plugin_view.unavailable",
@@ -1116,6 +1132,22 @@ pub const APP_CORE_ZH_CN: TranslationBundle = TranslationBundle::new(
         (
             "plugins.meta.pawsh.mosh.desc",
             "支持自动 SSH 引导与断网无缝重连的 Mosh (Mobile Shell) UDP 漫游终端会话。",
+        ),
+        (
+            "plugins.meta.pawsh.mux.name",
+            "终端复用器 (tmux -CC 与 Pawsh Mux)",
+        ),
+        (
+            "plugins.meta.pawsh.mux.desc",
+            "原生 iTerm2 风格 tmux -CC 控制模式集成与无头持久化 pawsh-mux-server 终端复用会话。",
+        ),
+        (
+            "plugins.meta.pawsh.external_runtime.name",
+            "外部插件运行时 (WASM / Lua)",
+        ),
+        (
+            "plugins.meta.pawsh.external_runtime.desc",
+            "纯 Rust 沙箱化 WebAssembly 与 Lua 第三方插件宿主，支持从 plugins/external/ 实时热重载。",
         ),
         // Plugin tabs & standalone windows
         ("plugin_view.unavailable", "该插件视图已停用或不可用。"),

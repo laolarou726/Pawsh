@@ -11,6 +11,7 @@ pub mod backdrop_blur;
 pub mod close_confirm;
 pub mod command_guard;
 pub mod input;
+pub mod ipc_handler;
 pub mod observer_bridge;
 pub mod plugin_window;
 pub mod state;
@@ -67,12 +68,12 @@ use pawsh_config::{
 };
 use pawsh_core::{
     BackdropMode, CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState,
-    EnvironmentVisualStyle, LayoutNode, MinimapSnapshot, NoticeLevel, NotificationProtocol,
-    Osc133Marker, PaneId, PluginId, RgbColor, RowHighlighter, SearchMatchSnapshot, SearchQuery,
-    SessionControlEvent, SessionId, SessionNotice, SessionScrollMetrics, SessionTarget,
-    SpatialDirection, SplitDirection, TabId, TerminalInputEvent, TerminalNotificationUrgency,
-    TerminalProgressState as CoreProgressState, TerminalProtocolEvent, TerminalSize, ThemeTone,
-    TransportControl, WindowId, global_i18n,
+    EnvironmentVisualStyle, HighlightSpan, LayoutNode, MinimapSnapshot, NoticeLevel,
+    NotificationProtocol, Osc133Marker, PaneId, PluginId, RgbColor, RowHighlighter,
+    SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionNotice,
+    SessionScrollMetrics, SessionTarget, SpatialDirection, SplitDirection, TabId,
+    TerminalInputEvent, TerminalNotificationUrgency, TerminalProgressState as CoreProgressState,
+    TerminalProtocolEvent, TerminalSize, ThemeTone, TransportControl, WindowId, global_i18n,
 };
 use pawsh_motion::{
     MotionExt, MotionTokens, PageTransitionController, PrepaintMotionElement, PresenceController,
@@ -394,6 +395,70 @@ pub(super) fn resolve_visual_effects_from_host(_plugin_host: &PluginHost) -> Ter
     TerminalVisualEffects::default()
 }
 
+/// Combines built-in `pawsh.highlighter` with active external WASM/Lua plugin highlight rules.
+///
+/// Only allocated when BOTH highlighters are active; when `<config_dir>/plugins/external/` has
+/// no enabled highlight rules, returns the built-in highlighter directly with zero overhead!
+#[cfg(feature = "external-plugins")]
+struct CompositeRowHighlighter {
+    primary: Arc<dyn RowHighlighter>,
+    secondary: Arc<dyn RowHighlighter>,
+}
+
+#[cfg(feature = "external-plugins")]
+impl RowHighlighter for CompositeRowHighlighter {
+    fn revision(&self) -> u64 {
+        self.primary
+            .revision()
+            .wrapping_add(self.secondary.revision().rotate_left(17))
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.primary.is_enabled() || self.secondary.is_enabled()
+    }
+
+    fn highlight_row(&self, row_text: &str, col_map: Option<&[u16]>, out: &mut Vec<HighlightSpan>) {
+        if self.primary.is_enabled() {
+            self.primary.highlight_row(row_text, col_map, out);
+        }
+        if self.secondary.is_enabled() {
+            self.secondary.highlight_row(row_text, col_map, out);
+        }
+    }
+}
+
+#[cfg(feature = "external-plugins")]
+fn resolve_effective_row_highlighter(
+    ui_extensions: &UiExtensionRegistry,
+    plugin_host: &PluginHost,
+) -> Option<Arc<dyn RowHighlighter>> {
+    let builtin = ui_extensions.provide_row_highlighter();
+    let external = plugin_host
+        .services()
+        .get::<pawsh_plugin_runtime::ExternalPluginHost>()
+        .map(|h| h.row_highlighter())
+        .filter(|hl| hl.is_enabled());
+
+    match (builtin, external) {
+        (Some(a), Some(b)) => Some(Arc::new(CompositeRowHighlighter {
+            primary: a,
+            secondary: b,
+        })),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[cfg(not(feature = "external-plugins"))]
+fn resolve_effective_row_highlighter(
+    ui_extensions: &UiExtensionRegistry,
+    _plugin_host: &PluginHost,
+) -> Option<Arc<dyn RowHighlighter>> {
+    let _ = HighlightSpan::new;
+    ui_extensions.provide_row_highlighter()
+}
+
 /// Root GPUI view assembling Core chrome and any active plugin contributions.
 pub struct PawshWorkbench {
     pub state: CoreState,
@@ -444,6 +509,8 @@ pub struct PawshWorkbench {
     last_seen_appearance_rev: u64,
     last_seen_config_watch_rev: u64,
     last_seen_tab_transfer_rev: u64,
+    #[cfg(feature = "external-plugins")]
+    last_seen_external_plugins_rev: u64,
     save_debounce_task: Option<Task<()>>,
     workspace_save_task: Option<Task<()>>,
     notice_dismiss_task: Option<Task<()>>,
@@ -576,6 +643,10 @@ impl PawshWorkbench {
                 0,
             )
         };
+        #[cfg(feature = "external-plugins")]
+        let initial_external_plugins_rev = cx
+            .try_global::<AppSharedContext>()
+            .map_or(0, |shared| shared.external_plugins_revision);
 
         // Ensure core runtime services (`AsyncRuntimeService`, `Arc<dyn WorkspaceHub>`,
         // `SearchOverlayStore`, `Arc<dyn TerminalSessionInspector>`,
@@ -711,7 +782,7 @@ impl PawshWorkbench {
         );
         cx.set_global(motion);
         cx.set_reduce_motion(motion.effective_reduced_motion);
-        let active_highlighter = ui_extensions.provide_row_highlighter();
+        let active_highlighter = resolve_effective_row_highlighter(&ui_extensions, &plugin_host);
         ui_extensions.apply_window_surface(window, theme.palette.is_light);
 
         let resolved_cli_cwd = resolve_cli_initial_cwd(cli_opts.initial_cwd.as_ref());
@@ -1051,6 +1122,24 @@ impl PawshWorkbench {
                         });
                     });
                 }
+                #[cfg(feature = "external-plugins")]
+                {
+                    let (ext_rev, ext_host) = {
+                        let shared = cx.global::<AppSharedContext>();
+                        (
+                            shared.external_plugins_revision,
+                            shared.external_plugin_host.clone(),
+                        )
+                    };
+                    if ext_rev != this.last_seen_external_plugins_rev {
+                        this.last_seen_external_plugins_rev = ext_rev;
+                        if let Some(host) = ext_host {
+                            host.sync_into_command_registry(this.plugin_host.commands_mut());
+                            this.resync_keybindings(cx);
+                            this.refresh_highlighter(cx);
+                        }
+                    }
+                }
                 cx.notify();
             })
         });
@@ -1308,6 +1397,8 @@ impl PawshWorkbench {
             last_seen_appearance_rev: initial_appearance_rev,
             last_seen_config_watch_rev: initial_config_watch_rev,
             last_seen_tab_transfer_rev: initial_tab_transfer_rev,
+            #[cfg(feature = "external-plugins")]
+            last_seen_external_plugins_rev: initial_external_plugins_rev,
             save_debounce_task: None,
             workspace_save_task: None,
             notice_dismiss_task: None,
@@ -2184,7 +2275,8 @@ impl PawshWorkbench {
 
     /// Refreshes the active custom [`RowHighlighter`] and pushes it to all open terminal panes.
     pub fn refresh_highlighter(&mut self, cx: &mut Context<Self>) {
-        self.active_highlighter = self.ui_extensions.provide_row_highlighter();
+        self.active_highlighter =
+            resolve_effective_row_highlighter(&self.ui_extensions, &self.plugin_host);
         let hl = self.active_highlighter.clone();
         for pane in self.pane_views.values() {
             pane.update(cx, |pane, cx| {
@@ -2445,16 +2537,33 @@ impl PawshWorkbench {
 
     /// Opens an additional independent `PawshWorkbench` window sharing [`AppSharedContext`].
     pub fn open_new_workbench_window(&mut self, cx: &mut Context<Self>) {
+        self.open_new_workbench_window_with_cwd(None, cx);
+    }
+
+    /// Opens an additional independent `PawshWorkbench` window optionally rooted in `initial_cwd`.
+    pub fn open_new_workbench_window_with_cwd(
+        &mut self,
+        initial_cwd: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let config_store = self.state.config_store.clone();
         let config = self.state.config.clone();
-        let cli_opts = if cx.has_global::<AppSharedContext>() {
+        #[cfg(feature = "external-plugins")]
+        let shared_ext_host = cx
+            .try_global::<AppSharedContext>()
+            .and_then(|s| s.external_plugin_host.clone());
+        let mut cli_opts = if cx.has_global::<AppSharedContext>() {
             let mut opts = cx.global::<AppSharedContext>().cli_opts.clone();
             opts.initial_command = None;
+            opts.initial_cwd = None;
             opts.open_settings = false;
             opts
         } else {
             CliLaunchOptions::default()
         };
+        if let Some(dir) = initial_cwd {
+            cli_opts.initial_cwd = Some(dir);
+        }
 
         let mut plugin_host = PluginHost::with_global_i18n();
         let mut ui_extensions = UiExtensionRegistry::new();
@@ -2463,6 +2572,13 @@ impl PawshWorkbench {
             if let Err(err) = plugin_host.register(plugin) {
                 tracing::warn!(%err, "failed to register domain plugin in new window");
             }
+        }
+        #[cfg(feature = "external-plugins")]
+        if let Some(ref ext_host) = shared_ext_host
+            && let Err(err) =
+                crate::bootstrap::register_external_plugin_host(&mut plugin_host, ext_host)
+        {
+            tracing::warn!(%err, "failed to register external plugin runtime in new window");
         }
         for ui_plugin in ui_plugins {
             ui_extensions.register(ui_plugin);
@@ -2485,8 +2601,13 @@ impl PawshWorkbench {
                 )
             })
         });
-        cx.spawn(async move |_this, _cx| {
-            if let Err(err) = opening.await {
+        cx.spawn(async move |_this, cx| match opening.await {
+            Ok(handle) => {
+                let _ = handle.update(cx, |_, new_win, _| {
+                    new_win.activate_window();
+                });
+            }
+            Err(err) => {
                 tracing::warn!(?err, "failed to open new Pawsh window");
             }
         })
@@ -2876,12 +2997,52 @@ impl PawshWorkbench {
         self.pane_views.insert(pane_id, pane_entity);
     }
 
+    /// Resolves a local terminal profile by ID, display name, or case-insensitive substring match.
+    pub fn resolve_local_profile_target(&mut self, query: &str) -> Option<SessionTarget> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let find_in = |catalog: &pawsh_term::LocalProfileCatalog| -> Option<SessionTarget> {
+            catalog
+                .profiles
+                .iter()
+                .find(|p| {
+                    p.id.eq_ignore_ascii_case(trimmed) || p.name.eq_ignore_ascii_case(trimmed)
+                })
+                .or_else(|| {
+                    let lower = trimmed.to_ascii_lowercase();
+                    catalog
+                        .profiles
+                        .iter()
+                        .find(|p| p.name.to_ascii_lowercase().contains(&lower))
+                })
+                .map(pawsh_term::LocalTerminalProfile::to_session_target)
+        };
+        if let Some(found) = find_in(&self.state.local_profiles) {
+            return Some(found);
+        }
+        let full = pawsh_term::discover_local_profiles();
+        let found = find_in(&full);
+        self.state.local_profiles = full;
+        found
+    }
+
     pub fn open_new_tab(
         &mut self,
         target: &SessionTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.open_new_tab_returning_ids(target, window, cx);
+    }
+
+    pub fn open_new_tab_returning_ids(
+        &mut self,
+        target: &SessionTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (TabId, PaneId, SessionId) {
         let session_id = SessionId::new();
         let pane_id = PaneId::new();
         let initial_size = self.state.active_session_meta().map_or_default(|m| m.size);
@@ -2927,6 +3088,7 @@ impl PawshWorkbench {
         self.sync_window_title(window);
         self.schedule_workspace_state_save(window, cx);
         cx.notify();
+        (tab_id, pane_id, session_id)
     }
 
     pub fn split_pane_with_target(
@@ -2937,28 +3099,45 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let dir = match direction {
+            SplitDirection::Horizontal => crate::ipc::SplitPaneDirection::Right,
+            SplitDirection::Vertical => crate::ipc::SplitPaneDirection::Down,
+        };
+        let _ = self.split_pane_directional_returning_ids(target_pane, dir, target, window, cx);
+    }
+
+    pub fn split_pane_directional_returning_ids(
+        &mut self,
+        target_pane: PaneId,
+        direction: crate::ipc::SplitPaneDirection,
+        target: &SessionTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(TabId, PaneId, SessionId)> {
         let session_id = SessionId::new();
         let new_pane = PaneId::new();
         let initial_size = TerminalSize::default();
         let meta = CoreSessionMeta::new(session_id, target.clone(), initial_size);
 
-        let mut split_ok = false;
+        let mut matched_tab_id = None;
         let mut target_tab_is_active = false;
         for tab in &mut self.state.tabs {
             if !tab.is_plugin_view()
-                && tab
-                    .layout
-                    .split_pane(target_pane, direction, new_pane, session_id)
+                && ipc_handler::split_layout_pane_directional(
+                    &mut tab.layout,
+                    target_pane,
+                    direction,
+                    new_pane,
+                    session_id,
+                )
             {
                 tab.focused_pane = new_pane;
                 target_tab_is_active = tab.id == self.state.active_tab;
-                split_ok = true;
+                matched_tab_id = Some(tab.id);
                 break;
             }
         }
-        if !split_ok {
-            return;
-        }
+        let tab_id = matched_tab_id?;
 
         self.state.sessions.insert(session_id, meta);
         self.state.zoomed_pane = None;
@@ -2976,6 +3155,7 @@ impl PawshWorkbench {
         self.sync_all_pane_focus_and_visibility(cx);
         self.schedule_workspace_state_save(window, cx);
         cx.notify();
+        Some((tab_id, new_pane, session_id))
     }
 
     pub fn close_pane_by_id(
@@ -3611,6 +3791,15 @@ impl PawshWorkbench {
             if let Err(err) = plugin_host.register(plugin) {
                 tracing::warn!(%err, "failed to register domain plugin in torn-off window");
             }
+        }
+        #[cfg(feature = "external-plugins")]
+        if let Some(ext_host) = cx
+            .try_global::<AppSharedContext>()
+            .and_then(|s| s.external_plugin_host.clone())
+            && let Err(err) =
+                crate::bootstrap::register_external_plugin_host(&mut plugin_host, &ext_host)
+        {
+            tracing::warn!(%err, "failed to register external plugin runtime in torn-off window");
         }
         for ui_plugin in ui_plugins {
             ui_extensions.register(ui_plugin);
@@ -6479,6 +6668,8 @@ mod motion_policy_tests {
                 last_seen_appearance_rev: 0,
                 last_seen_config_watch_rev: 0,
                 last_seen_tab_transfer_rev: 0,
+                #[cfg(feature = "external-plugins")]
+                last_seen_external_plugins_rev: 0,
                 save_debounce_task: None,
                 workspace_save_task: None,
                 notice_dismiss_task: None,

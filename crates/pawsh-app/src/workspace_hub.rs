@@ -5,6 +5,7 @@
 //! shared Tokio I/O runtime, rotating logger handle, and live i18n/theme synchronization.
 
 use crate::cli::CliLaunchOptions;
+use crate::ipc::IpcServerHandle;
 use crate::logging_init::LogRuntime;
 use crate::updater::UpdateManager;
 use crate::workbench::state::{CoreSessionMeta, WorkspaceTab};
@@ -418,6 +419,8 @@ pub struct AppSharedContext {
     pub config_watch_revision: u64,
     pub last_config_watch_event: Option<Arc<SharedConfigWatchEvent>>,
     pub tab_transfer_revision: u64,
+    #[cfg(feature = "external-plugins")]
+    pub external_plugins_revision: u64,
     pub shared_motion_policy: Option<MotionPolicy>,
     pub ui_reduce_motion: Option<bool>,
     pub shared_system_accent: Option<RgbColor>,
@@ -429,6 +432,11 @@ pub struct AppSharedContext {
     pub config_store: ConfigStore,
     pub cli_opts: CliLaunchOptions,
     pub config_watcher: Option<Arc<ConfigWatcherHandle>>,
+    pub ipc_server: Option<Arc<IpcServerHandle>>,
+    #[cfg(feature = "external-plugins")]
+    pub external_plugin_host: Option<pawsh_plugin_runtime::ExternalPluginHost>,
+    #[cfg(feature = "external-plugins")]
+    pub external_plugin_watcher: Option<Arc<pawsh_plugin_runtime::ExternalPluginWatcherHandle>>,
 }
 
 impl Global for AppSharedContext {}
@@ -457,6 +465,12 @@ impl AppSharedContext {
 
     pub fn bump_tab_transfer_revision(&mut self) {
         self.tab_transfer_revision = self.tab_transfer_revision.saturating_add(1);
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    #[cfg(feature = "external-plugins")]
+    pub fn bump_external_plugins_revision(&mut self) {
+        self.external_plugins_revision = self.external_plugins_revision.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
     }
 
@@ -838,6 +852,8 @@ mod tests {
             config_watch_revision: 0,
             last_config_watch_event: None,
             tab_transfer_revision: 0,
+            #[cfg(feature = "external-plugins")]
+            external_plugins_revision: 0,
             shared_motion_policy: None,
             ui_reduce_motion: None,
             shared_system_accent: None,
@@ -849,6 +865,11 @@ mod tests {
             config_store: store,
             cli_opts: CliLaunchOptions::default(),
             config_watcher: None,
+            ipc_server: None,
+            #[cfg(feature = "external-plugins")]
+            external_plugin_host: None,
+            #[cfg(feature = "external-plugins")]
+            external_plugin_watcher: None,
         };
 
         let accent = RgbColor::from_u32(0xA3671E);

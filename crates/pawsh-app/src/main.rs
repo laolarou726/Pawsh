@@ -10,13 +10,17 @@ use gpui::{
     AnyWindowHandle, App, AppContext, BorrowAppContext, Bounds, QuitMode,
     WindowBackgroundAppearance, px, size,
 };
-use pawsh_app::bootstrap::create_builtin_plugins;
-use pawsh_app::cli::{CliLaunchOptions, format_help, parse_cli_args};
+use pawsh_app::bootstrap::{create_builtin_plugins, start_app_ipc_server};
+use pawsh_app::cli::{
+    CliLaunchOptions, env_single_instance_enabled, format_cli_help, format_help, parse_cli_args,
+};
 use pawsh_app::i18n::init_app_i18n;
+use pawsh_app::ipc::{run_cli_subcommand_blocking, try_forward_single_instance_launch};
 use pawsh_app::logging_init::LogRuntime;
 use pawsh_app::oobe::{OobeFinishCallback, OobeLaunchConfig, open_oobe_window_async};
 use pawsh_app::session_manager::create_shared_io_runtime;
 use pawsh_app::updater::UpdateManager;
+use pawsh_app::workbench::ipc_handler::handle_ipc_request_in_app;
 use pawsh_app::workbench::workspace_persistence::gpui_bounds_from_persisted;
 use pawsh_app::workbench::{PawshWorkbench, WorkbenchStartupMode};
 use pawsh_app::workspace_hub::{AppSharedContext, WorkspaceHubState};
@@ -330,6 +334,13 @@ fn spawn_main_workbench_window(
         for plugin in domain_plugins {
             let _ = extra_host.register(plugin);
         }
+        #[cfg(feature = "external-plugins")]
+        if let Some(ext_host) = cx
+            .try_global::<AppSharedContext>()
+            .and_then(|s| s.external_plugin_host.clone())
+        {
+            let _ = pawsh_app::bootstrap::register_external_plugin_host(&mut extra_host, &ext_host);
+        }
         for ui_plugin in ui_plugins {
             extra_ui.register(ui_plugin);
         }
@@ -382,6 +393,53 @@ fn attach_parent_console_if_needed() {
 
 fn main() {
     let config_store = ConfigStore::default_location();
+
+    // 0. Fast headless `pawsh cli <subcommand>` remote-control path (zero GPUI / plugin init!).
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("cli") {
+        use std::io::Write as _;
+
+        #[cfg(target_os = "windows")]
+        attach_parent_console_if_needed();
+
+        let cli_parsed = parse_cli_args(&raw_args, &[]);
+        if cli_parsed.cli_help {
+            let help = format_cli_help();
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(help.as_bytes());
+            let _ = stdout.flush();
+            std::process::exit(0);
+        }
+        if let Some(err) = cli_parsed.cli_error {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "error: {err}");
+            let _ = stderr.flush();
+            std::process::exit(2);
+        }
+        if let Some(subcmd) = cli_parsed.cli_command {
+            match run_cli_subcommand_blocking(config_store.root_dir(), &subcmd) {
+                Ok(output) => {
+                    let mut stdout = std::io::stdout().lock();
+                    if !output.is_empty() {
+                        let _ = stdout.write_all(output.as_bytes());
+                        if !output.ends_with('\n') {
+                            let _ = stdout.write_all(b"\n");
+                        }
+                    }
+                    let _ = stdout.flush();
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    let mut stderr = std::io::stderr().lock();
+                    let _ = writeln!(stderr, "error: {err}");
+                    let _ = stderr.flush();
+                    std::process::exit(1);
+                }
+            }
+        }
+        std::process::exit(0);
+    }
+
     let config = config_store.load_config_or_default();
 
     // 1. Initialize unified Core + plugin i18n registry (`en` & `zh-CN`) before plugin init.
@@ -417,7 +475,7 @@ fn main() {
         ui_extensions.register(ui_plugin);
     }
 
-    let cli_opts = parse_cli_args(std::env::args().skip(1), plugin_host.cli_flags());
+    let cli_opts = parse_cli_args(&raw_args, plugin_host.cli_flags());
     if cli_opts.show_help {
         use std::io::Write as _;
 
@@ -444,6 +502,49 @@ fn main() {
         log_runtime.flush();
         std::process::exit(0);
     }
+
+    // Single-instance reuse on launch (`--reuse-instance` / `PAWSH_SINGLE_INSTANCE=1` unless `--new-instance`).
+    if cli_opts.should_try_single_instance_reuse(env_single_instance_enabled())
+        && try_forward_single_instance_launch(config_store.root_dir(), &cli_opts)
+    {
+        log_runtime.flush();
+        std::process::exit(0);
+    }
+
+    // 3b. Initialize sandboxed external WASM/Lua plugin runtime & debounced hot-reload watcher (`P3.1`).
+    //     Zero overhead when `<config_dir>/plugins/external/` is absent/empty or `--no-plugins` is set.
+    #[cfg(feature = "external-plugins")]
+    let (external_plugin_host, external_plugin_watcher, external_watch_rx) = if cli_opts.no_plugins
+    {
+        (None, None, None)
+    } else {
+        let ext_host = pawsh_app::bootstrap::create_external_plugin_host(config_store.root_dir());
+        if let Err(err) =
+            pawsh_app::bootstrap::register_external_plugin_host(&mut plugin_host, &ext_host)
+        {
+            tracing::warn!(%err, "failed to register external plugin runtime host");
+        }
+        let (watcher_handle, watch_rx) =
+            match pawsh_app::bootstrap::start_external_plugin_watcher(&ext_host) {
+                Ok((h, rx)) => (Some(Arc::new(h)), Some(rx)),
+                Err(err) => {
+                    tracing::warn!(%err, "failed to start external plugins hot-reload watcher");
+                    (None, None)
+                }
+            };
+        (Some(ext_host), watcher_handle, watch_rx)
+    };
+
+    // 3c. Start authenticated local IPC server (`P2.2`) so `pawsh cli` & single-instance reuse work.
+    let (ipc_server_handle, ipc_cmd_rx) =
+        match start_app_ipc_server(shared_runtime.handle(), config_store.root_dir()) {
+            Ok((handle, rx)) => (Some(Arc::new(handle)), Some(rx)),
+            Err(err) => {
+                tracing::warn!(%err, "failed to start Pawsh local IPC server");
+                (None, None)
+            }
+        };
+    let ipc_server_for_exit = ipc_server_handle.clone();
 
     let updater = UpdateManager::new(
         Arc::clone(&shared_runtime),
@@ -502,6 +603,9 @@ fn main() {
             cx.set_global(MotionPolicy::instant());
             cx.set_reduce_motion(startup_reduce);
 
+            #[cfg(feature = "external-plugins")]
+            let ext_host_for_watch = external_plugin_host.clone();
+
             cx.set_global(AppSharedContext {
                 revision: 1,
                 locale_revision: 1,
@@ -509,6 +613,8 @@ fn main() {
                 config_watch_revision: 0,
                 last_config_watch_event: None,
                 tab_transfer_revision: 0,
+                #[cfg(feature = "external-plugins")]
+                external_plugins_revision: 0,
                 shared_motion_policy: None,
                 ui_reduce_motion: config.ui.reduce_motion,
                 shared_system_accent: None,
@@ -520,7 +626,53 @@ fn main() {
                 config_store: shared_config_store,
                 cli_opts: shared_cli_opts,
                 config_watcher: config_watcher_handle,
+                ipc_server: ipc_server_handle,
+                #[cfg(feature = "external-plugins")]
+                external_plugin_host,
+                #[cfg(feature = "external-plugins")]
+                external_plugin_watcher,
             });
+
+            // Pump authenticated local IPC commands (`pawsh cli` & single-instance reuse) onto
+            // GPUI's main thread so remote-control commands manipulate live windows safely (`P2.2`).
+            if let Some(mut ipc_rx) = ipc_cmd_rx {
+                cx.spawn(async move |cx| {
+                    loop {
+                        let next = std::future::poll_fn(|wcx| ipc_rx.poll_recv(wcx)).await;
+                        let Some((req, reply_tx)) = next else {
+                            break;
+                        };
+                        cx.update(|cx| {
+                            let resp = handle_ipc_request_in_app(req, cx);
+                            let _ = reply_tx.send(resp);
+                        });
+                    }
+                })
+                .detach();
+            }
+
+            // Pump debounced external WASM/Lua plugin hot-reload events onto GPUI's main loop (`P3.1`).
+            #[cfg(feature = "external-plugins")]
+            if let (Some(ext_host), Some(mut ext_rx)) = (ext_host_for_watch, external_watch_rx) {
+                cx.spawn(async move |cx| {
+                    loop {
+                        let next = std::future::poll_fn(|wcx| ext_rx.poll_recv(wcx)).await;
+                        let Some(events) = next else {
+                            break;
+                        };
+                        let outcomes = ext_host.apply_watch_events(&events);
+                        if !outcomes.is_empty() {
+                            cx.update(|cx| {
+                                cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                                    shared.bump_external_plugins_revision();
+                                });
+                                cx.refresh_windows();
+                            });
+                        }
+                    }
+                })
+                .detach();
+            }
 
             // Pump external config hot-reload events onto GPUI's main loop so ALL open windows
             // update live (`P0.7`).
@@ -596,6 +748,11 @@ fn main() {
                 );
             }
         });
+
+    // Shut down local IPC server and clean up endpoint/token/socket files on exit.
+    if let Some(ipc) = ipc_server_for_exit {
+        ipc.shutdown();
+    }
 
     // Ensure any remaining buffered log records flush cleanly on process exit.
     log_runtime_for_exit.flush();

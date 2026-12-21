@@ -8,6 +8,7 @@ pub mod bootstrap;
 pub mod cli;
 pub mod core_settings;
 pub mod i18n;
+pub mod ipc;
 pub mod logging_init;
 pub mod oobe;
 pub mod power_monitor;

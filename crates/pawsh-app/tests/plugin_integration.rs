@@ -284,7 +284,8 @@ username = "deploy"
     feature = "plugin-serial",
     feature = "plugin-telnet",
     feature = "plugin-containers",
-    feature = "plugin-mosh"
+    feature = "plugin-mosh",
+    feature = "plugin-mux"
 ))]
 mod full_plugin_suite {
     use super::*;
@@ -310,7 +311,7 @@ mod full_plugin_suite {
     use std::hash::{Hash, Hasher};
     use std::sync::Arc;
 
-    const ALL_PLUGIN_IDS: [&str; 30] = [
+    const ALL_PLUGIN_IDS: [&str; 31] = [
         "pawsh.themes",
         "pawsh.window_effects",
         "pawsh.motion",
@@ -341,6 +342,7 @@ mod full_plugin_suite {
         "pawsh.telnet",
         "pawsh.containers",
         "pawsh.mosh",
+        "pawsh.mux",
     ];
 
     fn make_ascii_test_row(text: &str, cols: usize, generation: u64) -> Arc<TerminalRow> {
@@ -372,11 +374,11 @@ mod full_plugin_suite {
     }
 
     #[test]
-    fn all_thirty_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
-        let root = temp_config_dir("full-suite-30");
+    fn all_thirty_one_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
+        let root = temp_config_dir("full-suite-31");
         let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
-        assert_eq!(domain_plugins.len(), 30);
-        assert_eq!(ui_plugins.len(), 30);
+        assert_eq!(domain_plugins.len(), 31);
+        assert_eq!(ui_plugins.len(), 31);
 
         let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
         i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
@@ -395,7 +397,7 @@ mod full_plugin_suite {
         for plugin in domain_plugins {
             host.register(plugin).expect("register built-in plugin");
         }
-        assert_eq!(host.total_count(), 30);
+        assert_eq!(host.total_count(), 31);
         assert_eq!(host.active_count(), 0);
 
         // Verify paired UI plugins expose expected extension points.
@@ -502,12 +504,19 @@ mod full_plugin_suite {
             "pawsh.telnet",
             "pawsh.containers",
             "pawsh.mosh",
+            "pawsh.mux",
         ] {
             assert!(
                 ui_plugins.iter().any(|u| u.id().as_str() == remote_id),
-                "missing Wave 3a remote UI plugin {remote_id}"
+                "missing remote UI plugin {remote_id}"
             );
         }
+        assert!(ui_plugins.iter().any(|u| {
+            u.id().as_str() == "pawsh.mux"
+                && u.settings_tabs().len() == 1
+                && u.settings_tabs()[0].id == "mux"
+                && classify_settings_tab_group(&u.settings_tabs()[0]) == SettingsNavGroup::Remote
+        }));
 
         // Verify CLI flags registered at init() cover all plugin switches.
         let registered_flags: Vec<&str> = host.cli_flags().iter().map(|f| f.flag).collect();
@@ -527,11 +536,11 @@ mod full_plugin_suite {
             );
         }
 
-        // 1. Default activation activates 29 default-enabled plugins and keeps `pawsh.ai`
+        // 1. Default activation activates 30 default-enabled plugins and keeps `pawsh.ai`
         //    strictly INACTIVE (`enabled_by_default: false`, zero runtime overhead!).
         let default_cfg = PluginsConfig::default();
         host.activate_configured(&default_cfg, &root);
-        assert_eq!(host.active_count(), 29);
+        assert_eq!(host.active_count(), 30);
         assert_eq!(
             host.state_of(&PluginId::new("pawsh.ai")),
             Some(PluginState::Inactive),
@@ -550,12 +559,12 @@ mod full_plugin_suite {
             "disabled pawsh.ai must not register AI commands"
         );
 
-        // Explicitly enable `pawsh.ai` so all 30 plugins are active for full-suite checks.
+        // Explicitly enable `pawsh.ai` so all 31 plugins are active for full-suite checks.
         let mut all_cfg = default_cfg.clone();
         all_cfg.set_enabled("pawsh.ai", true);
         host.activate_plugin(&PluginId::new("pawsh.ai"), &all_cfg, &root)
             .expect("activate opt-in pawsh.ai plugin");
-        assert_eq!(host.active_count(), 30);
+        assert_eq!(host.active_count(), 31);
         for id in ALL_PLUGIN_IDS {
             assert_eq!(
                 host.state_of(&PluginId::new(id)),
@@ -564,7 +573,7 @@ mod full_plugin_suite {
             );
         }
 
-        // Verify cross-plugin ServiceRegistry & transport wiring across all 30 plugins.
+        // Verify cross-plugin ServiceRegistry & transport wiring across all 31 plugins.
         assert!(host.services().get::<AsyncRuntimeService>().is_some());
         assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
         assert!(
@@ -590,7 +599,7 @@ mod full_plugin_suite {
         );
         assert!(!host.output_observers().is_empty());
         for transport_id in [
-            "ssh", "serial", "telnet", "tcp", "docker", "podman", "k8s", "mosh",
+            "ssh", "serial", "telnet", "tcp", "docker", "podman", "k8s", "mosh", "tmux-cc", "mux",
         ] {
             assert!(
                 host.transport_provider(transport_id).is_some(),
@@ -615,13 +624,13 @@ mod full_plugin_suite {
         fx_ui.decorate_surface(&mut decorated);
         assert_eq!(decorated.backdrop_mode, BackdropMode::Acrylic);
 
-        // 2. Toggle EACH of the 30 plugins OFF individually and verify exact purge + zero blast radius.
+        // 2. Toggle EACH of the 31 plugins OFF individually and verify exact purge + zero blast radius.
         for target_id in ALL_PLUGIN_IDS {
             let pid = PluginId::new(target_id);
             host.deactivate_plugin(&pid)
                 .expect("deactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Inactive));
-            assert_eq!(host.active_count(), 29);
+            assert_eq!(host.active_count(), 30);
 
             if target_id == "pawsh.ssh" {
                 assert!(host.transport_provider("ssh").is_none());
@@ -652,6 +661,10 @@ mod full_plugin_suite {
                         .is_none()
                 );
             }
+            if target_id == "pawsh.mux" {
+                assert!(host.transport_provider("tmux-cc").is_none());
+                assert!(host.transport_provider("mux").is_none());
+            }
 
             assert!(
                 host.commands().all().iter().all(|c| c.owner != pid),
@@ -661,10 +674,10 @@ mod full_plugin_suite {
             host.activate_plugin(&pid, &all_cfg, &root)
                 .expect("reactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Active));
-            assert_eq!(host.active_count(), 30);
+            assert_eq!(host.active_count(), 31);
         }
 
-        // 3. Disable ALL 30 plugins -> pure Core-Only Mode!
+        // 3. Disable ALL 31 plugins -> pure Core-Only Mode!
         host.deactivate_all();
         assert_eq!(host.active_count(), 0);
         assert!(host.hook_mask().is_empty());
@@ -674,6 +687,8 @@ mod full_plugin_suite {
         assert!(host.transport_provider("telnet").is_none());
         assert!(host.transport_provider("docker").is_none());
         assert!(host.transport_provider("mosh").is_none());
+        assert!(host.transport_provider("tmux-cc").is_none());
+        assert!(host.transport_provider("mux").is_none());
         assert!(host.quick_connect_providers().is_empty());
         assert!(
             host.services()
@@ -690,9 +705,9 @@ mod full_plugin_suite {
             );
         }
 
-        // 4. Re-enable default plugins live -> 29 active (with pawsh.ai still opt-in).
+        // 4. Re-enable default plugins live -> 30 active (with pawsh.ai still opt-in).
         host.activate_configured(&default_cfg, &root);
-        assert_eq!(host.active_count(), 29);
+        assert_eq!(host.active_count(), 30);
         assert_eq!(
             host.state_of(&PluginId::new("pawsh.ai")),
             Some(PluginState::Inactive)
@@ -714,11 +729,11 @@ mod full_plugin_suite {
     }
 
     #[test]
-    fn all_thirty_builtin_plugins_and_core_have_zero_default_keybinding_conflicts_on_both_platforms()
+    fn all_thirty_one_builtin_plugins_and_core_have_zero_default_keybinding_conflicts_on_both_platforms()
      {
-        let root = temp_config_dir("keybinding-conflicts-30");
+        let root = temp_config_dir("keybinding-conflicts-31");
         let (domain_plugins, _) = create_builtin_plugins(&root);
-        assert_eq!(domain_plugins.len(), 30);
+        assert_eq!(domain_plugins.len(), 31);
 
         let mut host = PluginHost::new();
         register_core_commands(host.commands_mut());
@@ -731,11 +746,11 @@ mod full_plugin_suite {
         for plugin in domain_plugins {
             host.register(plugin).expect("register built-in plugin");
         }
-        // Enable ALL 30 plugins (including opt-in `pawsh.ai`) to test worst-case conflict surface!
+        // Enable ALL 31 plugins (including opt-in `pawsh.ai`) to test worst-case conflict surface!
         let mut all_cfg = PluginsConfig::default();
         all_cfg.set_enabled("pawsh.ai", true);
         host.activate_configured(&all_cfg, &root);
-        assert_eq!(host.active_count(), 30);
+        assert_eq!(host.active_count(), 31);
 
         let overrides = KeybindingsConfig::new();
         for platform in [KeybindingPlatform::MacOs, KeybindingPlatform::Other] {
@@ -745,7 +760,7 @@ mod full_plugin_suite {
                     .detect_keybinding_conflicts(&overrides, &core_entries, platform);
             assert!(
                 conflicts.is_empty(),
-                "expected ZERO default keybinding conflicts across Core + all 30 plugins on {platform:?}, got: {conflicts:#?}"
+                "expected ZERO default keybinding conflicts across Core + all 31 plugins on {platform:?}, got: {conflicts:#?}"
             );
         }
 
@@ -886,6 +901,8 @@ mod full_plugin_suite {
             "core.plugins.meta.pawsh.telnet.name",
             "core.plugins.meta.pawsh.containers.name",
             "core.plugins.meta.pawsh.mosh.name",
+            "core.plugins.meta.pawsh.mux.name",
+            "core.plugins.meta.pawsh.external_runtime.name",
             "cmd.core.new_window.title",
             "cmd.core.next_tab.title",
             "cmd.core.quit.title",
@@ -918,6 +935,8 @@ mod full_plugin_suite {
             "triggers.tab.title",
             "recorder.tab.label",
             "ai.tab.label",
+            "mux.settings.tab_label",
+            "mux.panel.title",
         ];
 
         let en_snap = i18n.snapshot();
@@ -1364,4 +1383,180 @@ mod full_plugin_suite {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[cfg(feature = "external-plugins")]
+#[test]
+fn external_plugin_host_loads_lua_plugin_and_isolates_faulting_plugin_from_core() {
+    use pawsh_app::bootstrap::{create_external_plugin_host, register_external_plugin_host};
+    use pawsh_config::PluginsConfig;
+    use pawsh_core::PluginId;
+    use pawsh_plugin_api::{CommandId, PluginState};
+
+    let root = temp_config_dir("external-runtime-smoke");
+
+    // 1. Empty/absent `<config_dir>/plugins/external/` has zero overhead (zero highlighters / items).
+    let empty_ext = create_external_plugin_host(&root);
+    assert_eq!(empty_ext.descriptors().len(), 0);
+    assert!(!empty_ext.row_highlighter().is_enabled());
+    assert_eq!(
+        empty_ext.quick_connect_provider().search_entries("").len(),
+        0
+    );
+
+    // 2. Stage a healthy `.lua` plugin alongside a fuel-exhausting faulting `.lua` plugin.
+    let ext_root = pawsh_plugin_runtime::external_plugins_dir(&root);
+    let good_dir = ext_root.join("hello-lua");
+    std::fs::create_dir_all(&good_dir).expect("create good lua dir");
+    std::fs::write(
+        good_dir.join("plugin.toml"),
+        r#"
+id = "com.example.hello_lua"
+name = "Hello Lua"
+version = "0.1.0"
+description = "Integration smoke test Lua plugin"
+author = "Pawsh"
+entry = "init.lua"
+capabilities = ["COMMANDS", "STATUS_BAR", "ROW_HIGHLIGHTER", "QUICK_CONNECT"]
+"#,
+    )
+    .expect("write good manifest");
+    std::fs::write(
+        good_dir.join("init.lua"),
+        r##"
+pawsh.register_command({
+    id = "ext.hello.greet",
+    title = "Hello From Lua",
+    handler = function(args)
+        return { greeting = "hi " .. (args.target or "pawsh") }
+    end,
+})
+pawsh.add_highlight_rule({ id = "ext_ok", pattern = "SUCCESS", fg = "#22c55e", bold = true })
+pawsh.register_quick_connect({ id = "ext_shell", title = "Lua Local", subtitle = "external", transport_id = "local" })
+"##,
+    )
+    .expect("write good lua script");
+
+    let bad_dir = ext_root.join("faulty-lua");
+    std::fs::create_dir_all(&bad_dir).expect("create faulty lua dir");
+    std::fs::write(
+        bad_dir.join("plugin.toml"),
+        r#"
+id = "com.example.faulty_lua"
+name = "Faulty Lua"
+version = "0.1.0"
+entry = "spin.lua"
+capabilities = []
+max_fuel = 1000
+"#,
+    )
+    .expect("write faulty manifest");
+    std::fs::write(bad_dir.join("spin.lua"), "while true do end").expect("write spin script");
+
+    // 3. Register ExternalPluginHost bridge into Core's PluginHost and activate it!
+    let ext_host = create_external_plugin_host(&root);
+    let mut core_host = PluginHost::new();
+    register_core_commands(core_host.commands_mut());
+    let bridge_id = register_external_plugin_host(&mut core_host, &ext_host)
+        .expect("register external plugin runtime bridge");
+    core_host
+        .activate_plugin(&bridge_id, &PluginsConfig::default(), &root)
+        .expect("activate external runtime bridge");
+
+    // Healthy Lua plugin works seamlessly while faulting plugin is strictly isolated!
+    assert_eq!(
+        ext_host.state_of(&PluginId::from("com.example.hello_lua")),
+        Some(PluginState::Active)
+    );
+    assert_eq!(
+        ext_host.state_of(&PluginId::from("com.example.faulty_lua")),
+        Some(PluginState::Faulted)
+    );
+    assert!(
+        core_host
+            .commands()
+            .get(&CommandId::from("ext.hello.greet"))
+            .is_some()
+    );
+    let cmd_out = ext_host
+        .invoke_command(&CommandId::from("ext.hello.greet"), r#"{"target":"world"}"#)
+        .expect("invoke lua command")
+        .expect("lua return json");
+    let parsed: serde_json::Value = serde_json::from_str(&cmd_out).expect("parse lua json");
+    assert_eq!(parsed["greeting"], serde_json::json!("hi world"));
+
+    let hl = ext_host.row_highlighter();
+    assert!(hl.is_enabled());
+    let mut spans = Vec::new();
+    hl.highlight_row("deploy SUCCESS", None, &mut spans);
+    assert_eq!(spans.len(), 1);
+
+    let qc_entries: Vec<_> = core_host
+        .quick_connect_providers()
+        .iter()
+        .flat_map(|p| p.search_entries("Lua"))
+        .collect();
+    assert_eq!(qc_entries.len(), 1);
+
+    // Deactivating the runtime bridge purges everything cleanly with zero residue!
+    core_host
+        .deactivate_plugin(&bridge_id)
+        .expect("deactivate external runtime bridge");
+    assert!(!ext_host.row_highlighter().is_enabled());
+    assert!(core_host.quick_connect_providers().is_empty());
+    assert!(
+        core_host
+            .commands()
+            .get(&CommandId::from("ext.hello.greet"))
+            .is_none()
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn single_instance_ipc_server_bootstrap_and_forwarding_roundtrip() {
+    use pawsh_app::bootstrap::start_app_ipc_server;
+    use pawsh_app::ipc::{
+        IpcRequest, IpcResponse, IpcResponseData, try_forward_single_instance_launch,
+    };
+    use pawsh_app::session_manager::create_shared_io_runtime;
+
+    let root = temp_config_dir("ipc-single-instance");
+    let rt = create_shared_io_runtime().expect("create io runtime");
+    let (server, mut cmd_rx) =
+        start_app_ipc_server(rt.handle(), &root).expect("start app IPC server");
+
+    let received = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<IpcRequest>::new()));
+    let received_bg = std::sync::Arc::clone(&received);
+    rt.handle().spawn(async move {
+        while let Some((req, reply_tx)) = cmd_rx.recv().await {
+            received_bg.lock().push(req);
+            let _ = reply_tx.send(IpcResponse::ok(IpcResponseData::TabOpened {
+                window_id: "w-1".to_string(),
+                tab_id: "t-1".to_string(),
+                pane_id: "p-1".to_string(),
+                session_id: "s-1".to_string(),
+            }));
+        }
+    });
+
+    let cli_opts = parse_cli_args(["--reuse-instance", "--cwd", "/srv/project"], &[]);
+    assert!(cli_opts.should_try_single_instance_reuse(false));
+    assert!(try_forward_single_instance_launch(&root, &cli_opts));
+
+    let captured = received.lock().clone();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(
+        captured[0],
+        IpcRequest::NewTab {
+            cwd: Some("/srv/project".to_string()),
+            profile: None,
+            command: None,
+        }
+    );
+
+    server.shutdown();
+    assert!(!try_forward_single_instance_launch(&root, &cli_opts));
+    let _ = std::fs::remove_dir_all(&root);
 }

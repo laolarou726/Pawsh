@@ -4688,6 +4688,7 @@ dependencies = [
  "flate2",
  "gpui",
  "gpui_platform",
+ "hex",
  "lru",
  "parking_lot 0.13.0",
  "pawsh-components",
@@ -4707,8 +4708,10 @@ dependencies = [
  "pawsh-plugin-minimap",
  "pawsh-plugin-mosh",
  "pawsh-plugin-motion",
+ "pawsh-plugin-mux",
  "pawsh-plugin-notifications",
  "pawsh-plugin-recorder",
+ "pawsh-plugin-runtime",
  "pawsh-plugin-scp",
  "pawsh-plugin-search",
  "pawsh-plugin-serial",
@@ -4728,6 +4731,7 @@ dependencies = [
  "pawsh-term",
  "pawsh-ui",
  "reqwest",
+ "ring",
  "rustc-hash 2.1.5",
  "rustls",
  "semver",
@@ -4740,6 +4744,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "zip",
 ]
 
@@ -5038,6 +5043,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawsh-plugin-mux"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "gpui",
+ "hex",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "pawsh-plugin-notifications"
 version = "0.5.0"
 dependencies = [
@@ -5068,6 +5096,24 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-runtime"
+version = "0.5.0"
+dependencies = [
+ "aho-corasick",
+ "arc-swap",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
 ]
