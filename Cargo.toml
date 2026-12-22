@@ -171,31 +171,119 @@ zip = { version = "9.10", default-features = false, features = ["deflate-flate2"
 criterion = { version = "0.8", features = ["html_reports"] }
 
 [workspace.lints.rust]
+ambiguous_negative_literals = "warn"
+deref_into_dyn_supertrait = "warn"
+ffi_unwind_calls = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
+redundant_lifetimes = "warn"
+single_use_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unexpected_cfgs = "warn"
+unit_bindings = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 unused_extern_crates = "warn"
 unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]
-# Official rust-clippy core groups (keep correctness at deny)
+# Official rust-clippy core groups (keep correctness and suspicious at deny)
 all = { level = "warn", priority = -2 }
 correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
-# Selected high-signal nursery lints
-derive_partial_eq_without_eq = "warn"
-or_fun_call = "warn"
-redundant_clone = "warn"
+# Safety, FFI & unsafe soundness
+as_pointer_underscore = "warn"
+as_ptr_cast_mut = "warn"
+as_underscore = "warn"
+default_union_representation = "warn"
+fn_to_numeric_cast_any = "warn"
+non_send_fields_in_send_ty = "warn"
+ptr_as_ptr = "warn"
+trailing_empty_array = "warn"
+transmute_undefined_repr = "warn"
+undocumented_unsafe_blocks = "warn"
+uninhabited_references = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+volatile_composites = "warn"
 
-# Selected restriction lints for production hygiene
-dbg_macro = "warn"
-empty_structs_with_brackets = "warn"
-rc_buffer = "warn"
-rc_mutex = "warn"
-rest_pat_in_fully_bound_structs = "warn"
+# Numeric, cast & bit-operation safety
+cast_lossless = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+imprecise_flops = "warn"
+lossy_float_literal = "warn"
+mixed_read_write_in_expression = "warn"
+precedence_bits = "warn"
+suspicious_xor_used_as_pow = "warn"
+unused_rounding = "warn"
+while_float = "warn"
+
+# Panic, error-handling & control-flow robustness
+debug_assert_with_mut_call = "warn"
+error_impl_error = "warn"
+exit = "warn"
+fallible_impl_from = "warn"
+get_unwrap = "warn"
+infinite_loop = "warn"
+panic = "warn"
+panic_in_result_fn = "warn"
 todo = "warn"
 unimplemented = "warn"
+unused_result_ok = "warn"
+unwrap_in_result = "warn"
 unwrap_used = "deny"
+
+# Concurrency, async, drop & resource safety
+empty_drop = "warn"
+future_not_send = "warn"
+large_stack_frames = "warn"
+mem_forget = "warn"
+mutex_atomic = "warn"
+mutex_integer = "warn"
+path_buf_push_overwrite = "warn"
+pathbuf_init_then_push = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+read_zero_byte_vec = "warn"
+significant_drop_in_scrutinee = "warn"
+
+# High-signal nursery performance & logic lints
+branches_sharing_code = "warn"
+clear_with_drain = "warn"
+coerce_container_to_any = "warn"
+collection_is_never_read = "warn"
+derive_partial_eq_without_eq = "warn"
+iter_on_empty_collections = "warn"
+iter_on_single_items = "warn"
+iter_with_drain = "warn"
+needless_collect = "warn"
+or_fun_call = "warn"
+redundant_clone = "warn"
+search_is_some = "warn"
+set_contains_or_insert = "warn"
+trait_duplication_in_bounds = "warn"
+trivial_regex = "warn"
+tuple_array_conversions = "warn"
+type_repetition_in_bounds = "warn"
+unused_peekable = "warn"
+
+# Production hygiene, test quality & lint-suppression discipline
+allow_attributes_without_reason = "warn"
+assertions_on_result_states = "warn"
+dbg_macro = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+tests_outside_test_module = "warn"
+unnecessary_self_imports = "warn"
 
 # Selected cargo manifest lints
 negative_feature_names = "warn"
@@ -203,11 +291,7 @@ redundant_feature_names = "warn"
 wildcard_dependencies = "warn"
 
 # Intentional allows tuned for a GPUI + GPU terminal emulator workspace
-cast_lossless = "allow"
-cast_possible_truncation = "allow"
-cast_possible_wrap = "allow"
 cast_precision_loss = "allow"
-cast_sign_loss = "allow"
 doc_markdown = "allow"
 fn_params_excessive_bools = "allow"
 inline_always = "allow"
