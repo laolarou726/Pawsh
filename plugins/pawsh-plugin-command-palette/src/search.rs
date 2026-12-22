@@ -229,7 +229,7 @@ pub fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
     }
 
     // Gentle preference for shorter, more specific labels.
-    total_score -= (hay_lower.len().min(80) as i32) / 4;
+    total_score -= i32::try_from(hay_lower.len().min(80)).unwrap_or(80) / 4;
     Some(total_score)
 }
 
@@ -289,13 +289,13 @@ fn score_single_token(
                 score += 18 + (consecutive * 4).min(24);
             } else {
                 consecutive = 0;
-                let gap = (matched_idx - prev - 1) as i32;
+                let gap = i32::try_from(matched_idx - prev - 1).unwrap_or(18);
                 score -= gap.min(18);
             }
         } else if matched_idx == 0 {
             score += 45;
         } else {
-            score -= (matched_idx as i32).min(24);
+            score -= i32::try_from(matched_idx).unwrap_or(24).min(24);
         }
 
         if is_char_boundary(hay_orig, matched_idx) {

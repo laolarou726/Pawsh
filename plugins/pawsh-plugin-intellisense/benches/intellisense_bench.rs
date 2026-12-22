@@ -88,7 +88,7 @@ fn bench_fuzzy_rank_5000_history(c: &mut Criterion) {
     let entries: Vec<HistoryEntry> = (0..5000usize)
         .map(|i| HistoryEntry {
             command: format!("{}{}", templates[i % templates.len()], i),
-            frequency: ((i % 17) + 1) as u32,
+            frequency: u32::try_from((i % 17) + 1).unwrap_or(1),
             last_used_seq: (i + 1) as u64,
         })
         .collect();

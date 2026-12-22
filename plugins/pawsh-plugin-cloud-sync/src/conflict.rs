@@ -926,7 +926,10 @@ fn diff_plugins_section(
     merged.insert("plugins".to_string(), JsonValue::Object(merged_plugins));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "three-way JSON object diff passes category, item metadata, three snapshots, and output accumulators"
+)]
 fn diff_json_object_fields(
     category: &ConflictCategory,
     item_id: &str,
@@ -988,7 +991,10 @@ fn diff_json_object_fields(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "three-way ID-array diff passes category, key metadata, three snapshots, and output accumulators"
+)]
 fn diff_id_array(
     category: &ConflictCategory,
     prefix: &str,
@@ -1185,7 +1191,10 @@ fn diff_id_array(
     merged_items.into_values().collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "three-way string-map diff passes category, prefix, three snapshots, and output accumulators"
+)]
 fn diff_string_maps(
     category: &ConflictCategory,
     prefix: &str,

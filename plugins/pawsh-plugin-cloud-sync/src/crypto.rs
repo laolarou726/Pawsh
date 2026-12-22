@@ -208,7 +208,11 @@ impl EncryptedEnvelope {
         push_len_prefixed(&mut out, self.device_name.as_bytes());
         push_len_prefixed(&mut out, self.updated_at.as_bytes());
         out.extend_from_slice(&self.revision.to_be_bytes());
-        out.extend_from_slice(&(self.scopes.len() as u32).to_be_bytes());
+        out.extend_from_slice(
+            &u32::try_from(self.scopes.len())
+                .unwrap_or(u32::MAX)
+                .to_be_bytes(),
+        );
         for scope in &self.scopes {
             push_len_prefixed(&mut out, scope.as_bytes());
         }
@@ -218,7 +222,7 @@ impl EncryptedEnvelope {
 
 #[inline]
 fn push_len_prefixed(buf: &mut Vec<u8>, bytes: &[u8]) {
-    buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    buf.extend_from_slice(&u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_be_bytes());
     buf.extend_from_slice(bytes);
 }
 

@@ -89,7 +89,7 @@ pub fn fuzzy_token_score(haystack: &str, token: &str) -> Option<i32> {
         } else {
             consecutive = 0;
             if let Some(prev) = last_match {
-                let gap = (matched_idx - prev - 1).min(24) as i32;
+                let gap = i32::try_from((matched_idx - prev - 1).min(24)).unwrap_or(24);
                 score -= gap * 2;
             }
         }
@@ -100,7 +100,7 @@ pub fn fuzzy_token_score(haystack: &str, token: &str) -> Option<i32> {
         h_idx = matched_idx + 1;
     }
 
-    score -= (hay_lower.len().min(80) as i32) / 4;
+    score -= i32::try_from(hay_lower.len().min(80)).unwrap_or(80) / 4;
     Some(score)
 }
 

@@ -27,7 +27,10 @@ pub struct S3Provider {
 }
 
 impl S3Provider {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "S3 provider constructor accepts explicit endpoint, credentials, and TLS/path-style flags"
+    )]
     pub fn new(
         endpoint: &str,
         region: &str,
@@ -295,7 +298,10 @@ pub struct AwsSigV4Output {
 }
 
 /// Pure-Rust AWS Signature Version 4 signer using `ring::hmac::HMAC_SHA256` and `sha2::Sha256`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "AWS SigV4 signing requires all canonical request, credential scope, timestamp, and header inputs"
+)]
 pub fn sign_aws_v4(
     method: &str,
     canonical_uri: &str,
@@ -468,10 +474,13 @@ mod tests {
                                 store.lock().insert(path.to_string(), body.to_vec());
                                 ("200 OK", Vec::new())
                             }
-                            "GET" => match store.lock().get(path).cloned() {
-                                Some(data) => ("200 OK", data),
-                                None => ("404 Not Found", Vec::new()),
-                            },
+                            "GET" => {
+                                let cached = store.lock().get(path).cloned();
+                                match cached {
+                                    Some(data) => ("200 OK", data),
+                                    None => ("404 Not Found", Vec::new()),
+                                }
+                            }
                             _ => ("405 Method Not Allowed", Vec::new()),
                         }
                     } else {

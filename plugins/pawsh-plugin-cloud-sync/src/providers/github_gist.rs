@@ -639,7 +639,7 @@ mod tests {
             "pawsh-sync-v1.json",
         )
         .unwrap();
-        assert!(p_redirect.fetch_envelope().await.is_err());
+        p_redirect.fetch_envelope().await.unwrap_err();
         assert_eq!(attacker_hits.load(Ordering::SeqCst), 0);
 
         // 3. Trusted same-origin raw_url -> succeeds and returns full envelope.

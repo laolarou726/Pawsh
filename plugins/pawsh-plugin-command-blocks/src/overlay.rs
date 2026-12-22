@@ -266,10 +266,10 @@ pub(crate) fn resolve_gutter_stripe(
         // Block continues above row 0 (including into `overscan_top_row`): stay flush with top clip.
         0.0
     } else {
-        scroll_offset_y + block.start_row as f32 * line_height + 2.0
+        scroll_offset_y + f32::from(block.start_row) * line_height + 2.0
     };
 
-    let raw_bottom = scroll_offset_y + (block.end_row as f32 + 1.0) * line_height;
+    let raw_bottom = scroll_offset_y + (f32::from(block.end_row) + 1.0) * line_height;
     let stripe_bottom = if block.clipped_bottom {
         grid_h.map_or(raw_bottom, |h| h.max(raw_bottom))
     } else {
@@ -310,7 +310,7 @@ pub(crate) fn resolve_block_pill_top(
         if block.collapsed {
             // Collapsed block whose prompt scrolled off still shows its summary row at `end_row`;
             // keep the Expand pill anchored to that summary row.
-            scroll_offset_y + block.end_row as f32 * line_height + center_offset
+            scroll_offset_y + f32::from(block.end_row) * line_height + center_offset
         } else {
             // Uncollapsed header scrolled above the viewport: pin the pill sticky at the top row
             // without adding `scroll_offset_y` so it stays steady during sub-pixel smooth scrolling
@@ -318,7 +318,7 @@ pub(crate) fn resolve_block_pill_top(
             center_offset
         }
     } else {
-        scroll_offset_y + block.start_row as f32 * line_height + center_offset
+        scroll_offset_y + f32::from(block.start_row) * line_height + center_offset
     };
 
     if grid_h.is_some_and(|h| pill_top >= h - 1.0) {
@@ -439,7 +439,10 @@ pub fn render_command_blocks_overlay(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "action pill renderer takes block span, layout geometry, accent, config, timezone, overlay context, view, and sink"
+)]
 fn render_block_action_pill(
     block: &CommandBlockVisualSpan,
     pill_top: f32,
@@ -501,6 +504,7 @@ fn render_block_action_pill(
         .gap(px(4.0))
         .text_size(px(pill_font_px))
         .occlude()
+        .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })

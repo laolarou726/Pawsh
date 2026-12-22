@@ -293,7 +293,10 @@ fn render_inspected_preview(
     card.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "history row renderer accepts entry metadata, lock/busy flags, render view, theme, motion, and action sink"
+)]
 fn render_history_row(
     idx: usize,
     entry: &RevisionSnapshotEntry,

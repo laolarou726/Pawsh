@@ -2040,14 +2040,16 @@ impl RemoteIntelliSenseProvider {
 
     /// Cleans up all cached paths, SFTP handles, tracked CWD/home, and remote history for a closed session.
     pub fn handle_session_closed(&self, session_id: SessionId) {
-        if let Some(req) = self.in_flight_paths.lock().remove(&session_id) {
+        let in_flight = self.in_flight_paths.lock().remove(&session_id);
+        if let Some(req) = in_flight {
             req.cancel.cancel();
             req.cancel_notify.notify_waiters();
         }
+        let history_state = self.history_states.lock().remove(&session_id);
         if let Some(RemoteHistoryLoadState::Loading {
             cancel,
             cancel_notify,
-        }) = self.history_states.lock().remove(&session_id)
+        }) = history_state
         {
             cancel.cancel();
             cancel_notify.notify_waiters();

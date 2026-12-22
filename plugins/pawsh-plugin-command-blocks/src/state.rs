@@ -398,7 +398,7 @@ pub(crate) const fn default_platform_shell() -> ShellKind {
 /// `-1978335188` -> `0x8A15002C`, `-1073741510` -> `0xC000013A`) format as uppercase hex.
 pub fn format_exit_code(code: i32) -> String {
     if code <= -0x1_0000 {
-        format!("0x{:08X}", code as u32)
+        format!("0x{:08X}", code.cast_unsigned())
     } else {
         code.to_string()
     }
@@ -409,7 +409,7 @@ pub fn format_exit_code(code: i32) -> String {
 pub fn current_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Formats finished command runtime cleanly (`0ms`, `12ms`, `2.4s`, `15s`, `1m 05s`, `1h 02m`).

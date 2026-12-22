@@ -487,7 +487,10 @@ impl NotificationsState {
     }
 
     /// Prepends a delivered notification into the bounded in-app history list (newest first).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "history recording takes notification metadata alongside optional session, tab, and pane identifiers"
+    )]
     pub fn record_history(
         &mut self,
         tag: String,

@@ -490,7 +490,10 @@ impl SnippetsRuntime {
     /// Launches a snippet in `mode`. If the snippet contains interactive template variables,
     /// prepares [`ParamPromptState`] and opens the parameter prompt overlay; otherwise renders
     /// immediately and returns the execution [`HostAction`]s.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "snippet launcher accepts snippet id, execution mode, active session context, and broadcast targets"
+    )]
     pub fn launch_snippet(
         &mut self,
         snippet_id: &str,
@@ -885,7 +888,7 @@ mod tests {
 
         // Unsupported schema version returns error
         let bad = br#"{"schema_version":99,"folders":[],"snippets":[]}"#;
-        assert!(contrib_b.import_sync_payload(bad).is_err());
+        contrib_b.import_sync_payload(bad).unwrap_err();
     }
 
     #[test]

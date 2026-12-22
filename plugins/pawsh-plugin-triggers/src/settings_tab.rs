@@ -473,7 +473,10 @@ fn render_rules_section(
     body.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "trigger rule card renderer accepts index, count, rule, expand state, editor, focus, view, and action sink"
+)]
 fn render_rule_card(
     idx: usize,
     total: usize,

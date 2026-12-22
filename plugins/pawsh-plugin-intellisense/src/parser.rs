@@ -885,14 +885,12 @@ fn scan_shell_tokens(line: &str, start_offset: usize, dialect: ShellDialect) -> 
                                 continue;
                             }
                             unquoted.push(ch);
-                            i += ch_len;
                         } else if ch == '\'' {
                             quote_state = QuoteState::None;
-                            i += ch_len;
                         } else {
                             unquoted.push(ch);
-                            i += ch_len;
                         }
+                        i += ch_len;
                     }
                     ShellDialect::PowerShell => {
                         if ch == '\'' {
@@ -1294,7 +1292,10 @@ fn extract_args_and_flags(tokens: &[ShellToken]) -> (Vec<String>, Vec<EnteredFla
 // Stage 4: Active Token Classification
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal lexer stage classifies the active token from parser state without allocating a wrapper struct"
+)]
 fn classify_active_token(
     dialect: ShellDialect,
     completed: &[ShellToken],

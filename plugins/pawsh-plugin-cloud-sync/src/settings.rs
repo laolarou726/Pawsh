@@ -1229,7 +1229,10 @@ fn render_provider_fields(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "settings field renderer takes label, focus target, placeholder, input state, theme, motion, and action sink"
+)]
 fn render_text_field(
     label: impl Into<SharedString>,
     focus: CloudSyncInputFocus,
@@ -1302,7 +1305,10 @@ fn render_text_field(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "secret field renderer takes label, focus target, placeholder, input state, view, theme, motion, and action sink"
+)]
 fn render_secret_field(
     label: impl Into<SharedString>,
     focus: CloudSyncInputFocus,

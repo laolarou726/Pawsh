@@ -681,7 +681,7 @@ mod tests {
             "Docker/Logs"
         );
         assert_eq!(cfg.folders, vec!["Docker", "Docker/Logs"]);
-        assert!(cfg.create_folder("Docker/Logs").is_err());
+        cfg.create_folder("Docker/Logs").unwrap_err();
 
         cfg.upsert_snippet(SnippetEntry {
             id: "s1".to_string(),
@@ -699,7 +699,7 @@ mod tests {
         });
 
         // Cannot rename folder into its own descendant
-        assert!(cfg.rename_folder("Docker", "Docker/Sub").is_err());
+        cfg.rename_folder("Docker", "Docker/Sub").unwrap_err();
 
         // Rename root folder cascades to nested folder and all contained snippets
         assert_eq!(

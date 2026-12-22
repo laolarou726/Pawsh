@@ -73,7 +73,7 @@ fn build_50_keyword_rules() -> Vec<HighlightRule> {
             bold: true,
             italic: false,
             underline: false,
-            priority: (i as u16) + 1,
+            priority: u16::try_from(i + 1).unwrap_or(u16::MAX),
             enabled: true,
         })
         .collect()
@@ -117,7 +117,7 @@ fn build_20_regex_rules() -> Vec<HighlightRule> {
             bold: false,
             italic: false,
             underline: false,
-            priority: 50 + i as u16,
+            priority: u16::try_from(50 + i).unwrap_or(u16::MAX),
             enabled: true,
         })
         .collect()

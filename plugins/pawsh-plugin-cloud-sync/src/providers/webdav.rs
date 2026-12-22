@@ -308,10 +308,13 @@ mod tests {
                                 store.lock().insert(path.to_string(), body.to_vec());
                                 ("201 Created", Vec::new())
                             }
-                            "GET" => match store.lock().get(path).cloned() {
-                                Some(data) => ("200 OK", data),
-                                None => ("404 Not Found", Vec::new()),
-                            },
+                            "GET" => {
+                                let cached = store.lock().get(path).cloned();
+                                match cached {
+                                    Some(data) => ("200 OK", data),
+                                    None => ("404 Not Found", Vec::new()),
+                                }
+                            }
                             _ => ("405 Method Not Allowed", Vec::new()),
                         }
                     } else {
@@ -344,7 +347,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(provider.test_connection().await.is_ok());
+        provider.test_connection().await.unwrap();
         assert!(provider.fetch_envelope().await.unwrap().is_none());
 
         provider

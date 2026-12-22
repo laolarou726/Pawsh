@@ -284,7 +284,10 @@ pub fn export_team_payload(
 ///
 /// **Strict Policy Enforcement**: Immediately rejects [`TeamVaultRole::ReadOnly`] with
 /// [`TeamSyncError::ReadOnlyPolicyBlocked`] before touching remote storage!
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "team push requires provider, global/team configs, passphrase, payload, force flag, and KDF params"
+)]
 pub async fn execute_team_push(
     provider: &dyn SyncProvider,
     cfg: &CloudSyncConfig,
@@ -375,7 +378,10 @@ pub async fn execute_team_push(
 /// and optional contributors/credential store.
 ///
 /// Marks every synced team item `read_only = (team.role == TeamVaultRole::ReadOnly)`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "team pull requires provider, team config, passphrase, local config, optional contributors/credentials, and KDF policy"
+)]
 pub async fn execute_team_pull(
     provider: &dyn SyncProvider,
     team: &TeamVaultConfig,
@@ -952,9 +958,9 @@ username = "me"
         );
 
         // Path traversal / invalid vault IDs MUST fail cleanly!
-        assert!(team_namespace("../escape").is_err());
-        assert!(team_namespace("a/b").is_err());
-        assert!(team_namespace("").is_err());
-        assert!(team_namespaced_remote_path("vault.json", "../escape", ProviderKind::S3).is_err());
+        team_namespace("../escape").unwrap_err();
+        team_namespace("a/b").unwrap_err();
+        team_namespace("").unwrap_err();
+        team_namespaced_remote_path("vault.json", "../escape", ProviderKind::S3).unwrap_err();
     }
 }

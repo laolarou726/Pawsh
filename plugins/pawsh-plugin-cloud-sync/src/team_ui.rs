@@ -110,7 +110,10 @@ pub fn render_team_vaults_section(
     root.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "team vault card renderer accepts vault config, lock/busy state, synced items, inputs, view, theme, motion, and sink"
+)]
 fn render_team_vault_card(
     idx: usize,
     team: &TeamVaultConfig,
@@ -739,7 +742,10 @@ pub fn render_team_vault_editor_modal(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "modal text field renderer accepts label, focus, placeholder, inputs, theme, motion, and action sink"
+)]
 fn render_modal_text_field(
     label: impl Into<SharedString>,
     focus: CloudSyncInputFocus,
@@ -810,7 +816,10 @@ fn render_modal_text_field(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "modal secret field renderer accepts label, focus, placeholder, inputs, view, theme, motion, and action sink"
+)]
 fn render_modal_secret_field(
     label: impl Into<SharedString>,
     focus: CloudSyncInputFocus,

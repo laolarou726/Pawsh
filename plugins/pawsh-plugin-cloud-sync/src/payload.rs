@@ -287,7 +287,7 @@ fn read_custom_themes(config_root: &Path) -> BTreeMap<String, String> {
             continue;
         }
         if let Ok(meta) = entry.metadata()
-            && meta.len() as usize > MAX_CUSTOM_THEME_BYTES
+            && usize::try_from(meta.len()).unwrap_or(usize::MAX) > MAX_CUSTOM_THEME_BYTES
         {
             continue;
         }
@@ -458,7 +458,7 @@ s3_bucket = "machine-b-bucket"
         // Verify path traversal filenames are rejected by write_custom_themes.
         let mut evil = BTreeMap::new();
         evil.insert("../evil.toml".to_string(), "x = 1\n".to_string());
-        assert!(write_custom_themes(&dir, &evil).is_err());
+        write_custom_themes(&dir, &evil).unwrap_err();
         assert!(!is_safe_theme_filename("sub/theme.toml"));
         assert!(!is_safe_theme_filename(".hidden.toml"));
         assert!(is_safe_theme_filename("ocean-dark_2.toml"));

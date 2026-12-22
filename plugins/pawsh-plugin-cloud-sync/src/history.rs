@@ -266,7 +266,10 @@ impl RevisionHistoryStore {
     ///    passphrase or tampered).
     /// 2. Records a [`SnapshotReason::PreRollbackBackup`] safety backup of `current_local_state`.
     /// 3. Returns the decrypted target [`SyncDocumentSnapshot`] and backup entry.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "snapshot rollback requires target id, current state, credentials, device metadata, and crypto parameters"
+    )]
     pub fn rollback_to_snapshot(
         &mut self,
         snapshot_id: &str,

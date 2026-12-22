@@ -2514,7 +2514,10 @@ pub(crate) async fn execute_push(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "push orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors, and KDF settings"
+)]
 pub(crate) async fn execute_push_full(
     provider: &dyn SyncProvider,
     cfg: &CloudSyncConfig,
@@ -2807,7 +2810,10 @@ struct DecodedPull {
     pulled_snapshot: SyncDocumentSnapshot,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pull orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors, and KDF policy"
+)]
 pub(crate) async fn execute_pull_full(
     provider: &dyn SyncProvider,
     cfg: &CloudSyncConfig,

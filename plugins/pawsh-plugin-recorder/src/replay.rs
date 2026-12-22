@@ -290,7 +290,12 @@ impl ReplayPlayer {
                 0.0
             }
         } else {
-            (self.current_time / self.total_duration).clamp(0.0, 1.0) as f32
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "normalized playback progress in [0.0, 1.0] fits in f32 precision for UI seek bar rendering"
+            )]
+            let progress = (self.current_time / self.total_duration).clamp(0.0, 1.0) as f32;
+            progress
         }
     }
 
@@ -445,7 +450,13 @@ pub fn parse_resize_dims(data: &str) -> Option<(u16, u16)> {
 /// Formats seconds as `MM:SS` (or `HH:MM:SS` for recordings >= 1 hour).
 pub fn format_duration_mmss(secs: f64) -> String {
     let total = if secs.is_finite() && secs > 0.0 {
-        secs.floor() as u64
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "secs is checked finite and positive before flooring to whole seconds"
+        )]
+        let whole_secs = secs.floor() as u64;
+        whole_secs
     } else {
         0
     };

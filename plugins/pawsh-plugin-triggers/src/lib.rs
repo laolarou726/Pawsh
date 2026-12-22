@@ -438,24 +438,32 @@ impl TriggersUiPlugin {
                 }
                 TriggersMessage::AdjustCooldown { rule_id, delta_ms } => {
                     if let Some(r) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
-                        let next = (r.guardrails.cooldown_ms as i64 + delta_ms).max(0) as u64;
-                        r.guardrails.cooldown_ms = next.min(MAX_COOLDOWN_MS);
+                        r.guardrails.cooldown_ms = r
+                            .guardrails
+                            .cooldown_ms
+                            .saturating_add_signed(delta_ms)
+                            .min(MAX_COOLDOWN_MS);
                         persist_and_rebuild = true;
                     }
                 }
                 TriggersMessage::AdjustMaxPerMin { rule_id, delta } => {
                     if let Some(r) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
-                        let next = (r.guardrails.max_per_minute as i32 + delta).max(1) as u32;
-                        r.guardrails.max_per_minute = next.min(MAX_PER_MINUTE_CAP);
+                        r.guardrails.max_per_minute = r
+                            .guardrails
+                            .max_per_minute
+                            .saturating_add_signed(delta)
+                            .clamp(1, MAX_PER_MINUTE_CAP);
                         persist_and_rebuild = true;
                     }
                 }
                 TriggersMessage::AdjustMaxConsecutive { rule_id, delta } => {
                     if let Some(r) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
-                        let min_val = i32::from(r.action.is_send_text());
-                        let next = (r.guardrails.max_consecutive_auto_sends as i32 + delta)
-                            .max(min_val) as u32;
-                        r.guardrails.max_consecutive_auto_sends = next.min(MAX_CONSECUTIVE_CAP);
+                        let min_val = u32::from(r.action.is_send_text());
+                        r.guardrails.max_consecutive_auto_sends = r
+                            .guardrails
+                            .max_consecutive_auto_sends
+                            .saturating_add_signed(delta)
+                            .clamp(min_val, MAX_CONSECUTIVE_CAP);
                         persist_and_rebuild = true;
                     }
                 }

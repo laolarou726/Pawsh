@@ -346,6 +346,8 @@ pub fn render_command_palette_modal_with_scroll(
 
     if !exiting {
         card = card
+            .occlude()
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -429,6 +431,7 @@ pub fn render_command_palette_modal_with_scroll(
     if !exiting {
         scrim = scrim
             .occlude()
+            .cursor_default()
             .on_scroll(|_, _, cx| {
                 cx.stop_propagation();
             })

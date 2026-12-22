@@ -238,7 +238,8 @@ impl NotificationsUiPlugin {
     }
 
     fn resolve_session_binding(&self, session_id: pawsh_core::SessionId) -> Option<SessionBinding> {
-        if let Some(existing) = self.shared.read().sessions.get(&session_id).cloned() {
+        let existing = self.shared.read().sessions.get(&session_id).cloned();
+        if let Some(existing) = existing {
             return Some(existing);
         }
         let hub = self.hub.read().clone()?;

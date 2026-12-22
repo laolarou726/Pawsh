@@ -397,25 +397,21 @@ mod tests {
         ));
 
         // Inserting and running succeed ONLY after elevated_confirmed = true
-        assert!(
-            evaluate_command_action(
-                &prod,
-                UserCommandIntent::InsertIntoPrompt {
-                    elevated_confirmed: true
-                }
-            )
-            .is_ok()
-        );
-        assert!(
-            evaluate_command_action(
-                &prod,
-                UserCommandIntent::RunWithExplicitConfirmation {
-                    confirmed: true,
-                    elevated_confirmed: true,
-                }
-            )
-            .is_ok()
-        );
+        evaluate_command_action(
+            &prod,
+            UserCommandIntent::InsertIntoPrompt {
+                elevated_confirmed: true,
+            },
+        )
+        .unwrap();
+        evaluate_command_action(
+            &prod,
+            UserCommandIntent::RunWithExplicitConfirmation {
+                confirmed: true,
+                elevated_confirmed: true,
+            },
+        )
+        .unwrap();
 
         // Staging shows Amber warning and enforces elevated confirmation too
         let staging = AiCommandProposal::new(

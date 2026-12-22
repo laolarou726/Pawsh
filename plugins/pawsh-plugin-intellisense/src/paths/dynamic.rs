@@ -2445,11 +2445,10 @@ pub fn parse_docker_compose_services(content: &str) -> Vec<DynamicCandidate> {
             if trimmed == "services:" {
                 in_services = true;
                 service_indent = None;
-                current_idx = None;
             } else {
                 in_services = false;
-                current_idx = None;
             }
+            current_idx = None;
             continue;
         }
 

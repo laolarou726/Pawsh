@@ -919,7 +919,10 @@ fn render_folder_tree_row(
 }
 
 /// Renders an individual command snippet card inside the Snippets Library drawer.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "snippet card renderer takes index, snippet, active session context, broadcast targets, view, and action sink"
+)]
 pub fn render_snippet_card(
     idx: usize,
     snippet: &SnippetEntry,

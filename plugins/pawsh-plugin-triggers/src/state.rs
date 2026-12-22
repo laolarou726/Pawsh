@@ -36,7 +36,7 @@ pub const DEFAULT_TOAST_TTL_MS: u64 = 6_000;
 pub fn current_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Persisted configuration stored under `[plugins.settings."pawsh.triggers"]`.

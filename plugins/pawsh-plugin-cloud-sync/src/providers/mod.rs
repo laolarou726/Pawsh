@@ -66,7 +66,10 @@ pub trait SyncProvider: Send + Sync {
 }
 
 /// Installs `rustls`'s pure-Rust `ring` crypto provider once before creating any `reqwest::Client`.
-#[allow(deprecated)]
+#[allow(
+    deprecated,
+    reason = "rustls ring default provider installation may emit deprecation warnings across rustls versions"
+)]
 pub fn ensure_rustls_ring_provider() {
     RUSTLS_PROVIDER_INIT.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();

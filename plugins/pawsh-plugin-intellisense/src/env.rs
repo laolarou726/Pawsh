@@ -776,7 +776,10 @@ fn windows_pathext_list() -> Vec<String> {
     }
 }
 
-#[allow(unused_variables)]
+#[allow(
+    unused_variables,
+    reason = "platform-specific cfg branches use different subsets of entry, path, file_name, and pathext"
+)]
 fn is_executable_entry(
     entry: &std::fs::DirEntry,
     path: &Path,

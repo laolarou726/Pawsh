@@ -205,7 +205,7 @@ impl HistoryStore {
             frequency: 1,
             last_used_seq: seq,
         });
-        let idx_u32 = idx as u32;
+        let idx_u32 = u32::try_from(idx).unwrap_or(u32::MAX);
         if let Some(first_b) = lower.bytes().next() {
             if first_b < 128 {
                 self.first_byte_buckets[first_b as usize].push(idx_u32);
@@ -459,7 +459,7 @@ impl HistoryStore {
                 entry.command.to_lowercase()
             };
             let cmd_end = first_whitespace_end(&lower);
-            let idx_u32 = idx as u32;
+            let idx_u32 = u32::try_from(idx).unwrap_or(u32::MAX);
             if let Some(first_b) = lower.bytes().next() {
                 if first_b < 128 {
                     self.first_byte_buckets[first_b as usize].push(idx_u32);
@@ -488,8 +488,8 @@ impl HistoryStore {
             .zip(self.entry_dialects.drain(..))
             .collect();
         paired.sort_by(|(a, _), (b, _)| {
-            let score_a = a.last_used_seq.saturating_add((a.frequency as u64) * 32);
-            let score_b = b.last_used_seq.saturating_add((b.frequency as u64) * 32);
+            let score_a = a.last_used_seq.saturating_add(u64::from(a.frequency) * 32);
+            let score_b = b.last_used_seq.saturating_add(u64::from(b.frequency) * 32);
             score_b.cmp(&score_a)
         });
         paired.truncate(target);
@@ -723,7 +723,8 @@ fn read_tail_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
     if truncated {
         file.seek(SeekFrom::Start(len - max_bytes)).ok()?;
     }
-    let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
+    let cap = usize::try_from(len.min(max_bytes)).unwrap_or(usize::MAX);
+    let mut buf = Vec::with_capacity(cap);
     file.read_to_end(&mut buf).ok()?;
     if truncated && let Some(pos) = buf.iter().position(|&b| b == b'\n') {
         buf.drain(..=pos);

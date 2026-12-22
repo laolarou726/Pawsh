@@ -60,7 +60,10 @@ pub struct ActiveCastRecorder {
 
 impl ActiveCastRecorder {
     /// Starts a new `.cast` recording at `path` with the given initial grid dimensions and metadata.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "cast recorder startup requires session id, path, terminal size, optional metadata, palette, input flag, and redactor"
+    )]
     pub fn start(
         session_id: SessionId,
         path: PathBuf,
@@ -81,7 +84,7 @@ impl ActiveCastRecorder {
         header.timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
-            .map(|d| d.as_secs().min(i64::MAX as u64) as i64);
+            .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
         header.title = title;
         header.idle_time_limit = idle_time_limit;
         header.theme = palette.map(AsciinemaTheme::from_palette);

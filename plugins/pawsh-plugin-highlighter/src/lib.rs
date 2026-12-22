@@ -442,8 +442,8 @@ impl HighlighterUiPlugin {
                 self.mutate_rule(&id, |r| r.priority = priority)
             }
             HighlighterMessage::AdjustRulePriority { id, delta } => self.mutate_rule(&id, |r| {
-                let next = (r.priority as i32 + delta).clamp(0, 999);
-                r.priority = next as u16;
+                let next = i32::from(r.priority).saturating_add(delta).clamp(0, 999);
+                r.priority = u16::try_from(next).unwrap_or(0);
             }),
         }
     }

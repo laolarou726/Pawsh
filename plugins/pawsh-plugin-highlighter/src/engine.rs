@@ -438,7 +438,10 @@ pub fn toggle_preset_group(rules: &mut Vec<HighlightRule>, group: PresetGroup) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compact preset helper constructs a Keyword HighlightRule with all style fields inline"
+)]
 fn kw_rule(
     id: &str,
     name: &str,
@@ -469,7 +472,10 @@ fn kw_rule(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compact preset helper constructs a Regex HighlightRule with all style fields inline"
+)]
 fn re_rule(
     id: &str,
     name: &str,
@@ -969,7 +975,10 @@ fn push_byte_span(
     out: &mut Vec<HighlightSpan>,
 ) {
     let (start_col, end_col) = match col_map {
-        None => (byte_start as u16, byte_end as u16),
+        None => (
+            u16::try_from(byte_start).unwrap_or(u16::MAX),
+            u16::try_from(byte_end).unwrap_or(u16::MAX),
+        ),
         Some(map) => map_bytes_to_cols(row_text, map, byte_start, byte_end),
     };
     if start_col < end_col {
@@ -1583,7 +1592,10 @@ mod tests {
         let hunk = "@@ -10,4 +10,5 @@ fn main()";
         engine.highlight_row(hunk, None, &mut out);
         assert_eq!(out.len(), 1);
-        assert_eq!((out[0].start_col, out[0].end_col), (0, hunk.len() as u16));
+        assert_eq!(
+            (out[0].start_col, out[0].end_col),
+            (0, u16::try_from(hunk.len()).unwrap())
+        );
 
         out.clear();
         engine.highlight_row("+let fast = true;", None, &mut out);

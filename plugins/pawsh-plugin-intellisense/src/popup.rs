@@ -637,7 +637,10 @@ pub fn format_selected_item_header(item: &CompletionItemV2) -> String {
 ///
 /// Returns `None` when the result is empty or when a signature-only result is suppressed by
 /// `show_parameter_hints == false`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "public GPUI overlay renderer receives completion state, display flags, scroll handle, and render context"
+)]
 pub fn render_pane_completion_popup_v2(
     result: &CompletionResult,
     selected_index: usize,
@@ -857,6 +860,7 @@ fn build_popover_shell(
         .flex()
         .flex_col()
         .occlude()
+        .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -1298,7 +1302,10 @@ fn render_selected_docs_strip(
     strip.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal footer renderer takes selection counts, layout width, key hint mode, locale, and theme tokens"
+)]
 fn render_footer_strip_v2(
     selected_idx: usize,
     total_items: usize,
@@ -1401,7 +1408,10 @@ fn render_footer_strip_v2(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal row renderer takes row index, item, layout bounds, locale, theme, motion, and click handler"
+)]
 fn render_completion_row_v2(
     idx: usize,
     item: &CompletionItemV2,

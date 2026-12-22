@@ -116,7 +116,7 @@ mod tests {
         let provider =
             LocalFolderProvider::new(&dir.to_string_lossy(), "pawsh-sync-v1.json").unwrap();
 
-        assert!(provider.test_connection().await.is_ok());
+        provider.test_connection().await.unwrap();
         assert!(provider.fetch_envelope().await.unwrap().is_none());
 
         let put = provider.put_envelope(br#"{"folder":"ok"}"#).await.unwrap();

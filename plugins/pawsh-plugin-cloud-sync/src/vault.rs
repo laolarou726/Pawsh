@@ -854,7 +854,9 @@ pub fn export_ssh_key_pairs(ssh_dir: &Path, config_table: &toml::Table) -> Vec<V
         let Ok(meta) = std::fs::metadata(&priv_path) else {
             continue;
         };
-        if !meta.is_file() || meta.len() as usize > MAX_SSH_KEY_FILE_BYTES {
+        if !meta.is_file()
+            || usize::try_from(meta.len()).unwrap_or(usize::MAX) > MAX_SSH_KEY_FILE_BYTES
+        {
             continue;
         }
         let Ok(priv_text) = std::fs::read_to_string(&priv_path) else {
@@ -1205,7 +1207,7 @@ username = "admin"
         // Path traversal filename MUST be rejected!
         let mut evil = exported[0].clone();
         evil.filename = "../evil_key".to_string();
-        assert!(import_ssh_key_pairs(&dst, &[evil], true).is_err());
+        import_ssh_key_pairs(&dst, &[evil], true).unwrap_err();
         assert!(!is_safe_ssh_key_filename(".hidden"));
         assert!(!is_safe_ssh_key_filename("sub/id_ed25519"));
         assert!(!is_safe_ssh_key_filename("id_ed25519.pub"));

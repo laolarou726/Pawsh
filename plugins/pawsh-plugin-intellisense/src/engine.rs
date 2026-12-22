@@ -200,7 +200,11 @@ impl IntelliSenseConfig {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FuzzyMatcher;
 
-#[allow(clippy::trivially_copy_pass_by_ref, clippy::unused_self)]
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::unused_self,
+    reason = "FuzzyMatcher is a zero-sized service type whose &self API allows future configurability"
+)]
 impl FuzzyMatcher {
     /// Scores `candidate` against `query_lower` (pre-lowercased query bytes) with zero allocations.
     ///
@@ -328,6 +332,11 @@ fn partial_top_k(scored: &mut Vec<(i32, usize)>, limit: usize) {
 }
 
 #[inline]
+fn usize_to_i32_sat(v: usize) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
+}
+
+#[inline]
 fn is_boundary_byte(b: u8) -> bool {
     matches!(b, b' ' | b'-' | b'_' | b'/' | b'\\' | b'.' | b':' | b'=')
 }
@@ -354,14 +363,14 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
     }
 
     if is_prefix {
-        let mut score = 220 + (qlen as i32) * 18;
+        let mut score = 220 + usize_to_i32_sat(qlen) * 18;
         if clen == qlen {
             score += 120;
         }
         if exact_case_prefix {
             score += 16;
         }
-        score -= (clen.saturating_sub(qlen).min(80) as i32) * 2;
+        score -= usize_to_i32_sat(clen.saturating_sub(qlen).min(80)) * 2;
         return Some(score);
     }
 
@@ -418,12 +427,12 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
                 if gap > max_gap {
                     max_gap = gap;
                 }
-                char_score -= (gap.min(24) as i32) * 2;
+                char_score -= usize_to_i32_sat(gap.min(24)) * 2;
             }
         } else {
             first_pos = ci;
             first_is_boundary = is_boundary;
-            char_score -= (ci.min(24) as i32) * 2;
+            char_score -= usize_to_i32_sat(ci.min(24)) * 2;
         }
 
         score += char_score;
@@ -441,7 +450,7 @@ fn score_ascii(query_lower: &[u8], query_raw: &[u8], cand: &[u8]) -> Option<i32>
             if span > qlen * 4 + 6 && boundary_hits < 2 {
                 return None;
             }
-            score -= (clen.saturating_sub(qlen).min(80)) as i32;
+            score -= usize_to_i32_sat(clen.saturating_sub(qlen).min(80));
             return (score > 0).then_some(score);
         }
     }
@@ -568,11 +577,11 @@ fn score_unicode(query_raw: &str, candidate: &str) -> Option<i32> {
         }
     }
     if is_prefix {
-        let mut score = 220 + (qlen as i32) * 18;
+        let mut score = 220 + usize_to_i32_sat(qlen) * 18;
         if c_chars.len() == qlen {
             score += 120;
         }
-        score -= (c_chars.len().saturating_sub(qlen).min(80) as i32) * 2;
+        score -= usize_to_i32_sat(c_chars.len().saturating_sub(qlen).min(80)) * 2;
         return Some(score);
     }
 
@@ -614,12 +623,12 @@ fn score_unicode(query_raw: &str, candidate: &str) -> Option<i32> {
                     if gap > max_gap {
                         max_gap = gap;
                     }
-                    cs -= (gap.min(24) as i32) * 2;
+                    cs -= usize_to_i32_sat(gap.min(24)) * 2;
                 }
             } else {
                 first_pos = ci;
                 first_is_boundary = is_boundary;
-                cs -= (ci.min(24) as i32) * 2;
+                cs -= usize_to_i32_sat(ci.min(24)) * 2;
             }
             score += cs;
             prev_pos = Some(ci);
@@ -644,7 +653,7 @@ fn score_unicode(query_raw: &str, candidate: &str) -> Option<i32> {
         if span > qlen * 4 + 6 && boundary_hits < 2 {
             return None;
         }
-        score -= c_chars.len().saturating_sub(qlen).min(80) as i32;
+        score -= usize_to_i32_sat(c_chars.len().saturating_sub(qlen).min(80));
         (score > 0).then_some(score)
     } else {
         None
@@ -778,20 +787,24 @@ fn score_history_indexed(
         if c_cmd_lower != parsed.lower_q_cmd || cand_lower.len() <= parsed.lower_q_cmd.len() {
             return None;
         }
-        let qlen = parsed.lower_trimmed.len().min(48) as i32;
-        let extra = cand_lower
-            .len()
-            .saturating_sub(parsed.lower_trimmed.len())
-            .min(80) as i32;
+        let qlen = usize_to_i32_sat(parsed.lower_trimmed.len().min(48));
+        let extra = usize_to_i32_sat(
+            cand_lower
+                .len()
+                .saturating_sub(parsed.lower_trimmed.len())
+                .min(80),
+        );
         return Some(320 + qlen * 16 - extra);
     }
 
     if cand_lower.starts_with(&parsed.lower_trimmed) {
-        let qlen = parsed.lower_trimmed.len().min(48) as i32;
-        let extra = cand_lower
-            .len()
-            .saturating_sub(parsed.lower_trimmed.len())
-            .min(80) as i32;
+        let qlen = usize_to_i32_sat(parsed.lower_trimmed.len().min(48));
+        let extra = usize_to_i32_sat(
+            cand_lower
+                .len()
+                .saturating_sub(parsed.lower_trimmed.len())
+                .min(80),
+        );
         return Some(320 + qlen * 16 - extra);
     }
 
@@ -802,7 +815,7 @@ fn score_history_indexed(
             } else {
                 0
             };
-            180 + exact_bonus + (parsed.lower_q_cmd.len().min(16) as i32) * 8
+            180 + exact_bonus + usize_to_i32_sat(parsed.lower_q_cmd.len().min(16)) * 8
         } else if !strict_auto
             && parsed.lower_q_cmd.chars().count() >= 2
             && cand_lower.starts_with(&parsed.first_char_lower)
@@ -836,13 +849,15 @@ fn score_history_indexed(
         }
         for tok in &parsed.lower_extra_tokens {
             let (_, end_b) = find_lower_boundary_substring_from(cand_lower, tok, search_from)?;
-            score += 58 + (tok.len().min(16) as i32) * 6;
+            score += 58 + usize_to_i32_sat(tok.len().min(16)) * 6;
             search_from = end_b;
         }
-        let extra = cand_lower
-            .len()
-            .saturating_sub(parsed.lower_trimmed.len())
-            .min(80) as i32;
+        let extra = usize_to_i32_sat(
+            cand_lower
+                .len()
+                .saturating_sub(parsed.lower_trimmed.len())
+                .min(80),
+        );
         return Some(score - extra / 2);
     }
 
@@ -863,8 +878,8 @@ fn score_history_indexed(
         let end_b = start_b + needle_bytes.len();
         let at_boundary = start_b == 0 || is_boundary_byte(cand_bytes[start_b - 1]);
         if at_boundary {
-            let qlen = parsed.lower_trimmed.len().min(32) as i32;
-            let lead_penalty = (start_b.min(48) as i32) * 2;
+            let qlen = usize_to_i32_sat(parsed.lower_trimmed.len().min(32));
+            let lead_penalty = usize_to_i32_sat(start_b.min(48)) * 2;
             return Some((140 + qlen * 8 - lead_penalty).max(20));
         }
         search_from = end_b;
@@ -1094,7 +1109,10 @@ impl IntelliSenseEngine {
     }
 
     /// Interactive non-blocking v2 completion entry point used by live GPUI overlays.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "public ergonomic interactive completion wrapper unpacking CompletionRequest fields for GPUI callers"
+    )]
     pub fn complete_interactive_v2(
         &self,
         line_before_cursor: &str,
@@ -1884,7 +1902,7 @@ impl IntelliSenseEngine {
                 continue;
             }
             let order_bonus = if query.is_empty() {
-                subcommands.len().saturating_sub(order_idx).min(32) as i32
+                usize_to_i32_sat(subcommands.len().saturating_sub(order_idx).min(32))
             } else {
                 0
             };
@@ -1904,7 +1922,10 @@ impl IntelliSenseEngine {
 
     /// Collects non-excluded spec flags; returns any exact-matched value-taking flag so the caller
     /// can enrich the signature strip with its active parameter hint.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal flag collector threads resolved context, scoring knobs, and mutable dedup/output buffers"
+    )]
     fn collect_spec_flags<'a>(
         &self,
         resolved: &ResolvedCommandContext<'a>,
@@ -1992,7 +2013,7 @@ impl IntelliSenseEngine {
             let detail = flag.value.as_ref().map(|arg| format!("<{}>", arg.name));
             let common_bonus = if flag.common { 20 } else { 0 };
             let order_bonus = if query.is_empty() {
-                flags.len().saturating_sub(order_idx).min(16) as i32
+                usize_to_i32_sat(flags.len().saturating_sub(order_idx).min(16))
             } else {
                 0
             };
@@ -2077,7 +2098,10 @@ impl IntelliSenseEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal value-source dispatcher passes request context, slice range, limit, and mutable buffers"
+    )]
     fn collect_value_source(
         &self,
         req: &CompletionRequest<'_>,
@@ -2151,7 +2175,10 @@ impl IntelliSenseEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal enum value collector passes dialect, quote state, replace offset, and mutable buffers"
+    )]
     fn collect_enum_values(
         &self,
         values: &[EnumValue],
@@ -2173,7 +2200,7 @@ impl IntelliSenseEngine {
                 continue;
             }
             let order_bonus = if query.is_empty() {
-                values.len().saturating_sub(order_idx).min(24) as i32
+                usize_to_i32_sat(values.len().saturating_sub(order_idx).min(24))
             } else {
                 0
             };
@@ -2195,7 +2222,10 @@ impl IntelliSenseEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal dynamic provider collector threads request, parsed state, provider kind, and output buffers"
+    )]
     fn collect_dynamic_provider(
         &self,
         req: &CompletionRequest<'_>,
@@ -2244,7 +2274,7 @@ impl IntelliSenseEngine {
                 }
                 let primary_bonus = if r.is_head { 20 } else { 0 };
                 let order_bonus = if query.is_empty() {
-                    refs.len().saturating_sub(idx).min(16) as i32
+                    usize_to_i32_sat(refs.len().saturating_sub(idx).min(16))
                 } else {
                     0
                 };
@@ -2307,7 +2337,7 @@ impl IntelliSenseEngine {
             }
             let primary_bonus = if cand.is_primary { 20 } else { 0 };
             let order_bonus = if query.is_empty() {
-                dyn_res.candidates.len().saturating_sub(idx).min(16) as i32
+                usize_to_i32_sat(dyn_res.candidates.len().saturating_sub(idx).min(16))
             } else {
                 0
             };
@@ -2346,7 +2376,7 @@ impl IntelliSenseEngine {
                 continue;
             }
             let order_bonus = if prefix.is_empty() {
-                16i32.saturating_sub(idx.min(16) as i32)
+                16i32.saturating_sub(usize_to_i32_sat(idx.min(16)))
             } else {
                 0
             };
@@ -2359,7 +2389,10 @@ impl IntelliSenseEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal path router forwards local/remote path filters, replace range, limit, and output buffers"
+    )]
     fn collect_paths_for_env(
         &self,
         req: &CompletionRequest<'_>,
@@ -2421,7 +2454,10 @@ impl IntelliSenseEngine {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal local path collector passes filter flags, replace range, limit, and mutable output buffers"
+    )]
     fn collect_local_paths_v2(
         &self,
         req: &CompletionRequest<'_>,
@@ -2472,7 +2508,7 @@ impl IntelliSenseEngine {
                 TIER_FILE
             };
             let order_bonus = if res.query_segment.is_empty() {
-                res.items.len().saturating_sub(idx).min(32) as i32
+                usize_to_i32_sat(res.items.len().saturating_sub(idx).min(32))
             } else {
                 0
             };
@@ -2499,7 +2535,10 @@ impl IntelliSenseEngine {
         res.loading
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal remote path collector passes session, filter flags, replace range, limit, and output buffers"
+    )]
     fn collect_remote_paths_v2(
         &self,
         req: &CompletionRequest<'_>,
@@ -2579,7 +2618,7 @@ impl IntelliSenseEngine {
                     TIER_FILE
                 };
                 let order_bonus = if lookup.query_segment.is_empty() {
-                    lookup.entries.len().saturating_sub(idx).min(32) as i32
+                    usize_to_i32_sat(lookup.entries.len().saturating_sub(idx).min(32))
                 } else {
                     0
                 };
@@ -2704,7 +2743,10 @@ impl IntelliSenseEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal finalizer combines ranking, match-index highlighting, and signature visibility options"
+    )]
     fn finalize_result(
         &self,
         parsed: &ParsedCommandLine,
@@ -2772,7 +2814,10 @@ impl IntelliSenseEngine {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal history collector threads store, parsed query, env filter, remote tiebreak, and dedup maps"
+)]
 fn collect_history_from_store(
     store: &HistoryStore,
     parsed: &PreParsedHistoryQuery,
