@@ -196,9 +196,12 @@ impl MacOsA11yBridge {
             let view = raw as ObjcId;
             // Prefer the owning `NSWindow` when available so VoiceOver reliably delivers
             // `AXAnnouncementRequested` notifications.
-            // SAFETY: `view` is a live `NSView*` attached via `NativeWindowHandle::AppKit`.
-            let win_sel = unsafe { sel_registerName(c"window".as_ptr()) };
-            let win = unsafe { msg_send_0_id(view, win_sel) };
+            // SAFETY: `view` is a live `NSView*` attached via `NativeWindowHandle::AppKit`,
+            // and `window` is a standard `NSView` selector returning `NSWindow*` (or nil).
+            let win = unsafe {
+                let win_sel = sel_registerName(c"window".as_ptr());
+                msg_send_0_id(view, win_sel)
+            };
             return if win.is_null() { view } else { win };
         }
         // Fallback to `[NSApplication sharedApplication]` when no specific NSView is attached.

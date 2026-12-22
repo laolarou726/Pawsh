@@ -13,6 +13,7 @@
 //!    opened windows away from their parent window.
 
 use crate::i18n::WorkbenchKey;
+#[cfg(target_os = "windows")]
 use crate::workbench::other_workbench_windows;
 use crate::workspace_hub::CrossWindowDragPreview;
 use gpui_kit::{

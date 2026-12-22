@@ -4,6 +4,11 @@
 //! (no `kSecAttrAccessControl` biometric ACLs so unsigned and ad-hoc signed local builds
 //! do not fail with `errSecMissingEntitlement (-34018)`).
 
+#![allow(
+    ffi_unwind_calls,
+    reason = "objc2-security binds Apple Security.framework Keychain APIs with extern \"C-unwind\" ABI"
+)]
+
 use super::{
     CredentialBackendKind, CredentialError, CredentialKey, CredentialReadOptions, CredentialStore,
     SecretString, VaultStatus, run_blocking,

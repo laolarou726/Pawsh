@@ -1082,6 +1082,10 @@ fn macos_process_cwd(pid: i32) -> Option<String> {
     const MAXPATHLEN: usize = 1024;
 
     #[repr(C)]
+    #[allow(
+        clippy::struct_field_names,
+        reason = "field names match macOS XNU sys/proc_info.h struct vinfo_stat ABI (`vst_*`)"
+    )]
     struct VinfoStat {
         vst_dev: u32,
         vst_mode: u16,
@@ -1107,6 +1111,10 @@ fn macos_process_cwd(pid: i32) -> Option<String> {
     }
 
     #[repr(C)]
+    #[allow(
+        clippy::struct_field_names,
+        reason = "field names match macOS XNU sys/proc_info.h struct vnode_info ABI (`vi_*`)"
+    )]
     struct VnodeInfo {
         vi_stat: VinfoStat,
         vi_type: i32,
@@ -1509,7 +1517,7 @@ mod tests {
 
         assert!(matches!(
             transport.start(TerminalSize::new(80, 24)).await,
-            Err(_)
+            Err(TransportError::Other(_))
         ));
 
         let mut engine = TerminalEngine::with_default_scrollback(TerminalSize::new(120, 24));
